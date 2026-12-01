@@ -12,7 +12,7 @@ import { BUILTIN_PROVIDERS } from "./builtin-providers.js";
 import { sameCapabilities, type ModelCapabilities } from "./capabilities.js";
 import { contract, errorMessage } from "@tomradex/contracts";
 export { ImagesModel } from "./images.js";
-import { LlmError, MediaRefused, NotAModelFailure } from "./errors.js";
+import { BatchPending, LlmError, MediaRefused, NotAModelFailure } from "./errors.js";
 import { assistantMessage, collect, modalityOf, userMessage, type ChatEvent, type ChatModel, type ChatRequest, type Collected, type LlmRole, type Message } from "./model.js";
 import { withPromptTools } from "./prompt-tools.js";
 import type { ModelProviderSpec, ModelProviderView, ProviderSignIn } from "./provider.js";
@@ -20,6 +20,7 @@ import { guessFrom, keyHint, pickModel, type ModelListing, type ProviderPreset, 
 import { WORKER_CALLS_MIGRATIONS, WORKER_CALLS_TABLES, WorkerCallLog, emptyWorkerUsageSummary, type WorkerPurpose, type WorkerSpend, type WorkerUsageSummary } from "./worker-usage.js";
 import { REFUSED_MEDIA_MIGRATION, REFUSED_MEDIA_TABLES, RefusedMedia } from "./refused-media.js";
 import { KeptTests, testKey, type KeptTest } from "./kept-tests.js";
+import { BATCHES_MIGRATION, BATCHES_TABLES, BatchFailed, BatchStore, BatchedModel, type BatchLanded } from "./batch.js";
 import { LLM_WORDS } from "./words.js";
 
 export * from "./model.js";
@@ -29,14 +30,15 @@ export { GeminiModel, type GeminiConfig } from "./gemini.js";
 export { openRouterSignIn, type OpenRouterSignIn } from "./openrouter-auth.js";
 export { deepseekKey, deepseekProvider, type DeepSeekKey } from "./search/deepseek.js";
 export { kimiKey, kimiProvider, type KimiKey } from "./search/kimi.js";
-export type { ModelListResult, ModelProviderSpec, ModelProviderView, ModelWire, ProviderProfile, ProviderSignIn } from "./provider.js";
+export type { BatchApi, BatchOutcome, ModelListResult, ModelProviderSpec, ModelProviderView, ModelWire, ProviderProfile, ProviderSignIn } from "./provider.js";
 export type { KeptTest } from "./kept-tests.js";
-export { LlmError, MediaRefused, NativeMediaRefused, NativeSearchRefused, type LlmErrorResponse } from "./errors.js";
+export { BATCH_GATHER_MS, BATCH_POLL_MS, BatchFailed, BatchedModel, type BatchLanded } from "./batch.js";
+export { BatchPending, LlmError, MediaRefused, NativeMediaRefused, NativeSearchRefused, type LlmErrorResponse } from "./errors.js";
 export { OpenAiCompatible, type OpenAiConfig } from "./openai.js";
-export { AnthropicModel, type AnthropicConfig } from "./anthropic.js";
+export { AnthropicBatchApi, AnthropicModel, type AnthropicConfig } from "./anthropic.js";
 export type { ModelCapabilities } from "./capabilities.js";
 export { withPromptTools } from "./prompt-tools.js";
-export type { WorkerDuration, WorkerPurpose, WorkerPurposeUsage, WorkerSpend, WorkerUsage, WorkerUsageDay, WorkerUsageReport, WorkerUsageSummary, WorkerUsageTotals } from "./worker-usage.js";
+export type { WorkerDelivery, WorkerDeliveryUsage, WorkerDuration, WorkerPurpose, WorkerPurposeUsage, WorkerSpend, WorkerUsage, WorkerUsageDay, WorkerUsageReport, WorkerUsageSummary, WorkerUsageTotals } from "./worker-usage.js";
 
 export interface CompletionRequest {
   system: string;
@@ -57,6 +59,16 @@ export interface CompletionRequest {
    * follow the person's default engine, as a conversation does; a worker they picked by hand still wins.
    */
   preferEngine?: string;
+  /**
+   * "batch": nobody waits on the answer, so a worker profile the person allowed to batch sends it through its
+   * provider's batch API at half price; otherwise it goes standard. Then `timeoutMs` is how long to wait for the
+   * answer to land, 0 submits and returns, and a wait that ends unanswered throws BatchPending.
+   */
+  delivery?: "standard" | "batch";
+  /** Required with `delivery: "batch"`: asking again with the same key and prompt collects the one answer. */
+  key?: string;
+  /** "draft": the profile in `roles.draft` answers, with no agent or stand-in; unset or gone, the worker does. */
+  role?: "draft";
 }
 
 const NO_PROFILE = "No model profile configured — add one in Settings → Assistant";
@@ -222,6 +234,8 @@ export interface LlmService extends LLMProvider {
   /** Offer a model for worker calls: while no profile is configured, and in place of a worker that fails. Returns the withdrawal. */
   lend(model: LentModel): () => void;
   worker(): Promise<WorkerStatus>;
+  /** Whether a call with `delivery: "batch"` (and `role`) and no `preferEngine` would go through a batch API now. */
+  workerBatches(role?: "draft"): Promise<boolean>;
   /** The worker profile's remembered one-token test, run once when nothing is remembered; null when the worker is not a profile. */
   workerTest(fresh?: boolean): Promise<WorkerTest | null>;
   /** Serve the profiles naming `provider.id`, and offer its presets; returns the withdrawal. */
@@ -258,6 +272,12 @@ declare module "cordis" {
   interface Context {
     llm: LlmService;
   }
+  interface Events {
+    /** A batched request's answer landed with nobody in this process waiting for it; asking again with its key collects it. */
+    "llm/batchLanded"(landed: BatchLanded): void;
+    /** The app's first window has loaded, or it opens none (emitted by the desktop app, declared by storage too). */
+    "app/started"(): void;
+  }
 }
 
 export const modelProfileSchema = z.object({
@@ -272,14 +292,16 @@ export const modelProfileSchema = z.object({
   promptTools: z.boolean().optional(),
   /** What the model reads and makes besides text, detected by Tomrade from the provider's listing; never ticked by hand. */
   inputModalities: z.array(z.enum(["image", "audio", "video", "pdf"])).optional(),
-  outputModalities: z.array(z.enum(["image", "audio"])).optional()
+  outputModalities: z.array(z.enum(["image", "audio"])).optional(),
+  /** The person's consent to send worker calls that can wait through this profile's batch API. */
+  batch: z.boolean().optional()
 });
 export type ModelProfile = z.infer<typeof modelProfileSchema>;
 
 export interface ModelsSettings {
   profiles: ModelProfile[];
   /** worker: "" picks for itself (the first profile, else a ready lent model), a profile id, or `lent:<id>`. */
-  roles: { worker: string };
+  roles: { worker: string; /** "" is the worker; else a profile id (never `lent:`: batch needs an API key). */ draft: string };
 }
 
 export const MODELS_SECTION: SettingsSection<ModelsSettings> = {
@@ -288,9 +310,9 @@ export const MODELS_SECTION: SettingsSection<ModelsSettings> = {
   description: "Model profiles. Each engine picks its own per thread, in Engines below; the worker role generates content inside tools and can be cheaper.",
   schema: z.object({
     profiles: z.array(modelProfileSchema).default([]),
-    roles: z.object({ worker: z.string().default("") }).default({ worker: "" })
+    roles: z.object({ worker: z.string().default(""), draft: z.string().default("") }).default({ worker: "", draft: "" })
   }),
-  defaults: { profiles: [], roles: { worker: "" } },
+  defaults: { profiles: [], roles: { worker: "", draft: "" } },
   order: 10
 };
 
@@ -318,17 +340,18 @@ function fit<T>(schema: z.ZodType<T>, content: string): { ok: true; value: T } |
  * One JSON document matching `schema`. Output that does not fit gets one repair
  * round with the problem quoted back; output that still does not fit is refused
  * naming `label` and the field, because the model answering here is the worker,
- * not whichever engine runs the conversation.
+ * not whichever engine runs the conversation. `repairModel` answers the repair round in `model`'s place.
  */
-export async function completeJson<T>(model: ChatModel, schema: z.ZodType<T>, request: CompletionRequest, label = "The worker model", spent?: WorkerSpend): Promise<T> {
+export async function completeJson<T>(model: ChatModel, schema: z.ZodType<T>, request: CompletionRequest, label = "The worker model", spent?: WorkerSpend, options?: { repairModel?: ChatModel }): Promise<T> {
   const messages: Message[] = [userMessage(request.user)];
   const deadline = request.timeoutMs !== undefined ? AbortSignal.timeout(request.timeoutMs) : undefined;
   let problem = "";
   const maxTokens = request.maxTokens ?? 8000;
   for (let attempt = 0; attempt < (request.repair === false ? 1 : 2); attempt += 1) {
+    if (attempt === 1 && options?.repairModel) model = options.repairModel;
     const out = await collectWithin(
       (signal) => model.chat({ system: request.system, messages, json: model.capabilities.json, temperature: request.temperature ?? 0.2, maxTokens }, signal),
-      { label, signal: request.signal, deadline, timeoutMs: request.timeoutMs, streaming: model.capabilities.streaming }
+      { label, signal: request.signal, deadline, timeoutMs: request.timeoutMs, streaming: model.capabilities.streaming, answerWithinMs: model.capabilities.answerWithinMs }
     );
     if (spent) {
       spent.inputTokens += out.usage.inputTokens;
@@ -353,9 +376,9 @@ export async function completeJson<T>(model: ChatModel, schema: z.ZodType<T>, re
  */
 async function collectWithin(
   open: (signal: AbortSignal) => AsyncIterable<ChatEvent>,
-  opts: { label: string; signal?: AbortSignal; deadline?: AbortSignal; timeoutMs?: number; streaming: boolean }
+  opts: { label: string; signal?: AbortSignal; deadline?: AbortSignal; timeoutMs?: number; streaming: boolean; answerWithinMs?: number }
 ): Promise<Collected> {
-  const quietMs = opts.streaming ? COMPLETION_IDLE_MS : UNSTREAMED_ANSWER_MS;
+  const quietMs = opts.answerWithinMs ?? (opts.streaming ? COMPLETION_IDLE_MS : UNSTREAMED_ANSWER_MS);
   const idle = new AbortController();
   const signal = AbortSignal.any([idle.signal, ...(opts.signal ? [opts.signal] : []), ...(opts.deadline ? [opts.deadline] : [])]);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -391,6 +414,33 @@ async function collectWithin(
   }
 }
 
+/**
+ * `model` asked under `batch`, its wait for the answer ending in BatchPending after `timeoutMs` (0: once the
+ * request is enqueued). Usage is left out: the poller recorded it when the answer landed.
+ */
+function batchRound(model: BatchedModel, batch: NonNullable<ChatRequest["batch"]>, timeoutMs: number | undefined): ChatModel {
+  return {
+    capabilities: model.capabilities,
+    async *chat(request, signal) {
+      const deadline = new AbortController();
+      const timer = timeoutMs ? setTimeout(() => deadline.abort(), timeoutMs) : undefined;
+      // BatchedModel enqueues before it waits, so an aborted signal only cuts the wait
+      if (timeoutMs === 0) deadline.abort();
+      try {
+        for await (const event of model.chat({ ...request, batch }, AbortSignal.any([deadline.signal, ...(signal ? [signal] : [])]))) {
+          if (event.type !== "usage") yield event;
+        }
+      } catch (err) {
+        throw deadline.signal.aborted && err === deadline.signal.reason ? new BatchPending(batch.key) : err;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  };
+}
+
+const workerLabel = (profile: ModelProfile) => `Worker model ${profile.title || profile.model} (${profile.model}, Settings → Assistant)`;
+
 export const LlmConfig = z.object({
   /** The app's own providers come with the service; a composition that gives each a row of its own sets false. */
   builtins: z.boolean().default(true)
@@ -416,6 +466,8 @@ export class Llm extends Service implements LlmService {
   private lentRunning = 0;
   private lentWaiting: (() => void)[] = [];
   private calls: WorkerCallLog | null = null;
+  private batches: BatchStore | null = null;
+  private batchedModels = new Map<string, BatchedModel>();
   private refused = new RefusedMedia();
   private keptTests = new KeptTests();
   private testingNow = new Map<string, Promise<WorkerTest>>();
@@ -448,12 +500,21 @@ export class Llm extends Service implements LlmService {
     this.ctx.inject(["db"], (ctx) => {
       const dir = contract(ctx, "db")?.config.dir;
       this.keptTests.attach(dir && dir !== ":memory:" ? path.join(dir, "llm-tests.json") : null);
-      ctx.db.migrate("llm", [...WORKER_CALLS_MIGRATIONS, REFUSED_MEDIA_MIGRATION], { scope: "hub", tables: { ...WORKER_CALLS_TABLES, ...REFUSED_MEDIA_TABLES } });
+      ctx.db.migrate("llm", [...WORKER_CALLS_MIGRATIONS, REFUSED_MEDIA_MIGRATION, BATCHES_MIGRATION], { scope: "hub", tables: { ...WORKER_CALLS_TABLES, ...REFUSED_MEDIA_TABLES, ...BATCHES_TABLES } });
       ctx.effect(() => {
-        this.calls = new WorkerCallLog(ctx.db.hub);
+        const calls = new WorkerCallLog(ctx.db.hub);
+        const batches = new BatchStore(ctx.db.hub, { calls, apiOf: (id) => this.batchApiOf(id), emit: (landed) => this.ctx.emit("llm/batchLanded", landed), warn: (m) => this.ctx.logger.warn(m) });
+        this.calls = calls;
+        this.batches = batches;
         this.refused.attach(ctx.db.hub);
         this.refused.keepFor(this.models().profiles);
+        // once the app has started, so the plugins that collect answers are listening
+        const off = ctx.on("app/started", () => batches.start());
         return () => {
+          off();
+          batches.dispose();
+          this.batches = null;
+          this.batchedModels.clear();
           this.calls = null;
           this.refused.attach(null);
         };
@@ -465,6 +526,7 @@ export class Llm extends Service implements LlmService {
     this.ctx.inject(["webSearch"], (ctx) => this.offerSearches(ctx));
     this.ctx.on("settings/changed", () => {
       this.cache.clear();
+      this.batchedModels.clear();
       this.cooling.clear();
       this.refused.keepFor(this.models().profiles);
     });
@@ -578,6 +640,7 @@ export class Llm extends Service implements LlmService {
 
   private providersChanged(): void {
     this.cache.clear();
+    this.batchedModels.clear();
     this.resyncSearches?.();
     this.ctx.get("ipc")?.send("llm.providersChanged");
   }
@@ -626,7 +689,7 @@ export class Llm extends Service implements LlmService {
   modelProviders(): ModelProviderView[] {
     const locale = wordsLocale(this.words().locale);
     return this.ranked().map((k) => ({
-      id: k.id, title: k.title[locale], keyRequired: k.keyRequired, baseURL: k.baseURL, chat: k.chat, defaultInput: k.defaultInput, ...(k.wire ? { wire: k.wire } : {}), ...(signInOf(k) ? { signIn: signInOf(k)!.title[locale] } : {})
+      id: k.id, title: k.title[locale], keyRequired: k.keyRequired, baseURL: k.baseURL, chat: k.chat, defaultInput: k.defaultInput, batch: !!k.batch, ...(k.wire ? { wire: k.wire } : {}), ...(signInOf(k) ? { signIn: signInOf(k)!.title[locale] } : {})
     }));
   }
 
@@ -659,6 +722,23 @@ export class Llm extends Service implements LlmService {
     };
   }
 
+  private batchApiOf(profileId: string) {
+    const profile = this.models().profiles.find((p) => p.id === profileId);
+    return profile && this.kinds.get(profile.provider)?.batch?.(profile);
+  }
+
+  /** The profile's model answering through its provider's batch API; undefined when it has none or the hub is not open. */
+  batched(profileId: string): BatchedModel | undefined {
+    const cached = this.batchedModels.get(profileId);
+    if (cached) return cached;
+    const profile = this.models().profiles.find((p) => p.id === profileId);
+    const api = this.batchApiOf(profileId);
+    if (!profile || !api || !this.batches) return undefined;
+    const model = new BatchedModel(api, profileId, this.batches, profile.model);
+    this.batchedModels.set(profileId, model);
+    return model;
+  }
+
   private build(profile: ModelProfile): ChatModel {
     const kind = this.kinds.get(profile.provider);
     if (!kind) throw new LlmError(this.unknown(profile.provider));
@@ -667,7 +747,9 @@ export class Llm extends Service implements LlmService {
   }
 
   async completeJson<T>(schema: z.ZodType<T>, request: CompletionRequest): Promise<T> {
-    const agent = await this.preferredAgent(request);
+    if (request.delivery === "batch" && !request.key) throw new LlmError("A batch request needs a key");
+    const draft = request.role === "draft" ? this.draftProfile() : undefined;
+    const agent = draft ? undefined : await this.preferredAgent(request);
     let refusal: unknown;
     if (agent) {
       try {
@@ -678,17 +760,26 @@ export class Llm extends Service implements LlmService {
         this.ctx.logger.warn(`${agent.title} could not answer, so the worker is asked: ${errorMessage(err)}`);
       }
     }
-    const source = await this.workerSource(agent);
+    const source = draft ? { kind: "profile" as const, profile: draft } : await this.workerSource(agent);
     if (source.kind === "none") {
       if (agent) throw refusal;
       throw new LlmError(source.chosen ? source.reason : NO_PROFILE);
     }
     if (source.kind === "lent" && source.insteadOf !== undefined) return this.askStandIn(source.lent, source.insteadOf, schema, request);
+    // only a profile the person allowed, with nobody else preferred: a lent model has no batch API
+    const batched = request.delivery === "batch" && request.key && !agent && source.kind === "profile" && source.profile.batch === true ? this.batched(source.profile.id) : undefined;
     const began = Date.now();
     try {
-      return await (source.kind === "lent" ? this.askLent(source.lent, schema, request) : this.askProfile(source.profile, schema, request));
+      return await (source.kind === "lent" ? this.askLent(source.lent, schema, request) : batched ? this.askBatched(source.profile, batched, schema, request) : this.askProfile(source.profile, schema, request));
     } catch (err) {
-      if (err instanceof NotAModelFailure || request.signal?.aborted) throw err;
+      // an expired or errored batch request still gets an answer, asked as if it never was batched
+      if (err instanceof BatchFailed && !request.signal?.aborted) {
+        // 0 meant "don't wait for the batch"; a standard answer is waited for
+        const timeoutMs = request.timeoutMs ? Math.max(0, request.timeoutMs - (Date.now() - began)) : undefined;
+        return this.completeJson(schema, { ...request, delivery: undefined, key: undefined, timeoutMs });
+      }
+      // the draft profile is the person's pick for this work: no stand-in, and the worker is not cooled for it
+      if (err instanceof NotAModelFailure || request.signal?.aborted || draft) throw err;
       if (source.kind === "profile") this.cooling.set(testKey(source.profile), { until: Date.now() + WORKER_COOLDOWN_MS, why: err });
       const standIn = await this.readyLent(agent, source.kind === "lent" ? source.lent : undefined);
       if (!standIn) throw err;
@@ -698,8 +789,30 @@ export class Llm extends Service implements LlmService {
   }
 
   private askProfile<T>(profile: ModelProfile, schema: z.ZodType<T>, request: CompletionRequest): Promise<T> {
-    const label = `Worker model ${profile.title || profile.model} (${profile.model}, Settings → Assistant)`;
-    return this.tallied(`profile:${profile.id}`, profile.title || profile.model, request, (spent) => completeJson(this.for("worker"), schema, request, label, spent));
+    return this.tallied(`profile:${profile.id}`, profile.title || profile.model, request, (spent) => completeJson(this.standardOf(profile, request), schema, request, workerLabel(profile), spent));
+  }
+
+  /** A draft call's own profile; a worker call goes through for("worker") as it always did. */
+  private standardOf(profile: ModelProfile, request: CompletionRequest): ChatModel {
+    return request.role === "draft" && this.draftProfile() ? this.adapterOf(profile) : this.for("worker");
+  }
+
+  /** The profile `roles.draft` names; undefined when it is "" or that profile is gone. */
+  private draftProfile(): ModelProfile | undefined {
+    const { profiles, roles } = this.models();
+    return roles.draft ? profiles.find((p) => p.id === roles.draft) : undefined;
+  }
+
+  /** The batch round counts when it lands, so only a standard repair round is recorded here. */
+  private askBatched<T>(profile: ModelProfile, model: BatchedModel, schema: z.ZodType<T>, request: CompletionRequest): Promise<T> {
+    const source = `profile:${profile.id}`;
+    const title = profile.title || profile.model;
+    const round = batchRound(model, { key: request.key!, purpose: request.purpose ?? null, source, title }, request.timeoutMs);
+    const standard = this.standardOf(profile, request);
+    let repaired = false;
+    const repairModel: ChatModel = { capabilities: standard.capabilities, chat: (r, s) => ((repaired = true), standard.chat(r, s)) };
+    // the landing deadline lives in the batch round; the repair round is a standard call of its own
+    return this.tallied(source, title, request, (spent) => completeJson(round, schema, { ...request, timeoutMs: undefined }, workerLabel(profile), spent, { repairModel }), () => repaired);
   }
 
   /** An agent's answer in place of a worker that cannot give one. When it fails too, `why` is what the caller hears: the worker is what the person has to fix. */
@@ -735,7 +848,7 @@ export class Llm extends Service implements LlmService {
   }
 
   /** One worker call, its tokens kept for the Usage pane. Keeping them never fails the call. */
-  private async tallied<T>(source: string, title: string, request: CompletionRequest, call: (spent: WorkerSpend) => Promise<T>): Promise<T> {
+  private async tallied<T>(source: string, title: string, request: CompletionRequest, call: (spent: WorkerSpend) => Promise<T>, counted = () => true): Promise<T> {
     const at = Date.now();
     const spent: WorkerSpend = { inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 };
     let ok = false;
@@ -744,10 +857,12 @@ export class Llm extends Service implements LlmService {
       ok = true;
       return out;
     } finally {
-      try {
-        this.calls?.record({ at, source, title, purpose: request.purpose ?? null, ...spent, ok, durationMs: Date.now() - at });
-      } catch (err) {
-        this.ctx.logger.warn(`worker usage not recorded: ${errorMessage(err)}`);
+      if (counted()) {
+        try {
+          this.calls?.record({ at, source, title, purpose: request.purpose ?? null, ...spent, ok, delivery: "standard", durationMs: Date.now() - at });
+        } catch (err) {
+          this.ctx.logger.warn(`worker usage not recorded: ${errorMessage(err)}`);
+        }
       }
     }
   }
@@ -830,6 +945,13 @@ export class Llm extends Service implements LlmService {
     if (source.kind === "profile") return { ok: true, via: "profile", title: source.profile.title || source.profile.model };
     if (source.kind === "lent") return { ok: true, via: "lent", title: source.lent.title };
     return { ok: false, reason: source.reason };
+  }
+
+  /** The same checks completeJson routes a batch call by. */
+  async workerBatches(role?: "draft"): Promise<boolean> {
+    const draft = role === "draft" ? this.draftProfile() : undefined;
+    const source = draft ? { kind: "profile" as const, profile: draft } : await this.workerSource();
+    return source.kind === "profile" && source.profile.batch === true && !!this.batched(source.profile.id);
   }
 
   async workerTest(fresh = false): Promise<WorkerTest | null> {
@@ -1000,7 +1122,7 @@ export class Llm extends Service implements LlmService {
       ...all,
       models: {
         profiles: [{ id: "default", title: legacy.model, provider: "openai-compatible", baseURL: legacy.baseURL ?? "https://api.deepseek.com", apiKey: legacy.apiKey, model: legacy.model }],
-        roles: { worker: "default" }
+        roles: { worker: "default", draft: "" }
       }
     });
   }
@@ -1056,6 +1178,10 @@ export class FakeLlm implements LlmService {
 
   async worker(): Promise<WorkerStatus> {
     return { ok: true, via: "profile", title: "fake" };
+  }
+
+  async workerBatches(): Promise<boolean> {
+    return false;
   }
 
   registerProvider(): () => void {
@@ -1114,6 +1240,7 @@ export const fakeChat = (model: ChatModel, respond?: (system: string, user: stri
       lend: () => () => {},
       registerProvider: () => () => {},
       worker: async () => ({ ok: true, via: "profile", title: "fake" }),
+      workerBatches: async () => false,
       workerTest: async () => ({ ok: true, at: 0, title: "fake" }),
       completeJson: async <T,>(schema: z.ZodType<T>, request: CompletionRequest): Promise<T> => {
         if (!respond) throw new LlmError("fakeChat was given no completeJson responder");

@@ -412,6 +412,10 @@ plugins:
   - id: inbox-triage
     name: "@tomradex/inbox-triage"
     implements: [inboxTriager]
+  # queue_batch_draft: a general ticket's document written from a compact brief
+  # through the Batch API at half price, delivered for review when it lands.
+  - id: batch-draft
+    name: "@tomradex/batch-draft"
   # The backlog method: playbooks, workflows, compound tools, the dedup policy.
   - id: agent-backlog
     name: "@tomradex/agent-backlog"
@@ -462,6 +466,9 @@ plugins:
   # panes or background sessions, within limits. Runs on this machine only.
   - id: night-shift
     name: "@tomradex/night-shift"
+  # Gathers what changed in a project since the last check, with no model.
+  - id: workcheck
+    name: "@tomradex/workcheck"
   # Reads what a repository already holds (unmerged branches, idle worktrees,
   # issues and, with leave, local agent sessions) into a draft a person ticks.
   - id: takeover

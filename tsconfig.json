@@ -158,6 +158,9 @@
       "path": "./packages/watchdog"
     },
     {
+      "path": "./packages/workcheck"
+    },
+    {
       "path": "./packages/roles"
     },
     {
@@ -243,6 +246,9 @@
     },
     {
       "path": "./packages/inbox-triage"
+    },
+    {
+      "path": "./packages/batch-draft"
     },
     {
       "path": "./packages/inbox"
