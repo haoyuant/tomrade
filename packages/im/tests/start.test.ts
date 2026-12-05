@@ -88,7 +88,9 @@ async function boot() {
     ios.set(id, io);
     return { close: () => {}, deliver: async d => { delivered.push(structuredClone(d)); return { messageId: d.replaceMessageId ?? `m-${delivered.length}` }; } };
   } };
-  world = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json"), locale: "en" }], [Agent, { mediaDir: path.join(dir, "media") }], FakeCode, [Im, { pollMs: 10, retryMs: 10, progressMs: 100, sweepMs: 50 }]] });
+  world = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json"), locale: "en" }], [Agent, { mediaDir: path.join(dir, "media") }], FakeCode] });
+  const imConfig = { pollMs: 10, retryMs: 10, progressMs: 100, sweepMs: 50 };
+  let imFork = world.ctx.plugin(Im, imConfig);
   cleanups.push(async () => { for (const r of world.ctx.agent.activeRuns()) world.ctx.agent.cancel(r.run.id); await expect.poll(() => world.ctx.agent.activeRuns().length).toBe(0); await world.ctx.fiber.dispose(); rmSync(dir, { recursive: true, force: true }); });
   world.ctx.agent.engine({ id: "test", title: "Test", author: "ai:test", available: async () => { if (probe.hold) await probe.hold; return { ok: true }; }, turn,
     picks: () => [{ key: "model", title: "Model", choices: [{ value: "fast" }, { value: "deep", label: "Deep" }] }],
@@ -96,11 +98,19 @@ async function boot() {
   world.ctx.plugin(sdk(definePlugin({ inject: ["im"], async apply(ctx) { await ctx.im.register(adapter); } }), { id: "test/im", namespace: "test", origin: "extension" }));
   const route = { connectionId: "bot", tenantId: "team", projectId: world.project.id, engine: "test", allowedActors: ["owner", "mate"] };
   world.ctx.settings.set({ ...world.ctx.settings.get(), im: ImSettings.parse({ connections: [{ id: "bot", adapterId: "test_im" }],
+    identities: [{ connectionId: "bot", tenantId: "team", actorId: "owner", pairedAt: 1 }],
     routes: [{ ...route, id: "dm", conversationId: "chat" }, { ...route, id: "group", conversationId: "room", allowGroups: true, groupActivation: "all" }] }) });
   await expect.poll(() => ios.has("bot")).toBe(true);
   const item = world.ctx.items.create({ projectId: world.project.id, boardId: world.board.id, title: "Fix the login page", workType: "coding", status: "todo", by: "human" });
   ticket = item.key;
   const code = world.ctx.get("codeLink") as unknown as FakeCode;
+  /** The Im service goes down and comes back on the same hub db, as on an app restart. */
+  const restart = async () => {
+    ios.delete("bot");
+    await imFork.dispose();
+    imFork = world.ctx.plugin(Im, imConfig);
+    await expect.poll(() => ios.has("bot")).toBe(true);
+  };
   const receive = (e: ImInbound) => ios.get("bot")!.receive(e);
   const find = (match: RegExp) => delivered.filter(d => match.test(d.content.text)).at(-1);
   const said = async (match: RegExp) => { await expect.poll(() => find(match), { timeout: 5000 }).toBeDefined(); return find(match)!; };
@@ -111,7 +121,7 @@ async function boot() {
     await receive(act(`follow-${delivered.length}`, started.content.actions!.find(a => a.label === "Follow here")!.token));
     await said(/^Following .* here; its progress and questions come here\./);
   };
-  return { ...world, delivered, turns, code, item, receive, said, bound, probe, follow };
+  return { ...world, delivered, turns, code, item, receive, restart, said, bound, probe, follow };
 }
 
 const select = (els: ImElement[] | undefined, placeholder: string) => els?.find((e): e is Extract<ImElement, { type: "select" }> => e.type === "select" && e.placeholder === placeholder);
@@ -459,5 +469,117 @@ describe("starting a ticket from IM", () => {
     await w.receive(act("go", confirm.content.actions![0].token, undefined, { group: true }));
     await w.said(/^Started/);
     expect(w.code.starts).toHaveLength(1);
+  });
+});
+
+describe("a roundup that proposes tickets", () => {
+  const roundup = (w: Awaited<ReturnType<typeof boot>>, extra: Partial<Parameters<typeof w.ctx.im.propose>[0]> = {}) => w.ctx.im.propose({
+    key: "wc1", projectId: w.project.id, kind: "workcheck", title: "Workcheck", body: "Worth starting", expiresAt: Date.now() + 60_000,
+    tickets: [{ itemId: w.item.id, key: w.item.key, status: w.item.status }], ...extra });
+  const pressed = async (w: Awaited<ReturnType<typeof boot>>, label: RegExp) => {
+    await w.receive(say("hi", "hello"));
+    await w.said(/^re:hello$/);
+    expect(roundup(w)).toBe(true);
+    const card = await w.said(/^\*\*Workcheck\*\*\nWorth starting$/);
+    const button = (l: RegExp) => card.content.actions!.find(a => l.test(a.label))!;
+    return { card, button, press: (id: string, l = label) => w.receive(act(id, button(l).token)) };
+  };
+
+  it("reaches only a direct chat that has workcheck on, never a group, and the other kind's switch", async () => {
+    const w = await boot();
+    await w.receive(say("hi", "hello"));
+    await w.said(/^re:hello$/);
+    await w.receive(say("g", "hello all", { group: true }));
+    await w.said(/^re:hello all$/);
+    const before = w.delivered.filter(d => d.address.conversationId === "room").length;
+    expect(roundup(w)).toBe(true);
+    const card = await w.said(/^\*\*Workcheck\*\*/);
+    expect(card.address.conversationId).toBe("chat");
+    expect(card.content.actions!.map(a => a.label)).toEqual([`Start ${w.item.key}`, "Not now"]);
+    expect(w.delivered.filter(d => d.address.conversationId === "room")).toHaveLength(before);
+    w.ctx.settings.set({ ...w.ctx.settings.get(), im: { ...w.ctx.settings.get().im!, notify: { ...w.ctx.settings.get().im!.notify, workcheck: false } } });
+    expect(w.ctx.im.propose({ key: "wc2", projectId: w.project.id, kind: "workcheck", title: "T", body: "B", tickets: [], expiresAt: Date.now() + 1 })).toBe(false);
+  });
+
+  it("starts the ticket as /start would on Start, and a second press of either button is spent", async () => {
+    const w = await boot();
+    const { press } = await pressed(w, /^Start /);
+    await press("go");
+    await w.said(/^Started .* with Test\./);
+    expect(w.code.starts).toEqual([{ mode: "run", engine: "test", options: { model: "deep" }, permissionMode: "auto",
+      source: { connection: "bot", tenant: "team", conversation: "chat", actor: "owner" } }]);
+    await w.follow();
+    await press("again");
+    await w.said(/expired or isn't yours/);
+    const spent = () => w.delivered.filter(d => /expired or isn't yours/.test(d.content.text)).length;
+    expect(spent()).toBe(1);
+    await press("skip", /^Not now$/);
+    await expect.poll(spent).toBe(2);
+    expect(w.code.starts).toHaveLength(1);
+  });
+
+  it("keeps its buttons working after the Im service restarts on the same hub db", async () => {
+    const w = await boot();
+    const { press } = await pressed(w, /^Start /);
+    await w.restart();
+    await press("go");
+    await w.said(/^Started .* with Test\./);
+    expect(w.code.starts).toHaveLength(1);
+  });
+
+  it("does not retire another offer of the same ticket, though its key starts with this one's", async () => {
+    const w = await boot();
+    await w.receive(say("hi", "hello"));
+    await w.said(/^re:hello$/);
+    expect(roundup(w, { key: "wc10", title: "Later" })).toBe(true);
+    expect(roundup(w)).toBe(true);
+    const first = await w.said(/^\*\*Workcheck\*\*/);
+    const later = await w.said(/^\*\*Later\*\*/);
+    await w.receive(act("skip", first.content.actions!.find(a => /^Not now$/.test(a.label))!.token));
+    await w.said(/I won't propose/);
+    // Retirement is what pruning reads: only wc1's two buttons are retired, wc10's stay live.
+    const retired = (offer: string) => w.ctx.im.store.all<{ value_json: string; retired: number }>("SELECT value_json, retired FROM plugin_im_actions WHERE question_id IN ('cmd:pick-start','cmd:pick-skip')")
+      .filter(r => JSON.parse(JSON.parse(r.value_json)).offer === offer).map(r => r.retired);
+    expect(retired("wc1")).toEqual([1, 1]);
+    expect(retired("wc10")).toEqual([0, 0]);
+    await w.receive(act("go", later.content.actions!.find(a => /^Start /.test(a.label))!.token));
+    await w.said(/^Started .* with Test\./);
+    expect(w.code.starts).toHaveLength(1);
+  });
+
+  it("says it expired, and starts nothing", async () => {
+    const w = await boot();
+    w.ctx.im.propose({ key: "old", projectId: w.project.id, kind: "workcheck", title: "Old", body: "b", expiresAt: Date.now() + 100, tickets: [{ itemId: w.item.id, key: w.item.key, status: w.item.status }] });
+    const card = await w.said(/^\*\*Old\*\*/);
+    await new Promise(r => setTimeout(r, 150));
+    await w.receive(act("go", card.content.actions![0].token));
+    await w.said(new RegExp(`^This proposal expired at \\d\\d:\\d\\d\\. Send /start ${w.item.key} to start it anyway\\.$`));
+    expect(w.code.starts).toEqual([]);
+  });
+
+  it.each([
+    ["moved to Doing", async (w: Awaited<ReturnType<typeof boot>>) => { w.ctx.items.update(w.project.id, w.item.id, { status: "doing" }, "human"); }, /it is now Doing/],
+    ["gained an open blocker", async (w: Awaited<ReturnType<typeof boot>>) => {
+      const blocker = w.ctx.items.create({ projectId: w.project.id, boardId: w.board.id, title: "First", workType: "coding", status: "todo", by: "human" });
+      w.ctx.items.addRelation(w.project.id, blocker.id, w.item.id); }, /it waits on TOM-\d+/],
+    ["has a live session", async (w: Awaited<ReturnType<typeof boot>>) => { w.code.summary = () => ({ links: [], session: {} as never, proposals: [] }); }, /a session is already working on it/]
+  ])("refuses Start on a ticket that %s", async (_n, change, reason) => {
+    const w = await boot();
+    const { press } = await pressed(w, /^Start /);
+    await change(w);
+    await press("go");
+    await w.said(new RegExp(`^${w.item.key} is no longer ready: ${reason.source}\\.$`));
+    expect(w.code.starts).toEqual([]);
+  });
+
+  it("snoozes on Not now and tells whoever listens which ticket", async () => {
+    const w = await boot();
+    const seen: unknown[][] = [];
+    w.ctx.on("im/proposalDeclined", (...a) => { seen.push(a); });
+    const { press } = await pressed(w, /^Not now$/);
+    await press("skip");
+    await w.said(new RegExp(`^OK\\. I won't propose ${w.item.key} again until it changes\\.$`));
+    expect(seen).toEqual([[w.project.id, w.item.id, "wc1"]]);
+    expect(w.code.starts).toEqual([]);
   });
 });
