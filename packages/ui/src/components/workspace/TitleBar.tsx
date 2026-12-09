@@ -27,13 +27,15 @@ function NightShiftButton({ projectId, onOpen }: { projectId: string; onOpen: ()
   const asked = useShiftProposal(projectId).data;
   const shift = going.data;
   const toast = useToast();
+  const { select } = useWorkspace();
   useEffect(() => subscribe("nightShift.proposed", (id) => {
     if (id === projectId) toast({ body: t("nightShift.askedToast"), actions: [{ label: t("nightShift.askedReview"), run: onOpen }] });
   }), [projectId, toast, t, onOpen]);
   useEffect(() => subscribe("nightShift.step", (id, notices) => {
     const last = notices.at(-1);
-    if (id === projectId && last) toast({ body: `${last.title}: ${last.body}` });
-  }), [projectId, toast]);
+    // at a review gate the way on is the ticket's pull request
+    if (id === projectId && last) toast({ body: `${last.title}: ${last.body}`, ...(last.kind === "gate" ? { actions: [{ label: t("nightShift.gateReview"), run: () => select(last.itemId) }] } : {}) });
+  }), [projectId, toast, t, select]);
   if (!offered) return null;
   const delivered = shift ? shift.counts.delivered + shift.counts.done : 0;
   const waiting = shift ? shift.counts["needs-you"] + shift.awaitsYou : 0;

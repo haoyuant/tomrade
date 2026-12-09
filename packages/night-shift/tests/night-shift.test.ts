@@ -366,7 +366,8 @@ it("offers itself in the palette and shows on the status bar while it goes", asy
     await f.ctx.nightShift.tick();
     f.items.update(f.project.id, a.id, { status: "verifying" }, "human");
     await f.ctx.nightShift.tick();
-    expect((await f.ctx.contributions.statusItems({ projectId: f.project.id })).find((s) => s.id === "night-shift")).toMatchObject({ text: "Auto run 1/2", opens: "night-shift" });
+    // a run that does not merge by itself waits at each delivery for the person
+    expect((await f.ctx.contributions.statusItems({ projectId: f.project.id })).find((s) => s.id === "night-shift")).toMatchObject({ text: "Auto run 1/2 · 1 need you", opens: "night-shift" });
   } finally {
     await f.ctx.fiber.dispose();
   }
@@ -751,13 +752,38 @@ describe("telling the person", () => {
       await t.s.tick();
       await t.s.tick();
       expect(told).toHaveLength(1);
-      expect(told[0]!.notices).toEqual([{ key: expect.stringContaining(":started:"), title: `${a.key} Alpha`, body: "Started" }]);
+      expect(told[0]!.notices).toEqual([{ key: expect.stringContaining(":started:"), title: `${a.key} Alpha`, body: "Started", itemId: a.id, kind: "started" }]);
       expect(told[0]!.stuck).toBeNull();
       deliver(t, a.id);
       await t.s.tick();
       await t.s.tick();
       const steps = t.s.list(t.project.id, 1)[0]!.steps.map((s) => [s.key, s.kind]);
-      expect(steps).toEqual([[a.key, "started"], [a.key, "delivered"], [expect.any(String), "started"]]);
+      // a run that does not merge by itself leaves each delivery at its review gate
+      expect(steps).toEqual([[a.key, "started"], [a.key, "gate"], [expect.any(String), "started"]]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("says a delivery waits at its review gate, as one that holds up the run, and goes on once the person merges it", async () => {
+    const t = await boot();
+    try {
+      const told = listen(t);
+      const a = t.make("Alpha");
+      const b = t.make("Beta");
+      t.items.update(t.project.id, a.id, { blocks: [b.id] }, "human");
+      t.s.start(t.project.id, { itemIds: [a.id, b.id], autoMerge: true, nodes: { [a.id]: { autoMerge: false } } });
+      await t.s.tick();
+      deliver(t, a.id);
+      await t.s.tick();
+      const at = told.find((x) => x.notices.some((n) => (n as { kind?: string }).kind === "gate"));
+      expect(at?.notices.at(-1)).toMatchObject({ itemId: a.id, title: `${a.key} Alpha`, body: "Waiting for your review at its gate: At its review gate: once you review and merge its pull request, what depends on it goes on" });
+      expect(at?.stuck).toEqual({ title: "Your auto run needs you", body: "1 need you, 1 of 2 delivered" });
+      expect(t.s.current(t.project.id)).toMatchObject({ status: "running", awaitsYou: 1 });
+      expect(t.s.current(t.project.id)!.tickets[1]!.note).toBe(`Waits for you to review and merge ${a.key}`);
+      t.items.update(t.project.id, a.id, { status: "done" }, "human");
+      await t.s.tick();
+      expect(t.s.current(t.project.id)!.tickets.map((x) => x.state)).toEqual(["done", "running"]);
     } finally {
       await t.ctx.fiber.dispose();
     }

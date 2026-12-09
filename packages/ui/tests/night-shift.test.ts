@@ -89,15 +89,17 @@ describe("what a chosen ticket says", () => {
   const down = item("DOWN", { blockedBy: ["UP"] });
   const open = new Map([["UP", up], ["DOWN", down]]);
 
-  it("says nothing when it can start at once", () => expect(shiftNote(up, new Set(["UP"]), open, false)).toBeNull());
-  it("a finished upstream no longer counts", () => expect(shiftNote(down, new Set(["DOWN"]), new Map([["DOWN", down]]), false)).toBeNull());
-  it("a chain needs merging to go on", () => {
-    expect(shiftNote(down, new Set(["UP", "DOWN"]), open, false)).toEqual({ kind: "after-merge", keys: ["UP"] });
-    expect(shiftNote(down, new Set(["UP", "DOWN"]), open, true)).toEqual({ kind: "after", keys: ["UP"] });
+  const merged = () => false;
+  const gate = (id: string) => id === "UP";
+  it("says nothing when it can start at once", () => expect(shiftNote(up, new Set(["UP"]), open, gate)).toBeNull());
+  it("a finished upstream no longer counts", () => expect(shiftNote(down, new Set(["DOWN"]), new Map([["DOWN", down]]), gate)).toBeNull());
+  it("after an upstream at a review gate, it waits for the person to merge that one", () => {
+    expect(shiftNote(down, new Set(["UP", "DOWN"]), open, gate)).toEqual({ kind: "after-merge", keys: ["UP"] });
+    expect(shiftNote(down, new Set(["UP", "DOWN"]), open, merged)).toEqual({ kind: "after", keys: ["UP"] });
   });
-  it("an upstream left out means it will not start", () => expect(shiftNote(down, new Set(["DOWN"]), open, true)).toEqual({ kind: "outside", keys: ["UP"] }));
+  it("an upstream left out means it will not start", () => expect(shiftNote(down, new Set(["DOWN"]), open, merged)).toEqual({ kind: "outside", keys: ["UP"] }));
   it("an upstream at work elsewhere is waited for", () => {
     const busy = item("UP", { status: "doing" });
-    expect(shiftNote(down, new Set(["DOWN"]), new Map([["UP", busy], ["DOWN", down]]), true)).toEqual({ kind: "elsewhere", keys: ["UP"] });
+    expect(shiftNote(down, new Set(["DOWN"]), new Map([["UP", busy], ["DOWN", down]]), merged)).toEqual({ kind: "elsewhere", keys: ["UP"] });
   });
 });

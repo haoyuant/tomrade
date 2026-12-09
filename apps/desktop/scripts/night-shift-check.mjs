@@ -213,6 +213,21 @@ const run = async () => {
   check("nothing is written while it is only offered", !ctx.items.get(project.id, later.id).blockedBy.length);
   await press(`document.querySelector('[data-testid="plan-proposed-edge"] input')`);
   check("taken, it is drawn solid", await waitFor(`!document.querySelector('.plan-graph path[style*="dasharray"]')`));
+  // ── a review gate ─────────────────────────────────────────────────────
+  check("the graph says once how to stop for a look", await waitFor(`${text("plan-gate-tip")}.includes('review gate')`));
+  const gateOn = (key) => `${nodeNamed(key)}.querySelector('[data-testid="plan-node-gate"]')`;
+  check("a chosen ticket has a review gate a click away, off to begin with", await $(`${gateOn(keyOf(first))}?.getAttribute('aria-pressed') === 'false' && !${nodeNamed(keyOf(first))}.dataset.gate`));
+  await press(gateOn(keyOf(first)));
+  check("pressed, the ticket is a review gate, and says so on its card", await waitFor(`${gateOn(keyOf(first))}.getAttribute('aria-pressed') === 'true' && ${nodeNamed(keyOf(first))}.dataset.gate === 'set' && ${nodeNamed(keyOf(first))}.textContent.includes('Review gate')`));
+  check("its card is not chosen or left by it", await $(nodeChosen(keyOf(first))));
+  check("what depends on it waits for the person's merge, and says so", await waitFor(`${nodeNamed(keyOf(second))}.textContent.includes('After you merge ${keyOf(first)}')`), await $(`${nodeNamed(keyOf(second))}.textContent`));
+  check("the line out of it is drawn as waiting for the person", await waitFor(`!!document.querySelector('.plan-graph path[style*="var(--warn)"]')`));
+  await sleep(300);
+  await shot("plan-review-gate");
+  await press(gateOn(keyOf(first)));
+  check("pressed again, the gate is gone", await waitFor(`!${nodeNamed(keyOf(first))}.dataset.gate && !document.querySelector('.plan-graph path[style*="var(--warn)"]')`));
+  await press(`${test("plan-gate-tip")}.querySelector('button')`);
+  check("the hint goes once read, for good", (await waitFor(`!${test("plan-gate-tip")}`)) && (await $(`localStorage.getItem('tomrade.nightShift.gateTip')`)) === "seen");
   // ── a node's own settings ─────────────────────────────────────────────
   // ── a ticket read beside the plan ─────────────────────────────────────
   const reading = `${test("plan-inspector")}?.dataset.key`;
@@ -264,8 +279,9 @@ const run = async () => {
   check("with it on, it says what it waits for", await waitFor(`${candidate("Write the export docs")}.textContent.includes('After AL-')  && !${candidate("Write the export docs")}.textContent.includes('only with')`));
   await press(test("night-shift-auto-merge"));
   check("turning it off warns what that does to the run", await waitFor(`${test("night-shift-no-merge-warning")}?.textContent.includes('stall')`));
-  check("and a dependant says it needs automatic merging", await waitFor(`${candidate("Write the export docs")}.textContent.includes('starts only with automatic merging')`));
-  check("the warning does not stop a start", await $(`!${test("night-shift-start")}.disabled`));
+  check("and a dependant says it waits for the person's merge", await waitFor(`${candidate("Write the export docs")}.textContent.includes('After you merge AL-')`));
+  check("the warning offers review gates instead", await $(`${text("night-shift-no-merge-warning")}.includes('review gates')`));
+  check("the warning does not stop a start", await waitFor(`!${test("night-shift-start")}.disabled`));
   await press(test("night-shift-auto-merge"));
   check("turning it back on takes the warning away", await waitFor(`!${test("night-shift-no-merge-warning")}`));
 

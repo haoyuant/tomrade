@@ -14,7 +14,7 @@ import { useAllItems } from "~/lib/queries";
 import { errorSpec, useToast } from "~/lib/toast";
 import { invoke } from "~/lib/api";
 import { NodeConfigPanel, WorkRulesPanel } from "./PlanConfig";
-import { PlanGraph, type PlanDraft } from "./PlanGraph";
+import { PlanGraph, type PlanDraft, type PlanGate } from "./PlanGraph";
 import { PlanInspector } from "./PlanInspector";
 import { reportAction } from "~/lib/analytics";
 
@@ -95,10 +95,33 @@ function TicketRows({ shift, onOpenIssue, retry }: { shift: NightShiftView; onOp
             {ticket.origin && <p className="meta-txt">{t("nightShift.addedFrom", { key: ticket.origin.fromKey, why: ticket.origin.why })}</p>}
           </div>
           {retry?.(ticket)}
-          <Tag tone={ticket.state === "needs-you" || ticket.state === "failed" ? "strong" : "faint"}>{t(`nightShift.state_${ticket.state}` as MessageKey)}</Tag>
+          {ticket.why?.kind === "review-gate" && <button type="button" className="btn btn-ghost" data-testid="plan-gate-review" onClick={() => onOpenIssue(ticket.itemId)}><Icon name="i-merge" size={13} /> {t("nightShift.gateReview")}</button>}
+          <Tag tone={ticket.state === "needs-you" || ticket.state === "failed" || ticket.why?.kind === "review-gate" ? "strong" : "faint"}>{t(ticket.why?.kind === "review-gate" ? "nightShift.gateWaiting" : (`nightShift.state_${ticket.state}` as MessageKey))}</Tag>
         </div>
       ))}
     </div>
+  );
+}
+
+/** A node's settings with its review gate set or taken off; the run's own choice needs no word on the node. */
+function withGate(override: NodeOverride | undefined, gate: boolean, runMerges: boolean): NodeOverride | null {
+  const { autoMerge: _was, ...rest } = override ?? {};
+  const next = gate === !runMerges ? rest : { ...rest, autoMerge: !gate };
+  return Object.keys(next).length ? next : null;
+}
+
+const GATE_TIP_KEY = "tomrade.nightShift.gateTip";
+/** Told once how to stop the run for a look, then never again. */
+function GateTip() {
+  const { t } = useI18n();
+  const [shown, setShown] = useState(() => localStorage.getItem(GATE_TIP_KEY) !== "seen");
+  if (!shown) return null;
+  return (
+    <p className="meta-txt plan-tip" role="note" data-testid="plan-gate-tip">
+      <Icon name="i-eye" size={13} />
+      <span>{t("nightShift.gateTip")}</span>
+      <button type="button" className="tlink" onClick={() => { localStorage.setItem(GATE_TIP_KEY, "seen"); setShown(false); }}>{t("nightShift.gateTipDismiss")}</button>
+    </p>
   );
 }
 
@@ -120,7 +143,7 @@ interface PlanEditing {
  * The run as the plan drew it, with each node where it stands, and the open work it is tied to standing faded beside it, so the lines
  * between them stay; while it is edited, what could join stands there too. A card opens beside the graph to be read.
  */
-function GoingGraph({ projectId, shift, onOpenIssue, editing, inspected, onInspect, settingsOf }: { projectId: string; shift: NightShiftView; onOpenIssue: (id: string) => void; editing: PlanEditing; inspected: string | null; onInspect: (id: string | null) => void; settingsOf: (item: Item) => ReactNode }) {
+function GoingGraph({ projectId, shift, onOpenIssue, editing, inspected, onInspect, settingsOf, gateOf, onGate }: { projectId: string; shift: NightShiftView; onOpenIssue: (id: string) => void; editing: PlanEditing; inspected: string | null; onInspect: (id: string | null) => void; settingsOf: (item: Item) => ReactNode; gateOf: (id: string) => PlanGate | undefined; onGate: (id: string) => void }) {
   const { t } = useI18n();
   const all = useAllItems(projectId);
   const { adds, removes, leaving, live, candidates } = editing;
@@ -143,7 +166,7 @@ function GoingGraph({ projectId, shift, onOpenIssue, editing, inspected, onInspe
     if (!ticket) return beside.has(item.id) ? t("nightShift.outsideRun") : null;
     if (removes.has(item.id)) return t(stopsAnAgent(ticket.state) ? "nightShift.editStopNote" : "nightShift.editRemoveNote");
     const from = ticket.origin ? t("nightShift.addedFrom", { key: ticket.origin.fromKey, why: ticket.origin.why }) : ticket.joinedAt ? t("nightShift.addedByYou") : null;
-    return [t(`nightShift.state_${ticket.state}` as MessageKey), ticket.note, from].filter(Boolean).join(" · ");
+    return [t(ticket.why?.kind === "review-gate" ? "nightShift.gateWaiting" : (`nightShift.state_${ticket.state}` as MessageKey)), ticket.note, from].filter(Boolean).join(" · ");
   };
   if (!items.length) return null;
   const reading = inspected ? (all.data ?? []).find((item) => item.id === inspected) : undefined;
@@ -163,11 +186,14 @@ function GoingGraph({ projectId, shift, onOpenIssue, editing, inspected, onInspe
         addedOf={(id) => { const ticket = byId.get(id); return !!ticket?.origin || !!ticket?.joinedAt; }}
         draftOf={draftOf}
         freshOf={(id) => Date.now() - (byId.get(id)?.joinedAt ?? 0) < FRESH_MS}
+        gateOf={gateOf}
+        {...(live ? { onGate } : {})}
         editing={live}
       />
       {reading && (
         // a draft is lost with the dialog, so the way out to the ticket waits until it is applied or dropped
         <PlanInspector item={reading} items={all.data ?? []} note={subOf(reading)} onInspect={onInspect} onClose={() => onInspect(null)} {...(live ? {} : { onOpenIssue })}>
+          {!live && gateOf(reading.id) === "waiting" && <div><button type="button" className="btn btn-primary" data-testid="plan-gate-review" onClick={() => onOpenIssue(reading.id)}><Icon name="i-merge" size={13} /> {t("nightShift.gateReview")}</button></div>}
           {settingsOf(reading)}
         </PlanInspector>
       )}
@@ -314,6 +340,17 @@ function Going({ projectId, shift, onClose, onOpenIssue }: { projectId: string; 
         onChange={(next) => setNodes((now) => ({ ...now, [item.id]: next }))}
       />
     );
+  // A review gate is set while a ticket waits in the queue, or as it joins; what has begun keeps the one it began with.
+  const ownOf = (id: string) => (id in nodes ? (nodes[id] ?? undefined) : byId.get(id)?.config);
+  const gatedAt = (id: string) => (ownOf(id)?.autoMerge ?? shift.settings.autoMerge) === false;
+  const gateOf = (id: string): PlanGate | undefined => {
+    const ticket = byId.get(id);
+    if (ticket?.why?.kind === "review-gate") return "waiting";
+    const open = live && (ticket ? ticket.state === "queued" && !removes.has(id) : adds.has(id));
+    if (open) return gatedAt(id) ? "set" : "off";
+    return ticket && ticket.state !== "done" && ticket.state !== "skipped" && gatedAt(id) ? "fixed" : undefined;
+  };
+  const setGate = (id: string) => setNodes((now) => ({ ...now, [id]: withGate(ownOf(id), !gatedAt(id), shift.settings.autoMerge) }));
   const added = shift.tickets.filter((ticket) => ticket.origin || ticket.joinedAt).length;
   const until = new Date(shift.deadlineAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
   const facts = [
@@ -333,6 +370,8 @@ function Going({ projectId, shift, onClose, onOpenIssue }: { projectId: string; 
       inspected={focus}
       onInspect={setFocus}
       settingsOf={settingsOf}
+      gateOf={gateOf}
+      onGate={setGate}
     />
   );
   return (
@@ -467,9 +506,12 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
     if (gone) return t("nightShift.engineGone", { engine: config.engine! });
     return from === "manual" ? t("nightShift.fromManual") : from === "rule" ? t("nightShift.fromRule", { name: rule!.name }) : null;
   };
+  const gated = (id: string) => (nodeConfig(overrides[id], ruleOf(id)).config.autoMerge ?? autoMerge) === false;
+  const gateOf = (id: string): PlanGate | undefined => (chosen.has(id) ? (gated(id) ? "set" : "off") : undefined);
+  // A rule's word stands under the node's, so the node says the opposite outright when it differs.
+  const setGate = (id: string) => setOverride(id, withGate(overrides[id], !gated(id), ruleOf(id)?.then.autoMerge ?? autoMerge));
   const noteOf = (item: Item) => {
-    const merging = nodeConfig(overrides[item.id], ruleOf(item.id)).config.autoMerge ?? autoMerge;
-    const note = chosen.has(item.id) ? shiftNote(item, chosen, open, merging) : null;
+    const note = chosen.has(item.id) ? shiftNote(item, chosen, open, gated) : null;
     return note ? t(note.kind === "outside" ? "nightShift.outside" : note.kind === "elsewhere" ? "nightShift.elsewhere" : note.kind === "after" ? "nightShift.after" : "nightShift.afterNeedsMerge", { keys: note.keys.join(", ") }) : null;
   };
   // A ticket ticked to go to another computer says so on its card.
@@ -579,7 +621,7 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
           </div>
           <div className="plan-stage">
           {view === "graph" ? (
-            candidates.length > 0 && <PlanGraph items={candidates} links={links} chosen={chosen} subOf={subOf} subs={candidates.map(subOf).join("|")} onToggle={toggle} onAdd={add} onInspect={setFocus} inspected={focus} />
+            candidates.length > 0 && <PlanGraph items={candidates} links={links} chosen={chosen} subOf={subOf} subs={candidates.map(subOf).join("|")} onToggle={toggle} onAdd={add} onInspect={setFocus} inspected={focus} gateOf={gateOf} onGate={setGate} />
           ) : (
             <div className="inbox-list night-shift-pick" data-testid="night-shift-pick">
               {candidates.map((item) => {
@@ -603,6 +645,7 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
             </PlanInspector>
           )}
           </div>
+          {view === "graph" && candidates.length > 0 && <GateTip />}
         </Field>
         {proposed.length > 0 && (
           <Field label={t("nightShift.proposed")}>

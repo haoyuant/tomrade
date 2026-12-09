@@ -4,12 +4,13 @@ export type BriefWords = ReturnType<typeof NIGHT_SHIFT_WORDS>;
 
 export const NIGHT_SHIFT_WORDS = defineWords("night-shift", {
   en: {
-    waitsMerge: "Waits for {{keys}} to be merged",
+    waitsMerge: "Waits for you to review and merge {{keys}}",
     waitsUpstream: "Waits for {{keys}}",
     upstreamStuck: "Blocked by {{keys}}, which did not get through",
     waitsPerson: "Waits for {{keys}}, which needs you; starts once it lands",
     waitsAccept: "Waits for you to accept {{keys}}; starts once you do",
     acceptYours: "No pull request to merge: it waits for you to accept it",
+    reviewGate: "At its review gate: once you review and merge its pull request, what depends on it goes on",
     acceptNoModel: "No model could judge it, so it waits for you to accept it",
     acceptUnmet: "The run's model could not see every criterion met, so it waits for you to accept it",
     acceptRisk: "The run's model saw too much at stake to accept it alone, so it waits for you",
@@ -125,6 +126,7 @@ export const NIGHT_SHIFT_WORDS = defineWords("night-shift", {
     step_started: "Started",
     step_limited: "Waiting for a usage limit",
     step_delivered: "Delivered",
+    step_gate: "Waiting for your review at its gate",
     "step_awaits-you": "Waiting for you to accept it",
     step_accepted: "Accepted",
     step_merged: "Merged",
@@ -188,12 +190,13 @@ export const NIGHT_SHIFT_WORDS = defineWords("night-shift", {
     foundSection: "Found and left for you"
   },
   zh: {
-    waitsMerge: "等 {{keys}} 合并",
+    waitsMerge: "等你审核并合并 {{keys}}",
     waitsUpstream: "等 {{keys}}",
     upstreamStuck: "被 {{keys}} 挡住，它没有完成",
     waitsPerson: "等 {{keys}}，它在等你处理，完成后就开工",
     waitsAccept: "等你验收 {{keys}}，验收后就开工",
     acceptYours: "没有 PR 可合并：等你验收",
+    reviewGate: "停在审核关卡：你审核并合并它的 PR 后，依赖它的工单接着做",
     acceptNoModel: "没有模型能判断，等你验收",
     acceptUnmet: "运行的模型没能确认每条验收标准都满足，等你验收",
     acceptRisk: "运行的模型认为它影响较大，不宜自行验收，等你验收",
@@ -309,6 +312,7 @@ export const NIGHT_SHIFT_WORDS = defineWords("night-shift", {
     step_started: "开工了",
     step_limited: "在等用量上限解除",
     step_delivered: "已交付",
+    step_gate: "在审核关卡等你审核",
     "step_awaits-you": "等你验收",
     step_accepted: "已验收",
     step_merged: "已合并",
