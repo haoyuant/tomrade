@@ -157,3 +157,18 @@ it("reads in Chinese", () => {
     ].join("\n")
   );
 });
+
+it("names the tickets ready to start last, in both languages, and never drops them for length", () => {
+  const facts = [fact("unblocked", "TOM-5", "Sign the export", { blockers: ["TOM-3"] }), ...Array.from({ length: 30 }, (_, i) => fact("created", `TOM-${100 + i}`, `Filed ${i}`))];
+  const ready = [{ key: "TOM-5", title: "Sign the export" }, { key: "SITE-2", title: "New footer" }];
+  const en = renderDigest([project(facts.slice(0, 1))], { ...UTC, ready })!;
+  expect(en.body).toBe(["Unblocked", "- TOM-5 “Sign the export” can start: TOM-3 landed.", "", "Ready to start", "- TOM-5 “Sign the export”", "- SITE-2 “New footer”"].join("\n"));
+  expect(en.count).toBe(1);
+  const zh = renderDigest([project(facts.slice(0, 1))], { ...UTC, locale: "zh", ready })!;
+  expect(zh.body.endsWith(["可以开始", "- TOM-5「Sign the export」", "- SITE-2「New footer」"].join("\n"))).toBe(true);
+  const short = renderDigest([project(facts)], { ...UTC, ready, maxChars: 300 })!;
+  expect(short.body.length).toBeLessThanOrEqual(300);
+  expect(short.leftOut).toBeGreaterThan(0);
+  expect(short.body.endsWith(["Ready to start", "- TOM-5 “Sign the export”", "- SITE-2 “New footer”"].join("\n"))).toBe(true);
+  expect(renderDigest([project(facts.slice(0, 1))], UTC)!.body).not.toContain("Ready to start");
+});

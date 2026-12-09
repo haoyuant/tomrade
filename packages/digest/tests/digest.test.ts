@@ -3,10 +3,10 @@
  * The moves, the news flag and the cap were first tested in PR #879's workcheck digest tests, by @ab2525.
  */
 import type { Context } from "cordis";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { fresh, settle as ready } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
-import { Digest, hasNews, type DigestFact, type DigestReading, type DigestSource } from "@tomradex/digest";
+import { Digest, hasNews, type DigestFact, type DigestReading, type DigestSource, startOffers, type OfferLook } from "@tomradex/digest";
 
 async function boot(config: Record<string, unknown> = {}) {
   const f = await fresh({ plugins: [Tools, [Digest, config]] });
@@ -205,4 +205,60 @@ it("the tool returns the facts and counts them as told, unless it only peeks", a
   expect(await call()).toMatchObject({ new: 1 });
   expect(await call()).toMatchObject({ new: 0, facts: [] });
   expect(t.ctx.tools.served().map((tool) => tool.name)).toContain("read_digest");
+});
+
+describe("tickets a digest offers to start", () => {
+  const look = (t: Awaited<ReturnType<typeof boot>>, over: Partial<OfferLook> = {}): OfferLook => ({ item: (id) => t.items.get(t.p, id), working: () => false, ...over });
+  const offered = async (t: Awaited<ReturnType<typeof boot>>, over: Partial<OfferLook> = {}, max?: number) =>
+    startOffers([{ reading: await t.digest.read(t.p), look: look(t, over) }], max).map((o) => o.key);
+
+  it("are the ones whose last open blocker closed or that entered To Do, once", async () => {
+    const t = await boot();
+    const [a, b, c] = [t.make("A"), t.make("B"), t.make("C", { status: "backlog" })];
+    const [later, planned, stays] = [t.make("Later", { status: "backlog" }), t.make("Planned", { status: "backlog" }), t.make("Stays")];
+    t.items.addRelation(t.p, a.id, c.id);
+    t.items.addRelation(t.p, b.id, c.id);
+    t.items.addRelation(t.p, b.id, later.id);
+    await t.told();
+    expect(await offered(t)).toEqual([]);
+
+    t.items.update(t.p, a.id, { status: "done" }, "sync:git");
+    t.items.update(t.p, planned.id, { status: "todo" }, "human");
+    // Entering To Do while a blocker is open is not ready; a ticket that only sat in To Do is not news.
+    t.items.update(t.p, later.id, { status: "todo" }, "human");
+    const reading = await t.digest.read(t.p);
+    expect(startOffers([{ reading, look: look(t) }])).toEqual([{ projectId: t.p, itemId: planned.id, key: planned.key, title: "Planned", status: "todo" }]);
+    await t.told(reading);
+    expect(await offered(t)).toEqual([]);
+
+    // The last blocker closes: C, not started and in Backlog, and Later, in To Do, are both free.
+    t.items.update(t.p, b.id, { status: "done" }, "sync:git");
+    expect((await offered(t)).sort()).toEqual([c.key, later.key].sort());
+    expect(stays.status).toBe("todo");
+    await t.told();
+    expect(await offered(t)).toEqual([]);
+  });
+
+  it("leave out a ticket someone works on, one a rule holds back, and one that moved on", async () => {
+    const t = await boot();
+    const [a, b, c, d] = [t.make("A", { status: "backlog" }), t.make("B", { status: "backlog" }), t.make("C", { status: "backlog" }), t.make("D", { status: "backlog" })];
+    await t.told();
+    for (const item of [a, b, c, d]) t.items.update(t.p, item.id, { status: "todo" }, "human");
+    t.items.update(t.p, d.id, { status: "doing" }, "ai:test");
+    expect((await offered(t, { working: (id) => id === a.id, held: (item) => item.id === b.id }))).toEqual([c.key]);
+  });
+
+  it("are at most three, highest priority first and then by rank, across projects", async () => {
+    const t = await boot();
+    const made = [t.make("Low", { status: "backlog", priority: 1 }), t.make("First", { status: "backlog", priority: 2 }), t.make("Urgent", { status: "backlog", priority: 4 }), t.make("Second", { status: "backlog", priority: 2 }), t.make("High", { status: "backlog", priority: 3 })];
+    await t.told();
+    for (const item of made) t.items.update(t.p, item.id, { status: "todo" }, "human");
+    // Ranked as made, whatever order they entered the column in.
+    const ranked = { item: (id: string) => ({ ...t.items.get(t.p, id)!, rank: made.findIndex((m) => m.id === id) }) };
+    expect(await offered(t, ranked)).toEqual([made[2]!.key, made[4]!.key, made[1]!.key]);
+    expect(await offered(t, ranked, 5)).toEqual([made[2]!.key, made[4]!.key, made[1]!.key, made[3]!.key, made[0]!.key]);
+    const reading = await t.digest.read(t.p);
+    const elsewhere = { ...reading, projectId: "other", facts: reading.facts.filter((f) => f.itemId === made[0]!.id) };
+    expect(startOffers([{ reading: elsewhere, look: look(t) }, { reading, look: look(t, { held: (item) => item.priority < 4 }) }]).map((o) => o.key)).toEqual([made[2]!.key, made[0]!.key]);
+  });
 });

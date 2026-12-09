@@ -77,7 +77,8 @@ machine: reading leaves it where it is, telling the person moves it, and
 everything that tells (the assistant, a digest sent on its own) shares it. The
 facts come from sources, registered by the packages that own them. A person
 may ask for one every few hours, on the hour, in place of a notice per event;
-what needs them now is never held back for it.
+what needs them now is never held back for it. A digest sent to a chat offers
+Start on the tickets that just became ready; nothing starts without that press.
 _Avoid_: Workcheck, roundup, summary
 
 **Quiet hours**:
