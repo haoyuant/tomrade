@@ -46,6 +46,33 @@ describe("the MCP surface", () => {
       second();
       expect((await call()).isError).toBe(true);
       expect(unscoped).toBe(0);
+      // Refused with the cause and the ways on.
+      expect(JSON.stringify((await call()).content)).toContain("the `tomrade` command");
+    } finally { await client.close(); await ctx.fiber.dispose(); }
+  });
+  it("lets a client keep a token its run outlived and go on as an outside client of the run's project, except for the run's own tools", async () => {
+    const { ctx } = await fresh({ plugins: [Tools, [Mcp, { port: 0 }]] });
+    const seen: { by: string; projectId?: string }[] = [];
+    ctx.tools.register(defineTool({ name: "touch", title: "Touch", description: "test", input: z.object({}), execute: (_args, inv) => { seen.push({ by: inv.by, projectId: inv.projectId }); return "outside"; } }));
+    ctx.tools.register(defineTool({ name: "own", title: "Own", description: "test", input: z.object({}), mcp: "run", execute: () => "never outside" }));
+    const unbind = ctx.mcp.bindRun("kept", { author: "ai:claude-code", projectId: "p1", outlive: true, execute: async (name) => `run:${name}` });
+    const client = new Client({ name: "kept", version: "0" });
+    try {
+      // The bare endpoint: the project comes from the run that ended.
+      await client.connect(new StreamableHTTPClientTransport(new URL(ctx.mcp.url!), { requestInit: { headers: { "X-Tomrade-Run": "kept" } } }));
+      const call = (name: string) => client.callTool({ name, arguments: {} });
+      expect(JSON.stringify(await call("touch"))).toContain("run:touch");
+      unbind();
+      expect(JSON.stringify(await call("touch"))).toContain("outside");
+      expect(seen).toEqual([{ by: "ai:mcp", projectId: "p1" }]);
+      const own = await call("own");
+      expect(own.isError).toBe(true);
+      expect(JSON.stringify(own.content)).toContain("own is only for a run Tomrade started");
+      // Bound again, it is the run's once more.
+      const again = ctx.mcp.bindRun("kept", { author: "ai:claude-code", projectId: "p1", execute: async (name) => `again:${name}` });
+      expect(JSON.stringify(await call("touch"))).toContain("again:touch");
+      again();
+      expect((await call("touch")).isError).toBe(true);
     } finally { await client.close(); await ctx.fiber.dispose(); }
   });
   it("hands Gemini CLI an object for a result that is JSON but not one, and every other client the text alone", async () => {
