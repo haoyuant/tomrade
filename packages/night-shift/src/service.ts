@@ -20,7 +20,7 @@ import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js"
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
-import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, advance, awaitsPerson, failTicket, isStuck, outOfEngines, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
+import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
 import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
@@ -125,6 +125,8 @@ export interface StepNotice {
   key: string;
   title: string;
   body: string;
+  itemId: string;
+  kind: ShiftStep["kind"];
 }
 
 type PlanAnswer = { reply: PlanReply | null; failed: string };
@@ -136,7 +138,7 @@ export interface NightShiftView extends Omit<NightShift, "tickets" | "steps" | "
   counts: Record<TicketState, number>;
   /** Whether `spentUsd` is the whole of it: terminal agents, and some engines, report no cost. */
   costKnown: boolean;
-  /** Deliveries with no pull request that wait for the person to accept them. */
+  /** Deliveries that wait for the person: to accept one with no pull request, or to merge one at its review gate. */
   awaitsYou: number;
 }
 
@@ -387,6 +389,7 @@ export class NightShifts extends Service {
       case "overtime": return w("overtime");
       case "conflict-unresolved": return w("conflictUnresolved");
       case "accept-yours": return w("acceptYours");
+      case "review-gate": return w("reviewGate");
       case "accept-no-model": return w("acceptNoModel");
       case "accept-unmet": return w("acceptUnmet");
       case "accept-risk": return w("acceptRisk");
@@ -411,7 +414,7 @@ export class NightShifts extends Service {
     const open = shift.status === "running" && !shift.halt;
     const tickets = shift.tickets.map((t) => ({ ...t, canRetry: open && !this.cannotRetry(shift, t), note: this.note(t.why) ?? (t.limit?.noEngine ? w("noEngineWaits") : null) ?? this.note(moved(t) ? { kind: "switched", ...moved(t)! } : null) ?? (t.engineLost ? w("engineLost", { engine: t.engineLost }) : null) ?? (t.approval === "accepted" ? w("acceptedByModel") : null) }));
     const steps = (shift.steps ?? []).map((step) => ({ ...step, note: this.note(step.why) }));
-    return { ...shift, tickets, steps, found: shift.found ?? [], counts, awaitsYou: shift.tickets.filter(awaitsPerson).length, costKnown: shift.tickets.every((t) => settingsFor(shift.settings, t).mode === "run") && unpriced === 0 };
+    return { ...shift, tickets, steps, found: shift.found ?? [], counts, awaitsYou: shift.tickets.filter((t) => awaitsPerson(t) || atGate(t)).length, costKnown: shift.tickets.every((t) => settingsFor(shift.settings, t).mode === "run") && unpriced === 0 };
   }
 
   current(projectId: string): NightShiftView | null {
@@ -981,14 +984,14 @@ export class NightShifts extends Service {
   private tell(shift: NightShift, steps: ShiftStep[]): void {
     const w = NIGHT_SHIFT_WORDS(this.locale());
     const view = this.view(shift);
-    // A delivery waiting to be accepted stops the run only where a ticket not begun waits on it.
+    // A delivery waiting to be accepted, or at its review gate, stops the run only where a ticket not begun waits on it.
     const holdsUp = (itemId: string) => shift.tickets.some((t) => t.state === "queued" && this.home.items.get(shift.projectId, t.itemId)?.blockedBy.includes(itemId));
-    const stops = (step: ShiftStep) => isStuck(step.kind) || (step.kind === "awaits-you" && holdsUp(step.itemId));
+    const stops = (step: ShiftStep) => isStuck(step.kind) || ((step.kind === "awaits-you" || step.kind === "gate") && holdsUp(step.itemId));
     const told = steps.filter((step) => step.kind !== "skipped" && (shift.settings.notify !== "stuck" || stops(step)));
     const notices = told.map((step) => {
       const word = w(`step_${step.kind}`);
       const note = this.note(step.why);
-      return { key: `${shift.id}:${step.itemId}:${step.kind}:${step.at}`, title: `${step.key} ${step.title}`, body: note ? `${word}: ${note}` : word };
+      return { key: `${shift.id}:${step.itemId}:${step.kind}:${step.at}`, title: `${step.key} ${step.title}`, body: note ? `${word}: ${note}` : word, itemId: step.itemId, kind: step.kind };
     });
     const stuck = steps.some(stops) ? { title: w("stuckTitle"), body: w("stuckBody", { attention: view.counts["needs-you"] + view.counts.failed + view.awaitsYou, done: view.counts.delivered + view.counts.done, total: shift.tickets.length }) } : null;
     this.home.emit("nightShift/step", view, notices, stuck);

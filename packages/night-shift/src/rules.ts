@@ -78,7 +78,7 @@ export type Why =
   | { kind: "no-engine"; engine: string }
   | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
   | { kind: "waits-on"; key: string; text: string }
-  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" };
+  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" };
 
 export interface ShiftTicket {
   itemId: string;
@@ -148,7 +148,7 @@ export interface ShiftStep {
   why: Why | null;
 }
 
-export type StepKind = "started" | "limited" | "delivered" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched";
+export type StepKind = "started" | "limited" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched";
 
 export interface NightShift {
   id: string;
@@ -324,6 +324,8 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
       if (t.approval === "person" && t.why) return t;
       return { ...t, approval: "person" as const, why: { kind: "accept-yours" as const } };
     }
+    // A review gate: the person was to review and merge this one, and what waits on it goes on once they have.
+    if (t.state === "delivered" && !settingsFor(settings, t).autoMerge) return t.why?.kind === "review-gate" ? t : { ...t, why: { kind: "review-gate" as const } };
     if (t.state === "delivered" && merging(t) && (t.merge === "none" || t.merge === "waiting") && (t.mergeAt ?? 0) <= now && f.session?.state !== "running") {
       actions.push({ kind: "merge", itemId: t.itemId });
       return t;
@@ -358,7 +360,8 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     if (mayGoOn(t, factsOf(t.itemId))) return !halt;
     // What waits on a verdict waits with it, for as long as the run may start anything.
     if (t.state === "delivered" && factsOf(t.itemId).handover) return !halt;
-    if (t.state === "delivered") return merging(t) ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : factsOf(t.itemId).session?.state === "running";
+    // Left for the person to merge, it is waited for as long as the run may start anything.
+    if (t.state === "delivered") return merging(t) ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : factsOf(t.itemId).session?.state === "running" || !halt;
     return t.state === "queued" && canStart(t, on);
   };
   const canStart = (t: ShiftTicket, seen: Set<string>): boolean =>
@@ -404,7 +407,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     return { shift: { ...shift, tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
   }
   // A delivery waiting on the person keeps the run open only for what waits on it; one the model has yet to judge keeps it open itself.
-  const landing = (t: ShiftTicket) => (factsOf(t.itemId).handover ? t.approval === "model" : willLand(t, new Set()));
+  const landing = (t: ShiftTicket) => (factsOf(t.itemId).handover ? t.approval === "model" : merging(t) ? willLand(t, new Set()) : factsOf(t.itemId).session?.state === "running");
   const active = actions.length > 0 || tickets.some((t) => WORKING.has(t.state) || (t.state === "delivered" && landing(t)) || (t.state === "queued" && canStart(t, new Set())));
   const next: NightShift = { ...shift, tickets, halt, failStreak };
   if (active) return { shift: next, actions };
@@ -420,6 +423,9 @@ export const isStuck = (kind: StepKind): boolean => kind === "needs-you" || kind
 /** A delivery that waits for the person to accept it. */
 export const awaitsPerson = (t: Pick<ShiftTicket, "state" | "approval">): boolean => t.state === "delivered" && t.approval === "person";
 
+/** A delivery stopped at its review gate: it waits for the person to review and merge it. */
+export const atGate = (t: Pick<ShiftTicket, "state" | "why">): boolean => t.state === "delivered" && t.why?.kind === "review-gate";
+
 const STEP_OF: Partial<Record<TicketState, StepKind>> = { limited: "limited", delivered: "delivered", done: "merged", "needs-you": "needs-you", failed: "failed", skipped: "skipped" };
 
 /** What changed between two looks at a run, once each: a state a ticket stays in says nothing new. */
@@ -432,6 +438,7 @@ export function stepsBetween(before: NightShift, after: NightShift, at: number):
     if (moved && t.switches!.length > (prior?.switches?.length ?? 0)) return [{ ...step("switched"), why: { kind: "switched", from: moved.from, to: moved.to, cause: moved.cause } }];
     if (t.merge === "refused" && prior?.merge !== "refused") return [step("refused")];
     if (awaitsPerson(t) && !(prior && awaitsPerson(prior))) return [step("awaits-you")];
+    if (atGate(t) && !(prior && atGate(prior))) return [step("gate")];
     if (t.state === "done" && prior?.state !== "done" && t.approval) return [{ ...step("accepted"), why: t.approval === "accepted" ? { kind: "accepted-by-model" } : null }];
     if (prior?.state === t.state) return [];
     if (t.state === "running") return prior?.state === "queued" ? [step("started")] : [];

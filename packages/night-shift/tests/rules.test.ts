@@ -44,13 +44,30 @@ describe("dependencies", () => {
     expect(merged.actions).toEqual([{ kind: "start", itemId: "B" }]);
   });
 
-  it("without it, the shift ends with the dependant waiting for the merge, which is no failure", () => {
+  it("without it, each delivery is a review gate: the dependant waits for the person's merge, then starts", () => {
     const first = advance(shiftOf(chain()), world({ B: onA }), T0);
-    const { shift } = advance(first.shift, world({ A: { status: "verifying", session: session("idle") }, B: onA }), T0 + 1000);
+    const gated = advance(first.shift, world({ A: { status: "verifying", session: session("idle") }, B: onA }), T0 + 1000);
+    expect(gated.shift.status).toBe("running");
+    expect(gated.shift.tickets[0]).toMatchObject({ state: "delivered", why: { kind: "review-gate" } });
+    expect(gated.shift.tickets[1]).toMatchObject({ state: "queued", why: { kind: "waits-merge", keys: ["A"] } });
+    expect(gated.shift.failStreak).toBe(0);
+    const merged = advance(gated.shift, world({ A: { status: "done" } }), T0 + 2000);
+    expect(merged.actions).toEqual([{ kind: "start", itemId: "B" }]);
+  });
+
+  it("a review gate nobody merged by the deadline leaves the dependant unstarted, which is no failure", () => {
+    const first = advance(shiftOf(chain()), world({ B: onA }), T0);
+    const gated = advance(first.shift, world({ A: { status: "verifying", session: session("idle") }, B: onA }), T0 + 1000);
+    const { shift } = advance(gated.shift, world({ A: { status: "verifying", session: session("idle") }, B: onA }), gated.shift.deadlineAt);
     expect(shift.status).toBe("ended");
-    expect(shift.halt).toBeNull();
     expect(shift.tickets[1]).toMatchObject({ state: "skipped", why: { kind: "waits-merge", keys: ["A"] } });
     expect(shift.failStreak).toBe(0);
+  });
+
+  it("a review gate with nothing waiting on it does not keep the run open", () => {
+    const { shift } = advance(shiftOf([started("A")]), world({ A: { status: "verifying", session: session("idle") } }), T0 + 1000);
+    expect(shift.status).toBe("ended");
+    expect(shift.tickets[0]).toMatchObject({ state: "delivered", why: { kind: "review-gate" } });
   });
 
   it("an agent that merges its own work is waited for", () => {
@@ -304,6 +321,13 @@ describe("a node's own settings", () => {
     expect(actions).toEqual([]);
   });
 
+  it("a review gate on one ticket stops there while the run merges the rest", () => {
+    const { shift, actions } = advance(shiftOf([started("A", { state: "delivered", config: { autoMerge: false } }), started("B", { state: "delivered" })], { autoMerge: true }), world({ A: { status: "verifying", session: session("idle") }, B: { status: "verifying", session: session("idle") } }), T0);
+    expect(actions).toEqual([{ kind: "merge", itemId: "B" }]);
+    expect(shift.tickets[0]!.why).toEqual({ kind: "review-gate" });
+    expect(shift.tickets[1]!.why).toBeNull();
+  });
+
   it("what waits on an unmerged node says so, whatever the run does", () => {
     const { shift } = advance(shiftOf([started("A", { state: "delivered", config: { autoMerge: false } }), ticket("B")], { autoMerge: true }), world({ A: { status: "verifying", session: session("running") }, B: { blockers: [{ itemId: "A", key: "A" }] } }), T0);
     expect(shift.tickets[1]!.why).toEqual({ kind: "waits-merge", keys: ["A"] });
@@ -418,6 +442,13 @@ describe("the steps of a run", () => {
     expect(steps([started("A")], [started("A", { state: "failed" })])).toEqual([["A", "failed"]]);
     expect(steps([ticket("A")], [ticket("A", { state: "skipped" })])).toEqual([["A", "skipped"]]);
     expect(steps([started("A")], [started("A", { state: "limited" })])).toEqual([["A", "limited"]]);
+  });
+
+  it("says once that a delivery waits at its review gate, and that it merged", () => {
+    const gate = started("A", { state: "delivered", why: { kind: "review-gate" } });
+    expect(steps([started("A")], [gate])).toEqual([["A", "gate"]]);
+    expect(steps([gate], [gate])).toEqual([]);
+    expect(steps([gate], [started("A", { state: "done" })])).toEqual([["A", "merged"]]);
   });
 
   it("says nothing of a ticket that stayed where it was", () => {

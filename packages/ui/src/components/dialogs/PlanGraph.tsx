@@ -10,6 +10,8 @@ import { edgeLook, FIT, fitGraph, nodeLook, useGraphFocus, type GraphFit } from 
 /** The sheet is roomy, and a plan is read card by card: it scrolls sooner than the board's graph. */
 const PLAN_FIT: GraphFit = { ...FIT, padding: 0.06, minZoom: 0.8 };
 const AGENT_LINE = { stroke: "var(--accent)", dash: "6 4" };
+/** Out of a review gate: what is past it waits for the person. */
+const GATE_LINE = { stroke: "var(--warn)", dash: "2 5" };
 
 export interface PlanLink {
   from: string;
@@ -30,27 +32,49 @@ interface PlanNodeData extends Record<string, unknown> {
   draft: PlanDraft | undefined;
   /** It joined a moment ago, and arrives with a flourish. */
   fresh: boolean;
+  /** Its review gate; absent where it cannot have one. */
+  gate: PlanGate | undefined;
   onToggle: (id: string) => void;
   onInspect: ((id: string) => void) | undefined;
+  onGate: ((id: string) => void) | undefined;
 }
 type PlanFlowNode = Node<PlanNodeData, "plan">;
 export type PlanDraft = "ghost" | "add" | "remove" | "leaving";
+/** A review gate: none yet, set (the run will stop there for the person; "fixed" once it can no longer change), or stopped there now, waiting for them. */
+export type PlanGate = "off" | "set" | "fixed" | "waiting";
 
 /** The board's own card, with what a plan adds around it. */
 function PlanNodeView({ data }: NodeProps<PlanFlowNode>) {
-  const { item, chosen, sub, state, added, draft, fresh, onToggle, onInspect } = data;
+  const { item, chosen, sub, state, added, draft, fresh, gate, onToggle, onInspect, onGate } = data;
   const { t } = useI18n();
+  const gated = gate === "set" || gate === "fixed" || gate === "waiting";
+  const title = [sub, gate === "set" ? t("nightShift.gateHint") : null].filter(Boolean).join(" — ");
   return (
-    <div className={`gnode plan-node${chosen ? " is-chosen" : ""}`} style={{ width: NODE_W }} data-testid="plan-node" data-key={item.key} data-state={state} data-added={added || undefined} data-draft={draft} data-fresh={fresh || undefined} aria-pressed={state ? undefined : chosen} title={sub ?? undefined}>
+    <div className={`gnode plan-node${chosen ? " is-chosen" : ""}`} style={{ width: NODE_W }} data-testid="plan-node" data-key={item.key} data-state={state} data-added={added || undefined} data-draft={draft} data-fresh={fresh || undefined} data-gate={gated ? gate : undefined} aria-pressed={state ? undefined : chosen} title={title || undefined}>
       <Handle type="target" position={Position.Left} />
       {!state && <span className="plan-node-check" aria-hidden>{chosen && <Icon name="i-check" size={11} />}</span>}
       <Card item={item} onOpen={() => onToggle(item.id)} onNudge={() => {}} />
-      {(added || sub) && (
+      {(added || sub || gated) && (
         <span className="plan-node-sub">
+          {gated && <span className="plan-node-gate-tag" data-testid="plan-node-gate-tag"><Icon name="i-eye" size={10} /> {t(gate === "waiting" ? "nightShift.gateWaiting" : "nightShift.gate")}</span>}
           {added && <span className="plan-node-added">{t("nightShift.added")}</span>}
           {sub}
         </span>
       )}
+      {onGate && (gate === "off" || gate === "set") && <button
+        type="button"
+        className="btn btn-icon plan-node-gate nopan"
+        aria-pressed={gate === "set"}
+        aria-label={t(gate === "set" ? "nightShift.gateUnset" : "nightShift.gateSet", { key: item.key })}
+        title={t(gate === "set" ? "nightShift.gateUnset" : "nightShift.gateSet", { key: item.key })}
+        data-testid="plan-node-gate"
+        onClick={(event) => {
+          event.stopPropagation();
+          onGate(item.id);
+        }}
+      >
+        <Icon name="i-eye" size={13} />
+      </button>}
       {onInspect && <button
         type="button"
         className="btn btn-icon plan-node-inspect nopan"
@@ -89,11 +113,15 @@ interface PlanGraphProps {
   addedOf?: (id: string) => boolean;
   draftOf?: (id: string) => PlanDraft | undefined;
   freshOf?: (id: string) => boolean;
+  /** Each ticket's review gate; a ticket it answers nothing for has none. */
+  gateOf?: (id: string) => PlanGate | undefined;
+  /** Sets a review gate on a ticket, or takes it off, from its card. */
+  onGate?: (id: string) => void;
   hint?: string;
   editing?: boolean;
 }
 
-function Canvas({ items, links, chosen, subOf, subs, onToggle, onAdd, onInspect, inspected = null, stateOf, addedOf, draftOf, freshOf, hint }: PlanGraphProps) {
+function Canvas({ items, links, chosen, subOf, subs, onToggle, onAdd, onInspect, inspected = null, stateOf, addedOf, draftOf, freshOf, gateOf, onGate, hint }: PlanGraphProps) {
   const { t } = useI18n();
   const flow = useReactFlow();
   const region = useRef<HTMLDivElement>(null);
@@ -109,6 +137,10 @@ function Canvas({ items, links, chosen, subOf, subs, onToggle, onAdd, onInspect,
   const { focus, hoverSoon } = useGraphFocus(links, shownIds, inspected);
   const toggle = useRef(onToggle);
   toggle.current = onToggle;
+  const gating = useRef(onGate);
+  gating.current = onGate;
+  const gates = items.map((i) => gateOf?.(i.id) ?? "").join();
+  const canGate = !!onGate;
   const [nodes, setNodes, onNodesChangeInternal] = useNodesState<PlanFlowNode>([]);
   const onNodesChange = (changes: NodeChange<PlanFlowNode>[]) => {
     const measured: Record<string, number> = {};
@@ -126,13 +158,13 @@ function Canvas({ items, links, chosen, subOf, subs, onToggle, onAdd, onInspect,
         position: placed.pos.get(item.id) ?? { x: 0, y: 0 },
         selected: false,
         measured: measured.get(item.id),
-        data: { item, chosen: chosen.has(item.id), sub: subOf(item), state: stateOf?.(item.id), added: addedOf?.(item.id) ?? false, draft: draftOf?.(item.id), fresh: freshOf?.(item.id) ?? false, onToggle: (id: string) => toggle.current(id), onInspect },
+        data: { item, chosen: chosen.has(item.id), sub: subOf(item), state: stateOf?.(item.id), added: addedOf?.(item.id) ?? false, draft: draftOf?.(item.id), fresh: freshOf?.(item.id) ?? false, gate: gateOf?.(item.id), onToggle: (id: string) => toggle.current(id), onInspect, onGate: onGate ? (id: string) => gating.current?.(id) : undefined },
         ...nodeLook(focus, item.id)
       }));
     });
     // `subs` says when `subOf` changed; the function itself is new on every render
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, placed, chosen, subs, focus, setNodes]);
+  }, [items, placed, chosen, subs, gates, canGate, focus, setNodes]);
 
   const fit = (duration?: number) => fitGraph(region.current, flow, PLAN_FIT, duration);
   const fitRef = useRef(fit);
@@ -172,10 +204,13 @@ function Canvas({ items, links, chosen, subOf, subs, onToggle, onAdd, onInspect,
   const edges = useMemo(
     (): Edge[] =>
       links.map((l) => {
-        const { flow: dot, ...look } = edgeLook(l, statusOf.get(l.from), focus, l.firm ? {} : AGENT_LINE);
+        const from = gateOf?.(l.from);
+        const { flow: dot, ...look } = edgeLook(l, statusOf.get(l.from), focus, from && from !== "off" ? GATE_LINE : l.firm ? {} : AGENT_LINE);
         return { id: `${l.from}>${l.to}`, source: l.from, target: l.to, type: "routed", selectable: false, data: { route: placed.routes.get(`${l.from}>${l.to}`), flow: dot }, ...look };
       }),
-    [links, placed, statusOf, focus]
+    // `gates` says when `gateOf` changed
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [links, placed, statusOf, focus, gates]
   );
   // The box only ever adds: taking a ticket off is a click on it.
   const boxed = useRef<string[]>([]);
