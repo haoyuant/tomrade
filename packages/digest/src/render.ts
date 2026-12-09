@@ -25,6 +25,8 @@ export interface RenderOptions {
   timeZone?: string;
   /** Whole lines are dropped past this, least urgent first. */
   maxChars?: number;
+  /** Tickets ready to start, named last: where the message is sent they may come with a way to start them. */
+  ready?: { key: string; title: string }[];
 }
 
 /** Most urgent first: the order they are read in, and the reverse of the order lines are dropped in. */
@@ -67,12 +69,14 @@ export function renderDigest(projects: RenderProject[], opts: RenderOptions = {}
   const lines = () => groups.reduce((n, g) => n + SECTIONS.reduce((m, s) => m + g.sections[s].length, 0), 0);
   if (!lines()) return null;
   let leftOut = projects.reduce((n, p) => n + p.reading.more, 0);
+  // Never dropped for length: other lines give way to it.
+  const ready = opts.ready?.length ? [[w("sectionReady"), ...opts.ready.map((t) => `- ${w("ticket", { key: t.key, title: t.title })}`)].join("\n")] : [];
   const body = () => {
     const blocks = groups.flatMap((g) => {
       const parts = SECTIONS.filter((s) => g.sections[s].length).map((s) => [w(TITLE[s]), ...g.sections[s].map((line) => `- ${line}`)].join("\n"));
       return parts.length ? [groups.length > 1 ? [g.name, ...parts].join("\n\n") : parts.join("\n\n")] : [];
     });
-    return [...blocks, ...(leftOut ? [w("leftOut", { n: leftOut })] : [])].join("\n\n");
+    return [...blocks, ...(leftOut ? [w("leftOut", { n: leftOut })] : []), ...ready].join("\n\n");
   };
   const max = opts.maxChars ?? MAX_CHARS;
   for (const section of [...SECTIONS].reverse()) {

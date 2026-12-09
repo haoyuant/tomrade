@@ -1,8 +1,9 @@
 import type { Context } from "cordis";
 import type { NotificationPrefs } from "@tomradex/attention";
 import type {} from "@tomradex/db";
-import { renderDigest, type RenderProject } from "@tomradex/digest";
+import { renderDigest, startOffers, type OfferLook, type RenderProject, type StartOffer } from "@tomradex/digest";
 import type {} from "@tomradex/items";
+import { ruleFor, type WorkRule } from "@tomradex/night-shift";
 import type {} from "@tomradex/projects";
 import type {} from "@tomradex/settings";
 import type { PushFailure, PushRequest, PushTarget } from "./push.js";
@@ -10,7 +11,7 @@ import type { PushFailure, PushRequest, PushTarget } from "./push.js";
 export interface DigestAway {
   prefs: NotificationPrefs;
   targets: PushTarget[];
-  im: { announce(n: { key: string; title: string; body: string }): boolean } | undefined;
+  im: { announce(n: { key: string; title: string; body: string; starts?: { projectId: string; itemId: string; status: string }[] }): boolean } | undefined;
   phone: { send(targets: PushTarget[], request: PushRequest): Promise<PushFailure | null> };
   now?: number;
 }
@@ -38,7 +39,8 @@ export async function tellDigest(ctx: Context, to: DigestAway): Promise<"sent" |
       ctx.logger.warn(`couldn't read the digest of ${projectId}: ${(e as Error).message}`);
     }
   }
-  const message = renderDigest(projects, { locale: ctx.get("settings")?.locale(), ...(to.prefs.away === "push" ? { maxChars: PUSH_CHARS } : {}) });
+  const offers = readyToStart(ctx, projects);
+  const message = renderDigest(projects, { locale: ctx.get("settings")?.locale(), ready: offers, ...(to.prefs.away === "push" ? { maxChars: PUSH_CHARS } : {}) });
   const settle = () => {
     for (const { reading } of projects) digest.settle(reading.projectId, reading.position, reading.asOf);
   };
@@ -49,11 +51,41 @@ export async function tellDigest(ctx: Context, to: DigestAway): Promise<"sent" |
   }
   const reached =
     to.prefs.away === "im"
-      ? to.im?.announce({ key: `digest:${now}`, title: message.title, body: message.body }) === true
+      ? to.im?.announce({ key: `digest:${now}`, title: message.title, body: message.body, ...(offers.length ? { starts: offers.map(({ projectId, itemId, status }) => ({ projectId, itemId, status })) } : {}) }) === true
       : to.targets.length > 0 && (await to.phone.send(to.targets, { title: message.title, body: message.body })) === null;
   if (!reached) return "unreached";
   settle();
   return "sent";
+}
+
+/**
+ * The tickets this digest offers to start: what became ready, left out where a session already holds the ticket or a
+ * work rule keeps it out of what is started for the person. Without code link nothing can be started, so nothing is offered.
+ */
+function readyToStart(ctx: Context, projects: RenderProject[]): StartOffer[] {
+  const code = ctx.get("codeLink");
+  const items = ctx.get("items");
+  if (!code || !items) return [];
+  const look = (projectId: string): OfferLook => {
+    let rules: WorkRule[] = [];
+    try {
+      rules = ctx.get("nightShift")?.rules(projectId) ?? [];
+    } catch {
+      // Rules that cannot be read keep nothing out.
+    }
+    return {
+      item: (itemId) => items.get(projectId, itemId),
+      working: (itemId) => {
+        try {
+          return !!code.summary(projectId, itemId).session;
+        } catch {
+          return true;
+        }
+      },
+      held: (item) => ruleFor(rules, item)?.then.skip === true
+    };
+  };
+  return startOffers(projects.map((p) => ({ reading: p.reading, look: look(p.reading.projectId) })));
 }
 
 /**

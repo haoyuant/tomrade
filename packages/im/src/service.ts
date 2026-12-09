@@ -87,6 +87,17 @@ export interface ImAnnouncement {
   key: string;
   title: string;
   body: string;
+  /** Tickets the message offers to start, in any open project: Start and Adjust settings for each. */
+  starts?: ImStart[];
+}
+/**
+ * A ticket a message offers to start. Pressed, however much later, it starts only while the ticket stands as it did:
+ * still in `status`, waiting on nothing, nobody working on it.
+ */
+export interface ImStart {
+  projectId: string;
+  itemId: string;
+  status: string;
 }
 /** A yes or no only the person can give: `answer` runs on their press, and says what came of it. */
 export interface ImConfirm extends ImAnnouncement {
@@ -115,7 +126,8 @@ interface Connection {
   naming?: boolean;
 }
 /** What a start from IM settles, carried in the tokens of its card; `card` is that card's outbox id. */
-interface StartDraft { itemId: string; card: string; engine?: string; options?: Record<string, string>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; task?: string }
+/** `projectId`: the ticket's project when it is not the conversation's. `expect`: the status an unprompted offer was made at. */
+interface StartDraft { itemId: string; card: string; projectId?: string; expect?: { status: string }; engine?: string; options?: Record<string, string>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; task?: string }
 type StartOutcome =
   | { ok: false; gate: string; message: string; blockers?: string[]; board?: { name: string }; remote?: string; repo?: { id: string; name: string }; cause?: { code: string; repoId?: string; branch?: string; heldAt?: string; releasable?: boolean } }
   | { ok: true; continued: boolean; threadId: string; runId?: string; engine: string; waitingOn?: string; warnings?: string[] };
@@ -212,6 +224,11 @@ declare module "@tomradex/ipc" {
 /** Shared ingress and output projection, with no model, ticket or delivery state of its own. */
 /** The notices that do not need the person now. */
 const BATCHED: ReadonlySet<ImNotifyKind> = new Set(["tickets", "code", "routines"]);
+
+/** An offer that waits for its press however long, in whatever conversation the chat holds by then. */
+const STANDING = { thread: "", expires: Number.MAX_SAFE_INTEGER };
+/** How many tickets one message offers to start. */
+const MAX_STARTS = 5;
 
 /** How long after their last message in a direct chat a person counts as still there. */
 const SPEAKING_MS = 10 * 60_000;
@@ -860,7 +877,7 @@ export class Im extends Service {
     }
     this.store.run("INSERT INTO plugin_im_inbox (id, message_key, binding_id, event_json, fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, messageKey, b.id, JSON.stringify(event), fingerprint, Date.now());
     // The card says so before anything slower runs, so the press shows at once and its buttons go.
-    if (press) this.settleStart(b, press.card, this.startingText(b, press.item));
+    if (press) this.settleStart(b, press.card, this.startingText(press.item.projectId, press.item));
     return { receiptId: id };
   }
 
@@ -1439,10 +1456,43 @@ export class Im extends Service {
     for (const { connectionId, actorId } of this.settings.identities) {
       const dm = this.directChat(connectionId, actorId);
       if (!dm || !this.notifies(dm, "attention")) continue;
-      this.enqueue(dm, `announce:${dm.id}:${n.key}`, { text: `**${n.title}**${n.body ? `\n${n.body}` : ""}` }, { anchor: null });
+      const actions = this.offeredStarts(dm, n.key, n.starts ?? []);
+      this.enqueue(dm, `announce:${dm.id}:${n.key}`, { text: `**${n.title}**${n.body ? `\n${n.body}` : ""}`, ...(actions.length ? { actions } : {}) }, { anchor: null });
       reached = true;
     }
     return reached;
+  }
+
+  /** Start and Adjust settings for each ticket an unprompted message offers, named by key when there are several. */
+  private offeredStarts(dm: Binding, key: string, starts: ImStart[]): NonNullable<ImContent["actions"]> {
+    if (!this.code() || !this.capsOf(dm)?.buttons) return [];
+    const offered = starts.slice(0, MAX_STARTS).flatMap(start => {
+      const item = this.home.db.has(start.projectId) ? this.startable(start.projectId, start.itemId) : null;
+      return item ? [{ start, item }] : [];
+    });
+    return offered.flatMap(({ start, item }) => {
+      // Each ticket has its own card id, so starting one leaves the others' buttons.
+      const draft: StartDraft = { itemId: item.id, card: `offer:${dm.id}:${key}:${item.id}`, expect: { status: start.status }, ...(start.projectId !== dm.project_id ? { projectId: start.projectId } : {}) };
+      const button = (kind: string, label: string) => {
+        const t = this.offerValue(dm, kind, dm.actor_id, JSON.stringify(draft));
+        this.store.run("UPDATE plugin_im_actions SET thread_id = ?, expires_at = ? WHERE token = ?", STANDING.thread, STANDING.expires, t);
+        return { label: offered.length > 1 ? this.w("labelKey", { label, key: item.key }) : label, token: t };
+      };
+      return [{ ...button("start", this.w("start")), style: "primary" as const }, button("start-adjust", this.w("adjust"))];
+    });
+  }
+
+  /** Which of the three an offer stood on changed since it was made, in words; null while the ticket stands as it did. */
+  private changedSince(projectId: string, itemId: string, expect: { status: string }): string | null {
+    const items = contract(this.home, "items");
+    const item = items?.get(projectId, itemId);
+    if (!items || !item) return this.w("cantStart");
+    if (item.status !== expect.status) return this.w("offerMoved", { key: item.key, status: statusText(this.w, item.status) });
+    const waits = item.blockedBy.map(id => items.get(projectId, id)).filter(b => !!b && b.status !== "done" && b.status !== "cancelled");
+    if (waits.length) return this.w("offerBlocked", { key: item.key, on: waits.map(b => b!.key).join(", ") });
+    let working = false;
+    try { working = !!this.code()?.summary(projectId, item.id).session; } catch { /* nobody can tell */ }
+    return working ? this.w("offerTaken", { key: item.key }) : null;
   }
 
   /** A waiting question of another conversation, answerable from here by the person it was sent to. */
@@ -1522,7 +1572,8 @@ export class Im extends Service {
   private rebind(b: Binding, threadId: string, cursor: number, actorId: string, also: (rebound: Binding) => void, opts: { home?: string } = {}) {
     this.store.db.transaction(() => {
       this.store.run("UPDATE plugin_im_outbox SET state = 'cancelled' WHERE binding_id = ? AND state IN ('queued', 'uncertain', 'failed')", b.id);
-      this.store.run("UPDATE plugin_im_actions SET consumed = max(consumed, 1), retired = 1 WHERE binding_id = ?", b.id);
+      // A standing offer belongs to the chat, not to the conversation it held.
+      this.store.run("UPDATE plugin_im_actions SET consumed = max(consumed, 1), retired = 1 WHERE binding_id = ? AND thread_id != ?", b.id, STANDING.thread);
       this.store.run("UPDATE plugin_im_bindings SET thread_id = ?, cursor = ?, actor_id = ?, anchor = NULL, home_thread = ? WHERE id = ?", threadId, cursor, actorId, opts.home ?? null, b.id);
       // An open question's card stops offering choices and says where it waits. The edit is its own row on the new
       // thread, so the card's row stays the old thread's and lights up again on a /switch back.
@@ -1609,7 +1660,7 @@ export class Im extends Service {
     const mine = a.actor_id === actorId || (a.question_id === "cmd:delivery" && this.paired(b, actorId));
     // A second click on a card that is starting, or started, already has its answer on the card.
     if (a.binding_id === b.id && mine && a.consumed === 2) return "spent";
-    if (a.binding_id !== b.id || a.thread_id !== b.thread_id || !mine || a.expires_at < Date.now() || a.consumed) {
+    if (a.binding_id !== b.id || (a.thread_id !== STANDING.thread && a.thread_id !== b.thread_id) || !mine || a.expires_at < Date.now() || a.consumed) {
       this.refuse(this.w("choiceExpired"));
     }
     // A start card's selects stay live while it shows; Start spends them all.
@@ -1813,22 +1864,30 @@ export class Im extends Service {
     if (kind === "project") { this.switchProject(b, row, actorId, value, reply); return; }
     if (kind === "start" || kind === "start-adjust" || kind === "start!" || kind.startsWith("start-set:")) {
       const given = JSON.parse(value) as Partial<StartDraft> & { itemId: string };
-      const item = this.code() ? this.startable(b.project_id, given.itemId) : null;
+      const projectId = given.projectId ?? b.project_id;
+      const item = this.code() && this.home.db.has(projectId) ? this.startable(projectId, given.itemId) : null;
       if (!item) this.refuse(this.w("choiceGone"));
+      // An offer nobody asked for may be pressed much later: it starts only what still stands as it was offered.
+      const changed = given.expect && (kind === "start" || kind === "start!") ? this.changedSince(projectId, item.id, given.expect) : null;
+      if (changed) {
+        // A start card already shown as under way says it was not.
+        if (given.card) this.settleStart(b, given.card, this.w("notStarted", { key: item.key }));
+        this.enqueue(b, `start-changed:${row.id}`, { text: changed }, reply); this.accept(row); return;
+      }
       if (kind === "start!") { await this.startNow(b, row, actorId, given as StartDraft, reply); return; }
       if (kind.startsWith("start-set:")) {
         const knob = kind.slice("start-set:".length);
         const draft = given as StartDraft;
         const chosen = picked?.trim() ?? "";
         if (!chosen) this.refuse(this.w("pickValue"));
-        await this.startCard(b, actorId, await this.withArgs(b.project_id, item, draft, [`${knob}=${chosen}`]), reply, true);
+        await this.startCard(b, actorId, await this.withArgs(projectId, item, draft, [`${knob}=${chosen}`]), reply, true);
         this.accept(row); return;
       }
       // A group sees what will run before it runs; so does the person who asked to adjust it.
       const now = kind === "start" && !this.isGroup(b);
       // Started at once, the card clicked is the one that says so.
       const drafted = await this.draftFor(item, now && given.card ? given.card : `start:${b.id}:${item.id}:${row.id}`);
-      const draft = given.task ? { ...drafted, task: given.task } : drafted;
+      const draft: StartDraft = { ...drafted, ...(given.task ? { task: given.task } : {}), ...(given.projectId ? { projectId: given.projectId } : {}), ...(given.expect ? { expect: given.expect } : {}) };
       if (now) await this.startNow(b, row, actorId, draft, reply);
       else { await this.startCard(b, actorId, draft, reply); this.accept(row); }
       return;
@@ -1934,7 +1993,8 @@ export class Im extends Service {
       if (k === "engine") {
         const target = engines.find(e => e.id === v || e.title.toLowerCase() === v.toLowerCase());
         if (!target) this.refuse(this.w("noEngineHere", { value: v }));
-        if (target.id !== next.engine) next = { itemId: next.itemId, card: next.card, engine: target.id, ...(next.playbook ? { playbook: next.playbook } : {}), ...(next.task ? { task: next.task } : {}) };
+        if (target.id !== next.engine) next = { itemId: next.itemId, card: next.card, engine: target.id, ...(next.playbook ? { playbook: next.playbook } : {}), ...(next.task ? { task: next.task } : {}),
+          ...(next.projectId ? { projectId: next.projectId } : {}), ...(next.expect ? { expect: next.expect } : {}) };
         continue;
       }
       const engine = engines.find(e => e.id === next.engine);
@@ -1966,15 +2026,16 @@ export class Im extends Service {
    * group this card is also the confirmation that the group will see the work.
    */
   private async startCard(b: Binding, actorId: string, draft: StartDraft, reply: { anchor: string | null }, update = false) {
-    const item = this.startable(b.project_id, draft.itemId);
+    const projectId = draft.projectId ?? b.project_id;
+    const item = this.startable(projectId, draft.itemId);
     if (!item) this.refuse(this.w("cantStart"));
     const engines = await this.headless();
     const engine = engines.find(e => e.id === draft.engine);
     const general = item.workType === "general";
     const picks = engine?.picks ?? [];
     const modes = general ? undefined : engine?.permissionModes;
-    const methods = general ? this.methods(b.project_id) : [];
-    const continuing = this.continuing(b, item.id);
+    const methods = general ? this.methods(projectId) : [];
+    const continuing = this.continuing(projectId, item.id);
     const { w } = this;
     const lines = [continuing ? w("startContinue", { key: item.key, title: item.title }) : w("startStart", { key: item.key, title: item.title }),
       `${w("agent")}: ${engine?.title ?? w("noAgentHere")}`];
@@ -2020,8 +2081,8 @@ export class Im extends Service {
   }
 
   /** Whether a ticket already has work to pick up, so Start reads as Continue. */
-  private continuing(b: Binding, itemId: string): boolean {
-    try { const code = this.code()?.summary(b.project_id, itemId); return !!code && (!!code.session || code.links.length > 0); } catch { return false; }
+  private continuing(projectId: string, itemId: string): boolean {
+    try { const code = this.code()?.summary(projectId, itemId); return !!code && (!!code.session || code.links.length > 0); } catch { return false; }
   }
 
   /** Start and Adjust settings on a start card, for the person this conversation is with. */
@@ -2031,7 +2092,7 @@ export class Im extends Service {
     if (!data || typeof data.itemId !== "string" || !this.code()) return content;
     const value = JSON.stringify({ itemId: data.itemId, card, ...(typeof data.task === "string" && data.task ? { task: data.task } : {}) });
     return { ...content, actions: [
-      { label: this.continuing(b, data.itemId) ? this.w("continue") : this.w("start"), token: this.offerValue(b, "start", b.actor_id, value), style: "primary" },
+      { label: this.continuing(b.project_id, data.itemId) ? this.w("continue") : this.w("start"), token: this.offerValue(b, "start", b.actor_id, value), style: "primary" },
       { label: this.w("adjust"), token: this.offerValue(b, "start-adjust", b.actor_id, value) }
     ] };
   }
@@ -2052,7 +2113,7 @@ export class Im extends Service {
       const draft: StartDraft = { itemId: t.itemId, card: id, ...(data.task ? { task: data.task } : {}),
         ...(data.config?.engine ? { engine: data.config.engine, ...(Object.keys(options).length ? { options } : {}), ...(data.config.permissionMode ? { permissionMode: data.config.permissionMode } : {}) } : {}) };
       const settled = !!data.config?.engine;
-      const label = this.continuing(b, t.itemId) ? this.w("continue") : this.w("start");
+      const label = this.continuing(b.project_id, t.itemId) ? this.w("continue") : this.w("start");
       return { label: many ? this.w("labelKey", { label: settled ? label : this.w("adjust"), key: t.key }) : settled ? label : this.w("adjust"),
         token: this.offerValue(b, settled ? "start!" : "start-adjust", b.actor_id, JSON.stringify(draft)), style: "primary" as const };
     });
@@ -2060,19 +2121,20 @@ export class Im extends Service {
   }
 
   /** The start card a Start press belongs to, when pressing it starts the work rather than showing the settings first. `fresh` asks for a press not yet handled. */
-  private startPress(b: Binding, actionToken: string, actorId: string, fresh: boolean): { card: string; item: { id: string; key: string } } | null {
+  private startPress(b: Binding, actionToken: string, actorId: string, fresh: boolean): { card: string; item: { id: string; key: string; projectId: string } } | null {
     const a = this.store.get<Action>("SELECT * FROM plugin_im_actions WHERE token = ?", actionToken);
-    if (!a?.value_json || a.binding_id !== b.id || a.actor_id !== actorId || a.thread_id !== b.thread_id) return null;
+    if (!a?.value_json || a.binding_id !== b.id || a.actor_id !== actorId || (a.thread_id !== STANDING.thread && a.thread_id !== b.thread_id)) return null;
     if (fresh && (a.consumed || a.expires_at < Date.now())) return null;
     if (a.question_id !== "cmd:start!" && (a.question_id !== "cmd:start" || this.isGroup(b))) return null;
     let given: Partial<StartDraft>;
     try { given = JSON.parse(JSON.parse(a.value_json) as string) as Partial<StartDraft>; } catch { return null; }
-    const item = given.itemId && given.card ? this.items()?.get(b.project_id, given.itemId) : null;
-    return item ? { card: given.card!, item } : null;
+    const projectId = given.projectId ?? b.project_id;
+    const item = given.itemId && given.card && this.home.db.has(projectId) ? this.items()?.get(projectId, given.itemId) : null;
+    return item ? { card: given.card!, item: { ...item, projectId } } : null;
   }
 
-  private startingText(b: Binding, item: { id: string; key: string }): string {
-    return this.continuing(b, item.id) ? this.w("continuingKey", { key: item.key }) : this.w("startingKey", { key: item.key });
+  private startingText(projectId: string, item: { id: string; key: string }): string {
+    return this.continuing(projectId, item.id) ? this.w("continuingKey", { key: item.key }) : this.w("startingKey", { key: item.key });
   }
 
   /** The card, where this platform can change a message it sent. */
@@ -2156,8 +2218,9 @@ export class Im extends Service {
   private async fixCheckout(b: Binding, row: Inbox, actorId: string, value: string, reply: { anchor: string | null }) {
     const fix = JSON.parse(value) as CheckoutFix;
     const repos = this.repos();
-    const item = this.code() ? this.startable(b.project_id, fix.draft.itemId) : null;
-    const repo = repos?.get(b.project_id, fix.repoId);
+    const projectId = fix.draft.projectId ?? b.project_id;
+    const item = this.code() ? this.startable(projectId, fix.draft.itemId) : null;
+    const repo = repos?.get(projectId, fix.repoId);
     if (!repos || !item || !repo) this.refuse(this.w("choiceGone"));
     if (this.isGroup(b) && actorId !== b.actor_id) this.refuse(this.w("onlyOwnerStarts"));
     if (this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id)) this.refuse(this.w("stopFirst"));
@@ -2194,7 +2257,8 @@ export class Im extends Service {
    */
   private async startNow(b: Binding, row: Inbox, actorId: string, draft: StartDraft, reply: { anchor: string | null }) {
     const code = this.code();
-    const item = this.startable(b.project_id, draft.itemId);
+    const projectId = draft.projectId ?? b.project_id;
+    const item = this.startable(projectId, draft.itemId);
     if (!code || !item) this.refuse(this.w("cantStart"));
     if (this.isGroup(b) && actorId !== b.actor_id) this.refuse(this.w("onlyOwnerStarts"));
     if (this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id)) this.refuse(this.w("stopFirst"));
@@ -2204,10 +2268,10 @@ export class Im extends Service {
     this.store.run("UPDATE plugin_im_actions SET consumed = 2, retired = 1 WHERE binding_id = ? AND question_id LIKE 'cmd:start%' AND value_json LIKE ?", b.id, `%${draft.card}%`);
     const { w } = this;
     const settle = (on: Binding, text: string) => this.settleStart(on, draft.card, text);
-    settle(b, this.startingText(b, item));
+    settle(b, this.startingText(projectId, item));
     let result: StartOutcome;
     try {
-      result = await code.start(b.project_id, item.id, { mode: "run",
+      result = await code.start(projectId, item.id, { mode: "run",
         ...(draft.engine ? { engine: draft.engine } : {}), ...(draft.options ? { options: draft.options } : {}),
         ...(draft.permissionMode && !general ? { permissionMode: draft.permissionMode } : {}), ...(draft.playbook && general ? { playbook: draft.playbook } : {}),
         ...(draft.allowBlocked ? { allowBlocked: true } : {}), ...(draft.releaseBranch ? { releaseBranch: true } : {}), ...(draft.task ? { message: draft.task } : {}),
@@ -2235,13 +2299,18 @@ export class Im extends Service {
     const title = (await this.headless()).find(e => e.id === result.engine)?.title ?? result.engine;
     // The conversation stays where it is; it hears about the ticket, and follows its session only when asked.
     settle(b, result.continued ? w("continuedTicket", { key: item.key, title: item.title }) : w("startedTicket", { key: item.key, title: item.title }));
-    this.watchItem(b, item.id);
+    this.watchItem(b, item.id, projectId);
     this.accept(row);
     const said = [
       result.continued ? w("continuingWith", { key: item.key, engine: title }) : w("startedWith", { key: item.key, engine: title }),
       ...(result.waitingOn ? [w("waitsOnAnswer", { question: result.waitingOn })] : []),
       ...(result.warnings ?? []).map(warning => `⚠ ${warning}`)
     ];
+    // A conversation follows sessions of its own project: work started in another is followed from there.
+    if (projectId !== b.project_id) {
+      this.enqueue(b, `started:${row.id}`, { text: [...said, w("startedElsewhere", { project: this.home.projects.get(projectId)?.name ?? projectId })].join("\n") }, reply);
+      return;
+    }
     // In a group with ticket topics the session shows in the ticket's topic, not here.
     if (this.topical(b) && this.toTopic(b, item.id, result.threadId, result.runId ?? null)) {
       this.enqueue(b, `started:${row.id}`, { text: [...said, w("followInTopic")].join("\n") }, reply);
@@ -2485,12 +2554,12 @@ export class Im extends Service {
     }
   }
 
-  private watchItem(b: Binding, itemId: string) {
+  private watchItem(b: Binding, itemId: string, projectId = b.project_id) {
     const code = this.code();
     let seen: CodeSeen = { pr: null, merged: false, blocked: false, proposals: [] };
-    try { if (code) seen = codeSeen(code.summary(b.project_id, itemId)); } catch { return; }
+    try { if (code) seen = codeSeen(code.summary(projectId, itemId)); } catch { return; }
     this.store.run(`INSERT INTO plugin_im_watch (binding_id, project_id, item_id, seen_json, at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT (binding_id, item_id) DO UPDATE SET at = excluded.at`, b.id, b.project_id, itemId, JSON.stringify(seen), Date.now());
+      ON CONFLICT (binding_id, item_id) DO UPDATE SET at = excluded.at`, b.id, projectId, itemId, JSON.stringify(seen), Date.now());
   }
 
   /**
@@ -2639,7 +2708,7 @@ export class Im extends Service {
   private retarget(t: Binding, threadId: string, cursor: number) {
     this.store.db.transaction(() => {
       this.store.run("UPDATE plugin_im_outbox SET thread_id = ? WHERE binding_id = ?", threadId, t.id);
-      this.store.run("UPDATE plugin_im_actions SET thread_id = ? WHERE binding_id = ? AND question_id LIKE 'cmd:%'", threadId, t.id);
+      this.store.run("UPDATE plugin_im_actions SET thread_id = ? WHERE binding_id = ? AND question_id LIKE 'cmd:%' AND thread_id != ?", threadId, t.id, STANDING.thread);
       this.store.run("UPDATE plugin_im_bindings SET thread_id = ?, cursor = ?, anchor = NULL WHERE id = ?", threadId, cursor, t.id);
     });
     this.listed.delete(t.id);
