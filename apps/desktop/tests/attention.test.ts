@@ -238,7 +238,7 @@ describe("the attention row", () => {
     badge.length = 0;
   });
   const start = () => {
-    const state = { client: false, cells: undefined as Record<string, number> | undefined, asked: 0 };
+    const state = { client: false, cells: undefined as Record<string, number> | undefined, asked: 0, prefs: {} as Partial<NotificationPrefs>, quiet: false };
     const listeners = new Map<string, Listener>();
     const sent: unknown[][] = [];
     const revealed: unknown[][] = [];
@@ -249,7 +249,11 @@ describe("the attention row", () => {
     const ctx = {
       settings: { register: () => {}, locale: () => "en", get: () => ({}) },
       agent: { codeEngines: () => [{ id: "claude", title: "Claude Code" }], store: { messages: () => [] } },
-      attention: { refresh: () => void state.asked++ },
+      attention: {
+        refresh: () => void state.asked++,
+        prefs: () => ({ ...NOTIFICATIONS_SECTION.defaults, ...state.prefs }),
+        holds: (urgent: boolean) => state.quiet && !(urgent && state.prefs.quietUrgent === true)
+      },
       get: (name: string) => services[name],
       bail: (name: string) => (name === "codeLink/session-cells" ? state.cells : undefined),
       ipc: { handle: () => {}, send: (...args: unknown[]) => void sent.push(args) },
@@ -276,6 +280,39 @@ describe("the attention row", () => {
     await listed([entry("thread:a", "question"), entry("merge:i1", "waiting", { who: "Tomrade" })]);
     expect(badge).toEqual([1, 2]);
     expect(shown).toEqual(["Tomrade is waiting for you"]);
+  });
+
+  it("in quiet hours sends nothing to a phone, still notifies on the desktop, and lets what waits on the person through when asked to", async () => {
+    const posted: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => (posted.push(url), { ok: true, status: 200, text: async () => "" }));
+    try {
+      const { state, listed, listeners } = start();
+      state.prefs = { away: "push", pushNtfyCredential: "https://ntfy.sh/topic" };
+      await listed([]);
+      state.quiet = true;
+      await listed([entry("thread:a", "question")]);
+      listeners.get("nightShift/briefed")!({ id: "s1" }, { title: "Your night shift is done", body: "" });
+      listeners.get("nightShift/step")!({ id: "s1" }, [], { title: "TOM-1 stopped", body: "" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(posted).toEqual([]);
+      expect(shown).toEqual(["Claude Code is asking you something"]);
+
+      state.prefs = { ...state.prefs, quietUrgent: true };
+      await listed([entry("thread:a", "question"), entry("thread:b", "permission")]);
+      listeners.get("nightShift/briefed")!({ id: "s2" }, { title: "Your night shift is done", body: "" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(posted).toHaveLength(1);
+      listeners.get("nightShift/step")!({ id: "s2" }, [], { title: "TOM-2 stopped", body: "" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(posted).toHaveLength(2);
+
+      state.quiet = false;
+      listeners.get("nightShift/briefed")!({ id: "s3" }, { title: "Your night shift is done", body: "" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(posted).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("leaves a herdr pane's session to herdr while a client of its own shows it, and tells it otherwise", async () => {

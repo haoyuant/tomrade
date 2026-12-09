@@ -24,12 +24,14 @@
     "@tomradex/db": "workspace:*",
     "@tomradex/digest": "workspace:*",
     "@tomradex/dispatch": "workspace:*",
+    "@tomradex/domain": "workspace:*",
     "@tomradex/ipc": "workspace:*",
     "@tomradex/items": "workspace:*",
     "@tomradex/pr-feedback": "workspace:*",
     "@tomradex/settings": "workspace:*",
     "@tomradex/watchdog": "workspace:*",
-    "cordis": "4.0.0-rc.8"
+    "cordis": "4.0.0-rc.8",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",

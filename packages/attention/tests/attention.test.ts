@@ -1,7 +1,7 @@
 /** The needs-you list: what is on it, in whose words, and when it is read again. */
 import { Context, Service } from "cordis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Attention, keepList, type AttentionEntry } from "@tomradex/attention";
+import { Attention, NOTIFICATIONS_SECTION, holds, isQuiet, keepList, type AttentionEntry, type QuietPrefs } from "@tomradex/attention";
 import type { DigestFact, DigestSource } from "@tomradex/digest";
 import { digestSource } from "../src/digest.js";
 
@@ -225,6 +225,44 @@ describe("in a digest", () => {
   });
 });
 
+describe("quiet hours", () => {
+  const prefs = (patch: Partial<QuietPrefs> = {}): QuietPrefs => ({ quiet: true, quietFrom: "22:00", quietTo: "07:00", quietUrgent: false, ...patch });
+  const at = (time: string) => new Date(`2026-12-09T${time}:00`);
+
+  it("cover a window that wraps midnight, from its first minute to the one before its last", () => {
+    const night = prefs();
+    expect(["22:00", "23:59", "00:00", "03:30", "06:59"].map((t) => isQuiet(night, at(t)))).toEqual([true, true, true, true, true]);
+    expect(["07:00", "12:00", "21:59"].map((t) => isQuiet(night, at(t)))).toEqual([false, false, false]);
+  });
+
+  it("cover a window within one day", () => {
+    const nap = prefs({ quietFrom: "13:00", quietTo: "14:30" });
+    expect(["12:59", "13:00", "14:29", "14:30", "23:00"].map((t) => isQuiet(nap, at(t)))).toEqual([false, true, true, false, false]);
+  });
+
+  it("are never, when they start as they end, are switched off, or name no time of day", () => {
+    expect(isQuiet(prefs({ quietFrom: "08:00", quietTo: "08:00" }), at("08:00"))).toBe(false);
+    expect(isQuiet(prefs({ quiet: false }), at("23:00"))).toBe(false);
+    expect(isQuiet(prefs({ quietFrom: "25:00" }), at("23:00"))).toBe(false);
+    expect(isQuiet(prefs({ quietTo: "soon" }), at("23:00"))).toBe(false);
+  });
+
+  it("hold everything, but what needs the person now once they asked for that", () => {
+    expect([holds(prefs(), false, at("23:00")), holds(prefs(), true, at("23:00"))]).toEqual([true, true]);
+    const urgent = prefs({ quietUrgent: true });
+    expect([holds(urgent, false, at("23:00")), holds(urgent, true, at("23:00"))]).toEqual([true, false]);
+    expect([holds(urgent, false, at("12:00")), holds(urgent, true, at("12:00"))]).toEqual([false, false]);
+  });
+
+  it("are settings beside the ones already kept, off until the person sets them", () => {
+    const stored = { enabled: true, approvals: false, waiting: true, stopped: true, finished: false, away: "push", pushNtfyCredential: "https://ntfy.sh/x", pushBarkCredential: "", pushFeishuCredential: "", pushSummary: true };
+    expect(NOTIFICATIONS_SECTION.id).toBe("notifications");
+    expect(NOTIFICATIONS_SECTION.schema.parse(stored)).toEqual({ ...stored, quiet: false, quietFrom: "22:00", quietTo: "07:00", quietUrgent: false });
+    expect(NOTIFICATIONS_SECTION.schema.safeParse({ ...stored, quietFrom: "9pm" }).success).toBe(false);
+    expect(NOTIFICATIONS_SECTION.defaults).toMatchObject({ quiet: false, quietUrgent: false });
+  });
+});
+
 describe("the service", () => {
   const fake = (name: string, impl: object) =>
     class extends Service {
@@ -242,7 +280,7 @@ describe("the service", () => {
     const sent: unknown[][] = [];
     const handlers = new Map<string, () => unknown>();
     ctx.plugin(fake("agent", agentOf(state)));
-    ctx.plugin(fake("settings", { locale: () => "en" }));
+    ctx.plugin(fake("settings", { locale: () => "en", register: () => {}, get: () => ({}) }));
     ctx.plugin(fake("dispatch", { notices: () => state.asks }));
     ctx.plugin(fake("ipc", { send: (...args: unknown[]) => void sent.push(args), handle: (name: string, fn: () => unknown) => void handlers.set(name, fn) }));
     ctx.plugin(Attention);
@@ -257,13 +295,45 @@ describe("the service", () => {
     await ctx.fiber.dispose();
   });
 
+  it("keeps the notification settings, answers whether a notice waits, and says once when the quiet hours end", async () => {
+    const state = world();
+    const ctx = new Context();
+    const registered: { id: string }[] = [];
+    let stored: Record<string, unknown> = { away: "push", quiet: true, quietFrom: "22:00", quietTo: "07:00" };
+    ctx.plugin(fake("agent", agentOf(state)));
+    ctx.plugin(fake("settings", { locale: () => "en", register: (section: { id: string }) => void registered.push(section), get: () => ({ notifications: stored }) }));
+    ctx.plugin(Attention);
+    await vi.waitFor(() => expect(ctx.get("attention")).toBeDefined(), { timeout: 2_000 });
+    expect(registered.map((s) => s.id)).toEqual(["notifications"]);
+    expect(ctx.attention.prefs()).toMatchObject({ enabled: true, away: "push", quiet: true, quietUrgent: false });
+    const at = (time: string) => new Date(`2026-12-09T${time}:00`).getTime();
+    expect([ctx.attention.holds(false, at("23:00")), ctx.attention.holds(true, at("23:00")), ctx.attention.holds(false, at("12:00"))]).toEqual([true, true, false]);
+    stored = { ...stored, quietUrgent: true };
+    expect([ctx.attention.holds(false, at("23:00")), ctx.attention.holds(true, at("23:00"))]).toEqual([true, false]);
+
+    let ended = 0;
+    ctx.on("attention/quiet-ended", () => void ended++);
+    ctx.attention.tick(at("23:00"));
+    ctx.attention.tick(at("06:59"));
+    expect(ended).toBe(0);
+    ctx.attention.tick(at("07:00"));
+    ctx.attention.tick(at("07:01"));
+    expect(ended).toBe(1);
+    // Switched off while they run: what was held is told then.
+    ctx.attention.tick(at("22:30"));
+    stored = { ...stored, quiet: false };
+    ctx.attention.tick(at("22:31"));
+    expect(ended).toBe(2);
+    await ctx.fiber.dispose();
+  });
+
   it("registers its digest source only once the digest is loaded", async () => {
     const state = world();
     state.asks = [{ key: "a", projectId: "p", text: "Sam asks to run TOM-9 here" }];
     const ctx = new Context();
     const sources: DigestSource[] = [];
     ctx.plugin(fake("agent", agentOf(state)));
-    ctx.plugin(fake("settings", { locale: () => "en" }));
+    ctx.plugin(fake("settings", { locale: () => "en", register: () => {}, get: () => ({}) }));
     ctx.plugin(fake("dispatch", { notices: () => state.asks }));
     ctx.plugin(fake("items", { get: () => null, listAll: () => [] }));
     ctx.plugin(Attention);

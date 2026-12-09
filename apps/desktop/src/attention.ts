@@ -1,19 +1,19 @@
 import { app, BrowserWindow, Notification } from "electron";
 import type { Context } from "cordis";
-import { z } from "zod";
 import type { RunView, ThreadSummary } from "@tomradex/agent";
-import { clip, type AttentionEntry, type AttentionTarget } from "@tomradex/attention";
-import type { SettingsSection } from "@tomradex/settings";
+import { clip, NOTIFICATIONS_SECTION, type AttentionEntry, type AttentionTarget, type NotificationPrefs } from "@tomradex/attention";
 import type {} from "@tomradex/code-link";
 import { PROMPT_LINES, promptOnScreen } from "@tomradex/code-link/prompt";
 import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/night-shift";
 import type { ImConfirm, ImReminder } from "@tomradex/im";
+import { tellDigest } from "./digest-away.js";
 import { showMainWindow, whenLoaded } from "./main-window.js";
 import { PhonePush, type FetchLike, type PushFailure, type PushRequest, type PushTarget } from "./push.js";
 import { DESKTOP_WORDS, type DesktopWords } from "./words.js";
 
-export type { AttentionEntry, AttentionTarget };
+export { NOTIFICATIONS_SECTION };
+export type { AttentionEntry, AttentionTarget, NotificationPrefs };
 
 /** What one notification says, and the entry it opens when clicked. */
 export interface AttentionNote {
@@ -22,27 +22,6 @@ export interface AttentionNote {
   entry: AttentionEntry;
   /** What made it: a phone says how long something waited only where waiting is what happened. */
   event?: AttentionEntry["kind"] | "finished" | "lifted";
-}
-
-export interface NotificationPrefs {
-  enabled: boolean;
-  approvals: boolean;
-  waiting: boolean;
-  stopped: boolean;
-  finished: boolean;
-  /**
-   * Where else the same notice reaches the person while they are away from the computer — one place, never two.
-   * `push` reaches a phone through every address configured below.
-   */
-  away: "im" | "push" | "none";
-  /** ntfy's topic address, as the person copied it; the topic is the secret. */
-  pushNtfyCredential: string;
-  /** Bark's device address, as the app shows it. */
-  pushBarkCredential: string;
-  /** A Feishu group bot's webhook. */
-  pushFeishuCredential: string;
-  /** What the agent last said, on top of the ticket's title: off unless the person asks for it. */
-  pushSummary: boolean;
 }
 
 declare module "cordis" {
@@ -64,55 +43,6 @@ declare module "@tomradex/ipc" {
     "attention.open": (entry: AttentionTarget) => void;
   }
 }
-
-const en = DESKTOP_WORDS("en");
-const zh = DESKTOP_WORDS("zh");
-// macOS carries the count in the Dock, Linux in its launcher; Windows has neither — its code path only flashes the taskbar.
-const NOTIFICATIONS_DESCRIPTION =
-  process.platform === "darwin" ? "notificationsDescription" : process.platform === "win32" ? "notificationsDescriptionNoBadge" : "notificationsDescriptionNoDock";
-
-export const NOTIFICATIONS_SECTION: SettingsSection<NotificationPrefs> = {
-  id: "notifications",
-  title: en("notificationsTitle"),
-  description: en(NOTIFICATIONS_DESCRIPTION),
-  schema: z.object({
-    enabled: z.boolean().default(true).meta({ title: en("notifyEnabledTitle") }),
-    approvals: z.boolean().default(true).meta({ title: en("notifyApprovalsTitle") }).describe(en("notifyApprovalsDescription")),
-    waiting: z.boolean().default(true).meta({ title: en("notifyWaitingTitle") }).describe(en("notifyWaitingDescription")),
-    stopped: z.boolean().default(true).meta({ title: en("notifyStoppedTitle") }).describe(en("notifyStoppedDescription")),
-    finished: z.boolean().default(true).meta({ title: en("notifyFinishedTitle") }).describe(en("notifyFinishedDescription")),
-    away: z.enum(["im", "push", "none"]).default("im").meta({ title: en("notifyAwayTitle") })
-      .describe(en("notifyAwayDescription")),
-    pushNtfyCredential: z.string().default("").meta({ title: en("notifyPushNtfyTitle") }).describe(en("notifyPushNtfyDescription")),
-    pushBarkCredential: z.string().default("").meta({ title: en("notifyPushBarkTitle") }).describe(en("notifyPushBarkDescription")),
-    pushFeishuCredential: z.string().default("").meta({ title: en("notifyPushFeishuTitle") }).describe(en("notifyPushFeishuDescription")),
-    pushSummary: z.boolean().default(false).meta({ title: en("notifyPushSummaryTitle") }).describe(en("notifyPushSummaryDescription"))
-  }),
-  defaults: { enabled: true, approvals: true, waiting: true, stopped: true, finished: true, away: "im", pushNtfyCredential: "", pushBarkCredential: "", pushFeishuCredential: "", pushSummary: false },
-  order: 15,
-  scope: "user",
-  agent: "write",
-  words: {
-    en: { fields: { away: { options: { im: en("notifyAwayIm"), push: en("notifyAwayPush"), none: en("notifyAwayNone") } } } },
-    zh: {
-      title: zh("notificationsTitle"),
-      description: zh(NOTIFICATIONS_DESCRIPTION),
-      fields: {
-        enabled: { title: zh("notifyEnabledTitle") },
-        approvals: { title: zh("notifyApprovalsTitle"), description: zh("notifyApprovalsDescription") },
-        waiting: { title: zh("notifyWaitingTitle"), description: zh("notifyWaitingDescription") },
-        stopped: { title: zh("notifyStoppedTitle"), description: zh("notifyStoppedDescription") },
-        finished: { title: zh("notifyFinishedTitle"), description: zh("notifyFinishedDescription") },
-        away: { title: zh("notifyAwayTitle"), description: zh("notifyAwayDescription"), options: { im: zh("notifyAwayIm"), push: zh("notifyAwayPush"), none: zh("notifyAwayNone") } },
-        pushNtfyCredential: { title: zh("notifyPushNtfyTitle"), description: zh("notifyPushNtfyDescription") },
-        pushBarkCredential: { title: zh("notifyPushBarkTitle"), description: zh("notifyPushBarkDescription") },
-        pushFeishuCredential: { title: zh("notifyPushFeishuTitle"), description: zh("notifyPushFeishuDescription") },
-        pushSummary: { title: zh("notifyPushSummaryTitle"), description: zh("notifyPushSummaryDescription") }
-      }
-    }
-  }
-};
-
 
 export interface TellerOptions {
   /** A coding session's turn ends with "waiting" every time; told only once it has waited this long. */
@@ -320,9 +250,8 @@ export const attention = {
    */
   apply(ctx: Context, config: { notify?: boolean; waitingDelayMs?: number; finishedAfterMs?: number } = {}) {
     const shows = config.notify !== false;
-    ctx.settings.register(NOTIFICATIONS_SECTION);
     const words = () => DESKTOP_WORDS(ctx.settings.locale());
-    const prefsOf = (): NotificationPrefs => ({ ...NOTIFICATIONS_SECTION.defaults, ...(ctx.settings.get().notifications as Partial<NotificationPrefs> | undefined) });
+    const prefsOf = (): NotificationPrefs => ctx.attention.prefs();
     const phone = new PhonePush({ fetch: globalThis.fetch as unknown as FetchLike });
     const engineTitle = (id: string) => ctx.agent.codeEngines().find((e) => e.id === id)?.title ?? id;
     const itemKeyOf = (projectId: string, itemId: string | null) => (itemId ? ctx.get("items")?.get(projectId, itemId)?.key ?? null : null);
@@ -359,7 +288,9 @@ export const attention = {
         }
         const away = prefsOf();
         const subject = note.entry.itemId ? ctx.get("items")?.get(note.entry.projectId, note.entry.itemId)?.title ?? null : null;
-        const toPhone = phonePushRequest(away, note, subject, Date.now() - note.entry.since, words());
+        // Quiet hours hold a phone as they hold a chat; what waits on the person may be let through.
+        const urgent = note.event !== "finished" && note.event !== "lifted";
+        const toPhone = ctx.attention.holds(urgent) ? null : phonePushRequest(away, note, subject, Date.now() - note.entry.since, words());
         if (toPhone) {
           void phone
             .send(pushTargets(away), toPhone)
@@ -381,7 +312,7 @@ export const attention = {
       } catch (e) {
         ctx.logger.warn(`couldn't tell IM: ${(e as Error).message}`);
       }
-      if (away.away === "push" && pushTargets(away).length) void phone.send(pushTargets(away), notice).catch((e) => ctx.logger.warn(`couldn't push: ${(e as Error).message}`));
+      if (away.away === "push" && pushTargets(away).length && !ctx.attention.holds(false)) void phone.send(pushTargets(away), notice).catch((e) => ctx.logger.warn(`couldn't push: ${(e as Error).message}`));
     });
 
     // An agent's request for a run reaches the person wherever they are; their press there is the only answer it takes.
@@ -397,10 +328,20 @@ export const attention = {
       const away = prefsOf();
       try {
         const toPhone = tellShiftSteps(away, notices, stuck, ctx.get("im") as ImAnnounceable | undefined);
-        if (toPhone) void phone.send(pushTargets(away), toPhone).catch((e) => ctx.logger.warn(`couldn't push: ${(e as Error).message}`));
+        if (toPhone && !ctx.attention.holds(true)) void phone.send(pushTargets(away), toPhone).catch((e) => ctx.logger.warn(`couldn't push: ${(e as Error).message}`));
       } catch (e) {
         ctx.logger.warn(`couldn't tell IM: ${(e as Error).message}`);
       }
+    });
+
+    // What the quiet hours held is told once they end, as one digest.
+    ctx.on("attention/quiet-ended", () => {
+      const prefs = prefsOf();
+      void tellDigest(ctx, { prefs, targets: pushTargets(prefs), im: ctx.get("im") as ImAnnounceable | undefined, phone })
+        .then((outcome) => {
+          if (outcome === "unreached") ctx.logger.warn("the digest after quiet hours reached nobody");
+        })
+        .catch((e) => ctx.logger.warn(`couldn't send the digest: ${(e as Error).message}`));
     });
 
     const lastSaid = (thread: ThreadSummary, runId: string): string | null => {

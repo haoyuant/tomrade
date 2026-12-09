@@ -4,6 +4,8 @@ import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/settings";
 import type { AttentionEntry } from "./entry.js";
 import { digestSource } from "./digest.js";
+import { holds, isQuiet } from "./quiet.js";
+import { NOTIFICATIONS_SECTION, type NotificationPrefs } from "./settings.js";
 import { gather } from "./gather.js";
 
 declare module "cordis" {
@@ -13,6 +15,8 @@ declare module "cordis" {
   interface Events {
     /** The list was read again: what the Dock badge counts and the tray menu lists. */
     "attention/changed"(entries: AttentionEntry[]): void;
+    /** The quiet hours just ended, or were switched off while they ran: what was held is told now, as one digest. */
+    "attention/quiet-ended"(): void;
   }
 }
 
@@ -78,12 +82,15 @@ export function keepList(ctx: Context, changed: (entries: AttentionEntry[]) => v
 }
 
 /** Everything an agent waits on the person for, across open projects. Whoever tells the person reads it from here. */
+const QUIET_TICK_MS = 30_000;
+
 export class Attention extends Service {
   static provide = "attention";
   static inject = ["agent", "settings"];
 
   private readonly home: Context;
   private kept: ReturnType<typeof keepList> | undefined;
+  private wasQuiet = false;
 
   constructor(ctx: Context) {
     super(ctx, "attention");
@@ -91,6 +98,12 @@ export class Attention extends Service {
   }
 
   [Service.init]() {
+    this.home.settings.register(NOTIFICATIONS_SECTION);
+    this.wasQuiet = isQuiet(this.prefs(), new Date());
+    const clock = setInterval(() => this.tick(), QUIET_TICK_MS);
+    clock.unref?.();
+    this.home.effect(() => () => clearInterval(clock), "attention quiet hours");
+    this.home.on("settings/changed", () => this.tick());
     this.kept = keepList(this.home, (entries) => {
       this.home.get("ipc")?.send("attention.changed", entries);
       this.home.emit("attention/changed", entries);
@@ -99,6 +112,24 @@ export class Attention extends Service {
     this.home.inject(["ipc"], (ctx) => ctx.ipc.handle("attention.list", () => this.list()));
     // Only with the digest loaded; without it nothing here changes.
     this.home.inject(["digest", "items"], (ctx) => void ctx.digest.source(digestSource(ctx, () => this.list())));
+  }
+
+  /** The notification settings as they stand. */
+  prefs(): NotificationPrefs {
+    return { ...NOTIFICATIONS_SECTION.defaults, ...(this.home.settings.get().notifications as Partial<NotificationPrefs> | undefined) };
+  }
+
+  /** Whether a notice to the person's chat or phone waits now; `urgent` is what needs them now. Desktop notifications are not asked: the system has its own focus mode. */
+  holds(urgent: boolean, now = Date.now()): boolean {
+    return holds(this.prefs(), urgent, new Date(now));
+  }
+
+  /** Looks at the clock: says so once when the quiet hours end. */
+  tick(now = Date.now()): void {
+    const quiet = isQuiet(this.prefs(), new Date(now));
+    const ended = this.wasQuiet && !quiet;
+    this.wasQuiet = quiet;
+    if (ended) this.home.emit("attention/quiet-ended");
   }
 
   /** The list as it was last read. */
