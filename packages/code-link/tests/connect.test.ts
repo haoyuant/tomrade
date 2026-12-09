@@ -1370,6 +1370,29 @@ describe("outside clients, told apart by their connection", () => {
     expect(codeLink.sessionsOf(project.id).map((s) => s.id)).toEqual([hooked!.id]);
   });
 
+  it("keeps a conversation in the project it began in when it steps into another project's checkout", async () => {
+    const { codeLink, ctx, project, checkout } = await machine();
+    const other = ctx.projects.create({ name: "Other", keyPrefix: "OTH" });
+    const elsewhere = codeRepo();
+    ctx.repos.create({ projectId: other.id, remote: elsewhere.remote });
+    await ctx.repos.setCheckout(elsewhere.remote, elsewhere.checkout);
+    const post = (session_id: string, cwd: string, payload: Record<string, unknown>) =>
+      fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id, cwd, ...payload }) });
+
+    await post("cli-home", checkout, { hook_event_name: "SessionStart" });
+    const [home] = codeLink.sessionsOf(project.id);
+    // A `cd` to run a command in the other checkout, and back.
+    await post("cli-home", elsewhere.checkout, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "tomrade create x" } });
+    expect(codeLink.sessionsOf(other.id)).toEqual([]);
+    expect(codeLink.store.session(project.id, home!.id)).toMatchObject({ state: "running", endedAt: null });
+    await post("cli-home", checkout, { hook_event_name: "PostToolUse", tool_name: "Bash" });
+    expect(codeLink.sessionsOf(project.id).map((s) => s.id)).toEqual([home!.id]);
+
+    // A conversation no project has heard of yet still opens a session where it is.
+    await post("cli-new", elsewhere.checkout, { hook_event_name: "SessionStart" });
+    expect(codeLink.sessionsOf(other.id)).toHaveLength(1);
+  });
+
   it("keeps a conversation's folder, prompt and title from its hooks, and finds an older one's title by its transcript", async () => {
     const { codeLink, ctx, project, checkout } = await machine();
     // Claude Code's engine says how its transcripts are read; not installed here, so nothing connects.

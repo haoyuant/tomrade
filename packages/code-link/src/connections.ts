@@ -325,6 +325,11 @@ export class Connections {
         // Anywhere else in the checkout, the newest of its sessions there.
         const known = mine(projectId).filter((s) => s.repoId === repo.id);
         if (known.length) return deliver(projectId, known);
+        // A conversation belongs to the project it began in: a `cd` into another project's checkout opens nothing there.
+        for (const other of this.ctx.db.openIds()) {
+          const there = other === projectId ? [] : mine(other);
+          if (there.length) return deliver(other, there);
+        }
         // The end of a session never heard of is nothing to record.
         if (p.hook_event_name === "SessionEnd") return undefined;
         const created = this.store.createSession(projectId, { repoId: repo.id, branch: "", itemIds: [], mode: "terminal", agent, threadId: null, device: this.ctx.hub.deviceId, externalId: p.session_id ?? null });
