@@ -61,11 +61,24 @@ interface Prefs {
   autoHandBack: boolean;
 }
 
-/** A ticket's own word, and what this machine's settings say where it has none. */
+/** A ticket's own word, and what it follows where it has none: its project's word, else this machine's settings. */
 export interface TicketReviewPrefsView {
+  own: TicketReviewPrefs;
+  follows: Prefs;
+  machine: Prefs;
+}
+
+/** A project's own word, and this machine's settings it follows where it has none. */
+export interface ProjectReviewPrefsView {
   own: TicketReviewPrefs;
   machine: Prefs;
 }
+
+/**
+ * What something going now, such as an auto run, says for one ticket while it lasts: over the project's and the machine's
+ * settings, under the ticket's own word. Null where it has nothing to say.
+ */
+export type RunReviewPrefs = (projectId: string, itemId: string) => Partial<Prefs> | null;
 
 const en = CHANGE_REVIEW_WORDS("en");
 const zh = CHANGE_REVIEW_WORDS("zh");
@@ -124,6 +137,8 @@ declare module "cordis" {
   }
   interface Events {
     "changeReview/changed"(projectId: string, itemId: string): void;
+    /** A project's own review prefs changed. */
+    "changeReview/prefs"(projectId: string): void;
   }
 }
 
@@ -143,11 +158,15 @@ declare module "@tomradex/ipc" {
     /** The person has seen findings that waited on them: the reminder goes. */
     "changeReview.release": (projectId: string, itemId: string) => void;
     "changeReview.prefs": (projectId: string, itemId: string) => TicketReviewPrefsView;
-    /** A person's word for one ticket: null goes back to following this machine's settings. Never an agent's. */
+    /** A person's word for one ticket: null goes back to following its project. Never an agent's. */
     "changeReview.setPrefs": (projectId: string, itemId: string, patch: Partial<TicketReviewPrefs>) => TicketReviewPrefsView;
+    "changeReview.projectPrefs": (projectId: string) => ProjectReviewPrefsView;
+    /** A person's word for one project on this machine: null goes back to following this machine's settings. Never an agent's. */
+    "changeReview.setProjectPrefs": (projectId: string, patch: Partial<TicketReviewPrefs>) => ProjectReviewPrefsView;
   }
   interface Broadcasts {
     "changeReview.changed": (projectId: string, itemId: string) => void;
+    "changeReview.prefsChanged": (projectId: string) => void;
   }
 }
 
@@ -173,6 +192,7 @@ export class ChangeReview extends Service {
   private readonly autoDelayMs: number;
   private readonly looks = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly looking = new Map<string, Promise<void>>();
+  private readonly runs = new Set<RunReviewPrefs>();
 
   constructor(ctx: Context, config: ChangeReviewConfig = {}) {
     super(ctx, "changeReview");
@@ -210,7 +230,10 @@ export class ChangeReview extends Service {
       ctx.ipc.handle("changeReview.release", (projectId, itemId) => ctx.changeReview.release(projectId, itemId));
       ctx.ipc.handle("changeReview.prefs", (projectId, itemId) => ctx.changeReview.ticketPrefs(projectId, itemId));
       ctx.ipc.handle("changeReview.setPrefs", (projectId, itemId, patch) => ctx.changeReview.setTicketPrefs(projectId, itemId, patch));
+      ctx.ipc.handle("changeReview.projectPrefs", (projectId) => ctx.changeReview.projectPrefs(projectId));
+      ctx.ipc.handle("changeReview.setProjectPrefs", (projectId, patch) => ctx.changeReview.setProjectPrefs(projectId, patch));
       ctx.on("changeReview/changed", (projectId, itemId) => ctx.ipc.send("changeReview.changed", projectId, itemId));
+      ctx.on("changeReview/prefs", (projectId) => ctx.ipc.send("changeReview.prefsChanged", projectId));
     });
   }
 
@@ -381,16 +404,60 @@ export class ChangeReview extends Service {
     return { ...SECTION.defaults, ...(this.home.get("settings")?.get().changeReview as Partial<Prefs> | undefined) };
   }
 
-  /** What holds for one ticket: its own word where it has one, else this machine's settings. */
-  private prefsFor(projectId: string, itemId: string): Prefs {
+  /** What a ticket with no word of its own follows: its project's word, else this machine's settings. */
+  private projectFollows(projectId: string): Prefs {
     const machine = this.prefs();
-    const own = this.store.prefsOf(projectId, itemId);
+    const own = this.store.projectPrefs(projectId);
     return { autoReview: own.autoReview ?? machine.autoReview, autoHandBack: own.autoHandBack ?? machine.autoHandBack };
+  }
+
+  /** What holds for one ticket: its own word, else what is going now says, else its project's, else this machine's. */
+  private prefsFor(projectId: string, itemId: string): Prefs {
+    const follows = this.projectFollows(projectId);
+    const own = this.store.prefsOf(projectId, itemId);
+    const run: Partial<Prefs> = {};
+    for (const source of this.runs) {
+      const says = source(projectId, itemId);
+      run.autoReview ??= says?.autoReview;
+      run.autoHandBack ??= says?.autoHandBack;
+    }
+    return { autoReview: own.autoReview ?? run.autoReview ?? follows.autoReview, autoHandBack: own.autoHandBack ?? run.autoHandBack ?? follows.autoHandBack };
+  }
+
+  /**
+   * Lets something going now, such as an auto run, have its say on its tickets' reviews while it lasts, without touching
+   * anyone's settings. The returned function takes it back.
+   */
+  runPrefs(source: RunReviewPrefs): () => void {
+    this.runs.add(source);
+    return () => {
+      this.runs.delete(source);
+    };
   }
 
   ticketPrefs(projectId: string, itemId: string): TicketReviewPrefsView {
     if (!this.home.items.get(projectId, itemId)) throw new Error(`unknown ticket ${itemId}`);
-    return { own: this.store.prefsOf(projectId, itemId), machine: this.prefs() };
+    return { own: this.store.prefsOf(projectId, itemId), follows: this.projectFollows(projectId), machine: this.prefs() };
+  }
+
+  projectPrefs(projectId: string): ProjectReviewPrefsView {
+    if (!this.home.db.has(projectId)) throw new Error(`unknown project ${projectId}`);
+    return { own: this.store.projectPrefs(projectId), machine: this.prefs() };
+  }
+
+  /** A person's word for a project on this machine. Only the app's own channel calls this, so an agent never turns on what starts or wakes agents. */
+  setProjectPrefs(projectId: string, patch: Partial<TicketReviewPrefs>): ProjectReviewPrefsView {
+    if (!this.home.db.has(projectId)) throw new Error(`unknown project ${projectId}`);
+    const valid = (value: unknown) => value === undefined || value === null || typeof value === "boolean";
+    if (!valid(patch.autoReview) || !valid(patch.autoHandBack)) throw new Error("a project's review prefs are on, off, or null to follow this machine");
+    const next = { ...this.store.projectPrefs(projectId) };
+    if (patch.autoReview !== undefined) next.autoReview = patch.autoReview;
+    if (patch.autoHandBack !== undefined) next.autoHandBack = patch.autoHandBack;
+    this.store.setProjectPrefs(projectId, next, Date.now());
+    this.home.emit("changeReview/prefs", projectId);
+    // Turned on with tickets already delivered: they are looked at now, not on their next change.
+    this.schedule(projectId);
+    return this.projectPrefs(projectId);
   }
 
   /**
@@ -401,7 +468,7 @@ export class ChangeReview extends Service {
     const item = this.home.items.get(projectId, itemId);
     if (!item) throw new Error(`unknown ticket ${itemId}`);
     const valid = (value: unknown) => value === undefined || value === null || typeof value === "boolean";
-    if (!valid(patch.autoReview) || !valid(patch.autoHandBack)) throw new Error("a ticket's review prefs are on, off, or null to follow this machine");
+    if (!valid(patch.autoReview) || !valid(patch.autoHandBack)) throw new Error("a ticket's review prefs are on, off, or null to follow its project");
     const next = { ...this.store.prefsOf(projectId, itemId) };
     if (patch.autoReview !== undefined) next.autoReview = patch.autoReview;
     if (patch.autoHandBack !== undefined) next.autoHandBack = patch.autoHandBack;
@@ -611,10 +678,10 @@ export class ChangeReview extends Service {
     }
   }
 
-  /** Whether reviews may start by themselves in the project at all: this machine says so, or one of its tickets does. */
+  /** Whether reviews may start by themselves in the project at all: the project or this machine says so, one of its tickets does, or something going now may. */
   private reviewsItself(projectId: string): boolean {
     if (!this.home.db.has(projectId)) return false;
-    if (this.prefs().autoReview) return true;
+    if (this.projectFollows(projectId).autoReview || this.runs.size) return true;
     for (const own of this.store.prefs(projectId).values()) if (own.autoReview) return true;
     return false;
   }
@@ -631,7 +698,7 @@ export class ChangeReview extends Service {
 
   /**
    * Where reviews start by themselves: the project's delivered tickets are looked through, and the first whose current
-   * commit no agent has reviewed gets one — each ticket by its own word, else this machine's. One at a time: the next
+   * commit no agent has reviewed gets one — each ticket by its own word, else as `prefsFor` says. One at a time: the next
    * look comes when that review ends.
    */
   look(projectId: string): Promise<void> {
@@ -640,10 +707,8 @@ export class ChangeReview extends Service {
     const run = (async () => {
       if (!this.reviewsItself(projectId)) return;
       if (this.store.runningReviews(projectId).length) return;
-      const machine = this.prefs().autoReview;
-      const own = this.store.prefs(projectId);
       for (const item of this.home.items.list({ projectId, status: "verifying", workType: "coding" })) {
-        if (!(own.get(item.id)?.autoReview ?? machine)) continue;
+        if (!this.prefsFor(projectId, item.id).autoReview) continue;
         if (await this.reviewDue(projectId, item)) {
           await this.review(projectId, item.id, { askedBy: "auto" }).catch((error: unknown) => this.home.logger("change-review").warn("%s was not reviewed: %s", item.key, errorMessage(error)));
           return;

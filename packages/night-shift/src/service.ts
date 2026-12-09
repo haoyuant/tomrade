@@ -7,6 +7,7 @@ import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
 import type {} from "@tomradex/contributions";
 import type { StartOptions } from "@tomradex/code-link";
+import type {} from "@tomradex/change-review";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/files";
 import type {} from "@tomradex/ipc";
@@ -71,6 +72,9 @@ export const NightShiftInput = z.object({
   whenLimited: z.enum(["switch", "wait"]).default("switch"),
   /** Who accepts a delivery with no pull request; the model only on the person's word. */
   approver: z.enum(["person", "model"]).default("person"),
+  /** The run's own word on agent reviews of its deliveries, for as long as it goes; absent goes as the project's settings say. Only the person sets it. */
+  autoReview: z.boolean().optional(),
+  autoHandBack: z.boolean().optional(),
   /** What the person set on single nodes, by ticket id. */
   nodes: z.record(z.string(), NodeConfigInput).default({})
 });
@@ -318,6 +322,17 @@ export class NightShifts extends Service {
       });
     });
     this.home.inject(["tools"], (ctx) => this.registerTools(ctx));
+    // A run's own word on reviews holds for its tickets while it goes, and leaves everyone's settings as they were.
+    this.home.inject(["changeReview"], (ctx) => {
+      ctx.effect(() => ctx.changeReview.runPrefs((projectId, itemId) => {
+        if (!this.going.has(projectId)) return null;
+        const shift = this.running(projectId);
+        if (!shift?.tickets.some((t) => t.itemId === itemId)) return null;
+        const { autoReview, autoHandBack } = shift.settings;
+        if (autoReview === undefined && autoHandBack === undefined) return null;
+        return { ...(autoReview !== undefined ? { autoReview } : {}), ...(autoHandBack !== undefined ? { autoHandBack } : {}) };
+      }), "night shift review prefs");
+    });
     this.home.inject(["contributions"], (ctx) => {
       const w = () => NIGHT_SHIFT_WORDS(this.locale());
       ctx.contributions.command({ id: "nightShift.open", title: () => w()("commandTitle"), group: () => w()("commandGroup"), run: () => ({ opens: "night-shift" }) });
@@ -539,7 +554,7 @@ export class NightShifts extends Service {
     const shift: NightShift = {
       id: randomUUID(),
       projectId,
-      settings: { mode, ...(engine ? { engine } : {}), ...(options ? { options } : {}), ...(permissionMode ? { permissionMode } : {}), concurrency: parsed.concurrency, maxMinutes: parsed.maxMinutes, maxUsd: parsed.maxUsd, maxFailures: parsed.maxFailures, autoMerge: parsed.autoMerge, keepAwake: parsed.keepAwake, judge: parsed.judge, notify: parsed.notify, maxInserts: parsed.maxInserts, whenLimited: parsed.whenLimited, approver: parsed.approver },
+      settings: { mode, ...(engine ? { engine } : {}), ...(options ? { options } : {}), ...(permissionMode ? { permissionMode } : {}), concurrency: parsed.concurrency, maxMinutes: parsed.maxMinutes, maxUsd: parsed.maxUsd, maxFailures: parsed.maxFailures, autoMerge: parsed.autoMerge, keepAwake: parsed.keepAwake, judge: parsed.judge, notify: parsed.notify, maxInserts: parsed.maxInserts, whenLimited: parsed.whenLimited, approver: parsed.approver, ...(parsed.autoReview !== undefined ? { autoReview: parsed.autoReview } : {}), ...(parsed.autoHandBack !== undefined ? { autoHandBack: parsed.autoHandBack } : {}) },
       tickets,
       status: "running",
       halt: null,

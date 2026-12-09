@@ -2196,6 +2196,9 @@ importers:
       '@tomradex/alerts':
         specifier: workspace:*
         version: link:../alerts
+      '@tomradex/change-review':
+        specifier: workspace:*
+        version: link:../change-review
       '@tomradex/code-link':
         specifier: workspace:*
         version: link:../code-link

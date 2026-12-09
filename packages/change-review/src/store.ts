@@ -65,17 +65,30 @@ CREATE TABLE IF NOT EXISTS plugin_changereview_prefs (
   updated_at     INTEGER NOT NULL
 );
 `
+  },
+  // The project's word, under a ticket's own and over this machine's settings: one row, or none to follow the machine.
+  {
+    version: 6,
+    up: `
+CREATE TABLE IF NOT EXISTS plugin_changereview_project_prefs (
+  project_id     TEXT PRIMARY KEY,
+  auto_review    INTEGER,
+  auto_hand_back INTEGER,
+  updated_at     INTEGER NOT NULL
+);
+`
   }
 ];
 
 /**
  * This machine's review of a checkout that is here: another machine sees other lines, and has its own agent to tell.
- * A ticket's prefs stay here too: what starts agents on a machine is that machine's to turn on.
+ * A ticket's prefs and the project's stay here too: what starts agents on a machine is that machine's to turn on.
  */
 export const TABLES = {
   plugin_changereview_comments: { project: "project_id", export: false },
   plugin_changereview_reviews: { project: "project_id", export: false },
-  plugin_changereview_prefs: { project: "project_id", export: false }
+  plugin_changereview_prefs: { project: "project_id", export: false },
+  plugin_changereview_project_prefs: { project: "project_id", export: false }
 } as const;
 
 /** A ticket's own word on what happens after it is delivered; null on either follows this machine's settings. */
@@ -336,6 +349,25 @@ export class ReviewStore {
     db.prepare(
       "INSERT INTO plugin_changereview_prefs (item_id, project_id, auto_review, auto_hand_back, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(item_id) DO UPDATE SET auto_review = excluded.auto_review, auto_hand_back = excluded.auto_hand_back, updated_at = excluded.updated_at"
     ).run(itemId, projectId, bit(prefs.autoReview), bit(prefs.autoHandBack), now);
+  }
+
+  /** The project's own word, under a ticket's. */
+  projectPrefs(projectId: string): TicketReviewPrefs {
+    const row = this.db(projectId).prepare("SELECT auto_review, auto_hand_back FROM plugin_changereview_project_prefs WHERE project_id = ?").get(projectId) as Omit<PrefsRow, "item_id"> | undefined;
+    return row ? toPrefs({ item_id: "", ...row }) : { autoReview: null, autoHandBack: null };
+  }
+
+  /** A project that follows the machine on both has no row. */
+  setProjectPrefs(projectId: string, prefs: TicketReviewPrefs, now: number): void {
+    const db = this.db(projectId);
+    if (prefs.autoReview === null && prefs.autoHandBack === null) {
+      db.prepare("DELETE FROM plugin_changereview_project_prefs WHERE project_id = ?").run(projectId);
+      return;
+    }
+    const bit = (value: boolean | null) => (value === null ? null : value ? 1 : 0);
+    db.prepare(
+      "INSERT INTO plugin_changereview_project_prefs (project_id, auto_review, auto_hand_back, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET auto_review = excluded.auto_review, auto_hand_back = excluded.auto_hand_back, updated_at = excluded.updated_at"
+    ).run(projectId, bit(prefs.autoReview), bit(prefs.autoHandBack), now);
   }
 }
 

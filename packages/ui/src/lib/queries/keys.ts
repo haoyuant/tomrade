@@ -142,7 +142,9 @@ export const keys = {
 
   changeReview: {
     comments: (projectId: string, itemId: string) => ["changeReview", projectId, "comments", itemId] as const,
-    prefs: (projectId: string, itemId: string) => ["changeReview", projectId, "prefs", itemId] as const
+    prefs: (projectId: string, itemId: string) => ["changeReview", projectId, "prefs", itemId] as const,
+    /** Also the start of each ticket's: what a ticket follows moves with its project. */
+    projectPrefs: (projectId: string) => ["changeReview", projectId, "prefs"] as const
   },
   roles: {
     list: (projectId: string) => ["roles", projectId] as const
