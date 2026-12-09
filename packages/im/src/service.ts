@@ -210,6 +210,9 @@ declare module "@tomradex/ipc" {
 }
 
 /** Shared ingress and output projection, with no model, ticket or delivery state of its own. */
+/** The notices that do not need the person now. */
+const BATCHED: ReadonlySet<ImNotifyKind> = new Set(["tickets", "code", "routines"]);
+
 /** How long after their last message in a direct chat a person counts as still there. */
 const SPEAKING_MS = 10 * 60_000;
 
@@ -2779,7 +2782,10 @@ export class Im extends Service {
    * group is not theirs alone, and a reply to what they just wrote is not asked here.
    */
   private notifies(b: Binding, kind: ImNotifyKind, urgent = false): boolean {
-    if (!this.isGroup(b) && contract(this.home, "attention")?.holds(urgent) && !this.speaking(b)) return false;
+    const attention = this.isGroup(b) ? undefined : contract(this.home, "attention");
+    if (attention?.holds(urgent) && !this.speaking(b)) return false;
+    // News the person asked to get as one message every few hours is not also sent one by one.
+    if (BATCHED.has(kind) && attention?.batches()) return false;
     return this.settings.routes.find(r => r.id === b.route_id)?.notify?.[kind] ?? this.settings.notify[kind];
   }
 

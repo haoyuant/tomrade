@@ -22,6 +22,8 @@ export interface NotificationPrefs extends QuietPrefs {
   pushFeishuCredential: string;
   /** What the agent last said, on top of the ticket's title: off unless the person asks for it. */
   pushSummary: boolean;
+  /** A digest every this many hours, on the hour, in place of one notice per event; 0 is off. */
+  digestEvery: number;
 }
 
 const en = ATTENTION_WORDS("en");
@@ -50,11 +52,12 @@ export const NOTIFICATIONS_SECTION: SettingsSection<NotificationPrefs> = {
     quiet: z.boolean().default(false).meta({ title: en("notifyQuietTitle") }).describe(en("notifyQuietDescription")),
     quietFrom: z.string().regex(TIME).default("22:00").meta({ title: en("notifyQuietFromTitle") }).describe(en("notifyQuietFromDescription")),
     quietTo: z.string().regex(TIME).default("07:00").meta({ title: en("notifyQuietToTitle") }).describe(en("notifyQuietToDescription")),
-    quietUrgent: z.boolean().default(false).meta({ title: en("notifyQuietUrgentTitle") }).describe(en("notifyQuietUrgentDescription"))
+    quietUrgent: z.boolean().default(false).meta({ title: en("notifyQuietUrgentTitle") }).describe(en("notifyQuietUrgentDescription")),
+    digestEvery: z.number().int().min(0).max(24).default(0).meta({ title: en("notifyDigestEveryTitle") }).describe(en("notifyDigestEveryDescription"))
   }),
   defaults: {
     enabled: true, approvals: true, waiting: true, stopped: true, finished: true, away: "im", pushNtfyCredential: "", pushBarkCredential: "", pushFeishuCredential: "", pushSummary: false,
-    quiet: false, quietFrom: "22:00", quietTo: "07:00", quietUrgent: false
+    quiet: false, quietFrom: "22:00", quietTo: "07:00", quietUrgent: false, digestEvery: 0
   },
   order: 15,
   scope: "user",
@@ -78,7 +81,8 @@ export const NOTIFICATIONS_SECTION: SettingsSection<NotificationPrefs> = {
         quiet: { title: zh("notifyQuietTitle"), description: zh("notifyQuietDescription") },
         quietFrom: { title: zh("notifyQuietFromTitle"), description: zh("notifyQuietFromDescription") },
         quietTo: { title: zh("notifyQuietToTitle"), description: zh("notifyQuietToDescription") },
-        quietUrgent: { title: zh("notifyQuietUrgentTitle"), description: zh("notifyQuietUrgentDescription") }
+        quietUrgent: { title: zh("notifyQuietUrgentTitle"), description: zh("notifyQuietUrgentDescription") },
+        digestEvery: { title: zh("notifyDigestEveryTitle"), description: zh("notifyDigestEveryDescription") }
       }
     }
   }

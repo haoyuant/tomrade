@@ -1,7 +1,7 @@
 /** The needs-you list: what is on it, in whose words, and when it is read again. */
 import { Context, Service } from "cordis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Attention, NOTIFICATIONS_SECTION, holds, isQuiet, keepList, type AttentionEntry, type QuietPrefs } from "@tomradex/attention";
+import { Attention, NOTIFICATIONS_SECTION, digestSlot, holds, isQuiet, keepList, type AttentionEntry, type QuietPrefs } from "@tomradex/attention";
 import type { DigestFact, DigestSource } from "@tomradex/digest";
 import { digestSource } from "../src/digest.js";
 
@@ -254,10 +254,20 @@ describe("quiet hours", () => {
     expect([holds(urgent, false, at("12:00")), holds(urgent, true, at("12:00"))]).toEqual([false, false]);
   });
 
+  it("digest slots start on the hour, counted from midnight, and there are none while digests are off", () => {
+    const slot = (every: number, time: string) => {
+      const start = digestSlot(every, at(time));
+      return start === null ? null : new Date(start).toTimeString().slice(0, 5);
+    };
+    expect([slot(4, "00:00"), slot(4, "03:59"), slot(4, "04:00"), slot(4, "11:30"), slot(4, "23:59")]).toEqual(["00:00", "00:00", "04:00", "08:00", "20:00"]);
+    expect([slot(1, "09:15"), slot(24, "09:15"), slot(5, "09:15")]).toEqual(["09:00", "00:00", "05:00"]);
+    expect([slot(0, "09:15"), slot(-1, "09:15"), slot(1.5, "09:15")]).toEqual([null, null, null]);
+  });
+
   it("are settings beside the ones already kept, off until the person sets them", () => {
     const stored = { enabled: true, approvals: false, waiting: true, stopped: true, finished: false, away: "push", pushNtfyCredential: "https://ntfy.sh/x", pushBarkCredential: "", pushFeishuCredential: "", pushSummary: true };
     expect(NOTIFICATIONS_SECTION.id).toBe("notifications");
-    expect(NOTIFICATIONS_SECTION.schema.parse(stored)).toEqual({ ...stored, quiet: false, quietFrom: "22:00", quietTo: "07:00", quietUrgent: false });
+    expect(NOTIFICATIONS_SECTION.schema.parse(stored)).toEqual({ ...stored, quiet: false, quietFrom: "22:00", quietTo: "07:00", quietUrgent: false, digestEvery: 0 });
     expect(NOTIFICATIONS_SECTION.schema.safeParse({ ...stored, quietFrom: "9pm" }).success).toBe(false);
     expect(NOTIFICATIONS_SECTION.defaults).toMatchObject({ quiet: false, quietUrgent: false });
   });
@@ -324,6 +334,56 @@ describe("the service", () => {
     stored = { ...stored, quiet: false };
     ctx.attention.tick(at("22:31"));
     expect(ended).toBe(2);
+    await ctx.fiber.dispose();
+  });
+
+  it("says when a digest slot begins, passes over one in quiet hours, and batches only when a digest can reach the person", async () => {
+    const state = world();
+    const ctx = new Context();
+    let stored: Record<string, unknown> = { digestEvery: 4, quiet: true, quietFrom: "22:00", quietTo: "08:00" };
+    ctx.plugin(fake("agent", agentOf(state)));
+    ctx.plugin(fake("settings", { locale: () => "en", register: () => {}, get: () => ({ notifications: stored }) }));
+    ctx.plugin(Attention);
+    await vi.waitFor(() => expect(ctx.get("attention")).toBeDefined(), { timeout: 2_000 });
+    const at = (time: string, day = 9) => new Date(`2026-12-${String(day).padStart(2, "0")}T${time}:00`).getTime();
+    // Whatever the clock said when the service started, it is now a morning outside the quiet hours.
+    ctx.attention.tick(at("11:00"));
+    const said: string[] = [];
+    ctx.on("attention/digest-due", () => void said.push("due"));
+    ctx.on("attention/quiet-ended", () => void said.push("quiet ended"));
+
+    expect(ctx.attention.batches()).toBe(true);
+    expect(new Date(ctx.attention.digestSlot(at("13:20"))!).getHours()).toBe(12);
+    ctx.attention.tick(at("11:59"));
+    ctx.attention.tick(at("12:00"));
+    ctx.attention.tick(at("12:01"));
+    ctx.attention.tick(at("15:59"));
+    expect(said).toEqual(["due"]);
+    ctx.attention.tick(at("16:00"));
+    expect(said).toEqual(["due", "due"]);
+    // 0:00 and 4:00 fall in the quiet hours; their end at 8:00 is one digest, not two.
+    ctx.attention.tick(at("23:00"));
+    ctx.attention.tick(at("00:00", 10));
+    ctx.attention.tick(at("04:00", 10));
+    expect(said).toEqual(["due", "due"]);
+    ctx.attention.tick(at("08:00", 10));
+    expect(said).toEqual(["due", "due", "quiet ended"]);
+    ctx.attention.tick(at("12:00", 10));
+    expect(said).toEqual(["due", "due", "quiet ended", "due"]);
+
+    // A cadence just changed starts counting from here; off says nothing.
+    stored = { ...stored, digestEvery: 1 };
+    ctx.attention.tick(at("13:30", 10));
+    expect(said).toHaveLength(4);
+    ctx.attention.tick(at("14:00", 10));
+    expect(said).toHaveLength(5);
+    stored = { ...stored, digestEvery: 0 };
+    ctx.attention.tick(at("15:00", 10));
+    expect(said).toHaveLength(5);
+    expect([ctx.attention.batches(), ctx.attention.digestSlot(at("15:00", 10))]).toEqual([false, null]);
+    // With nowhere to send a digest, news keeps arriving one by one.
+    stored = { ...stored, digestEvery: 4, away: "none" };
+    expect(ctx.attention.batches()).toBe(false);
     await ctx.fiber.dispose();
   });
 

@@ -75,7 +75,9 @@ with no model. A fact's id changes only when what it describes changes, so a
 fact that still stands is news once. Each project has one position on this
 machine: reading leaves it where it is, telling the person moves it, and
 everything that tells (the assistant, a digest sent on its own) shares it. The
-facts come from sources, registered by the packages that own them.
+facts come from sources, registered by the packages that own them. A person
+may ask for one every few hours, on the hour, in place of a notice per event;
+what needs them now is never held back for it.
 _Avoid_: Workcheck, roundup, summary
 
 **Quiet hours**:
