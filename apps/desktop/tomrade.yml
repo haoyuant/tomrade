@@ -95,6 +95,8 @@ modules:
     title: Web search
   - id: digest
     title: Digest
+  - id: attention
+    title: Needs you
 
 # A contract is a registry plugins plug into, named by the call that does it;
 # its members are interchangeable, and the Plugins pane groups them by it.
@@ -552,8 +554,14 @@ plugins:
     name: ./dist/app-icon.js
     config:
       file: "${machineData}/app-icon.json"
-  # Says when an agent waits on the person: a count on the Dock, a taskbar
-  # flash, and a notification while Tomrade is in the background.
+  # Everything an agent waits on the person for, across open projects, as one
+  # list: questions and permissions, sessions that ask, feedback and reviews that
+  # could not go to an agent, merges Tomrade could not make, runs that stopped.
+  - id: needs-you
+    name: "@tomradex/attention"
+  # Tells the person about that list: a count on the Dock, a taskbar flash, and
+  # a notification while Tomrade is in the background. Without the list above it
+  # does not load.
   - id: attention
     name: ./dist/attention.js
   # Opens what a tomrade:// link names (a ticket, a conversation, a file), as IM replies carry them.

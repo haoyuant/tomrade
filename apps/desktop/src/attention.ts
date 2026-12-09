@@ -1,49 +1,19 @@
 import { app, BrowserWindow, Notification } from "electron";
 import type { Context } from "cordis";
 import { z } from "zod";
-import { PANEL_SURFACES, type RunView, type ThreadSummary } from "@tomradex/agent";
+import type { RunView, ThreadSummary } from "@tomradex/agent";
+import { clip, type AttentionEntry, type AttentionTarget } from "@tomradex/attention";
 import type { SettingsSection } from "@tomradex/settings";
-import type {} from "@tomradex/change-review";
-import { askLineIn } from "@tomradex/code-link";
+import type {} from "@tomradex/code-link";
 import { PROMPT_LINES, promptOnScreen } from "@tomradex/code-link/prompt";
 import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/night-shift";
 import type { ImConfirm, ImReminder } from "@tomradex/im";
-import type {} from "@tomradex/pr-feedback";
-import type {} from "@tomradex/watchdog";
 import { showMainWindow, whenLoaded } from "./main-window.js";
 import { PhonePush, type FetchLike, type PushFailure, type PushRequest, type PushTarget } from "./push.js";
 import { DESKTOP_WORDS, type DesktopWords } from "./words.js";
 
-/** One thing an agent is waiting on the person for. */
-export interface AttentionEntry {
-  /** The thread when there is one, else the session: one entry per conversation. */
-  key: string;
-  projectId: string;
-  threadId: string | null;
-  itemId: string | null;
-  itemKey: string | null;
-  /** `suspect`: it still runs, and only seems to get nowhere (the watchdog's word, not the agent's). */
-  kind: "permission" | "question" | "waiting" | "stuck" | "suspect";
-  /** Who is waiting: the coding agent's name, or null for the assistant. */
-  who: string | null;
-  /** The question, or what the agent last said. */
-  text: string | null;
-  /** Since when it has waited in this kind, as far as this run of the app has seen. */
-  since: number;
-  /** The terminal session, when it is one: opened in its cell, and answered on its screen. */
-  sessionId?: string | null;
-  /** Where the person may be told already: herdr's own window, while a client of its own is attached to show it (see `tomradeTells`). */
-  toldIn?: "herdr";
-  /**
-   * The app closed while the conversation ran, and nobody has gone on since. That only ever shows up at a launch,
-   * with a window in front: it is told then all the same, which another wait already there at launch is not.
-   */
-  interrupted?: true;
-}
-
-/** What opening an entry needs: the tray's running sessions are opened the same way. */
-export type AttentionTarget = Pick<AttentionEntry, "projectId" | "threadId" | "itemId" | "sessionId">;
+export type { AttentionEntry, AttentionTarget };
 
 /** What one notification says, and the entry it opens when clicked. */
 export interface AttentionNote {
@@ -79,8 +49,6 @@ declare module "cordis" {
   interface Events {
     /** A notification was decided on — whether or not the system is asked to show it. */
     "attention/notified"(note: AttentionNote): void;
-    /** The list changed: what the Dock badge counts and the tray menu lists. */
-    "attention/changed"(entries: AttentionEntry[]): void;
     /** Somewhere outside the window (the tray menu) asked to show this entry, as a notification click does. */
     "attention/open"(entry: AttentionTarget): void;
   }
@@ -88,13 +56,10 @@ declare module "cordis" {
 
 declare module "@tomradex/ipc" {
   interface Channels {
-    /** Everything an agent waits on the person for, across open projects. */
-    "attention.list": () => AttentionEntry[];
     /** The last phone push that did not get through, for the settings pane. */
     "attention.pushStatus": () => PushFailure | null;
   }
   interface Broadcasts {
-    "attention.changed": (entries: AttentionEntry[]) => void;
     /** A notification was clicked: show its conversation, or its terminal session in the panel. */
     "attention.open": (entry: AttentionTarget) => void;
   }
@@ -148,11 +113,6 @@ export const NOTIFICATIONS_SECTION: SettingsSection<NotificationPrefs> = {
   }
 };
 
-
-const clip = (text: string | null | undefined, n = 160): string | null => {
-  const line = text?.replace(/\s+/g, " ").trim();
-  return line ? (line.length > n ? `${line.slice(0, n - 1)}…` : line) : null;
-};
 
 export interface TellerOptions {
   /** A coding session's turn ends with "waiting" every time; told only once it has waited this long. */
@@ -348,12 +308,12 @@ export function pushTargets(prefs: NotificationPrefs): PushTarget[] {
 /**
  * Says when an agent is waiting on the person: a count on the Dock, a flash
  * of the taskbar, and — while no Tomrade window has focus — a notification
- * for each new thing, which opens its conversation when clicked. The renderer
- * reads the same list for the badges it draws.
+ * for each new thing, which opens its conversation when clicked. The list
+ * itself is `ctx.attention`'s; the renderer reads the same one for its badges.
  */
 export const attention = {
   name: "attention",
-  inject: ["ipc", "agent", "settings"],
+  inject: ["ipc", "agent", "settings", "attention"],
   /**
    * `notify: false` decides as usual but never asks the system to show anything — for checks that run with no window in front.
    * The delays are there for those checks too.
@@ -361,99 +321,11 @@ export const attention = {
   apply(ctx: Context, config: { notify?: boolean; waitingDelayMs?: number; finishedAfterMs?: number } = {}) {
     const shows = config.notify !== false;
     ctx.settings.register(NOTIFICATIONS_SECTION);
-    let entries: AttentionEntry[] = [];
-    let since = new Map<string, { kind: AttentionEntry["kind"]; at: number }>();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
     const words = () => DESKTOP_WORDS(ctx.settings.locale());
     const prefsOf = (): NotificationPrefs => ({ ...NOTIFICATIONS_SECTION.defaults, ...(ctx.settings.get().notifications as Partial<NotificationPrefs> | undefined) });
     const phone = new PhonePush({ fetch: globalThis.fetch as unknown as FetchLike });
     const engineTitle = (id: string) => ctx.agent.codeEngines().find((e) => e.id === id)?.title ?? id;
     const itemKeyOf = (projectId: string, itemId: string | null) => (itemId ? ctx.get("items")?.get(projectId, itemId)?.key ?? null : null);
-
-    const collect = (): Omit<AttentionEntry, "since">[] => {
-      const out = new Map<string, Omit<AttentionEntry, "since">>();
-      const codeLink = ctx.get("codeLink");
-      if (codeLink) {
-        for (const projectId of ctx.get("db")?.openIds() ?? []) {
-          for (const s of codeLink.sessionsOf(projectId, undefined, { live: true })) {
-            if (s.state !== "waiting" && s.state !== "error") continue;
-            const key = s.threadId ? `thread:${s.threadId}` : `session:${s.id}`;
-            const itemId = s.itemIds[0] ?? null;
-            out.set(key, {
-              key, projectId, threadId: s.threadId, itemId, itemKey: itemKeyOf(projectId, itemId),
-              // what it asks says what kind of waiting it is: a tool's permission, a question
-              kind: s.state === "error" ? "stuck" : s.ask?.kind === "permission" ? "permission" : s.ask?.kind === "question" ? "question" : "waiting",
-              who: engineTitle(s.agent), text: clip(s.state !== "error" && s.ask ? askLineIn(s.ask, ctx.settings.locale()) : (s.activity ?? s.summary)), sessionId: s.id,
-              // herdr may say so in its own window; Tomrade's own terminal host does not.
-              ...(s.herdrPane && ctx.get("terminals")?.kind === "herdr" ? { toldIn: "herdr" as const } : {})
-            });
-          }
-        }
-      }
-      for (const a of ctx.agent.activities()) {
-        if (!a.pending) continue;
-        const key = `thread:${a.threadId}`;
-        const thread = ctx.agent.store.thread(a.projectId, a.threadId);
-        const itemId = thread?.itemId ?? null;
-        const session = out.get(key);
-        out.set(key, {
-          key, projectId: a.projectId, threadId: a.threadId, itemId, itemKey: itemKeyOf(a.projectId, itemId),
-          kind: a.pending.kind === "permission" ? "permission" : "question",
-          who: session?.who ?? (thread?.itemId ? engineTitle(thread.engine) : null),
-          text: clip(a.pending.question.text),
-          ...(session?.sessionId ? { sessionId: session.sessionId } : {})
-        });
-      }
-      // the app closed mid-run: the conversation waits on the person to go on, or to wave it away
-      for (const projectId of ctx.get("db")?.openIds() ?? []) {
-        for (const thread of ctx.agent.store.interruptedThreads(projectId, PANEL_SURFACES)) {
-          const key = `thread:${thread.id}`;
-          if (out.has(key)) continue;
-          out.set(key, {
-            key, projectId, threadId: thread.id, itemId: thread.itemId, itemKey: itemKeyOf(projectId, thread.itemId), kind: "stuck",
-            who: thread.itemId ? engineTitle(thread.engine) : null, text: clip(ctx.agent.store.interruptedRun(projectId, thread.id)?.error), interrupted: true
-          });
-        }
-      }
-      // pull request feedback that could not, or may not, go to the agent by itself
-      for (const notice of ctx.get("prFeedback")?.notices() ?? []) {
-        const key = `pr:${notice.key}`;
-        out.set(key, {
-          key, projectId: notice.projectId, threadId: notice.threadId, itemId: notice.itemId, itemKey: itemKeyOf(notice.projectId, notice.itemId), kind: "waiting",
-          who: engineTitle(notice.agent), text: clip(notice.text), sessionId: notice.sessionId
-        });
-      }
-      // a merge the person asked for that Tomrade could not make by itself
-      for (const notice of codeLink?.mergeNotices() ?? []) {
-        const key = `merge:${notice.key}`;
-        out.set(key, { key, projectId: notice.projectId, threadId: notice.threadId, itemId: notice.itemId, itemKey: itemKeyOf(notice.projectId, notice.itemId), kind: "waiting", who: "Tomrade", text: clip(notice.text) });
-      }
-      // an agent review's findings that wait on the person: nobody could be told, or the back and forth had its rounds
-      for (const notice of ctx.get("changeReview")?.notices() ?? []) {
-        const key = `review:${notice.key}`;
-        out.set(key, {
-          key, projectId: notice.projectId, threadId: notice.threadId, itemId: notice.itemId, itemKey: itemKeyOf(notice.projectId, notice.itemId), kind: "waiting",
-          who: engineTitle(notice.agent), text: clip(notice.text)
-        });
-      }
-      // someone this computer is shared with asks to run a ticket here: it waits on the owner's yes
-      for (const notice of ctx.get("dispatch")?.notices() ?? []) {
-        const key = `ask:${notice.key}`;
-        out.set(key, { key, projectId: notice.projectId, threadId: null, itemId: null, itemKey: null, kind: "waiting", who: null, text: clip(notice.text) });
-      }
-      // what the watchdog suspects of a run; a wait of its own already says more
-      for (const notice of ctx.get("watchdog")?.notices() ?? []) {
-        const key = `thread:${notice.threadId}`;
-        if (out.has(key)) continue;
-        const sessionId = codeLink?.sessionsOf(notice.projectId, undefined, { live: true, threadId: notice.threadId })[0]?.id;
-        out.set(key, {
-          key, projectId: notice.projectId, threadId: notice.threadId, itemId: notice.itemId, itemKey: itemKeyOf(notice.projectId, notice.itemId), kind: "suspect",
-          who: notice.itemId ? engineTitle(notice.engine) : null, text: clip(notice.text), ...(sessionId ? { sessionId } : {})
-        });
-      }
-      return [...out.values()].sort((x, y) => x.key.localeCompare(y.key));
-    };
 
     const open = async (target: AttentionTarget) => {
       // A terminal session goes to its cell while its project's Terminal window is open; anything else to the main window's panel.
@@ -531,34 +403,13 @@ export const attention = {
       }
     });
 
-    const refresh = () => {
-      timer = undefined;
-      const now = Date.now();
-      entries = collect().map((e) => {
-        const was = since.get(e.key);
-        return { ...e, since: was?.kind === e.kind ? was.at : now };
-      });
-      since = new Map(entries.map((e) => [e.key, { kind: e.kind, at: e.since }]));
-      if (process.platform !== "win32") app.setBadgeCount(entries.length);
-      ctx.ipc.send("attention.changed", entries);
-      ctx.emit("attention/changed", entries);
-      teller.update(entries);
-    };
-    const schedule = () => {
-      if (!timer) timer = setTimeout(refresh, 250);
-    };
-
     const lastSaid = (thread: ThreadSummary, runId: string): string | null => {
       const said = ctx.agent.store.messages(thread.projectId, thread.id).filter((m) => m.runId === runId && m.role === "agent" && m.block.type === "text");
       const block = said.at(-1)?.block;
       return block?.type === "text" ? block.text : null;
     };
 
-    ctx.ipc.handle("attention.list", () => entries);
     ctx.ipc.handle("attention.pushStatus", () => phone.lastFailure());
-    ctx.on("agent/event", (_threadId, event) => {
-      if (event.type === "pending" || event.type === "done") schedule();
-    });
     ctx.on("agent/run-ended", (run, thread) => {
       // The troubleshooter's test turn: its thread is gone already, and nobody waits on it.
       if (thread.surface === "probe") return;
@@ -568,29 +419,23 @@ export const attention = {
         run,
         run.status === "done" ? lastSaid(thread, run.id) : null
       );
-      schedule();
     });
     ctx.on("agent/limit-lifted", (_park, thread) => {
       const who = thread.itemId ? engineTitle(thread.engine) : null;
       teller.lifted({ key: `thread:${thread.id}`, projectId: thread.projectId, threadId: thread.id, itemId: thread.itemId, itemKey: itemKeyOf(thread.projectId, thread.itemId), who, text: null });
     });
-    ctx.on("codeLink/changed", schedule);
-    ctx.on("prFeedback/changed", schedule);
-    ctx.on("changeReview/changed", schedule);
-    ctx.on("dispatch/changed", schedule);
-    ctx.on("watchdog/changed", schedule);
-    ctx.on("agent/interrupted-changed", schedule);
-    ctx.on("db/opened", schedule);
+    ctx.on("attention/changed", (entries) => {
+      if (process.platform !== "win32") app.setBadgeCount(entries.length);
+      teller.update(entries);
+    });
     ctx.on("attention/open", (target) => void open(target));
     // Focusing a window is the person seeing it: stop the taskbar asking.
     const onFocus = (_e: unknown, win: BrowserWindow) => win.flashFrame(false);
     app.on("browser-window-focus", onFocus);
-    const sweep = setInterval(schedule, 30_000);
-    schedule();
+    // The list may have been read before anyone here listened: the first one this hears is what waited at launch.
+    ctx.attention.refresh();
     ctx.effect(
       () => () => {
-        clearTimeout(timer);
-        clearInterval(sweep);
         teller.dispose();
         app.off("browser-window-focus", onFocus);
         if (process.platform !== "win32") app.setBadgeCount(0);
