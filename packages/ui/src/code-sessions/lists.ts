@@ -54,7 +54,8 @@ export const NEW_MS = 60_000;
 export const isNewRow = (r: HereRow, now = Date.now()): boolean => statusOf(r) !== "done" && now - rowStartedAt(r) < NEW_MS;
 
 const RANK: Record<BarStatus, number> = { wait: 0, run: 1, idle: 2, done: 3 };
-export const rowStartedAt = (r: HereRow): number => (r.kind === "terminal" ? r.terminal.startedAt : r.kind === "session" ? r.session.startedAt : r.thread.createdAt);
+/** A terminal read as its agent's session started when that did: the terminal may have run other agents before it. */
+export const rowStartedAt = (r: HereRow): number => (r.kind === "terminal" ? Math.max(r.terminal.startedAt, r.session?.startedAt ?? 0) : r.kind === "session" ? r.session.startedAt : r.thread.createdAt);
 /** When the row last moved: its hooks' last word, else its start; a conversation's last update. */
 const movedAt = (r: HereRow): number => (r.kind === "thread" ? (r.session?.lastEventAt ?? r.thread.updatedAt) : r.kind === "terminal" && !r.session ? r.terminal.startedAt : (r.session!.lastEventAt ?? r.session!.startedAt));
 export const waitedSince = (r: HereRow): number => (r.kind === "thread" ? (r.thread.wait?.since ?? movedAt(r)) : movedAt(r));

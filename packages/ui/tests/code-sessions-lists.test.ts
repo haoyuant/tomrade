@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRow, TerminalRow, ThreadRow } from "@tomradex/code-sessions";
-import { activeRows, asksOnScreen, away, bundles, canAnswer, choicesOf, isNewRow, NEW_MS, sessionName, sidebarRows, statusOf } from "../src/code-sessions/lists";
+import { activeRows, asksOnScreen, away, bundles, canAnswer, choicesOf, isNewRow, NEW_MS, rowStartedAt, sessionName, sidebarRows, statusOf } from "../src/code-sessions/lists";
 import { DONE_SHOWN, DONE_SHOWN_FOR_MS, IDLE_SHOWN, keptEnded, THREAD_DONE_AFTER_MS } from "../src/lib/sessionBar";
 
 const row = (over: Partial<SessionRow> & { id: string }): SessionRow => ({
@@ -166,6 +166,9 @@ describe("the Terminal window's sidebar", () => {
     expect(isNewRow({ kind: "session", id: "b", session: row({ id: "b", startedAt: now - NEW_MS - 1 }) }, now)).toBe(false);
     expect(isNewRow({ kind: "session", id: "c", session: row({ id: "c", startedAt: fresh, state: "ended", endedAt: now }) }, now)).toBe(false);
     expect(isNewRow({ kind: "terminal", id: "t", terminal: terminal({ id: "t", startedAt: fresh }), session: null }, now)).toBe(true);
+    // A terminal open for days, read as the session its new agent just began.
+    expect(isNewRow({ kind: "terminal", id: "u", terminal: terminal({ id: "u", startedAt: 1 }), session: row({ id: "u1", startedAt: fresh }) }, now)).toBe(true);
+    expect(rowStartedAt({ kind: "terminal", id: "v", terminal: terminal({ id: "v", startedAt: 50 }), session: row({ id: "v1", startedAt: 9 }) })).toBe(50);
     expect(isNewRow({ kind: "thread", id: "h", thread: thread("h", { createdAt: fresh }), session: null }, now)).toBe(true);
   });
 
