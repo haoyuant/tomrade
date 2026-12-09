@@ -2,6 +2,8 @@
 import { Context, Service } from "cordis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Attention, keepList, type AttentionEntry } from "@tomradex/attention";
+import type { DigestFact, DigestSource } from "@tomradex/digest";
+import { digestSource } from "../src/digest.js";
 
 type Listener = (...args: unknown[]) => unknown;
 
@@ -181,6 +183,48 @@ describe("the list", () => {
   });
 });
 
+describe("in a digest", () => {
+  const entry = (patch: Partial<AttentionEntry>): AttentionEntry => ({ key: "thread:t1", projectId: "p", threadId: "t1", itemId: "1", itemKey: "TOM-1", kind: "question", who: "Claude Code", text: "Which database?", since: 100, ...patch });
+  const ticket = (id: string, patch: Record<string, unknown> = {}) => ({ id, key: `TOM-${id}`, title: `Ticket ${id}`, status: "doing", evidence: { resources: [], submissions: [], reviews: [] }, ...patch });
+  const sourceOf = (list: () => AttentionEntry[], tickets: ReturnType<typeof ticket>[] = [ticket("1")]) =>
+    digestSource({ items: { get: (_p: string, id: string) => tickets.find((t) => t.id === id) ?? null, listAll: () => tickets } } as unknown as Context, list);
+  const facts = (source: ReturnType<typeof sourceOf>, projectId = "p") => source.facts(projectId, { seq: 0, at: 0 }, 1_000) as DigestFact[];
+
+  it("gives what waits on the person in the project, with the ticket, who asks and since when", () => {
+    const list = [entry({}), entry({ key: "ask:a", threadId: null, itemId: null, itemKey: null, kind: "waiting", who: null, text: "Sam asks to run TOM-9 here" }), entry({ key: "thread:t9", projectId: "other" })];
+    expect(facts(sourceOf(() => list))).toMatchObject([
+      { section: "needs-you", itemId: "1", key: "TOM-1", title: "Ticket 1", at: 100, data: { kind: "question", who: "Claude Code", text: "Which database?" } },
+      { section: "needs-you", at: 100, data: { kind: "waiting", who: null, text: "Sam asks to run TOM-9 here" } }
+    ]);
+    expect(facts(sourceOf(() => list))[1]).not.toHaveProperty("key");
+  });
+
+  it("is the same fact while the same thing is asked, and another once something else is", () => {
+    let list = [entry({})];
+    const source = sourceOf(() => list);
+    const first = facts(source)[0]!.id;
+    // The app starting again starts `since` again; the question is the one already told.
+    list = [entry({ since: 900 })];
+    expect(facts(source)[0]!.id).toBe(first);
+    list = [entry({ text: "And which region?" })];
+    expect(facts(source)[0]!.id).not.toBe(first);
+    list = [entry({ kind: "permission" })];
+    expect(facts(source)[0]!.id).not.toBe(first);
+    // Asked and answered between two readings: in neither.
+    list = [];
+    expect(facts(source)).toEqual([]);
+  });
+
+  it("includes a delivery that waits for the person's review, until it is reviewed", () => {
+    const submitted = { id: "sub-1", report: "Wrote the  migration guide.", submittedAt: 400 };
+    const tickets = [ticket("1"), ticket("2", { status: "verifying", evidence: { resources: [], submissions: [{ id: "sub-0", report: "First try", submittedAt: 200 }, submitted], reviews: [{ submissionId: "sub-0" }] } })];
+    const source = sourceOf(() => [], tickets);
+    expect(facts(source)).toMatchObject([{ id: "review:2:sub-1", section: "needs-you", itemId: "2", key: "TOM-2", at: 400, data: { kind: "review", text: "Wrote the migration guide." } }]);
+    tickets[1]!.evidence.reviews.push({ submissionId: "sub-1" });
+    expect(facts(source)).toEqual([]);
+  });
+});
+
 describe("the service", () => {
   const fake = (name: string, impl: object) =>
     class extends Service {
@@ -210,6 +254,29 @@ describe("the service", () => {
     expect(sent).toEqual([["attention.changed", ctx.attention.list()]]);
     ctx.attention.refresh();
     await vi.waitFor(() => expect(heard).toHaveLength(2), { timeout: 2_000 });
+    await ctx.fiber.dispose();
+  });
+
+  it("registers its digest source only once the digest is loaded", async () => {
+    const state = world();
+    state.asks = [{ key: "a", projectId: "p", text: "Sam asks to run TOM-9 here" }];
+    const ctx = new Context();
+    const sources: DigestSource[] = [];
+    ctx.plugin(fake("agent", agentOf(state)));
+    ctx.plugin(fake("settings", { locale: () => "en" }));
+    ctx.plugin(fake("dispatch", { notices: () => state.asks }));
+    ctx.plugin(fake("items", { get: () => null, listAll: () => [] }));
+    ctx.plugin(Attention);
+    const heard: AttentionEntry[][] = [];
+    ctx.on("attention/changed", (entries) => void heard.push(entries));
+    await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 2_000 });
+    expect(sources).toEqual([]);
+    const digest = ctx.plugin(fake("digest", { source: (source: DigestSource) => (sources.push(source), () => {}) }));
+    await vi.waitFor(() => expect(sources).toHaveLength(1), { timeout: 2_000 });
+    expect(sources[0]!.id).toBe("attention");
+    expect(await sources[0]!.facts("p", { seq: 0, at: 0 }, 1)).toMatchObject([{ section: "needs-you", data: { kind: "waiting", text: "Sam asks to run TOM-9 here" } }]);
+    await digest.dispose();
+    expect(ctx.attention.list()).toHaveLength(1);
     await ctx.fiber.dispose();
   });
 });

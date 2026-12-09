@@ -612,6 +612,9 @@ importers:
       '@tomradex/db':
         specifier: workspace:*
         version: link:../db
+      '@tomradex/digest':
+        specifier: workspace:*
+        version: link:../digest
       '@tomradex/dispatch':
         specifier: workspace:*
         version: link:../dispatch
@@ -811,6 +814,9 @@ importers:
       '@tomradex/db':
         specifier: workspace:*
         version: link:../db
+      '@tomradex/digest':
+        specifier: workspace:*
+        version: link:../digest
       '@tomradex/domain':
         specifier: workspace:*
         version: link:../domain
@@ -841,6 +847,9 @@ importers:
       '@tomradex/mcp':
         specifier: workspace:*
         version: link:../mcp
+      '@tomradex/oplog':
+        specifier: workspace:*
+        version: link:../oplog
       '@tomradex/plugin-sdk':
         specifier: workspace:*
         version: link:../plugin-sdk
@@ -1837,6 +1846,9 @@ importers:
       '@tomradex/db':
         specifier: workspace:*
         version: link:../db
+      '@tomradex/digest':
+        specifier: workspace:*
+        version: link:../digest
       '@tomradex/domain':
         specifier: workspace:*
         version: link:../domain

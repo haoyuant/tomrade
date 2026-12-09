@@ -22,6 +22,7 @@
     "@tomradex/change-review": "workspace:*",
     "@tomradex/code-link": "workspace:*",
     "@tomradex/db": "workspace:*",
+    "@tomradex/digest": "workspace:*",
     "@tomradex/dispatch": "workspace:*",
     "@tomradex/ipc": "workspace:*",
     "@tomradex/items": "workspace:*",

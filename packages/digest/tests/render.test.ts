@@ -84,6 +84,14 @@ it("puts the sections in one order and leaves out the empty ones", () => {
   expect(message.body).toContain("- 3 waiting in the inbox");
 });
 
+it("tells a session that failed once, under Failed, and under Needs you from then on", () => {
+  const stuck = fact("needs-you", "TOM-4", "Broken", { kind: "stuck", who: "Claude Code", text: "tests would not start" }, { new: false });
+  const first = renderDigest([project([stuck, fact("failed", "TOM-4", "Broken", { state: "error", summary: "tests would not start" })])], UTC)!;
+  expect(first.body).toBe("Failed\n- TOM-4 “Broken” stopped with an error: tests would not start.");
+  const later = renderDigest([project([stuck, fact("failed", "TOM-4", "Broken", { state: "error" }, { new: false }), fact("merged", "TOM-5", "Other")])], UTC)!;
+  expect(later.body).toBe("Needs you\n- TOM-4 “Broken”: Claude Code stopped: tests would not start\n\nDone\n- TOM-5 “Other” was merged.");
+});
+
 it("orders a section's lines by the ticket's priority, then its rank", () => {
   const place: Record<string, { priority: number; rank: number }> = { "id-TOM-1": { priority: 1, rank: 1 }, "id-TOM-2": { priority: 3, rank: 9 }, "id-TOM-3": { priority: 3, rank: 2 } };
   const message = renderDigest([project(["TOM-1", "TOM-2", "TOM-3", "TOM-4"].map((key) => fact("failed", key, key.toLowerCase(), { state: "lost" })), { order: (id) => place[id] ?? null })])!;

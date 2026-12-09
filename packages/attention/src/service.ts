@@ -3,6 +3,7 @@ import type {} from "@tomradex/agent";
 import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/settings";
 import type { AttentionEntry } from "./entry.js";
+import { digestSource } from "./digest.js";
 import { gather } from "./gather.js";
 
 declare module "cordis" {
@@ -96,6 +97,8 @@ export class Attention extends Service {
     });
     this.home.effect(() => () => this.kept?.dispose(), "attention list");
     this.home.inject(["ipc"], (ctx) => ctx.ipc.handle("attention.list", () => this.list()));
+    // Only with the digest loaded; without it nothing here changes.
+    this.home.inject(["digest", "items"], (ctx) => void ctx.digest.source(digestSource(ctx, () => this.list())));
   }
 
   /** The list as it was last read. */
