@@ -1,0 +1,7 @@
+/*
+ * Thanks to @ab2525. Their Workcheck proposal (#870, PR #879) is where this package comes from:
+ * a digest of what changed since the last check, gathered with no model, every fact with an id
+ * that changes only when what it describes does. The gathering here started as that PR's digest.ts.
+ */
+export { Digest, Digest as default } from "./service.js";
+export { MAX_FACTS, hasNews, type DigestFact, type DigestPosition, type DigestReading, type DigestSince, type DigestSource, type Fact } from "./facts.js";

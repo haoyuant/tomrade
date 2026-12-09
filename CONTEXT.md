@@ -65,6 +65,15 @@ change and asks before writing them. A ticket whose goal changes substantially
 is cancelled and replaced by a new one, and its dependencies move to the
 replacement.
 
+**Digest**:
+What changed in a project since the person was last told, as facts gathered
+with no model. A fact's id changes only when what it describes changes, so a
+fact that still stands is news once. Each project has one position on this
+machine: reading leaves it where it is, telling the person moves it, and
+everything that tells (the assistant, a digest sent on its own) shares it. The
+facts come from sources, registered by the packages that own them.
+_Avoid_: Workcheck, roundup, summary
+
 Concurrent independent evidence additions merge. Incompatible deliveries,
 conflicting reviews or undo that would break submitted references stop sync for
 reconciliation rather than silently declaring a false completion.
