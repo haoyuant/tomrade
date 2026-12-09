@@ -5,3 +5,4 @@
  */
 export { Digest, Digest as default } from "./service.js";
 export { MAX_FACTS, hasNews, type DigestFact, type DigestPosition, type DigestReading, type DigestSince, type DigestSource, type Fact } from "./facts.js";
+export { renderDigest, type DigestMessage, type RenderOptions, type RenderProject } from "./render.js";
