@@ -104,6 +104,8 @@ export interface ShiftTicket {
   origin?: { fromId: string; fromKey: string; why: string };
   /** The person added it to a run already going, at this moment. */
   joinedAt?: number;
+  /** It stopped, and the person put it back in the queue at this moment: it goes on where it was. */
+  retriedAt?: number;
   /** What stopped it, while it is limited. `noEngine`: no other agent could take it, so it waits this one out. */
   limit?: { cause: LimitCause; noEngine?: boolean };
   /** Oldest first; the last `to` is the agent it goes on with. */
@@ -139,7 +141,7 @@ export interface ShiftStep {
   why: Why | null;
 }
 
-export type StepKind = "started" | "limited" | "delivered" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "reconfigured" | "edit-refused" | "switched";
+export type StepKind = "started" | "limited" | "delivered" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "reconfigured" | "edit-refused" | "switched";
 
 export interface NightShift {
   id: string;
@@ -217,6 +219,9 @@ export const takeOverLine = (from: string, cause: LimitCause, said: string | und
     said ? `Its last note: ${said}` : "",
     "Its commits and any uncommitted changes are here and are part of the work: read git log and git status first, keep them, and go on from where it stopped."
   ].filter(Boolean).join("\n");
+
+/** What the agent of a ticket put back in the queue is told when its turn comes again. */
+export const retryLine = "The auto run put this ticket back in its queue after it stopped, and its turn has come again: whatever it waited on has landed. Bring your branch up to date with the default branch first, then carry on from where the work stopped.";
 
 export const MAX_RESUMES = 5;
 /** Two minutes between looks at a pull request's checks, for an hour and a half. */

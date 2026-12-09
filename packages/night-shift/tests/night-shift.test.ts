@@ -1708,3 +1708,141 @@ describe("a delivery with no pull request", () => {
     }
   });
 });
+
+describe("a ticket that stopped goes back in the queue", () => {
+  type T = Awaited<ReturnType<typeof boot>>;
+  const ticketOf = (t: T, id: string) => t.s.current(t.project.id)?.tickets.find((x) => x.itemId === id);
+  const sessionOf = (t: T, id: string) => t.code.sessionsList.find((s) => s.itemIds.includes(id))!;
+  /** Two tickets at work side by side; the first one's session is the one these tests stop. */
+  const going = async (t: T, more: Record<string, unknown> = {}) => {
+    const [a, b] = [t.make("A"), t.make("B")];
+    const shift = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2, ...more });
+    await t.s.tick();
+    // what starts later must read as the later session
+    sessionOf(t, a.id).startedAt -= 1000;
+    return { a, b, shift };
+  };
+
+  it("one that failed starts again in its conversation, on its branch, and the run says so", async () => {
+    const t = await boot();
+    try {
+      const { a, b, shift } = await going(t);
+      sessionOf(t, a.id).state = "error";
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "failed", canRetry: true });
+      expect(ticketOf(t, b.id)).toMatchObject({ state: "running", canRetry: false });
+      t.s.edit(t.project.id, shift.id, { retry: [a.id] });
+      await t.s.tick();
+      expect(t.code.starts.map((x) => x.itemId)).toEqual([a.id, b.id, a.id]);
+      expect(String(t.code.starts[2]!.opts.message)).toMatch(/back in its queue/);
+      expect(String(t.code.starts[0]!.opts.message)).not.toMatch(/back in its queue/);
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running", threadId: `th-${a.id}`, branch: `b/${a.id}`, resumes: 0, canRetry: false });
+      expect(ticketOf(t, a.id)?.retriedAt).toBeGreaterThan(0);
+      expect((t.s.current(t.project.id)?.steps ?? []).filter((step) => step.kind === "retried").map((step) => step.key)).toEqual([a.key]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("with something it waits on still open, it waits, and starts by itself once that has merged", async () => {
+    const t = await boot();
+    try {
+      const { a, b, shift } = await going(t, { autoMerge: true });
+      // its agent ended its turn with nothing delivered: B has to land first
+      sessionOf(t, a.id).state = "waiting";
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "needs-you", why: { kind: "stopped" }, canRetry: true });
+      t.items.update(t.project.id, b.id, { blocks: [a.id] }, "human");
+      t.s.edit(t.project.id, shift.id, { retry: [a.id] });
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", why: { kind: "waits-upstream", keys: [b.key] }, threadId: `th-${a.id}` });
+      expect(t.code.starts).toHaveLength(2);
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "human");
+      sessionOf(t, b.id).state = "idle";
+      await vi.waitFor(async () => {
+        await t.s.tick(Date.now() + 3 * 60_000);
+        expect(t.code.starts.map((x) => x.itemId)).toEqual([a.id, b.id, a.id]);
+      });
+      expect(t.code.merges).toEqual([b.id]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("refuses one at work, one delivered, one whose agent asked a question, and one not in the run", async () => {
+    const t = await boot();
+    try {
+      const { a, b, shift } = await going(t, { concurrency: 3 });
+      const outside = t.make("Outside");
+      // a third at work keeps the run open while the other two stop
+      t.s.edit(t.project.id, shift.id, { add: [t.make("C").id] });
+      await t.s.tick();
+      const retry = (id: string, more: Record<string, unknown> = {}) => () => t.s.edit(t.project.id, shift.id, { retry: [id], ...more });
+      expect(retry(a.id)).toThrow(/has not stopped/);
+      expect(retry(outside.id)).toThrow(/is not in this run/);
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "human");
+      sessionOf(t, b.id).state = "idle";
+      Object.assign(sessionOf(t, a.id), { state: "waiting", ask: { text: "Which one?" } });
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "needs-you", why: { kind: "asked" }, canRetry: false });
+      expect(retry(a.id)).toThrow(/waiting for your answer/);
+      expect(retry(b.id)).toThrow(/is delivered/);
+      sessionOf(t, a.id).state = "error";
+      Object.assign(sessionOf(t, a.id), { ask: null });
+      await t.s.tick();
+      expect(retry(a.id, { remove: [{ itemId: a.id, stop: true }] })).toThrow(/cannot leave the plan and go back/);
+      expect(t.code.starts).toHaveLength(3);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("takes none once the run is stopping", async () => {
+    const t = await boot();
+    try {
+      const { a, shift } = await going(t);
+      sessionOf(t, a.id).state = "error";
+      await t.s.tick();
+      t.s.stop(t.project.id, shift.id);
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "failed", canRetry: false });
+      expect(() => t.s.edit(t.project.id, shift.id, { retry: [a.id] })).toThrow(/finishing/);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("leaves alone one that moved on before the change arrived", async () => {
+    const t = await boot();
+    try {
+      const { a } = await going(t);
+      const stored = t.s.current(t.project.id)!;
+      const applied = applyEdit(stored, { add: [], remove: [], nodes: {}, retry: [a.id] }, 5);
+      expect(applied.shift.tickets.find((x) => x.itemId === a.id)).toMatchObject({ state: "running" });
+      expect(applied.steps).toMatchObject([{ kind: "edit-refused", why: { kind: "edit-late" } }]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("on an agent's ask it is the person's to allow, and nothing goes back where nobody can be asked", async () => {
+    const t = await boot();
+    try {
+      const { a } = await going(t);
+      sessionOf(t, a.id).state = "error";
+      await t.s.tick();
+      const by = "ai:test" as const;
+      expect(await t.ctx.tools.execute("edit_night_shift", { retry: [a.key] }, { by, projectId: t.project.id })).toMatchObject({ changed: false });
+      const questions: string[] = [];
+      const inRun = (said: string) => ({ by, projectId: t.project.id, ask: async (text: string) => (questions.push(text), said) });
+      expect(await t.ctx.tools.execute("edit_night_shift", { retry: [a.key] }, inRun("Don't"))).toMatchObject({ changed: false });
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "failed" });
+      expect(questions[0]).toContain(`↻ ${a.key} A`);
+      expect(await t.ctx.tools.execute("edit_night_shift", { retry: [a.key] }, inRun("Change it"))).toMatchObject({ changed: true, retried: [a.key] });
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+});

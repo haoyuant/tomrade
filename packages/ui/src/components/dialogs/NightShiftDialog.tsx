@@ -82,7 +82,7 @@ function PlanViewSwitch({ view, onChange }: { view: "graph" | "list"; onChange: 
   );
 }
 
-function TicketRows({ shift, onOpenIssue }: { shift: NightShiftView; onOpenIssue: (id: string) => void }) {
+function TicketRows({ shift, onOpenIssue, retry }: { shift: NightShiftView; onOpenIssue: (id: string) => void; retry?: (ticket: NightShiftView["tickets"][number]) => ReactNode }) {
   const { t } = useI18n();
   return (
     <div className="inbox-list" data-testid="night-shift-tickets">
@@ -94,6 +94,7 @@ function TicketRows({ shift, onOpenIssue }: { shift: NightShiftView; onOpenIssue
             {ticket.note && <p className="meta-txt">{ticket.note}</p>}
             {ticket.origin && <p className="meta-txt">{t("nightShift.addedFrom", { key: ticket.origin.fromKey, why: ticket.origin.why })}</p>}
           </div>
+          {retry?.(ticket)}
           <Tag tone={ticket.state === "needs-you" || ticket.state === "failed" ? "strong" : "faint"}>{t(`nightShift.state_${ticket.state}` as MessageKey)}</Tag>
         </div>
       ))}
@@ -289,9 +290,21 @@ function Going({ projectId, shift, onClose, onOpenIssue }: { projectId: string; 
       }
     );
   const ready = (engines.data ?? []).filter((e) => e.ok && e.capabilities.includes("code") && (shift.settings.mode === "terminal" || !e.terminalOnly));
+  // The press is the person's word, so it goes at once and not through a draft.
+  const retry = (ticket: NightShiftView["tickets"][number]) =>
+    ticket.canRetry && (
+      <button type="button" className="btn btn-ghost" data-testid="plan-retry" title={t("nightShift.retryHint")} disabled={edit.isPending} onClick={() => edit.mutate({ id: shift.id, change: { retry: [ticket.itemId] } }, { onError: (err) => toast(errorSpec(err)) })}>
+        <Icon name="i-redo" size={13} /> {t("nightShift.retry")}
+      </button>
+    );
   // what has begun keeps the settings it began with
   const settingsOf = (item: Item) =>
-    live && (byId.has(item.id) ? byId.get(item.id)!.state === "queued" : joinable.has(item.id)) && (
+    !live && byId.get(item.id)?.canRetry ? (
+      <div className="stack-2">
+        <p className="meta-txt">{t("nightShift.retryHint")}</p>
+        <div>{retry(byId.get(item.id)!)}</div>
+      </div>
+    ) : live && (byId.has(item.id) ? byId.get(item.id)!.state === "queued" : joinable.has(item.id)) && (
       <NodeConfigPanel
         item={item}
         rule={(workRules.data ?? []).find((r) => r.id === ruleMatches.data?.[item.id])}
@@ -337,7 +350,7 @@ function Going({ projectId, shift, onClose, onOpenIssue }: { projectId: string; 
             {shift.halt && <span className="meta-txt" role="status" data-testid="plan-edit-halted">{t("nightShift.editHaltedHint")}</span>}
           </div>
           {live && <PlanDiff added={adds.size} removed={removes.size} configured={configured.filter((id) => !adds.has(id)).length} impacts={impacts} stopping={stopping} note={note} busy={edit.isPending} onAddThem={addAll} onDiscard={reset} onApply={apply} />}
-          {view === "graph" ? graph : <TicketRows shift={shift} onOpenIssue={onOpenIssue} />}
+          {view === "graph" ? graph : <TicketRows shift={shift} onOpenIssue={onOpenIssue} retry={retry} />}
           <Timeline shift={shift} onOpenIssue={onOpenIssue} />
         </div>
       </DialogBody>
