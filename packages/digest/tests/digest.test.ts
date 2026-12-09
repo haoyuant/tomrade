@@ -6,16 +6,19 @@ import type { Context } from "cordis";
 import { expect, it } from "vitest";
 import { fresh, settle as ready } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
-import { Digest, hasNews, type DigestFact, type DigestSource } from "@tomradex/digest";
+import { Digest, hasNews, type DigestFact, type DigestReading, type DigestSource } from "@tomradex/digest";
 
-async function boot() {
-  const f = await fresh({ plugins: [Tools, Digest] });
+async function boot(config: Record<string, unknown> = {}) {
+  const f = await fresh({ plugins: [Tools, [Digest, config]] });
   await ready();
   const p = f.project.id;
   const board = f.boards.list(p)[0]!.id;
   const make = (title: string, extra: Record<string, unknown> = {}) => f.items.create({ projectId: p, boardId: board, title, status: "todo", workType: "coding", by: "human", ...extra });
   const digest = f.ctx.digest;
-  const told = (reading = digest.read(p)) => digest.settle(p, reading.position, reading.asOf);
+  const told = async (given?: DigestReading) => {
+    const reading = given ?? (await digest.read(p));
+    digest.settle(p, reading.position, reading.asOf);
+  };
   return { ...f, p, make, digest, told };
 }
 
@@ -25,13 +28,13 @@ const plugin = (s: DigestSource) => ({ name: `source-${s.id}`, inject: ["digest"
 it("a move after the position is a new fact, and is gone once told", async () => {
   const t = await boot();
   const a = t.make("A");
-  t.told();
+  await t.told();
   t.items.update(t.p, a.id, { status: "verifying" }, "ai:test");
-  const reading = t.digest.read(t.p);
+  const reading = (await t.digest.read(t.p));
   expect(reading.facts).toMatchObject([{ section: "moved", itemId: a.id, key: a.key, title: "A", new: true, data: { from: "todo", to: "verifying", by: "ai:test" } }]);
   expect(hasNews(reading)).toBe(true);
-  t.told(reading);
-  const after = t.digest.read(t.p);
+  await t.told(reading);
+  const after = (await t.digest.read(t.p));
   expect(after.facts).toEqual([]);
   expect(hasNews(after)).toBe(false);
 });
@@ -39,37 +42,37 @@ it("a move after the position is a new fact, and is gone once told", async () =>
 it("reading does not move the position; settling does", async () => {
   const t = await boot();
   const a = t.make("A");
-  t.told();
+  await t.told();
   t.items.update(t.p, a.id, { status: "doing" }, "human");
-  const first = t.digest.read(t.p);
-  expect(t.digest.read(t.p).facts).toEqual(first.facts);
+  const first = (await t.digest.read(t.p));
+  expect((await t.digest.read(t.p)).facts).toEqual(first.facts);
   expect(first.position.seq).toBeGreaterThan(first.since.seq);
-  t.told(first);
+  await t.told(first);
   expect(t.digest.told(t.p)).toMatchObject({ seq: first.position.seq, seen: first.facts.map((f) => f.id) });
-  expect(t.digest.read(t.p).since.seq).toBe(first.position.seq);
+  expect((await t.digest.read(t.p)).since.seq).toBe(first.position.seq);
 });
 
 it("a ticket that moved several times is one fact, from where it started to where it ended up", async () => {
   const t = await boot();
   const a = t.make("A");
   const b = t.make("B");
-  t.told();
+  await t.told();
   t.items.update(t.p, a.id, { status: "doing" }, "ai:test");
   t.items.update(t.p, a.id, { status: "verifying" }, "sync:git");
   t.items.update(t.p, b.id, { status: "doing" }, "human");
   t.items.update(t.p, b.id, { status: "todo" }, "human");
   t.items.update(t.p, a.id, { title: "A, renamed" }, "human");
-  const moved = t.digest.read(t.p).facts.filter((f) => f.section === "moved");
+  const moved = (await t.digest.read(t.p)).facts.filter((f) => f.section === "moved");
   // B came back to where it was: nothing to tell.
   expect(moved).toMatchObject([{ itemId: a.id, title: "A, renamed", data: { from: "todo", to: "verifying", by: "sync:git" } }]);
 });
 
 it("a ticket an agent filed is a created fact; a person's own is not", async () => {
   const t = await boot();
-  t.told();
+  await t.told();
   const filed = t.make("Found on the way", { by: "ai:claude" });
   t.make("Mine");
-  expect(t.digest.read(t.p).facts).toMatchObject([{ id: `created:${filed.id}`, section: "created", itemId: filed.id, new: true, data: { by: "ai:claude" } }]);
+  expect((await t.digest.read(t.p)).facts).toMatchObject([{ id: `created:${filed.id}`, section: "created", itemId: filed.id, new: true, data: { by: "ai:claude" } }]);
 });
 
 it("a project never told is read a day back", async () => {
@@ -77,47 +80,101 @@ it("a project never told is read a day back", async () => {
   const a = t.make("A");
   t.items.update(t.p, a.id, { status: "doing" }, "human");
   expect(t.digest.told(t.p)).toBeNull();
-  expect(t.digest.read(t.p).facts.map((f) => f.section)).toEqual(["moved"]);
+  expect((await t.digest.read(t.p)).facts.map((f) => f.section)).toEqual(["moved"]);
   // The same history read two days later is too old to be news.
-  const later = t.digest.read(t.p, Date.now() + 2 * 86_400_000);
+  const later = (await t.digest.read(t.p, Date.now() + 2 * 86_400_000));
   expect(later.facts).toEqual([]);
   expect(later.position.seq).toBe(later.since.seq);
 });
 
 it("a source's facts are read while its plugin is loaded, and a fact that still stands is new only once", async () => {
   const t = await boot();
-  t.told();
+  await t.told();
   const wait: DigestFact = { id: "wait:1", section: "needs-you", data: { text: "Which database?" } };
   const fiber = t.ctx.plugin(plugin(source("asks", () => [wait])));
   await ready();
-  const first = t.digest.read(t.p);
+  const first = (await t.digest.read(t.p));
   expect(first.facts).toMatchObject([{ id: "wait:1", new: true }]);
-  t.told(first);
-  expect(t.digest.read(t.p).facts).toMatchObject([{ id: "wait:1", new: false }]);
+  await t.told(first);
+  expect((await t.digest.read(t.p)).facts).toMatchObject([{ id: "wait:1", new: false }]);
   await fiber.dispose();
-  expect(t.digest.read(t.p).facts).toEqual([]);
+  expect((await t.digest.read(t.p)).facts).toEqual([]);
 });
 
 it("a source that throws costs its own facts only", async () => {
   const t = await boot();
   const a = t.make("A");
-  t.told();
+  await t.told();
   t.items.update(t.p, a.id, { status: "doing" }, "human");
   t.ctx.plugin(plugin(source("broken", () => {
     throw new Error("no");
   })));
   await ready();
-  expect(t.digest.read(t.p).facts.map((f) => f.section)).toEqual(["moved"]);
+  expect((await t.digest.read(t.p)).facts.map((f) => f.section)).toEqual(["moved"]);
+});
+
+it("a source may take its time, and one that takes too long costs its own facts only", async () => {
+  const t = await boot({ sourceMs: 60 });
+  await t.told();
+  t.ctx.plugin(plugin({ id: "slow", facts: async () => [{ id: "checks:1", section: "checks", data: { state: "passed" } }] }));
+  t.ctx.plugin(plugin({ id: "stuck", facts: () => new Promise<DigestFact[]>(() => {}) }));
+  await ready();
+  expect((await t.digest.read(t.p)).facts.map((f) => f.id)).toEqual(["checks:1"]);
+});
+
+it("a ticket whose last open blocker closed is unblocked, with the blockers that closed named", async () => {
+  const t = await boot();
+  const [a, b, c, d] = [t.make("A"), t.make("B"), t.make("C"), t.make("D")];
+  t.items.addRelation(t.p, a.id, c.id);
+  t.items.addRelation(t.p, b.id, c.id);
+  t.items.addRelation(t.p, a.id, d.id);
+  t.items.addRelation(t.p, c.id, d.id);
+  await t.told();
+  t.items.update(t.p, a.id, { status: "done" }, "sync:git");
+  // B still blocks C, and C still blocks D.
+  expect((await t.digest.read(t.p)).facts.filter((f) => f.section === "unblocked")).toEqual([]);
+  t.items.update(t.p, b.id, { status: "done" }, "sync:git");
+  const reading = await t.digest.read(t.p);
+  expect(reading.facts.filter((f) => f.section === "unblocked")).toMatchObject([{ itemId: c.id, key: c.key, title: "C", new: true, data: { blockers: [a.key, b.key] } }]);
+  await t.told(reading);
+  expect((await t.digest.read(t.p)).facts).toEqual([]);
+  // A blocker that closed before the position is not named again.
+  t.items.update(t.p, c.id, { status: "cancelled" }, "human");
+  expect((await t.digest.read(t.p)).facts.filter((f) => f.section === "unblocked")).toMatchObject([{ itemId: d.id, data: { blockers: [c.key] } }]);
+});
+
+it("a ticket in Doing or Verifying that nothing happened on for the set days is stale, once", async () => {
+  const t = await boot({ staleDays: 3 });
+  const DAY = 86_400_000;
+  const [a, b, c] = [t.make("A", { status: "doing" }), t.make("B", { status: "verifying" }), t.make("C", { status: "doing" })];
+  t.make("Waiting", { status: "todo" });
+  await t.told();
+  const now = Date.now();
+  // What a source saw on a ticket counts as something happening on it.
+  const seen = new Map([[c.id, now + 3 * DAY]]);
+  t.ctx.plugin(plugin({ id: "sessions", facts: () => [], activity: () => seen }));
+  await ready();
+  expect((await t.digest.read(t.p, now + 2 * DAY)).facts).toEqual([]);
+  const reading = await t.digest.read(t.p, now + 4 * DAY);
+  expect(reading.facts.map((f) => [f.section, f.itemId, f.data.idleDays, f.new])).toEqual(expect.arrayContaining([["stale", a.id, 4, true], ["stale", b.id, 4, true]]));
+  expect(reading.facts).toHaveLength(2);
+  expect(reading.facts[0]!.data).toMatchObject({ status: expect.stringMatching(/doing|verifying/) });
+  t.digest.settle(t.p, reading.position, reading.asOf);
+  expect((await t.digest.read(t.p, now + 5 * DAY)).facts.map((f) => f.new)).toEqual([false, false]);
+  // Something happening on it ends that, and the next silence is told again.
+  seen.set(a.id, now + 4 * DAY);
+  expect((await t.digest.read(t.p, now + 5 * DAY)).facts.map((f) => f.itemId)).toEqual([b.id]);
+  expect((await t.digest.read(t.p, now + 8 * DAY)).facts.map((f) => [f.itemId, f.data.idleDays, f.new])).toEqual(expect.arrayContaining([[a.id, 4, true], [b.id, 8, false]]));
 });
 
 it("over the cap, every section stays represented and the rest is counted", async () => {
   const t = await boot();
-  t.told();
+  await t.told();
   for (let i = 0; i < 45; i++) t.items.update(t.p, t.make(`Busy ${i}`).id, { status: "doing" }, "ai:test");
   t.make("Idea", { by: "ai:claude" });
   t.ctx.plugin(plugin(source("asks", () => [{ id: "wait:1", section: "needs-you", data: {} }])));
   await ready();
-  const reading = t.digest.read(t.p);
+  const reading = (await t.digest.read(t.p));
   expect(reading.facts).toHaveLength(40);
   expect(reading.more).toBe(7);
   expect(new Set(reading.facts.map((f) => f.section))).toEqual(new Set(["moved", "created", "needs-you"]));
@@ -129,17 +186,17 @@ it("each project has its own position", async () => {
   const t = await boot();
   const other = t.projects.create({ name: "Other" });
   const a = t.make("A");
-  t.told();
+  await t.told();
   t.items.update(t.p, a.id, { status: "doing" }, "human");
-  t.told();
+  await t.told();
   expect(t.digest.told(other.id)).toBeNull();
-  expect(t.digest.read(t.p).facts).toEqual([]);
+  expect((await t.digest.read(t.p)).facts).toEqual([]);
 });
 
 it("the tool returns the facts and counts them as told, unless it only peeks", async () => {
   const t = await boot();
   const a = t.make("A");
-  t.told();
+  await t.told();
   t.items.update(t.p, a.id, { status: "verifying" }, "ai:test");
   const call = (args: Record<string, unknown> = {}) => t.ctx.tools.execute("read_digest", args, { by: "ai:test", projectId: t.p }) as Promise<{ new: number; more: number; since: string; facts: Record<string, unknown>[] }>;
   const peeked = await call({ peek: true });

@@ -31,7 +31,9 @@ export interface DigestSince {
 export interface DigestSource {
   id: string;
   /** What it has to say now. A fact that still stands is given again at every reading; its id says it is the same one. */
-  facts(projectId: string, since: DigestSince, now: number): DigestFact[];
+  facts(projectId: string, since: DigestSince, now: number): DigestFact[] | Promise<DigestFact[]>;
+  /** When it last saw something happen on each ticket, by ticket id: a ticket something still happens on is not stale. */
+  activity?(projectId: string): Map<string, number>;
 }
 
 /** What settling writes: the history told, and the facts told with it. */

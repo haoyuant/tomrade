@@ -13,6 +13,7 @@
     { "path": "../change-review" },
     { "path": "../code-link" },
     { "path": "../db" },
+    { "path": "../digest" },
     { "path": "../dispatch" },
     { "path": "../ipc" },
     { "path": "../items" },

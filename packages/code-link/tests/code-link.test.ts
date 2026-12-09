@@ -12,6 +12,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { CodeLink, GitMemo, TABLES, askLineIn, scanRepo, deliveryMerged, doingLine, permissionAsk, questionAsk, type CodeLinkView, type ForgePull } from "@tomradex/code-link";
 import { CODE_WORDS } from "../src/words.js";
 import { Contributions } from "@tomradex/contributions";
+import { Digest } from "@tomradex/digest";
 import { Repos } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
 import { Settings } from "@tomradex/settings";
@@ -116,6 +117,21 @@ describe("code link", () => {
         { name: "zz-plugins", path: second.checkout },
         { name: world.repo.name, path: path.join(world.checkout, "src") }
       ]);
+    } finally {
+      await world.ctx.fiber.dispose();
+    }
+  });
+
+  it("gives the digest its facts only while the digest is loaded", async () => {
+    const world = await machine(codeRepo());
+    try {
+      expect(world.ctx.get("digest")).toBeUndefined();
+      const digest = world.ctx.plugin(Digest);
+      await settle();
+      expect(() => world.ctx.digest.source({ id: "code-link", facts: () => [] })).toThrow(/already registered/);
+      expect((await world.ctx.digest.read(world.project.id)).facts.filter((f) => f.section !== "moved" && f.section !== "created")).toEqual([]);
+      await digest.dispose();
+      expect(world.codeLink.links(world.project.id)).toEqual([]);
     } finally {
       await world.ctx.fiber.dispose();
     }

@@ -24,6 +24,9 @@
       "path": "../db"
     },
     {
+      "path": "../digest"
+    },
+    {
       "path": "../domain"
     },
     {

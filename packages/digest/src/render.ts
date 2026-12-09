@@ -121,7 +121,9 @@ function sectionsOf(project: RenderProject, w: DigestWords, when: When): Record<
       .map((l) => l.line);
   };
 
-  const needsYou = of("needs-you").map((fact) => {
+  // A session that failed is told under Failed; while that line stands, the same ticket's "stopped" is not said twice.
+  const broken = new Set(of("failed").flatMap((f) => f.itemId ?? []));
+  const needsYou = of("needs-you").filter((f) => !(f.data.kind === "stuck" && f.itemId && broken.has(f.itemId))).map((fact) => {
     const kind = text(fact.data.kind);
     const said = text(fact.data.text);
     const who = text(fact.data.who) || w("assistant");
