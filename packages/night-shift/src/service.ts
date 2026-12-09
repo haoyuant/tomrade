@@ -22,6 +22,7 @@ import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
 import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, advance, awaitsPerson, failTicket, isStuck, outOfEngines, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
+import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
 
 /** "Until it is done" still ends: a run nothing can finish must not stay open for good. */
@@ -223,7 +224,7 @@ const OPEN_TO_START = new Set(["backlog", "todo", "doing", "verifying"]);
 const RETRYABLE = new Set(["backlog", "todo", "doing"]);
 
 /** What a report came to, waiting for the run's next pass: only a pass writes a run, so a report never races one. */
-type Arrival = { ticket: ShiftTicket; why: string; fromKey: string } | { finding: ShiftFinding } | { edit: ShiftEdit } | { verdict: Verdict };
+type Arrival = { ticket: ShiftTicket; why: string; fromKey: string } | { finding: ShiftFinding } | { edit: ShiftEdit } | { verdict: Verdict } | { wait: { itemId: string; on: WaitOn; text: string; refused: WaitRefused | null } };
 /** What the run's model made of a delivery with no pull request; null when no model answered. */
 interface Verdict { itemId: string; submission: string; judgement: Judgement | null }
 
@@ -393,6 +394,8 @@ export class NightShifts extends Service {
       case "found": return w("foundFrom", { key: why.fromKey, text: why.text });
       case "switched": return w(why.cause === "balance" ? "switchedBalance" : "switchedLimit", { from: this.engineTitle(why.from), to: this.engineTitle(why.to) });
       case "no-engine": return w("noEngine", { engine: this.engineTitle(why.engine) });
+      case "waits-on": return w("waitsOn", { key: why.key, text: why.text });
+      case "wait-refused": return w("waitRefused", { key: why.key, text: why.text, reason: w(`waitRefused_${why.reason}`, { key: why.key }) });
     }
   }
 
@@ -605,6 +608,53 @@ export class NightShifts extends Service {
     return { outcome: "inserted", key: item.key, why };
   }
 
+  /**
+   * An agent says its ticket cannot be delivered until another has landed. The run takes its word and asks only
+   * whether the wait would end without a person: if so the ticket goes back in the queue behind that one, and if not
+   * the reason it stops with names it. Either way the agent is told to end its turn.
+   */
+  wait(projectId: string, fromKey: string, onKey: string, text: string): { waiting: boolean; on: string; note: string } {
+    const shift = this.running(projectId);
+    const from = shift?.tickets.find((t) => t.key === fromKey.toUpperCase());
+    if (!shift || !from) throw new Error(`No auto run is working on ${fromKey}: record the dependency with update_item instead`);
+    if (from.state !== "running") throw new Error(`${from.key} is not at work in this run`);
+    const upstream = this.home.items.getByKey(projectId, onKey.toUpperCase());
+    if (!upstream) throw new Error(`${onKey} is not on the backlog: file it with report_finding first, and pass the key it returns`);
+    if (upstream.id === from.itemId) throw new Error("A ticket cannot wait on itself");
+    if (upstream.status === "done") return { waiting: false, on: upstream.key, note: `${upstream.key} is done already: bring your branch up to date with the default branch and go on.` };
+    if (upstream.status === "cancelled") throw new Error(`${upstream.key} was cancelled, so nothing will land from it: go on without it, or say what you need with report_finding`);
+    const pending = this.arrivals.get(projectId) ?? [];
+    // What triage just let in joins at the next pass, the same one this reaches.
+    const tickets = [...shift.tickets, ...pending.flatMap((a) => ("ticket" in a ? [a.ticket] : []))];
+    const on: WaitOn = {
+      itemId: upstream.id,
+      key: upstream.key,
+      elsewhere: (upstream.status === "doing" || upstream.status === "verifying") && !tickets.some((t) => t.itemId === upstream.id),
+      cycle: this.dependsOn(projectId, upstream.id, from.itemId)
+    };
+    const refused = cannotWait({ ...shift, tickets }, from, on);
+    if (!refused) this.home.items.addRelation(projectId, upstream.id, from.itemId, "ai:night-shift");
+    this.arrivals.set(projectId, [...pending, { wait: { itemId: from.itemId, on, text: text.trim(), refused } }]);
+    this.kick(0);
+    if (refused) return { waiting: false, on: upstream.key, note: `The run cannot wait for ${upstream.key} by itself: ${REFUSED_TO_AGENT[refused]}. The person will be shown that this ticket waits on ${upstream.key}. End your turn now, and do not work around it.` };
+    return { waiting: true, on: upstream.key, note: `Recorded: ${upstream.key} blocks ${from.key}. End your turn now and do nothing more on this ticket. The run continues this conversation once ${upstream.key} has merged.` };
+  }
+
+  /** Whether one ticket waits on another, directly or through others, as the backlog has it. */
+  private dependsOn(projectId: string, itemId: string, onId: string): boolean {
+    const seen = new Set<string>();
+    const walk = [itemId];
+    while (walk.length) {
+      const id = walk.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const blockers = this.home.items.get(projectId, id)?.blockedBy ?? [];
+      if (blockers.includes(onId)) return true;
+      walk.push(...blockers);
+    }
+    return false;
+  }
+
   private async duplicateOf(projectId: string, input: { title: string; body: string }): Promise<{ id: string; key: string; title: string } | null> {
     const same = input.title.trim().toLowerCase();
     const open = this.home.items.listAll(projectId).filter((item) => item.status !== "done" && item.status !== "cancelled");
@@ -633,6 +683,15 @@ export class NightShifts extends Service {
         const ruled = this.rule(next, arrival.verdict);
         steps.push(...stepsBetween(next, ruled, now));
         next = ruled;
+      } else if ("wait" in arrival) {
+        const { itemId, on, text } = arrival.wait;
+        const ticket = next.tickets.find((t) => t.itemId === itemId);
+        // It delivered or stopped in the meantime: what it does now says more than what it said then.
+        if (ticket?.state !== "running") continue;
+        const refused = arrival.wait.refused ?? cannotWait(next, ticket, on);
+        const waits = refused ? { ...ticket, waitRefused: { key: on.key, reason: refused, text } } : parked(ticket, on, text, now);
+        next = { ...next, tickets: next.tickets.map((t) => (t.itemId === itemId ? waits : t)) };
+        if (!refused) steps.push({ at: now, kind: "waits", itemId, key: ticket.key, title: ticket.title, why: { kind: "waits-on", key: on.key, text } });
       } else if ("ticket" in arrival) {
         next = { ...next, tickets: [...next.tickets, arrival.ticket] };
         steps.push({ at: now, kind: "inserted", itemId: arrival.ticket.itemId, key: arrival.ticket.key, title: arrival.ticket.title, why: { kind: "found", fromKey: arrival.fromKey, text: arrival.why } });
@@ -1006,8 +1065,9 @@ export class NightShifts extends Service {
     if (action.kind === "switch") return this.switchEngine(shift, ticket, now);
     const { how, engineLost } = await this.how(shift, ticket);
     // Only a ticket with a conversation has anything to carry on from.
-    const again = ticket.retriedAt && ticket.threadId ? `${retryLine}\n\n` : "";
-    return this.launch(shift, ticket, action.kind === "start" ? { ...how, message: `${again}${reportLine(ticket.key)}` } : how, engineLost ? { engineLost } : {});
+    const waited = ticket.waited && ticket.waited.at >= (ticket.retriedAt ?? 0) ? ticket.waited : null;
+    const again = !ticket.threadId ? "" : waited ? `${waitedLine(waited.key)}\n\n` : ticket.retriedAt ? `${retryLine}\n\n` : "";
+    return this.launch(shift, ticket, action.kind === "start" ? { ...how, message: `${again}${reportLine(ticket.key)}\n${waitLine(ticket.key)}` } : how, engineLost ? { engineLost } : {});
   }
 
   /**
@@ -1294,6 +1354,22 @@ export class NightShifts extends Service {
           projectId: z.string().optional()
         }),
         execute: (args, inv) => this.report(requireProjectId("report_finding", args.projectId, inv), args.from, { title: args.title, body: args.body, ...(args.workType ? { workType: args.workType } : {}) })
+      })
+    );
+    ctx.tools.register(
+      defineTool({
+        name: "wait_for_ticket",
+        kit: "code",
+        title: "Say your ticket waits on another",
+        description:
+          "During an auto run: your ticket cannot be delivered until another ticket has landed, because it needs that ticket's change or the two would undo each other. Say so here instead of working around it or stopping without a word. If that ticket does not exist yet, file it with report_finding first and pass the key it returns. Where the run can wait, your ticket goes back in its queue and this conversation is continued once the other has merged. Where it cannot, the person is told what your ticket waits on. End your turn right after this call either way. One wait a ticket: not for anything you can finish yourself.",
+        input: z.object({
+          from: z.string().min(1).describe("The ticket you are working on, e.g. TOM-42"),
+          on: z.string().min(1).describe("The ticket that has to land first, e.g. TOM-57"),
+          why: z.string().min(1).max(500).describe("What your ticket needs from it, in a sentence the person will read"),
+          projectId: z.string().optional()
+        }),
+        execute: (args, inv) => this.wait(requireProjectId("wait_for_ticket", args.projectId, inv), args.from, args.on, args.why)
       })
     );
     ctx.tools.register(
