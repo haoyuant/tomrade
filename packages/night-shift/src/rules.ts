@@ -1,5 +1,6 @@
 import type { ItemStatus } from "@tomradex/domain";
 import type { Judgement } from "./brief.js";
+import type { WaitRefused } from "./wait.js";
 
 /** Where a shift's agents work: a terminal pane the person can watch, or a background session in the assistant panel. */
 export type ShiftMode = "terminal" | "run";
@@ -75,6 +76,8 @@ export type Why =
   | { kind: "found"; fromKey: string; text: string }
   | { kind: "switched"; from: string; to: string; cause: LimitCause }
   | { kind: "no-engine"; engine: string }
+  | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
+  | { kind: "waits-on"; key: string; text: string }
   | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" };
 
 export interface ShiftTicket {
@@ -106,6 +109,10 @@ export interface ShiftTicket {
   joinedAt?: number;
   /** It stopped, and the person put it back in the queue at this moment: it goes on where it was. */
   retriedAt?: number;
+  /** Its agent said this ticket had to land first, and the run put it back in the queue to wait. Once a run. */
+  waited?: { itemId: string; key: string; at: number; text: string };
+  /** Its agent said so and the run could not wait: the reason it gives the person when it stops. */
+  waitRefused?: { key: string; reason: WaitRefused; text: string };
   /** What stopped it, while it is limited. `noEngine`: no other agent could take it, so it waits this one out. */
   limit?: { cause: LimitCause; noEngine?: boolean };
   /** Oldest first; the last `to` is the agent it goes on with. */
@@ -141,7 +148,7 @@ export interface ShiftStep {
   why: Why | null;
 }
 
-export type StepKind = "started" | "limited" | "delivered" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "reconfigured" | "edit-refused" | "switched";
+export type StepKind = "started" | "limited" | "delivered" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched";
 
 export interface NightShift {
   id: string;
@@ -270,6 +277,8 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean): 
 function settle(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean): ShiftTicket {
   const next = read(t, f, now, switching);
   if (t.conflictRetried && next.state === "failed") return { ...next, state: "needs-you", why: { kind: "conflict-unresolved" } };
+  // It stopped as it was told to: what it said it waits on is the reason, not that it stopped.
+  if (next.waitRefused && next.state === "needs-you" && next.why?.kind === "stopped") return { ...next, why: { kind: "wait-refused", ...next.waitRefused } };
   if (next.state === "limited" || !next.limit) return next;
   const { limit: _over, ...rest } = next;
   return rest;
