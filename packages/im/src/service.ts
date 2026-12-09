@@ -210,6 +210,9 @@ declare module "@tomradex/ipc" {
 }
 
 /** Shared ingress and output projection, with no model, ticket or delivery state of its own. */
+/** How long after their last message in a direct chat a person counts as still there. */
+const SPEAKING_MS = 10 * 60_000;
+
 export class Im extends Service {
   static provide = "im";
   static inject = ["db", "agent", "settings", "projects"];
@@ -1404,7 +1407,7 @@ export class Im extends Service {
     let reached = false;
     for (const [connectionId, actorId] of new Map(people.map(p => [p.join("\u0000"), p])).values()) {
       const dm = this.directChat(connectionId, actorId);
-      if (!dm || !this.notifies(dm, "attention")) continue;
+      if (!dm || !this.notifies(dm, "attention", true)) continue;
       const head = `**${n.title}**${n.body ? `\n${n.body}` : ""}`;
       const content: ImContent = pending ? this.remoteQuestion(dm, n.projectId, n.threadId, pending, actorId, head) : { text: head };
       this.enqueue(dm, `remind:${dm.id}:${n.threadId}:${pending?.question.id ?? `${n.kind}:${runId}`}`, content, { anchor: null });
@@ -1419,7 +1422,7 @@ export class Im extends Service {
     this.confirms.set(n.key, n);
     for (const { connectionId, actorId } of this.settings.identities) {
       const dm = this.directChat(connectionId, actorId);
-      if (!dm || !this.notifies(dm, "attention")) continue;
+      if (!dm || !this.notifies(dm, "attention", true)) continue;
       const button = (label: string, value: string) => ({ label, token: this.offerValue(dm, `confirm:${n.key}`, actorId, value) });
       this.enqueue(dm, `confirm:${dm.id}:${n.key}`, { text: `**${n.title}**\n${n.body}`, actions: [{ ...button(n.yes, "yes"), style: "primary" as const }, button(n.no, "no")] }, { anchor: null });
       reached = true;
@@ -2770,9 +2773,22 @@ export class Im extends Service {
     this.onItem(projectId, itemId, null, null);
   }
 
-  /** Whether this conversation hears about `kind`: its route's own choice, else the shared one. */
-  private notifies(b: Binding, kind: ImNotifyKind): boolean {
+  /**
+   * Whether this conversation hears about `kind` now: its route's own choice, else the shared one, and never in the
+   * person's quiet hours, which hold what would reach their direct chat unprompted. `urgent`: it needs them now. A
+   * group is not theirs alone, and a reply to what they just wrote is not asked here.
+   */
+  private notifies(b: Binding, kind: ImNotifyKind, urgent = false): boolean {
+    if (!this.isGroup(b) && contract(this.home, "attention")?.holds(urgent) && !this.speaking(b)) return false;
     return this.settings.routes.find(r => r.id === b.route_id)?.notify?.[kind] ?? this.settings.notify[kind];
+  }
+
+  /** The person wrote in a direct chat on this connection a moment ago: they are there, and what follows is an answer to them. */
+  private speaking(b: Binding): boolean {
+    const last = this.store.get<{ at: number | null }>(
+      "SELECT MAX(i.created_at) AS at FROM plugin_im_inbox i JOIN plugin_im_bindings x ON x.id = i.binding_id WHERE x.connection_id = ? AND x.actor_id = ? AND COALESCE(x.grp, 0) = 0",
+      b.connection_id, b.actor_id)?.at;
+    return !!last && Date.now() - last < SPEAKING_MS;
   }
 
   /** Whether any conversation hears when Tomrade comes online or goes offline. */

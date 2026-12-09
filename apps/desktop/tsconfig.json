@@ -75,6 +75,9 @@
       "path": "../../packages/db"
     },
     {
+      "path": "../../packages/digest"
+    },
+    {
       "path": "../../packages/desktop-surface"
     },
     {

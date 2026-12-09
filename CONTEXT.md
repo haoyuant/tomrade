@@ -65,6 +65,10 @@ change and asks before writing them. A ticket whose goal changes substantially
 is cancelled and replaced by a new one, and its dependencies move to the
 replacement.
 
+Concurrent independent evidence additions merge. Incompatible deliveries,
+conflicting reviews or undo that would break submitted references stop sync for
+reconciliation rather than silently declaring a false completion.
+
 **Digest**:
 What changed in a project since the person was last told, as facts gathered
 with no model. A fact's id changes only when what it describes changes, so a
@@ -74,6 +78,9 @@ everything that tells (the assistant, a digest sent on its own) shares it. The
 facts come from sources, registered by the packages that own them.
 _Avoid_: Workcheck, roundup, summary
 
-Concurrent independent evidence additions merge. Incompatible deliveries,
-conflicting reviews or undo that would break submitted references stop sync for
-reconciliation rather than silently declaring a false completion.
+**Quiet hours**:
+The times of day a person asked not to be disturbed. Nothing is sent to their
+direct chat or their phone then, except what needs them now when they asked
+for that, and except a chat they are writing in. When the hours end, one
+**Digest** says what happened. Notifications on the computer are not held: the
+system has its own focus mode. A group chat is not held: it is not theirs alone.

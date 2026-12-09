@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Service, type Context } from "cordis";
 import { afterEach, describe, expect, it } from "vitest";
 import { fresh, sdk } from "@tomradex/testkit";
 import { Agent, type Engine } from "@tomradex/agent";
@@ -274,5 +275,94 @@ describe("a yes only the person can give", () => {
   it("reaches nobody when nobody is paired", async () => {
     const nobody = await boot({ identities: [] });
     expect(nobody.ctx.im.confirm(asked([]))).toBe(false);
+  });
+});
+
+describe("the person's quiet hours", () => {
+  /** What `@tomradex/attention` answers, as far as IM asks it. */
+  const quietly = (w: Awaited<ReturnType<typeof boot>>, state: { quiet: boolean; urgent: boolean }) =>
+    w.ctx.plugin(class extends Service {
+      static provide = "attention";
+      constructor(ctx: Context) { super(ctx, "attention"); }
+      holds(urgent: boolean) { return state.quiet && !(urgent && state.urgent); }
+    });
+  /** Chats exist, and the person's last message is long enough ago that they count as away. */
+  const away = async (w: Awaited<ReturnType<typeof boot>>) => {
+    await w.receive(dm("d1", "hello"));
+    await w.receive(group("g1", "hello"));
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:hello");
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:hello");
+    w.ctx.im.store.run("UPDATE plugin_im_inbox SET created_at = created_at - ?", 11 * 60_000);
+  };
+  const asking = async (w: Awaited<ReturnType<typeof boot>>) => {
+    const desk = w.ctx.agent.newThread(w.project.id, "test", null, { title: "Deploy" });
+    w.ctx.agent.send(w.project.id, desk.id, { kind: "text", text: "ask" });
+    await expect.poll(() => w.ctx.agent.thread(w.project.id, desk.id).pending?.kind).toBe("permission");
+    return { projectId: w.project.id, threadId: desk.id, kind: "permission" as const, title: "Test needs your approval", body: "Run the deploy?" };
+  };
+  const yesNo = { key: "night-shift:p1", title: "Start tonight's run?", body: "3 tickets", yes: "Start", no: "Not now", answer: () => {} };
+
+  it("hold every notice to the direct chat, and leave a group as it was", async () => {
+    const w = await boot({ notify: { routines: true } });
+    const state = { quiet: true, urgent: false };
+    quietly(w, state);
+    await away(w);
+    const item = w.ctx.items.create({ projectId: w.project.id, boardId: w.board.id, title: "Fix the login page", workType: "coding", status: "todo", by: "human" });
+    const heard = w.to("dm-owner").length;
+
+    w.ctx.items.update(w.project.id, item.id, { status: "backlog" }, "human");
+    w.ctx.emit("schedules/ran", w.project.id, { id: "r1", ok: true, itemIds: [], threadId: null, error: null }, "Weekly review");
+    expect(w.ctx.im.announce({ key: "k1", title: "Your night shift is done", body: "" })).toBe(false);
+    expect(w.ctx.im.remind(await asking(w))).toBe(false);
+    expect(w.ctx.im.confirm(yesNo)).toBe(false);
+    await expect.poll(() => w.to("room").some(t => t.startsWith(`${item.key}: Todo → Backlog`)), { timeout: 4000 }).toBe(true);
+    await expect.poll(() => w.to("room"), { timeout: 4000 }).toContain("Routine “Weekly review” ran");
+    expect(w.to("dm-owner")).toHaveLength(heard);
+
+    // Once they end, the direct chat hears again.
+    state.quiet = false;
+    w.ctx.items.update(w.project.id, item.id, { status: "todo" }, "human");
+    await expect.poll(() => w.to("dm-owner").some(t => t.startsWith(`${item.key}: Backlog → Todo`)), { timeout: 4000 }).toBe(true);
+    expect(w.ctx.im.announce({ key: "k2", title: "Your night shift is done", body: "" })).toBe(true);
+  });
+
+  it("hold the word that Tomrade came online, which the chat hears otherwise", async () => {
+    const w = await boot();
+    quietly(w, { quiet: true, urgent: true });
+    await away(w);
+    // Without quiet hours the same reconnect says "online" in the direct chat.
+    w.set({ notify: { presence: true }, connections: [{ id: "bot", adapterId: "test_im", enabled: false }] });
+    w.set({ notify: { presence: true } });
+    await new Promise(r => setTimeout(r, 800));
+    expect(w.to("dm-owner").some(t => t.includes("online"))).toBe(false);
+  });
+
+  it("let what needs the person now through when they asked for that, and nothing else", async () => {
+    const w = await boot({ notify: { routines: true } });
+    quietly(w, { quiet: true, urgent: true });
+    await away(w);
+    expect(w.ctx.im.remind(await asking(w))).toBe(true);
+    expect(w.ctx.im.confirm(yesNo)).toBe(true);
+    expect(w.ctx.im.announce({ key: "k1", title: "Your night shift is done", body: "" })).toBe(false);
+    w.ctx.emit("schedules/ran", w.project.id, { id: "r1", ok: true, itemIds: [], threadId: null, error: null }, "Weekly review");
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("Routine “Weekly review” ran");
+    await expect.poll(() => w.to("dm-owner").some(t => t.startsWith("**Test needs your approval**")), { timeout: 5000 }).toBe(true);
+    await expect.poll(() => w.to("dm-owner").some(t => t.startsWith("**Start tonight's run?**")), { timeout: 5000 }).toBe(true);
+    expect(w.to("dm-owner").some(t => t.startsWith("Routine") || t.startsWith("**Your night shift"))).toBe(false);
+  });
+
+  it("never hold a chat the person wrote in a moment ago: what follows answers them", async () => {
+    const w = await boot();
+    quietly(w, { quiet: true, urgent: false });
+    await w.receive(dm("d1", "hello"));
+    // The reply to their own message is not a notice at all.
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:hello");
+    expect(w.ctx.im.confirm(yesNo)).toBe(true);
+    await expect.poll(() => w.to("dm-owner").some(t => t.startsWith("**Start tonight's run?**")), { timeout: 5000 }).toBe(true);
+    w.ctx.im.store.run("UPDATE plugin_im_inbox SET created_at = created_at - ?", 11 * 60_000);
+    expect(w.ctx.im.announce({ key: "k1", title: "Your night shift is done", body: "" })).toBe(false);
+    // Their next message is answered all the same.
+    await w.receive(dm("d2", "still there?"));
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:still there?");
   });
 });

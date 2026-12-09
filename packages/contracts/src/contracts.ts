@@ -119,6 +119,12 @@ export interface CommunityReader {
   publisherLogin(): string | null;
 }
 
+/** The person's quiet hours, `@tomradex/attention`. */
+export interface AttentionReader {
+  /** Whether a notice to the person's own chat or phone waits now. `urgent`: it needs them now, and goes out anyway when they asked for that. */
+  holds(urgent: boolean): boolean;
+}
+
 export interface AgentReader {
   /** The engines that may take a code turn on this machine, with whether each is ready to. */
   codeEngines(): { id: string; title: string; available(): Promise<{ ok: boolean; need?: string; capabilities?: readonly string[] }> }[];
@@ -165,6 +171,7 @@ export interface DoctorChecks {
 export interface Contracts {
   agent: AgentReader;
   analytics: AnalyticsReader;
+  attention: AttentionReader;
   boards: BoardsReader;
   cloudHub: CloudHubReader;
   codeLink: CodeLinkReader;

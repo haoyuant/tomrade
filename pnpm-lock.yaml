@@ -618,6 +618,9 @@ importers:
       '@tomradex/dispatch':
         specifier: workspace:*
         version: link:../dispatch
+      '@tomradex/domain':
+        specifier: workspace:*
+        version: link:../domain
       '@tomradex/ipc':
         specifier: workspace:*
         version: link:../ipc
@@ -636,6 +639,9 @@ importers:
       cordis:
         specifier: 4.0.0-rc.8
         version: 4.0.0-rc.8(patch_hash=5de844fb499195456c966ac309be13a126ee4d9c63ddc1d5e5f234e55b600b2d)
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
     devDependencies:
       '@types/node':
         specifier: ^26.2.0

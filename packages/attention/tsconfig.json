@@ -15,6 +15,7 @@
     { "path": "../db" },
     { "path": "../digest" },
     { "path": "../dispatch" },
+    { "path": "../domain" },
     { "path": "../ipc" },
     { "path": "../items" },
     { "path": "../pr-feedback" },

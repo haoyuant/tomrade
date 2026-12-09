@@ -5,3 +5,5 @@
 export { Attention, Attention as default, keepList } from "./service.js";
 export { gather } from "./gather.js";
 export { clip, type AttentionEntry, type AttentionTarget } from "./entry.js";
+export { holds, isQuiet, type QuietPrefs } from "./quiet.js";
+export { NOTIFICATIONS_SECTION, type NotificationPrefs } from "./settings.js";
