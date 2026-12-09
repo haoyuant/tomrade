@@ -371,6 +371,8 @@ export class Sessions {
     return {
       author,
       projectId: session.projectId,
+      // The person often keeps talking to the agent after its run: it goes on as a session without a ticket.
+      outlive: true,
       execute: async (name: string, args: unknown, signal?: AbortSignal) => {
         if (OUT_OF_SCOPE_TOOLS.has(name)) {
           throw new Error(`${name}: a coding session cannot edit the backlog or another ticket — finish the current ticket, then use a separate planning or coding session`);
