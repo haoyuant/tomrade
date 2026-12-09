@@ -24,6 +24,9 @@
       "path": "../../packages/watchdog"
     },
     {
+      "path": "../../packages/attention"
+    },
+    {
       "path": "../../packages/dispatch"
     },
     {

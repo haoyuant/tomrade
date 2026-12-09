@@ -1,0 +1,23 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src",
+    "types": ["node"]
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    { "path": "../agent" },
+    { "path": "../change-review" },
+    { "path": "../code-link" },
+    { "path": "../db" },
+    { "path": "../dispatch" },
+    { "path": "../ipc" },
+    { "path": "../items" },
+    { "path": "../pr-feedback" },
+    { "path": "../settings" },
+    { "path": "../watchdog" }
+  ]
+}
