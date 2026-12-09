@@ -280,11 +280,12 @@ describe("a yes only the person can give", () => {
 
 describe("the person's quiet hours", () => {
   /** What `@tomradex/attention` answers, as far as IM asks it. */
-  const quietly = (w: Awaited<ReturnType<typeof boot>>, state: { quiet: boolean; urgent: boolean }) =>
+  const quietly = (w: Awaited<ReturnType<typeof boot>>, state: { quiet: boolean; urgent: boolean; batches?: boolean }) =>
     w.ctx.plugin(class extends Service {
       static provide = "attention";
       constructor(ctx: Context) { super(ctx, "attention"); }
       holds(urgent: boolean) { return state.quiet && !(urgent && state.urgent); }
+      batches() { return state.batches === true; }
     });
   /** Chats exist, and the person's last message is long enough ago that they count as away. */
   const away = async (w: Awaited<ReturnType<typeof boot>>) => {
@@ -349,6 +350,27 @@ describe("the person's quiet hours", () => {
     await expect.poll(() => w.to("dm-owner").some(t => t.startsWith("**Test needs your approval**")), { timeout: 5000 }).toBe(true);
     await expect.poll(() => w.to("dm-owner").some(t => t.startsWith("**Start tonight's run?**")), { timeout: 5000 }).toBe(true);
     expect(w.to("dm-owner").some(t => t.startsWith("Routine") || t.startsWith("**Your night shift"))).toBe(false);
+  });
+
+  it("leave news that comes as a digest out of the direct chat, and still bring what needs the person at once", async () => {
+    const w = await boot({ notify: { routines: true } });
+    quietly(w, { quiet: false, urgent: false, batches: true });
+    // The person is there, writing: news is batched all the same.
+    await w.receive(dm("d1", "hello"));
+    await w.receive(group("g1", "hello"));
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:hello");
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:hello");
+    const item = w.ctx.items.create({ projectId: w.project.id, boardId: w.board.id, title: "Fix the login page", workType: "coding", status: "todo", by: "human" });
+    w.ctx.items.update(w.project.id, item.id, { status: "backlog" }, "human");
+    w.ctx.emit("schedules/ran", w.project.id, { id: "r1", ok: true, itemIds: [], threadId: null, error: null }, "Weekly review");
+    await expect.poll(() => w.to("room").some(t => t.startsWith(`${item.key}: Todo → Backlog`)), { timeout: 4000 }).toBe(true);
+    await expect.poll(() => w.to("room"), { timeout: 4000 }).toContain("Routine “Weekly review” ran");
+    // The digest itself arrives as an announcement, and a question as a reminder.
+    expect(w.ctx.im.announce({ key: "digest:1", title: "Tomrade digest, 2:00 PM · 1 thing", body: "Done\n- TOM-1 “A” was merged." })).toBe(true);
+    expect(w.ctx.im.remind(await asking(w))).toBe(true);
+    await expect.poll(() => w.to("dm-owner").some(t => t.startsWith("**Test needs your approval**")), { timeout: 4000 }).toBe(true);
+    await expect.poll(() => w.to("dm-owner").some(t => t.startsWith("**Tomrade digest")), { timeout: 4000 }).toBe(true);
+    expect(w.to("dm-owner").some(t => t.startsWith("Routine") || t.includes("→"))).toBe(false);
   });
 
   it("never hold a chat the person wrote in a moment ago: what follows answers them", async () => {

@@ -123,6 +123,8 @@ export interface CommunityReader {
 export interface AttentionReader {
   /** Whether a notice to the person's own chat or phone waits now. `urgent`: it needs them now, and goes out anyway when they asked for that. */
   holds(urgent: boolean): boolean;
+  /** Whether news that does not need the person now reaches them as one message every few hours, and so is not sent to their own chat one by one. */
+  batches(): boolean;
 }
 
 export interface AgentReader {

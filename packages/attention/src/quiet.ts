@@ -26,3 +26,14 @@ export function isQuiet(prefs: QuietPrefs, at: Date): boolean {
 export function holds(prefs: QuietPrefs, urgent: boolean, at: Date): boolean {
   return isQuiet(prefs, at) && !(urgent && prefs.quietUrgent);
 }
+
+/**
+ * When the digest slot that `at` falls in began: slots are `every` hours long and start on the hour, counted from
+ * midnight, so every 4 hours means 0:00, 4:00, 8:00… Null when digests are off.
+ */
+export function digestSlot(every: number, at: Date): number | null {
+  if (!Number.isInteger(every) || every < 1) return null;
+  const start = new Date(at);
+  start.setHours(at.getHours() - (at.getHours() % every), 0, 0, 0);
+  return start.getTime();
+}

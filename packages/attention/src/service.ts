@@ -4,7 +4,7 @@ import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/settings";
 import type { AttentionEntry } from "./entry.js";
 import { digestSource } from "./digest.js";
-import { holds, isQuiet } from "./quiet.js";
+import { digestSlot, holds, isQuiet } from "./quiet.js";
 import { NOTIFICATIONS_SECTION, type NotificationPrefs } from "./settings.js";
 import { gather } from "./gather.js";
 
@@ -17,6 +17,8 @@ declare module "cordis" {
     "attention/changed"(entries: AttentionEntry[]): void;
     /** The quiet hours just ended, or were switched off while they ran: what was held is told now, as one digest. */
     "attention/quiet-ended"(): void;
+    /** A digest slot began outside the quiet hours: what changed since the person was last told goes out as one message. */
+    "attention/digest-due"(): void;
   }
 }
 
@@ -91,6 +93,8 @@ export class Attention extends Service {
   private readonly home: Context;
   private kept: ReturnType<typeof keepList> | undefined;
   private wasQuiet = false;
+  private slot: number | null = null;
+  private every = 0;
 
   constructor(ctx: Context) {
     super(ctx, "attention");
@@ -100,6 +104,8 @@ export class Attention extends Service {
   [Service.init]() {
     this.home.settings.register(NOTIFICATIONS_SECTION);
     this.wasQuiet = isQuiet(this.prefs(), new Date());
+    this.slot = digestSlot(this.prefs().digestEvery, new Date());
+    this.every = this.prefs().digestEvery;
     const clock = setInterval(() => this.tick(), QUIET_TICK_MS);
     clock.unref?.();
     this.home.effect(() => () => clearInterval(clock), "attention quiet hours");
@@ -124,12 +130,38 @@ export class Attention extends Service {
     return holds(this.prefs(), urgent, new Date(now));
   }
 
-  /** Looks at the clock: says so once when the quiet hours end. */
+  /**
+   * Whether news that does not need the person now is told in a digest, and so not one by one in their own chat.
+   * What needs them now is never batched.
+   */
+  batches(): boolean {
+    const prefs = this.prefs();
+    // With nowhere to send a digest, batching would only lose the news.
+    return prefs.digestEvery > 0 && prefs.away !== "none";
+  }
+
+  /** When the digest slot `now` falls in began; null when digests are off. */
+  digestSlot(now = Date.now()): number | null {
+    return digestSlot(this.prefs().digestEvery, new Date(now));
+  }
+
+  /**
+   * Looks at the clock: says so once when the quiet hours end, and once when a digest slot begins. A slot that
+   * begins in quiet hours is passed over: the digest at their end covers it.
+   */
   tick(now = Date.now()): void {
-    const quiet = isQuiet(this.prefs(), new Date(now));
+    const prefs = this.prefs();
+    const quiet = isQuiet(prefs, new Date(now));
     const ended = this.wasQuiet && !quiet;
     this.wasQuiet = quiet;
+    const slot = digestSlot(prefs.digestEvery, new Date(now));
+    // A cadence the person just changed starts counting from here.
+    const due = slot !== null && this.slot !== null && slot > this.slot && prefs.digestEvery === this.every && !quiet;
+    this.slot = slot;
+    this.every = prefs.digestEvery;
     if (ended) this.home.emit("attention/quiet-ended");
+    // The end of the quiet hours on the hour is one digest, not two.
+    else if (due) this.home.emit("attention/digest-due");
   }
 
   /** The list as it was last read. */

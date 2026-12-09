@@ -20,7 +20,7 @@ const PUSH_CHARS = 1_500;
 
 /**
  * One digest of every open project, to where the person chose to be reached while away. What it told counts as told
- * only once it reached them; with nothing new, or nowhere to send, nothing moves.
+ * only once it reached them; with nowhere to send, nothing moves.
  */
 export async function tellDigest(ctx: Context, to: DigestAway): Promise<"sent" | "nothing" | "unreached"> {
   const digest = ctx.get("digest");
@@ -38,13 +38,39 @@ export async function tellDigest(ctx: Context, to: DigestAway): Promise<"sent" |
       ctx.logger.warn(`couldn't read the digest of ${projectId}: ${(e as Error).message}`);
     }
   }
-  const message = renderDigest(projects, { locale: ctx.settings.locale(), ...(to.prefs.away === "push" ? { maxChars: PUSH_CHARS } : {}) });
-  if (!message) return "nothing";
+  const message = renderDigest(projects, { locale: ctx.get("settings")?.locale(), ...(to.prefs.away === "push" ? { maxChars: PUSH_CHARS } : {}) });
+  const settle = () => {
+    for (const { reading } of projects) digest.settle(reading.projectId, reading.position, reading.asOf);
+  };
+  if (!message) {
+    // Nothing to say is settled too: the position then says this moment was looked at, which is how a missed slot is known.
+    settle();
+    return "nothing";
+  }
   const reached =
     to.prefs.away === "im"
       ? to.im?.announce({ key: `digest:${now}`, title: message.title, body: message.body }) === true
       : to.targets.length > 0 && (await to.phone.send(to.targets, { title: message.title, body: message.body })) === null;
   if (!reached) return "unreached";
-  for (const { reading } of projects) digest.settle(reading.projectId, reading.position, reading.asOf);
+  settle();
   return "sent";
+}
+
+/**
+ * Whether a digest slot began and nothing looked at an open project since: Tomrade was closed when it came. Never in
+ * quiet hours, whose end brings a digest of its own.
+ */
+export function missedSlot(ctx: Context, now = Date.now()): boolean {
+  const digest = ctx.get("digest");
+  const attention = ctx.get("attention");
+  if (!digest || !attention?.batches() || attention.holds(false, now)) return false;
+  const slot = attention.digestSlot(now);
+  if (slot === null) return false;
+  return (ctx.get("db")?.openIds() ?? []).some((projectId) => {
+    try {
+      return (digest.told(projectId)?.at ?? 0) < slot;
+    } catch {
+      return false;
+    }
+  });
 }

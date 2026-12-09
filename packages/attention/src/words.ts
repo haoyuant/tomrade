@@ -35,7 +35,9 @@ export const ATTENTION_WORDS = defineWords("attention", {
     notifyQuietToTitle: "Quiet until",
     notifyQuietToDescription: "For example 07:00. The same time as above means never quiet.",
     notifyQuietUrgentTitle: "Urgent notices still come through",
-    notifyQuietUrgentDescription: "Approvals, questions and work that stopped still reach you in quiet hours."
+    notifyQuietUrgentDescription: "Approvals, questions and work that stopped still reach you in quiet hours.",
+    notifyDigestEveryTitle: "Digest every (hours)",
+    notifyDigestEveryDescription: "0 is off. With a number, news that does not need you now (tickets that moved, code, routines that ran) is no longer sent to your IM direct chat one by one: one digest of your open projects goes to where you are reminded while away every that many hours, on the hour, and nothing when nothing changed. What needs you now still comes at once. Digests are sent while Tomrade is open; one missed while it was closed follows when it starts."
   },
   zh: {
     notificationsTitle: "通知",
@@ -71,6 +73,8 @@ export const ATTENTION_WORDS = defineWords("attention", {
     notifyQuietToTitle: "结束时间",
     notifyQuietToDescription: "例如 07:00。和开始时间相同表示从不免打扰。",
     notifyQuietUrgentTitle: "紧急消息照常发送",
-    notifyQuietUrgentDescription: "批准、提问和停下的工作在免打扰时段也会发给你。"
+    notifyQuietUrgentDescription: "批准、提问和停下的工作在免打扰时段也会发给你。",
+    notifyDigestEveryTitle: "每隔几小时发一次汇总",
+    notifyDigestEveryDescription: "0 表示关闭。填了数字后，不需要你马上处理的消息（工单流转、代码、例行任务的运行）不再一条条发到你的 IM 私聊：每隔这么多小时，在整点把所有已打开项目的变化合成一条汇总，发到你不在电脑前时接收提醒的地方；没有变化就不发。需要你马上处理的事仍然立刻发。汇总只在 Tomrade 开着时发送；关着时错过的一次，会在下次启动时补上。"
   }
 });

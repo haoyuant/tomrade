@@ -7,7 +7,7 @@ import { PROMPT_LINES, promptOnScreen } from "@tomradex/code-link/prompt";
 import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/night-shift";
 import type { ImConfirm, ImReminder } from "@tomradex/im";
-import { tellDigest } from "./digest-away.js";
+import { missedSlot, tellDigest } from "./digest-away.js";
 import { showMainWindow, whenLoaded } from "./main-window.js";
 import { PhonePush, type FetchLike, type PushFailure, type PushRequest, type PushTarget } from "./push.js";
 import { DESKTOP_WORDS, type DesktopWords } from "./words.js";
@@ -248,7 +248,7 @@ export const attention = {
    * `notify: false` decides as usual but never asks the system to show anything — for checks that run with no window in front.
    * The delays are there for those checks too.
    */
-  apply(ctx: Context, config: { notify?: boolean; waitingDelayMs?: number; finishedAfterMs?: number } = {}) {
+  apply(ctx: Context, config: { notify?: boolean; waitingDelayMs?: number; finishedAfterMs?: number; digestCatchUpMs?: number } = {}) {
     const shows = config.notify !== false;
     const words = () => DESKTOP_WORDS(ctx.settings.locale());
     const prefsOf = (): NotificationPrefs => ctx.attention.prefs();
@@ -334,15 +334,22 @@ export const attention = {
       }
     });
 
-    // What the quiet hours held is told once they end, as one digest.
-    ctx.on("attention/quiet-ended", () => {
+    const sendDigest = (when: string) => {
       const prefs = prefsOf();
       void tellDigest(ctx, { prefs, targets: pushTargets(prefs), im: ctx.get("im") as ImAnnounceable | undefined, phone })
         .then((outcome) => {
-          if (outcome === "unreached") ctx.logger.warn("the digest after quiet hours reached nobody");
+          if (outcome === "unreached") ctx.logger.warn(`the digest ${when} reached nobody`);
         })
         .catch((e) => ctx.logger.warn(`couldn't send the digest: ${(e as Error).message}`));
-    });
+    };
+    // What the quiet hours held is told once they end, as one digest; so is the news of each slot for someone who asked for that.
+    ctx.on("attention/quiet-ended", () => sendDigest("after quiet hours"));
+    ctx.on("attention/digest-due", () => sendDigest("of this slot"));
+    // A slot that came while Tomrade was closed is made up once, when the projects have had time to open.
+    const catchUp = setTimeout(() => {
+      if (missedSlot(ctx)) sendDigest("made up at start");
+    }, config.digestCatchUpMs ?? 60_000);
+    catchUp.unref?.();
 
     const lastSaid = (thread: ThreadSummary, runId: string): string | null => {
       const said = ctx.agent.store.messages(thread.projectId, thread.id).filter((m) => m.runId === runId && m.role === "agent" && m.block.type === "text");
@@ -378,6 +385,7 @@ export const attention = {
     ctx.effect(
       () => () => {
         teller.dispose();
+        clearTimeout(catchUp);
         app.off("browser-window-focus", onFocus);
         if (process.platform !== "win32") app.setBadgeCount(0);
       },
