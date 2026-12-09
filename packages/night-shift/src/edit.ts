@@ -7,6 +7,8 @@ export interface ShiftEdit {
   remove: { itemId: string; stop: boolean }[];
   /** A node's config by ticket id; null clears it back to the run's. */
   nodes: Record<string, NodeConfig | null>;
+  /** Tickets that stopped, to put back in the queue. */
+  retry?: string[];
 }
 
 const AT_WORK = new Set<TicketState>(["running", "limited", "needs-you"]);
@@ -18,6 +20,18 @@ export function cannotRemove(ticket: Pick<ShiftTicket, "state">, stop: boolean):
   return stop ? null : "working";
 }
 
+/** Why a ticket cannot go back in the queue; null when it can. Only one that stopped short of a delivery has anything to go back for. */
+export function cannotRetry(ticket: Pick<ShiftTicket, "state">): "going" | "settled" | null {
+  if (ticket.state === "failed" || ticket.state === "skipped" || ticket.state === "needs-you") return null;
+  return ticket.state === "delivered" || ticket.state === "done" ? "settled" : "going";
+}
+
+/** A stopped ticket as it waits again: its conversation, branch, config and the agent it moved to stay, what the run counted against it does not. */
+export function requeued(ticket: ShiftTicket, now: number): ShiftTicket {
+  const { limit: _limit, approval: _approval, judged: _judged, judgement: _judgement, ...rest } = ticket;
+  return { ...rest, state: "queued", why: null, startedAt: null, nudgedAt: null, resumes: 0, limitedUntil: null, merge: "none", mergeAt: null, mergeWaits: 0, conflictRetried: false, retriedAt: now };
+}
+
 /**
  * The change as the run stands when a pass reaches it. The run may have moved on since it was checked:
  * a ticket that has started since is left alone and said so, never stopped on a word about a ticket not begun.
@@ -27,7 +41,16 @@ export function applyEdit(shift: NightShift, edit: ShiftEdit, now: number): { sh
   const stopping: ShiftTicket[] = [];
   const say = (kind: ShiftStep["kind"], t: ShiftTicket, why: ShiftStep["why"] = null) => steps.push({ at: now, kind, itemId: t.itemId, key: t.key, title: t.title, why });
   const leaving = new Map(edit.remove.map((r) => [r.itemId, r.stop]));
+  const retrying = new Set(edit.retry ?? []);
   const tickets = shift.tickets.flatMap((t): ShiftTicket[] => {
+    if (retrying.has(t.itemId)) {
+      if (cannotRetry(t)) {
+        say("edit-refused", t, { kind: "edit-late" });
+        return [t];
+      }
+      say("retried", t);
+      return [requeued(t, now)];
+    }
     const stop = leaving.get(t.itemId);
     if (stop !== undefined) {
       if (cannotRemove(t, stop)) {
