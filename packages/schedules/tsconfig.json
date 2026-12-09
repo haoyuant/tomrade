@@ -17,7 +17,9 @@
     { "path": "../domain" },
     { "path": "../ipc" },
     { "path": "../items" },
+    { "path": "../oplog" },
     { "path": "../settings" },
-    { "path": "../tools" }
+    { "path": "../tools" },
+    { "path": "../write" }
   ]
 }
