@@ -116,3 +116,15 @@ export function useSetTicketReviewPrefs(projectId: string, itemId: string) {
     onSuccess: (view) => qc.setQueryData(keys.changeReview.prefs(projectId, itemId), view)
   });
 }
+
+/** A project's own word on reviews after its tickets are delivered, on this machine, and this machine's where it has none. */
+export const useProjectReviewPrefs = (projectId: string) =>
+  useQuery({ queryKey: keys.changeReview.projectPrefs(projectId), queryFn: () => invoke("changeReview.projectPrefs", projectId) });
+
+export function useSetProjectReviewPrefs(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: Partial<TicketReviewPrefs>) => invoke("changeReview.setProjectPrefs", projectId, patch),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.changeReview.projectPrefs(projectId) })
+  });
+}

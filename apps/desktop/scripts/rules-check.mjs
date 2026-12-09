@@ -66,6 +66,17 @@ const run = async () => {
   const file = path.join(ctx.storage.artifactDirFor(project.id), "rules.md");
   check("saving writes them beside the project's state", fs.existsSync(file) && fs.readFileSync(file, "utf8") === "- Write tickets in Chinese\n- Never touch billing\n", fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
   check("the pane says where they live", ((await $(`document.querySelector('[data-testid="project-rules"]')?.closest('.project-settings-section')?.textContent`)) ?? "").includes("rules.md"));
+
+  // ── agent review, for this project on this computer ─────────────────
+  await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find((b) => b.textContent?.trim() === 'Agent review')`);
+  await sleep(500);
+  const reviewAuto = `document.querySelector('[data-testid="project-review-auto"]')`;
+  check("Project settings has an Agent review pane, following this computer's settings", (await $(`${reviewAuto}?.value === 'follow' && ${reviewAuto}.selectedOptions[0].textContent === 'As in Settings (off)'`)) === true, await $(`${reviewAuto}?.selectedOptions[0]?.textContent ?? null`));
+  await $(`(() => { const s = ${reviewAuto}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'on'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await sleep(500);
+  check("turned on, it is the project's own word, and this computer's settings stay", ctx.changeReview.projectPrefs(project.id).own.autoReview === true && ctx.settings.get().changeReview?.autoReview !== true, ctx.changeReview.projectPrefs(project.id));
+  check("and the pane shows it", (await $(`${reviewAuto}.value`)) === "on");
+  await shot("rules-02-agent-review");
   await $(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));true`);
   await sleep(400);
 

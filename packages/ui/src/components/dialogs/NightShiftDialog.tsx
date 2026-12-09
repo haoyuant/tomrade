@@ -15,6 +15,7 @@ import { errorSpec, useToast } from "~/lib/toast";
 import { invoke } from "~/lib/api";
 import { NodeConfigPanel, WorkRulesPanel } from "./PlanConfig";
 import { PlanGraph, type PlanDraft, type PlanGate } from "./PlanGraph";
+import { useProjectReviewPrefs } from "~/lib/changes";
 import { PlanInspector } from "./PlanInspector";
 import { reportAction } from "~/lib/analytics";
 
@@ -358,6 +359,7 @@ function Going({ projectId, shift, onClose, onOpenIssue }: { projectId: string; 
     t("nightShift.going", { done: delivered(shift), total: shift.tickets.length }),
     ...(shift.counts["needs-you"] + shift.awaitsYou ? [t("nightShift.needsYou", { n: shift.counts["needs-you"] + shift.awaitsYou })] : []),
     ...(added ? [t("nightShift.addedCount", { n: added })] : []),
+    ...(shift.settings.autoReview ? [t("nightShift.reviewing")] : []),
     ...(shift.spentUsd > 0 ? [t(shift.costKnown ? "nightShift.spent" : "nightShift.spentPartly", { amount: usd(shift.spentUsd) })] : []),
     ...(shift.halt ? [t("nightShift.stopping")] : shift.settings.maxMinutes <= 24 * 60 ? [t("nightShift.until", { at: until })] : [])
   ];
@@ -462,6 +464,10 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
   const [whenLimited, setWhenLimited] = useState<"switch" | "wait">("switch");
   const [judge, setJudge] = useState(true);
   const [approver, setApprover] = useState<"person" | "model">("person");
+  // The run's own word on reviews; "follow" leaves its tickets to the project's settings.
+  const [review, setReview] = useState<"follow" | "on" | "off">("follow");
+  const [handBack, setHandBack] = useState<"follow" | "on" | "off">("follow");
+  const reviewPrefs = useProjectReviewPrefs(projectId);
   const onBattery = useOnBattery();
 
   // Terminal panes unless the person picks sessions: there they can watch each agent and step in.
@@ -563,6 +569,8 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
         maxInserts,
         whenLimited,
         approver,
+        ...(review !== "follow" ? { autoReview: review === "on" } : {}),
+        ...(handBack !== "follow" ? { autoHandBack: handBack === "on" } : {}),
         dependencies: taken.map(({ from, to }) => ({ from, to })),
         nodes: Object.fromEntries(Object.entries(overrides).filter(([id]) => chosen.has(id) && !awayIds.has(id)))
       },
@@ -765,6 +773,29 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
           </select>
           <p className="meta-txt">{t(approver === "model" ? "nightShift.approverModelHint" : "nightShift.approverPersonHint")}</p>
         </Field>
+        {reviewPrefs.data && (() => {
+          const { own, machine } = reviewPrefs.data;
+          const onOff = (value: boolean) => t(value ? "codeLink.settingOn" : "codeLink.settingOff");
+          return (
+            <div className="row" style={{ alignItems: "flex-start", gap: "var(--space-3)" }}>
+              <Field label={t("nightShift.review")} htmlFor="nsReview">
+                <select id="nsReview" className="select" data-testid="night-shift-review" value={review} onChange={(event) => setReview(event.target.value as "follow" | "on" | "off")}>
+                  <option value="follow">{t("nightShift.reviewFollow", { value: onOff(own.autoReview ?? machine.autoReview) })}</option>
+                  <option value="on">{t("nightShift.reviewOn")}</option>
+                  <option value="off">{t("nightShift.reviewOff")}</option>
+                </select>
+              </Field>
+              <Field label={t("nightShift.handBack")} htmlFor="nsHandBack">
+                <select id="nsHandBack" className="select" data-testid="night-shift-hand-back" value={handBack} onChange={(event) => setHandBack(event.target.value as "follow" | "on" | "off")}>
+                  <option value="follow">{t("nightShift.reviewFollow", { value: onOff(own.autoHandBack ?? machine.autoHandBack) })}</option>
+                  <option value="on">{t("nightShift.handBackOn")}</option>
+                  <option value="off">{t("nightShift.handBackOff")}</option>
+                </select>
+              </Field>
+            </div>
+          );
+        })()}
+        {(review !== "follow" || handBack !== "follow") && <p className="meta-txt">{t("nightShift.reviewHint")}</p>}
         <Field label={t("nightShift.notify")} htmlFor="nsNotify">
           <select id="nsNotify" className="select" data-testid="night-shift-notify" value={notify} onChange={(event) => setNotify(event.target.value as "steps" | "stuck")}>
             <option value="steps">{t("nightShift.notifySteps")}</option>

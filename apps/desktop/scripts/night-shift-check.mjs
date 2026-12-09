@@ -325,6 +325,11 @@ const run = async () => {
   check("deliveries with no pull request wait for the person unless they say otherwise", await $(`${test("night-shift-approver")}?.value === 'person'`));
   await $(`(() => { const s = ${test("night-shift-approver")}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'model'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   check("letting the run's model accept them says what it will and will not accept", await waitFor(`${test("night-shift-approver")}.parentElement.textContent.includes('Anything else waits for you')`), await $(`${test("night-shift-approver")}?.parentElement.textContent`));
+  // ── its own word on agent reviews ────────────────────────────────────
+  ctx.changeReview.setProjectPrefs(project.id, { autoHandBack: true });
+  check("reviews go as the project goes, and say how that is", await waitFor(`${test("night-shift-review")}?.value === 'follow' && ${test("night-shift-review")}.selectedOptions[0].textContent === 'As the project goes (off)' && ${test("night-shift-hand-back")}.selectedOptions[0].textContent === 'As the project goes (on)'`), await $(`[${test("night-shift-review")}?.selectedOptions[0]?.textContent, ${test("night-shift-hand-back")}?.selectedOptions[0]?.textContent]`));
+  await $(`(() => { const s = ${test("night-shift-review")}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'on'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  check("turned on for the run, it says it holds for the run only", await waitFor(`document.querySelector('.sheet-plan').textContent.includes('For this run only')`));
   check("it says how many the agent will run at once, and why", await waitFor(`${text("plan-concurrency")}.includes('takes 3 at a time: They touch different code')`), await $(text("plan-concurrency")));
   check("the start button waits for an agent", await waitFor(`${test("night-shift-start")}?.disabled === false`, 30000));
   await press(test("night-shift-start"));
@@ -336,6 +341,9 @@ const run = async () => {
   check("what was set on the node reached the shift", ctx.nightShift.current(project.id)?.tickets.find((x) => x.itemId === second.id)?.config?.mode === "terminal");
   check("how to be told is kept on the run", ctx.nightShift.current(project.id)?.settings.notify === "stuck");
   check("who accepts a delivery with no pull request is kept on the run", ctx.nightShift.current(project.id)?.settings.approver === "model");
+  check("the run's word on reviews is kept on it, and what was left to the project is not", ctx.nightShift.current(project.id)?.settings.autoReview === true && !("autoHandBack" in ctx.nightShift.current(project.id).settings), ctx.nightShift.current(project.id)?.settings);
+  check("and leaves the project's settings as they were", JSON.stringify(ctx.changeReview.projectPrefs(project.id).own) === JSON.stringify({ autoReview: null, autoHandBack: true }), ctx.changeReview.projectPrefs(project.id));
+  check("the running dialog says it reviews each delivery", await waitFor(`${text("night-shift-going")}.includes('Reviews each delivery')`), await $(text("night-shift-going")));
   check("the running dialog shows the plan graph", await waitFor(`!!${test("plan-graph")} && !!${nodeNamed(keyOf(first))}`));
   check("what waits on the run stands beside it, faded and not for taking", await waitFor(`${nodeNamed(keyOf(later))}?.dataset.draft === 'ghost' && ${nodeNamed(keyOf(later))}.textContent.includes('Not in this run') && getComputedStyle(${nodeNamed(keyOf(later))}.querySelector('.plan-node-check')).display === 'none'`), await $(`${nodeNamed(keyOf(later))}?.outerHTML.slice(0, 300) ?? null`));
   check("so the lines stay, and flow", await waitFor(`document.querySelectorAll('.plan-graph .react-flow__edge').length === 2 && document.querySelectorAll('.plan-graph .edge-flow').length === 2`), await $(`[document.querySelectorAll('.plan-graph .react-flow__edge').length, document.querySelectorAll('.plan-graph .edge-flow').length]`));

@@ -2032,3 +2032,70 @@ describe("a ticket whose agent says another must land first", () => {
     }
   });
 });
+
+class FakeChangeReview extends Service {
+  static provide = "changeReview";
+  sources = new Set<(projectId: string, itemId: string) => Partial<{ autoReview: boolean; autoHandBack: boolean }> | null>();
+  constructor(ctx: Context) {
+    super(ctx, "changeReview");
+  }
+  runPrefs(source: (projectId: string, itemId: string) => Partial<{ autoReview: boolean; autoHandBack: boolean }> | null) {
+    this.sources.add(source);
+    return () => void this.sources.delete(source);
+  }
+  says(projectId: string, itemId: string) {
+    return [...this.sources].map((source) => source(projectId, itemId)).find((said) => said) ?? null;
+  }
+}
+
+describe("its own word on agent reviews", () => {
+  const bootWithReviews = async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-night-shift-"));
+    const f = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }], Agent, FakeCodeLink, FakeChangeReview, [NightShifts, { tickMs: 3_600_000, settleMs: 3_600_000 }]] });
+    await settle();
+    const make = (title: string) => f.items.create({ projectId: f.project.id, boardId: f.ctx.boards.list(f.project.id)[0]!.id, title, status: "todo", workType: "coding", by: "human" });
+    return { ...f, s: f.ctx.nightShift, reviews: f.ctx.changeReview as unknown as FakeChangeReview, make };
+  };
+
+  it("holds for the run's own tickets while it goes, and not after", async () => {
+    const t = await bootWithReviews();
+    try {
+      const a = t.make("A");
+      const away = t.make("Not in the run");
+      const shift = t.s.start(t.project.id, { itemIds: [a.id], autoReview: true, autoHandBack: false });
+      expect(shift.settings).toMatchObject({ autoReview: true, autoHandBack: false });
+      expect(t.reviews.says(t.project.id, a.id)).toEqual({ autoReview: true, autoHandBack: false });
+      expect(t.reviews.says(t.project.id, away.id)).toBeNull();
+      t.s.stop(t.project.id, shift.id);
+      await t.s.tick();
+      expect(t.s.current(t.project.id)).toBeNull();
+      expect(t.reviews.says(t.project.id, a.id)).toBeNull();
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("says nothing where the person left it to the project's settings", async () => {
+    const t = await bootWithReviews();
+    try {
+      const a = t.make("A");
+      const shift = t.s.start(t.project.id, { itemIds: [a.id] });
+      expect(shift.settings).not.toHaveProperty("autoReview");
+      expect(t.reviews.says(t.project.id, a.id)).toBeNull();
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("is never an agent's to set: asking for a run takes no word on reviews", async () => {
+    const t = await bootWithReviews();
+    try {
+      const tool = t.ctx.tools.list().find((x) => x.name === "start_night_shift")!;
+      const shape = (tool.input as unknown as { shape: Record<string, unknown> }).shape;
+      expect(Object.keys(shape)).not.toEqual(expect.arrayContaining(["autoReview"]));
+      expect(Object.keys(shape).some((key) => /review|handback/i.test(key))).toBe(false);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+});

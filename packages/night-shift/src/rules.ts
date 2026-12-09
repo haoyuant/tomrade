@@ -30,6 +30,10 @@ export interface ShiftSettings {
   whenLimited?: WhenLimited;
   /** Absent on a run from before there was a choice: the person. */
   approver?: Approver;
+  /** While the run goes, its deliveries are reviewed by an agent, or not; absent goes as the project's settings say. */
+  autoReview?: boolean;
+  /** While the run goes, review findings go to the ticket's agent by themselves, or wait; absent goes as the project's settings say. */
+  autoHandBack?: boolean;
 }
 
 /**

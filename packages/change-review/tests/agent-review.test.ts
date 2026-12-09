@@ -368,7 +368,7 @@ it("reviews a delivered ticket by itself only where that is turned on, once per 
 
 it("reviews a delivered ticket by its own word first, and by this machine's where it has none", async () => {
   const t = await machine({ status: "verifying" });
-  expect(t.s.ticketPrefs(t.projectId, t.item.id)).toEqual({ own: { autoReview: null, autoHandBack: null }, machine: { autoReview: false, autoHandBack: false } });
+  expect(t.s.ticketPrefs(t.projectId, t.item.id)).toEqual({ own: { autoReview: null, autoHandBack: null }, follows: { autoReview: false, autoHandBack: false }, machine: { autoReview: false, autoHandBack: false } });
 
   // off on this machine, on for this ticket
   t.s.setTicketPrefs(t.projectId, t.item.id, { autoReview: true });
@@ -410,6 +410,81 @@ it("hands findings on by the ticket's own word over this machine's", async () =>
   expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ id: quiet.id, handedAt: null });
   expect(t.told.filter((told) => told.engine === "writer")).toHaveLength(1);
   expect(() => t.s.setTicketPrefs(t.projectId, "nope", { autoReview: true })).toThrow("unknown ticket nope");
+  await t.ctx.fiber.dispose();
+});
+
+it("reviews a delivered ticket by its project's word where it has none of its own, over this machine's, and in that project only", async () => {
+  const t = await machine({ status: "verifying" });
+  const other = t.projects.create({ name: "Other" });
+  const otherRepo = t.ctx.repos.create({ projectId: other.id, remote: "https://github.com/o/other" });
+  const otherItem = t.items.create({ projectId: other.id, boardId: t.boards.defaultFor(other.id).id, title: "Other work", status: "verifying", workType: "coding", by: "human" });
+  t.ctx.codeLink.store.upsertLink(other.id, { itemId: otherItem.id, repoId: otherRepo.id, branch: "ot-1/ticket" }, { source: "mcp", headSha: "c1" });
+  expect(t.s.projectPrefs(t.projectId)).toEqual({ own: { autoReview: null, autoHandBack: null }, machine: { autoReview: false, autoHandBack: false } });
+
+  // on for this project only
+  expect(t.s.setProjectPrefs(t.projectId, { autoReview: true }).own).toEqual({ autoReview: true, autoHandBack: null });
+  expect(t.s.ticketPrefs(t.projectId, t.item.id).follows).toEqual({ autoReview: true, autoHandBack: false });
+  await t.s.look(t.projectId);
+  await t.s.look(other.id);
+  const [first] = t.s.reviews(t.projectId, t.item.id);
+  expect(first).toMatchObject({ askedBy: "auto" });
+  await t.over(first!.id);
+  expect(t.s.reviews(other.id, otherItem.id)).toEqual([]);
+
+  // a ticket's own word still goes first
+  t.s.setTicketPrefs(t.projectId, t.item.id, { autoReview: false });
+  t.moveTo("c2");
+  await t.s.look(t.projectId);
+  expect(t.s.reviews(t.projectId, t.item.id)).toHaveLength(1);
+  t.s.setTicketPrefs(t.projectId, t.item.id, { autoReview: null });
+
+  // off for this project, on on this machine: the project's word holds here, the machine's in the other
+  t.s.setProjectPrefs(t.projectId, { autoReview: false });
+  t.setPrefs({ autoReview: true });
+  await t.s.look(t.projectId);
+  expect(t.s.reviews(t.projectId, t.item.id)).toHaveLength(1);
+  await t.s.look(other.id);
+  expect(t.s.reviews(other.id, otherItem.id)).toHaveLength(1);
+  await t.over(t.s.reviews(other.id, otherItem.id)[0]!.id);
+
+  // back to following this machine: the row goes
+  expect(t.s.setProjectPrefs(t.projectId, { autoReview: null }).own).toEqual({ autoReview: null, autoHandBack: null });
+  expect(t.dbFor(t.projectId).prepare("SELECT COUNT(*) AS n FROM plugin_changereview_project_prefs").get()).toEqual({ n: 0 });
+  await t.s.look(t.projectId);
+  expect(t.s.reviews(t.projectId, t.item.id)).toHaveLength(2);
+  await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
+  expect(() => t.s.setProjectPrefs(t.projectId, { autoReview: "yes" as never })).toThrow("on, off, or null");
+  await t.ctx.fiber.dispose();
+});
+
+it("lets something going now speak for its tickets while it lasts, under each ticket's own word", async () => {
+  const t = await machine({ status: "verifying" });
+  t.working("writer");
+  t.finds("checker", 1);
+  let going = true;
+  const off = t.s.runPrefs((projectId, itemId) => (going && projectId === t.projectId && itemId === t.item.id ? { autoReview: true, autoHandBack: true } : null));
+  await t.s.look(t.projectId);
+  const [first] = t.s.reviews(t.projectId, t.item.id);
+  expect(first).toMatchObject({ askedBy: "auto" });
+  await t.over(first!.id);
+  await until(() => t.s.reviews(t.projectId, t.item.id)[0]!.handedAt !== null);
+
+  // once it is over, the ticket follows its project again
+  going = false;
+  t.moveTo("c2");
+  await t.s.look(t.projectId);
+  expect(t.s.reviews(t.projectId, t.item.id)).toHaveLength(1);
+
+  // the ticket's own word goes over it
+  going = true;
+  t.s.setTicketPrefs(t.projectId, t.item.id, { autoReview: false });
+  await t.s.look(t.projectId);
+  expect(t.s.reviews(t.projectId, t.item.id)).toHaveLength(1);
+  t.s.setTicketPrefs(t.projectId, t.item.id, { autoReview: null });
+
+  off();
+  await t.s.look(t.projectId);
+  expect(t.s.reviews(t.projectId, t.item.id)).toHaveLength(1);
   await t.ctx.fiber.dispose();
 });
 
