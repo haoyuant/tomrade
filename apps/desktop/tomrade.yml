@@ -93,6 +93,8 @@ modules:
     title: Inbox
   - id: webSearch
     title: Web search
+  - id: digest
+    title: Digest
 
 # A contract is a registry plugins plug into, named by the call that does it;
 # its members are interchangeable, and the Plugins pane groups them by it.
@@ -125,6 +127,9 @@ contracts:
   - id: modelProvider
     title: Model providers
     registry: llm.registerProvider
+  - id: digestSource
+    title: Digest sources
+    registry: digest.source
 
 plugins:
   - id: archify
@@ -487,6 +492,11 @@ plugins:
   # only tells: a run is never stopped or changed.
   - id: watchdog
     name: "@tomradex/watchdog"
+  # What changed in a project since the person was last told, as facts its
+  # sources register, with no model. It gathers and keeps the position; it sends
+  # nothing. Optional: without it the assistant lists tickets as before.
+  - id: digest
+    name: "@tomradex/digest"
   # Whether this machine takes tickets sent from the account's other machines,
   # and within which limits. Off until Settings → Devices says so; every request
   # is decided here and kept in a record on this machine.
