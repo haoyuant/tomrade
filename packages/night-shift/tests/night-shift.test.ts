@@ -1968,13 +1968,25 @@ describe("a ticket whose agent says another must land first", () => {
     }
   });
 
-  it("is the person's in a run that does not merge by itself", async () => {
+  it("waits on one the person is to merge at its review gate, and goes on in its conversation once they have", async () => {
     const t = await boot();
     try {
       const { a, b } = await going(t, { autoMerge: false });
-      expect(t.s.wait(t.project.id, a.key, b.key, "It needs B.")).toMatchObject({ waiting: false, note: expect.stringMatching(/does not merge that ticket by itself/) });
+      expect(t.s.wait(t.project.id, a.key, b.key, "It needs B.")).toMatchObject({ waiting: true, on: b.key });
       await stops(t, a.id);
-      expect(ticketOf(t, a.id)).toMatchObject({ state: "needs-you", why: { kind: "wait-refused", key: b.key, reason: "unmerged" } });
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", waited: { key: b.key } });
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "human");
+      sessionOf(t, b.id).state = "idle";
+      await t.s.tick();
+      expect(ticketOf(t, b.id)).toMatchObject({ state: "delivered", why: { kind: "review-gate" } });
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", why: { kind: "waits-merge", keys: [b.key] } });
+      expect(t.s.current(t.project.id)).toMatchObject({ status: "running", counts: { "needs-you": 0 } });
+      expect(t.code.merges).toEqual([]);
+      // the person reviews and merges it
+      t.items.update(t.project.id, b.id, { status: "done" }, "human");
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running", threadId: `th-${a.id}` });
+      expect(String(t.code.starts.at(-1)!.opts.message)).toContain(`${b.key}, which this ticket waited on, has merged`);
     } finally {
       await t.ctx.fiber.dispose();
     }

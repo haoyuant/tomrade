@@ -1,10 +1,11 @@
 import { requeued } from "./edit.js";
-import { settingsFor, type NightShift, type ShiftTicket } from "./rules.js";
+import type { NightShift, ShiftTicket } from "./rules.js";
 
 /**
  * Why a run does not wait for another ticket on an agent's word. `again`: one wait a ticket a run. `cycle`: that
  * ticket waits on this one. `halted`: the run starts nothing more. `unworked`: nobody is working that ticket, or it
- * stopped. `unmerged`: it would be delivered and then wait for a person to merge it.
+ * stopped. `unmerged`: no longer given, now that a run holds at a review gate for what waits on it; kept for runs
+ * that recorded it.
  */
 export type WaitRefused = "again" | "cycle" | "halted" | "unworked" | "unmerged";
 
@@ -21,7 +22,8 @@ export interface WaitOn {
 /**
  * Whether a run may put a ticket back in its queue because its agent says another must land first. Nothing here
  * asks whether that is true: waiting costs nothing, and going on once is all it can spend. What it does ask is
- * whether the wait would end without a person.
+ * whether the wait can end: one on a ticket at its review gate ends when the person merges it, as a planned
+ * dependant's does.
  */
 export function cannotWait(shift: NightShift, ticket: Pick<ShiftTicket, "waited">, on: WaitOn): WaitRefused | null {
   if (ticket.waited) return "again";
@@ -31,7 +33,7 @@ export function cannotWait(shift: NightShift, ticket: Pick<ShiftTicket, "waited"
   if (!upstream) return on.elsewhere ? null : "unworked";
   if (upstream.state === "failed" || upstream.state === "needs-you" || upstream.state === "skipped") return "unworked";
   if (upstream.state === "delivered" && (upstream.merge === "refused" || upstream.approval === "person")) return "unworked";
-  return settingsFor(shift.settings, upstream).autoMerge ? null : "unmerged";
+  return null;
 }
 
 /** A ticket as it waits for another: back in the queue as a retried one is, with what it waits on. */
