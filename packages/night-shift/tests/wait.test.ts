@@ -30,10 +30,10 @@ it("waits for one at work outside the run", () => {
   expect(cannotWait(shift([a]), a, on({ elsewhere: true }))).toBeNull();
 });
 
-it("does not wait where the delivery would wait for a person to merge it: the run's setting, or the node's own", () => {
-  expect(cannotWait(shift([a, ticket("b")], {}, false), a, on())).toBe("unmerged");
-  expect(cannotWait(shift([a, ticket("b", { config: { autoMerge: false } })]), a, on())).toBe("unmerged");
-  expect(cannotWait(shift([a, ticket("b", { config: { autoMerge: true } })], {}, false), a, on())).toBeNull();
+it("waits for one the person is to merge at its review gate: the run's setting, or the node's own", () => {
+  expect(cannotWait(shift([a, ticket("b")], {}, false), a, on())).toBeNull();
+  expect(cannotWait(shift([a, ticket("b", { config: { autoMerge: false } })]), a, on())).toBeNull();
+  expect(cannotWait(shift([a, ticket("b", { state: "delivered", config: { autoMerge: false }, why: { kind: "review-gate" } })]), a, on())).toBeNull();
 });
 
 it("does not wait in a circle, twice, or in a run that starts nothing more", () => {
