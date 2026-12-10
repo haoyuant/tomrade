@@ -1393,6 +1393,25 @@ describe("outside clients, told apart by their connection", () => {
     expect(codeLink.sessionsOf(other.id)).toHaveLength(1);
   });
 
+  it("ends a conversation's session once another conversation runs in its pane, leaving that one's other rows alone", async () => {
+    const { codeLink, ctx, items, project, board, checkout } = await machine();
+    const post = (session_id: string, pane: string, payload: Record<string, unknown>) =>
+      fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json", "X-Tomrade-Herdr-Pane": pane }, body: JSON.stringify({ session_id, cwd: checkout, ...payload }) });
+    await post("cli-old", "w1:p1", { hook_event_name: "SessionStart" });
+    const [old] = codeLink.sessionsOf(project.id);
+    const item = items.create({ projectId: project.id, boardId: board.id, title: "Work", status: "todo", by: "human" });
+    expect(await ctx.tools.execute("claim_ticket", { key: item.key }, { by: "ai:mcp", projectId: project.id, connection: "conn-old" })).toMatchObject({ tracking: { sessionId: old!.id } });
+    // Another conversation in a pane of its own leaves it be.
+    await post("cli-beside", "w1:p2", { hook_event_name: "SessionStart" });
+    expect(codeLink.store.session(project.id, old!.id)).toMatchObject({ state: "running", herdrPane: "w1:p1" });
+
+    // The old agent left the pane without its end being heard; a new one starts there.
+    await post("cli-new", "w1:p1", { hook_event_name: "SessionStart" });
+    expect(codeLink.store.session(project.id, old!.id)).toMatchObject({ state: "ended", itemIds: [item.id] });
+    const live = codeLink.sessionsOf(project.id).filter((s) => s.endedAt === null);
+    expect(live.map((s) => s.externalId).sort()).toEqual(["cli-beside", "cli-new"]);
+  });
+
   it("keeps a conversation's folder, prompt and title from its hooks, and finds an older one's title by its transcript", async () => {
     const { codeLink, ctx, project, checkout } = await machine();
     // Claude Code's engine says how its transcripts are read; not installed here, so nothing connects.
