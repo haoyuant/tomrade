@@ -7,6 +7,7 @@ export {
   TABLES,
   entryId,
   type InboxKind,
+  type InboxStanding,
   type InboxStatus,
   type CloseReason,
   type InboxAttachment,

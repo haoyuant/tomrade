@@ -25,6 +25,10 @@ export interface InboxAttachment {
   url: string;
 }
 
+/** How whoever wrote stands to the project, as the source itself says and never as the text does: given access to it, not, or a bot. */
+export const INBOX_STANDINGS = ["trusted", "outside", "bot"] as const;
+export type InboxStanding = (typeof INBOX_STANDINGS)[number];
+
 /** One piece of feedback as a source hands it over. */
 export interface InboxEntryInput {
   /** The source's own id for it: one entry per (source, externalId), however often it is pulled. */
@@ -33,6 +37,8 @@ export interface InboxEntryInput {
   kind?: InboxKind;
   /** Who sent it, as far as the source shows: a login, a report code. */
   reporter?: string | null;
+  /** Left out when the source cannot tell. */
+  standing?: InboxStanding | null;
   title: string;
   body?: string;
   attachments?: InboxAttachment[];
@@ -47,6 +53,8 @@ export interface InboxEntry {
   url: string | null;
   kind: InboxKind;
   reporter: string | null;
+  /** Null when the source cannot tell, or the entry came in before it was asked. */
+  standing: InboxStanding | null;
   title: string;
   body: string;
   attachments: InboxAttachment[];
@@ -320,6 +328,12 @@ ALTER TABLE plugin_inbox_entries ADD COLUMN suggest_error TEXT;
     up: `
 ALTER TABLE plugin_inbox_outbox ADD COLUMN tried_at INTEGER;
 `
+  },
+  {
+    version: 6,
+    up: `
+ALTER TABLE plugin_inbox_entries ADD COLUMN standing TEXT;
+`
   }
 ];
 
@@ -344,6 +358,7 @@ interface EntryRow {
   url: string | null;
   kind: string;
   reporter: string | null;
+  standing: string | null;
   title: string;
   body: string;
   attachments_json: string;
@@ -424,6 +439,7 @@ function rowToEntry(r: EntryRow): InboxEntry {
     url: r.url,
     kind: isKind(r.kind) ? r.kind : "feedback",
     reporter: r.reporter,
+    standing: INBOX_STANDINGS.find((s) => s === r.standing) ?? null,
     title: r.title,
     body: r.body,
     attachments,
@@ -654,8 +670,8 @@ export class Inbox extends Service implements InboxReader {
   add(projectId: string, sourceId: string, inputs: InboxEntryInput[]): number {
     const db = this.db(projectId);
     const insert = db.prepare(
-      `INSERT OR IGNORE INTO plugin_inbox_entries (id, project_id, source, external_id, url, kind, reporter, title, body, attachments_json, received_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT OR IGNORE INTO plugin_inbox_entries (id, project_id, source, external_id, url, kind, reporter, standing, title, body, attachments_json, received_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const now = Date.now();
     const fresh: string[] = [];
@@ -663,7 +679,7 @@ export class Inbox extends Service implements InboxReader {
       for (const e of inputs) {
         const id = entryId(sourceId, e.externalId);
         const title = oneLine(e.title) || e.body?.trim().split("\n")[0]?.slice(0, 120) || e.externalId;
-        const r = insert.run(id, projectId, sourceId, e.externalId, e.url ?? null, isKind(e.kind) ? e.kind : "feedback", e.reporter ?? null, title, e.body ?? "", JSON.stringify(e.attachments ?? []), e.receivedAt, now);
+        const r = insert.run(id, projectId, sourceId, e.externalId, e.url ?? null, isKind(e.kind) ? e.kind : "feedback", e.reporter ?? null, e.standing ?? null, title, e.body ?? "", JSON.stringify(e.attachments ?? []), e.receivedAt, now);
         if (r.changes) fresh.push(id);
       }
     });

@@ -1,0 +1,54 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../boards"
+    },
+    {
+      "path": "../contracts"
+    },
+    {
+      "path": "../db"
+    },
+    {
+      "path": "../digest"
+    },
+    {
+      "path": "../domain"
+    },
+    {
+      "path": "../github"
+    },
+    {
+      "path": "../inbox"
+    },
+    {
+      "path": "../inbox-github"
+    },
+    {
+      "path": "../ipc"
+    },
+    {
+      "path": "../items"
+    },
+    {
+      "path": "../llm"
+    },
+    {
+      "path": "../repos"
+    },
+    {
+      "path": "../settings"
+    }
+  ]
+}

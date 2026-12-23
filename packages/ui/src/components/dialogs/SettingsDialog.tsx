@@ -33,8 +33,8 @@ import { useSettingsSheet } from "~/lib/settingsHost";
 import { useWebSearchProviders } from "~/lib/web-search";
 import { reportError } from "~/lib/toast";
 
-/** Sections drawn somewhere other than this sheet: closedWindow per project, in each project's settings. */
-const ELSEWHERE = new Set(["closedWindow"]);
+/** Sections drawn somewhere other than this sheet: per project, in each project's settings. */
+const ELSEWHERE = new Set(["closedWindow", "pickup"]);
 
 /**
  * A row in the side menu names one capability of the app; the pane it reveals stacks that capability's parts,

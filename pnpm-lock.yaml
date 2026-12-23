@@ -218,6 +218,9 @@ importers:
       '@tomradex/pet':
         specifier: workspace:*
         version: link:../../packages/pet
+      '@tomradex/pickup':
+        specifier: workspace:*
+        version: link:../../packages/pickup
       '@tomradex/plugin-cli':
         specifier: workspace:*
         version: link:../../packages/plugin-cli
@@ -2433,6 +2436,64 @@ importers:
         specifier: ^6.0.0
         version: 6.0.3
 
+  packages/pickup:
+    dependencies:
+      '@tomradex/boards':
+        specifier: workspace:*
+        version: link:../boards
+      '@tomradex/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@tomradex/db':
+        specifier: workspace:*
+        version: link:../db
+      '@tomradex/digest':
+        specifier: workspace:*
+        version: link:../digest
+      '@tomradex/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@tomradex/github':
+        specifier: workspace:*
+        version: link:../github
+      '@tomradex/inbox':
+        specifier: workspace:*
+        version: link:../inbox
+      '@tomradex/inbox-github':
+        specifier: workspace:*
+        version: link:../inbox-github
+      '@tomradex/ipc':
+        specifier: workspace:*
+        version: link:../ipc
+      '@tomradex/items':
+        specifier: workspace:*
+        version: link:../items
+      '@tomradex/llm':
+        specifier: workspace:*
+        version: link:../llm
+      '@tomradex/repos':
+        specifier: workspace:*
+        version: link:../repos
+      '@tomradex/settings':
+        specifier: workspace:*
+        version: link:../settings
+      cordis:
+        specifier: 4.0.0-rc.8
+        version: 4.0.0-rc.8(patch_hash=5de844fb499195456c966ac309be13a126ee4d9c63ddc1d5e5f234e55b600b2d)
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
+    devDependencies:
+      '@tomradex/testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: ^26.2.0
+        version: 26.2.0
+      typescript:
+        specifier: ^6.0.0
+        version: 6.0.3
+
   packages/plugin-cli:
     dependencies:
       '@babel/parser':
@@ -3471,6 +3532,9 @@ importers:
       '@tomradex/pet':
         specifier: workspace:*
         version: link:../pet
+      '@tomradex/pickup':
+        specifier: workspace:*
+        version: link:../pickup
       '@tomradex/plugin-kit':
         specifier: workspace:*
         version: link:../plugin-kit

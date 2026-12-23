@@ -17,6 +17,7 @@ export { GitHub, GitHubError } from "./api.js";
 export type { Repo } from "./api.js";
 export { DeviceFlow, OAuthError, type DeviceCode, type Grant } from "./device.js";
 export { githubHttps } from "./helper.js";
+export { GitHubReader, isBot, isTrusted, type GitHubReads } from "./reader.js";
 export type { Cipher, Session } from "./session.js";
 
 declare module "cordis" {

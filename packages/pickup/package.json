@@ -1,0 +1,42 @@
+{
+  "name": "@tomradex/pickup",
+  "private": true,
+  "license": "Apache-2.0",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Pickup rules: checks new feedback and failing CI against rules the person wrote, and records what it would have taken on; it starts nothing",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@tomradex/boards": "workspace:*",
+    "@tomradex/contracts": "workspace:*",
+    "@tomradex/db": "workspace:*",
+    "@tomradex/digest": "workspace:*",
+    "@tomradex/domain": "workspace:*",
+    "@tomradex/github": "workspace:*",
+    "@tomradex/inbox": "workspace:*",
+    "@tomradex/inbox-github": "workspace:*",
+    "@tomradex/ipc": "workspace:*",
+    "@tomradex/items": "workspace:*",
+    "@tomradex/llm": "workspace:*",
+    "@tomradex/repos": "workspace:*",
+    "@tomradex/settings": "workspace:*",
+    "cordis": "4.0.0-rc.8",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@tomradex/testkit": "workspace:*",
+    "@types/node": "^26.2.0",
+    "typescript": "^6.0.0"
+  }
+}
