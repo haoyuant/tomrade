@@ -133,6 +133,10 @@ export function follow(place: Place, all: CiRun[], stillRed: Set<number>, known:
       mine.find((was) => from <= was.last && last >= was.from) ??
       mine.find((was) => !was.ended && was.last < from && !greens.some((g) => g.workflow === streak.workflow && g.n >= was.last && g.n < from));
     const id = same?.eventId ?? event.id;
+    // The failure on record may be out of reach by now. Every run since must be in sight: one that is not may have passed.
+    const seen = new Set(runs.filter((r) => r.workflow === streak.workflow).map((r) => r.n));
+    const unbroken = !!same && !same.ended && same.last < from && Array.from({ length: Math.min(from - same.last, MAX_GAP) - 1 }, (_, i) => from - 1 - i).every((n) => seen.has(n));
+    if (event.state === "waiting" && unbroken && from - same.last <= MAX_GAP) Object.assign(event, { state: "ready", note: words("ciAgain", { sha: short(streak.runs.at(-1)!.sha) }) });
     // Newest first: an older piece of the same streak must not close it.
     if (!events.has(id)) events.set(id, { ...event, id });
   }
@@ -144,6 +148,9 @@ export function follow(place: Place, all: CiRun[], stillRed: Set<number>, known:
   }
   return { events: [...events.values()].sort((a, b) => a.at - b.at), recovered };
 }
+
+/** Runs that neither passed nor failed between two failures, at most. */
+const MAX_GAP = 50;
 
 const DAY = 86_400_000;
 const PER_PAGE = 100;

@@ -68,6 +68,15 @@ describe("a streak from one look to the next", () => {
     expect(ids([run(4, "green"), run(5, "red")])).toEqual(["ci:acme/app@main:7:1005"]);
   });
 
+  it("counts a second failure when the first is on record but no longer read, unless a run between is out of sight", () => {
+    const seen = (runs: CiRun[], known = open(1, 1)) => follow(place, runs, new Set(), known, words).events.map((e) => [e.id, e.state, e.note]);
+    expect(seen([run(2, "red")])).toEqual([["ci:acme/app@main:7:1001", "ready", "Failed again on 2aaaaaa, after the failure already on record."]]);
+    expect(seen([run(2, "cancelled"), run(3, "red")])[0]![1]).toBe("ready");
+    expect(seen([run(3, "red")])[0]![1]).toBe("waiting");
+    expect(seen([run(900, "red")])[0]![1]).toBe("waiting");
+    expect(seen([run(2, "red")], open(1, 1, true))[0]!.slice(0, 2)).toEqual(["ci:acme/app@main:7:1002", "waiting"]);
+  });
+
   it("does not read past a run still going, or going again, unless that is held up", () => {
     const runs = [run(1, "red"), run(2, "cancelled", { going: 1_000 }), run(3, "red"), run(4, "red", { workflow: "8" })];
     const seen = (now: number) => follow(place, runs, new Set(), [], words, now).events.map((e) => [e.id, e.state]);

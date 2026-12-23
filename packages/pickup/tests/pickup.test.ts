@@ -233,6 +233,19 @@ describe("a new inbox entry", () => {
     expect(t.llm.asked).toHaveLength(4);
   });
 
+  it("takes three texts in a row without an answer for the model being down, and says so", async () => {
+    const t = await boot();
+    await t.s.setOn(t.p, true);
+    const rule = t.rule();
+    t.llm.answer = () => { throw new NotAModelFailure("no answer within 120s"); };
+    for (let i = 0; i < 6; i++) await t.arrive(`E${i}`);
+    await t.look();
+    await t.look();
+    expect(t.llm.asked).toHaveLength(3);
+    expect(t.live(rule.id)).toEqual([]);
+    expect((await t.s.view(t.p)).noModel).toContain("no answer within 120s");
+  });
+
   it("counts reports whose writer the source cannot tell as one writer's", async () => {
     const t = await boot();
     await t.s.setOn(t.p, true);

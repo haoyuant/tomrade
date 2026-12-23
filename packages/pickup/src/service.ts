@@ -96,7 +96,7 @@ const MAX_RULES = 20;
 const CAPS: Record<Mode, number> = { live: 30, replay: 100 };
 const REPLAY_MS = 90 * 86_400_000;
 const JUDGE_MS = 120_000;
-/** This many failures in a row are the model's, not the texts'. */
+/** This many failures in a row, each on another text, are the model's and not the texts'. */
 const GIVE_UP_AFTER = 3;
 /** After the model itself failed it is left alone this long: an outage must not use up the day. */
 const REST_MS = 60 * 60_000;
@@ -154,6 +154,8 @@ export class Pickup extends Service {
   /** Until when a project's model is left alone and why, and how often each event failed. */
   private readonly resting = new Map<string, { until: number; why: string }>();
   private readonly failures = new Map<string, number>();
+  /** The events the model had no answer for since its last one, for each project. */
+  private readonly unanswered = new Map<string, Set<string>>();
   private readonly gone = new AbortController();
 
   constructor(
@@ -428,14 +430,17 @@ export class Pickup extends Service {
     if (this.gone.signal.aborted) return moved;
     const failure = `${projectId}\n${event.id}`;
     if (broke) {
-      if (down) {
+      const row = (this.unanswered.get(projectId) ?? new Set()).add(event.id);
+      this.unanswered.set(projectId, row);
+      if (down || row.size >= GIVE_UP_AFTER) {
+        this.unanswered.delete(projectId);
         this.resting.set(projectId, { until: Date.now() + REST_MS, why: decisions[0]!.reason });
         moved = true;
       }
       const times = (this.failures.get(failure) ?? 0) + 1;
       this.failures.set(failure, times);
       if (times < GIVE_UP_AFTER) return moved;
-    }
+    } else this.unanswered.delete(projectId);
     this.failures.delete(failure);
     const now = new Map(this.active(projectId, source.id).map((rule) => [rule.id, ruleHash(rule)]));
     asks.forEach((rule, at) => {
