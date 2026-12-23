@@ -152,13 +152,13 @@ it("allows 5 wake-up turns since the person last wrote, refuses the 6th; only th
     const again = () => c.w.schedule(c.project.id, c.thread.id, "r", { afterMinutes: 5 }, "chain", T0);
     fire(5);
     expect(again).toThrow(/5 wake-up turns since the person last wrote.*ask the person/);
-    // an IM relay, a routine and the like are not the person
-    c.ctx.agent.send(c.project.id, c.thread.id, { kind: "text", text: "relayed" }, { requestId: "im:1", source: { kind: "im" } });
+    // a relay, a routine and the like are not the person
+    c.ctx.agent.send(c.project.id, c.thread.id, { kind: "text", text: "relayed" }, { requestId: "relay:1", source: { kind: "relay" } });
     await settle();
     c.ctx.agent.send(c.project.id, c.thread.id, { kind: "text", text: "routine" });
     await settle();
     expect(again).toThrow(/since the person last wrote/);
-    // the person's composer send resets it
+    // the person's message resets it
     c.ctx.agent.send(c.project.id, c.thread.id, { kind: "text", text: "hi" }, { requestId: "person:1", source: { kind: "person" } });
     await settle();
     expect(again().state).toBe("pending");

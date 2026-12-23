@@ -153,13 +153,13 @@ export class Wakeups {
     if (pending.length >= MAX_PER_THREAD) throw new Error(`This conversation already has ${MAX_PER_THREAD} pending wake-ups (${pending.map((p) => p.id).join(", ")}). Cancel one with cancel_wakeup first.`);
     const inProject = db.prepare("SELECT COUNT(*) AS n FROM plugin_schedules_wakeups WHERE project_id = ? AND state = 'pending'").get(projectId) as { n: number };
     if (inProject.n >= MAX_PER_PROJECT) throw new Error(`This project already has ${MAX_PER_PROJECT} pending wake-ups; wait for some to come or ask the person to cancel some.`);
-    // Counted from the person's composer sends only (source kind "person"); a thread they never wrote in counts from the start.
+    // a thread the person never wrote in counts from its start
     const since = this.ctx.agent.lastPersonInputAt(projectId, threadId) ?? 0;
     const turns = db.prepare("SELECT COUNT(*) AS n FROM plugin_schedules_wakeups WHERE thread_id = ? AND (state = 'pending' OR (state = 'fired' AND ended_at > ?))").get(threadId, since) as { n: number };
     if (turns.n >= MAX_SINCE_PERSON) throw new Error(`This conversation already had ${MAX_SINCE_PERSON} wake-up turns since the person last wrote. Do not schedule another: ask the person how to go on.`);
     const id = randomUUID();
     db.prepare(
-      "INSERT INTO plugin_schedules_wakeups (id, project_id, thread_id, trigger_json, note, due_at, expires_at, depth, created_run_id, created_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending')"
+      "INSERT INTO plugin_schedules_wakeups (id, project_id, thread_id, trigger_json, note, due_at, expires_at, created_run_id, created_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')"
     ).run(id, projectId, threadId, JSON.stringify(trigger), note, dueAt, expiresAt, runId, now);
     this.changed(projectId);
     return this.get(projectId, id)!;

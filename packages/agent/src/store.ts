@@ -326,8 +326,13 @@ export class AgentStore {
       .run(requestId, threadId, fingerprint, runId, source ? JSON.stringify(source) : null, Date.now());
   }
 
+  /** A word the person sent into a running turn: no run of its own and nothing to retry, only the time counts. */
+  recordPersonInput(projectId: string, threadId: string, runId: string): void {
+    this.recordInput(projectId, `person:${randomUUID()}`, threadId, "", runId, { kind: "person" });
+  }
+
   lastPersonInputAt(projectId: string, threadId: string): number | null {
-    const row = this.db(projectId).prepare("SELECT MAX(created_at) AS t FROM plugin_agent_inputs WHERE thread_id = ? AND source_json = '{\"kind\":\"person\"}'").get(threadId) as { t: number | null };
+    const row = this.db(projectId).prepare("SELECT MAX(created_at) AS t FROM plugin_agent_inputs WHERE thread_id = ? AND json_extract(source_json, '$.kind') = 'person'").get(threadId) as { t: number | null };
     return row.t;
   }
 

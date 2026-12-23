@@ -425,6 +425,9 @@ function settleBy<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
+/** The delivery of an input the person made here; another transport passes its own request id with the same kind. */
+const fromPerson = () => ({ requestId: `person:${randomUUID()}`, source: { kind: "person" } });
+
 export class Agent extends Service implements AgentReader {
   static provide = "agent";
   static inject = ["db", "tools", "oplog", "settings"];
@@ -565,8 +568,7 @@ export class Agent extends Service implements AgentReader {
       ctx.ipc.handle("agent.deleteThread", (projectId, threadId) => ctx.agent.deleteThread(projectId, threadId));
       ctx.ipc.handle("agent.workdir", (projectId, threadId) => ctx.agent.workdir(projectId, threadId));
       ctx.ipc.handle("agent.send", (projectId, threadId, text, focus, attachments) => {
-        // The one caller that is positively the person: wake-up limits count from this source.
-        const sent = ctx.agent.send(projectId, threadId, { kind: "text", text, focus, attachments }, { requestId: `person:${randomUUID()}`, source: { kind: "person" } });
+        const sent = ctx.agent.send(projectId, threadId, { kind: "text", text, focus, attachments }, fromPerson());
         // Only the window sends through here: starts, routines and IM call send() themselves. The engine is the run's, which a fallback may have chosen.
         const engine = ctx.agent.store.runs(projectId, threadId).find((run) => run.id === sent.runId)?.engine ?? null;
         contract(ctx, "analytics")?.activate("agent.chat", "message_sent", engine);
@@ -1730,13 +1732,17 @@ export class Agent extends Service implements AgentReader {
     return media;
   }
 
-  /** When the person last wrote in the thread from the composer; null if never. */
+  /** When the person last wrote in the thread: a message, an answer or a word into a running turn, here or from a chat; null if never. */
   lastPersonInputAt(projectId: string, threadId: string): number | null {
     return this.store.lastPersonInputAt(projectId, threadId);
   }
 
-  /** A transport retries the same request id without starting a second run, even after restart. */
+  /**
+   * A transport retries the same request id without starting a second run, even after restart.
+   * A text is the person's only when its source says `kind: "person"`; an answer always is.
+   */
   send(projectId: string, threadId: string, input: UserInput, delivery?: { requestId: string; source?: Record<string, string> }): { runId: string } {
+    if (input.kind === "answer") delivery ??= fromPerson();
     const fingerprint = createHash("sha256").update(JSON.stringify([threadId, input, delivery?.source ?? null])).digest("hex");
     if (delivery) {
       if (!delivery.requestId.trim() || delivery.requestId.length > 512) throw new Error("Invalid input request id");
@@ -1843,9 +1849,13 @@ export class Agent extends Service implements AgentReader {
     const refs = this.attached(rc.thread, rc.engine, attachments);
     const steer = { id: steerId, text: text.trim(), ...(refs?.length ? { attachments: refs } : {}) };
     rc.steers.push(steer);
-    if (rc.forward) return this.handOver(rc, steer);
-    // an agent that queues them itself takes it once its turn is under way (steerTo)
-    if (starting) rc.held.push(steer);
+    if (rc.forward) {
+      if (!(await this.handOver(rc, steer))) return false;
+    } else if (starting) {
+      // an agent that queues them itself takes it once its turn is under way (steerTo)
+      rc.held.push(steer);
+    }
+    this.store.recordPersonInput(projectId, threadId, rc.run.id);
     return true;
   }
 

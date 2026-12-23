@@ -300,7 +300,10 @@ describe("the loop engine on the platform", () => {
     const detail = agent.thread(project.id, thread.id);
     expect(detail.pending?.question.options).toEqual(["Do it", "Leave them"]);
 
+    expect(agent.lastPersonInputAt(project.id, thread.id)).toBeNull();
     const second = agent.send(project.id, thread.id, { kind: "answer", questionId: detail.pending!.question.id, value: "Leave them" });
+    // an answer is always the person's, whoever passes it on
+    expect(agent.lastPersonInputAt(project.id, thread.id)).toBeGreaterThan(0);
     const run2 = await settled(ctx, project.id, second.runId);
     expect(run2.status).toBe("done");
     expect(agent.thread(project.id, thread.id).pending).toBeNull();

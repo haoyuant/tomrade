@@ -138,7 +138,6 @@ CREATE TABLE IF NOT EXISTS plugin_schedules_wakeups (
   note           TEXT NOT NULL,
   due_at         INTEGER,
   expires_at     INTEGER NOT NULL,
-  depth          INTEGER NOT NULL,
   created_run_id TEXT,
   created_at     INTEGER NOT NULL,
   state          TEXT NOT NULL,
