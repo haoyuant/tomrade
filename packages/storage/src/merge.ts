@@ -175,12 +175,12 @@ function mergeRow(table: string, rule: TableRule, base: Row | undefined, ours: R
       }
     }
   }
-  // Consequences follow the newer side; a version moves past both so a stale write on either machine is refused.
+  // Consequences follow the newer side; a version moves past each side whose row this changes, so a stale write there is refused.
   const newer = ((ours.updated_at as number | undefined) ?? 0) >= ((theirs.updated_at as number | undefined) ?? 0) ? ours : theirs;
   for (const c of derived) {
     if (c === "version") {
-      const changed = !equal(out, ours, derived) && !equal(out, theirs, derived);
-      out[c] = Math.max(Number(ours[c] ?? 0), Number(theirs[c] ?? 0)) + (changed ? 1 : 0);
+      const past = (side: Row) => Number(side[c] ?? 0) + (equal(out, side, derived) ? 0 : 1);
+      out[c] = Math.max(past(ours), past(theirs));
     } else if (c === "updated_at") {
       out[c] = Math.max(Number(ours[c] ?? 0), Number(theirs[c] ?? 0));
     } else {

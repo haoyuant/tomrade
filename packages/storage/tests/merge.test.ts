@@ -69,6 +69,22 @@ describe("three-way merge", () => {
     expect(merge(base, more, less).merged.tables.items[0]).toMatchObject({ status: "doing", title: "Renamed", version: 3 });
   });
 
+  it("moves the version past a side whose row the merge replaced, so a write that read it is refused", () => {
+    const base = state([item("a", 1)]);
+    const row = (patch: Record<string, unknown>) => state([item("a", 1, { updated_at: 200, ...patch })]);
+    const cases = [
+      { name: "the same field on both sides", loser: row({ title: "Mine", version: 2 }), winner: row({ title: "Theirs", version: 2 }) },
+      { name: "fewer edits under a higher version", loser: row({ status: "doing", version: 5 }), winner: row({ status: "doing", title: "Theirs", version: 3 }) },
+      { name: "an edit taken back", loser: row({ version: 3 }), winner: row({ title: "Theirs", version: 2 }) }
+    ];
+    const theirs = [op("m2", 9, 2000, "a", { title: "Theirs" })];
+    for (const { name, loser, winner } of cases) {
+      const above = Number(loser.tables.items[0].version) + 1;
+      expect(merge(base, loser, winner, { ours: [], theirs }).merged.tables.items[0], name).toMatchObject({ title: "Theirs", version: above });
+      expect(merge(base, winner, loser, { ours: theirs, theirs: [] }).merged.tables.items[0], name).toMatchObject({ title: "Theirs", version: above });
+    }
+  });
+
   it("refuses incompatible delivery histories instead of importing two active deliveries", () => {
     const delivery = (id: string, sequence: number) => ({ id, item_id: "a", sequence, state: "active" });
     const base = state([item("a", 1)]);
