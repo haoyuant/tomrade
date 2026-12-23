@@ -1552,6 +1552,8 @@ function apply(ctx: Context, config: Config) {
     // A conversation taken up again: its agent, by its id, in the folder it ran in.
     const talk = resume ? sessionOf(projectId, resume) : undefined;
     const command = talk ? resumeCommand(talk.agent, talk.externalId) : null;
+    // it goes on in this cell: nothing starts it again in the app by itself
+    if (command && talk?.threadId) ctx.get("agent")?.hold(projectId, talk.threadId);
     const row: StartingTerminal = { id, title: path.basename(where) || where, cwd: where, pane: null, startedAt: Date.now() };
     const starting = pending.get(projectId) ?? new Map<string, StartingTerminal>();
     pending.set(projectId, starting.set(id, row));

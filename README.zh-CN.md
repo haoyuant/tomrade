@@ -73,9 +73,9 @@
 
 | 系统 | 安装包 | 说明 |
 |---|---|---|
-| macOS 12+（Apple 芯片或 Intel） | `.dmg` | 已签名并经过 Apple 公证。 |
+| macOS 12+（Apple 芯片或 Intel） | `.dmg` | 已签名并经过 Apple 公证。也可以用 [Homebrew](https://brew.sh) 安装：`brew install haoyuant/tap/tomrade` |
 | Windows 10 / 11，64 位 | `.exe` | 暂未签名：点 **更多信息 → 仍要运行**。开着智能应用控制的话，先看[下载页](https://tomrade.com/zh/download)的说明。另见[代码签名政策](https://tomrade.com/zh/code-signing/)。 |
-| Linux，x86-64 或 arm64 | `.AppImage` | `chmod +x` 后运行；系统完全没有 FUSE 时，加 `--appimage-extract-and-run`。 |
+| Linux，x86-64 或 arm64 | `.AppImage` | `chmod +x` 后运行；系统完全没有 FUSE 时，加 `--appimage-extract-and-run`。Debian 和 Ubuntu 可以用 [apt](https://github.com/haoyuant/tomrade-apt) 安装：`curl -fsSL https://tomrade.com/apt.sh \| sudo sh` |
 
 装好后会检查更新，你同意了才安装。界面支持 English、简体中文、繁體中文、日本語、Español、Deutsch、Français 和 Русский。
 

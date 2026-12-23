@@ -1330,7 +1330,7 @@ export class Im extends Service {
       }
       // Identity is provenance, never a forged human author or a policy bypass.
       const { runId } = this.home.agent.send(b.project_id, b.thread_id, input, { requestId: `im:${row.id}`, source: {
-        connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId,
+        kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId,
         actor: event.actor.id, event: event.eventId
       } });
       if (input.kind === "text") this.store.run("UPDATE plugin_im_bindings SET actor_id = ?, anchor = ? WHERE id = ?", event.actor.id, reply.anchor, b.id);
@@ -1532,7 +1532,7 @@ export class Im extends Service {
     if (!valid) this.refuse(this.w("invalidAnswer"));
     const event = JSON.parse(row.event_json) as ImInbound;
     this.home.agent.send(projectId, a.thread_id, { kind: "answer", questionId, value: answer as string | string[] }, { requestId: `im:${row.id}`, source: {
-      connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId, actor: actorId, event: event.eventId
+      kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId, actor: actorId, event: event.eventId
     } });
     this.store.run("UPDATE plugin_im_actions SET consumed = 1, retired = 1 WHERE binding_id = ? AND question_id = ?", b.id, a.question_id);
     const said = Array.isArray(answer) ? answer.join(", ") : String(answer);
