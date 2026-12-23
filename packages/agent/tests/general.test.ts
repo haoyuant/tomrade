@@ -32,6 +32,10 @@ it("honors the ticket method and serializes human takeover against restart", asy
     expect(() => ctx.agent.send(project.id, started.threadId, { kind: "text", text: "Restart through the conversation" })).toThrow("takeover is in progress");
     release();
     expect(await takeover).toEqual({ stopped: 1 });
+    expect(ctx.agent.store.mayWake(project.id, started.threadId)).toBe(false);
+    // taking over again, with nothing running, keeps it at rest
+    expect(await ctx.agent.takeoverGeneral(project.id, item.id)).toEqual({ stopped: 0 });
+    expect(ctx.agent.store.mayWake(project.id, started.threadId)).toBe(false);
     expect(ctx.agent.store.run(project.id, started.runId)?.status).toBe("cancelled");
     expect(items.get(project.id, item.id)?.status).toBe("doing");
     disposeCapability();

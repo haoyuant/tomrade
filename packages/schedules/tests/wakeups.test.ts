@@ -373,7 +373,7 @@ it("does not start again after the person's Stop until they go on", async () => 
     const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "busy" });
     await settle();
     const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
-    t.ctx.agent.cancel(runId, { stop: true });
+    t.ctx.agent.cancel(runId);
     t.gate.hold = false;
     t.gate.release!();
     await settle();
@@ -465,31 +465,28 @@ it("keeps waiting for a ticket that was closed and reopened", async () => {
   }
 });
 
-it("a Stop on an open question holds it too; a run that only ended early, as at its time limit, does not", async () => {
-  const t = await boot();
-  try {
-    t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "ask me" });
-    await settle();
-    const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
-    t.ctx.agent.store.setPending(t.project.id, t.thread.id, question);
-    expect(t.ctx.agent.cancelWaiting(t.project.id, t.thread.id)).toBe(true);
-    await t.ctx.schedules.tick(T0 + 2 * MIN);
-    expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
-
-    const other = t.ctx.agent.newThread(t.project.id, "echo");
-    t.gate.hold = true;
-    const { runId } = t.ctx.agent.send(t.project.id, other.id, { kind: "text", text: "long" });
-    await settle();
-    t.ctx.agent.cancel(runId);
-    t.gate.hold = false;
-    t.gate.release!();
-    await settle();
-    expect(t.ctx.agent.store.run(t.project.id, runId)!.status).toBe("cancelled");
-    const free = t.w.schedule(t.project.id, other.id, null, { afterMinutes: 1 }, "later", T0);
-    await t.ctx.schedules.tick(T0 + 3 * MIN);
-    expect(t.w.get(t.project.id, free.id)!.state).toBe("fired");
-  } finally {
-    await t.ctx.fiber.dispose();
+it("rests after the work was ended with no run to say so, until the next run", async () => {
+  for (const end of ["question", "hold", "late stop"] as const) {
+    const t = await boot();
+    try {
+      const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "first" });
+      await settle();
+      const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
+      if (end === "question") {
+        t.ctx.agent.store.setPending(t.project.id, t.thread.id, question);
+        expect(t.ctx.agent.cancelWaiting(t.project.id, t.thread.id)).toBe(true);
+      } else if (end === "hold") t.ctx.agent.hold(t.project.id, t.thread.id);
+      else expect(t.ctx.agent.cancel(runId)).toBe(false);
+      await t.ctx.schedules.tick(T0 + 2 * MIN);
+      expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
+      await new Promise((r) => setTimeout(r, 2));
+      t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "go on" });
+      await settle();
+      await t.ctx.schedules.tick(T0 + 3 * MIN);
+      expect(t.w.get(t.project.id, wake.id)!.state).toBe("fired");
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
   }
 });
 

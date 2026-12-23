@@ -204,6 +204,8 @@ describe("the loop engine on the platform", () => {
     }
     expect((await settled(ctx, project.id, runId)).status).toBe("cancelled");
     expect(notes(runId)).toEqual([`Stopped: the run reached its time limit (15 min). ${hint}`]);
+    // nobody stopped it, so a wake-up may go on with it
+    expect(agent.store.mayWake(project.id, thread.id)).toBe(true);
 
     // the next run takes the limit Settings now hold
     ctx.settings.set({ ...ctx.settings.get(), agent: { ...(ctx.settings.get().agent as object), maxRunMinutes: 1 } });

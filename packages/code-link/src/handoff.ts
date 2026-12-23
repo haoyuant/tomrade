@@ -130,9 +130,12 @@ export class Handoff {
 
   /** The conversation to a terminal cell: its runtime here closed first, so the CLI is the one process on its session. */
   async toTerminal(projectId: string, threadId: string): Promise<HandoffResult> {
-    const existing = this.transfers.get(threadId);
-    if (existing) return existing;
-    const transfer = Promise.resolve().then(() => this.moveToTerminal(projectId, threadId));
+    return this.transfers.get(threadId) ?? this.transfer(projectId, threadId, () => this.moveToTerminal(projectId, threadId));
+  }
+
+  /** While it moves, nothing starts in the conversation here. */
+  private async transfer(projectId: string, threadId: string, move: () => Promise<HandoffResult>): Promise<HandoffResult> {
+    const transfer = Promise.resolve().then(move);
     this.transfers.set(threadId, transfer);
     try { return await transfer; }
     finally { this.transfers.delete(threadId); this.host.notify(projectId); }
@@ -202,11 +205,15 @@ export class Handoff {
    * terminal conversation comes back.
    */
   async toCli(projectId: string, threadId: string, engineId: string): Promise<HandoffResult> {
+    if (this.transfers.has(threadId)) return { ok: false, message: this.host.words()("handoffTransferring") };
+    return this.transfer(projectId, threadId, () => this.moveToCli(projectId, threadId, engineId));
+  }
+
+  private async moveToCli(projectId: string, threadId: string, engineId: string): Promise<HandoffResult> {
     const agent = this.agent();
     const thread = agent?.store.thread(projectId, threadId);
     if (!agent || !thread) return { ok: false, message: `unknown thread ${threadId}` };
     const w = this.host.words();
-    if (this.transfers.has(threadId)) return { ok: false, message: w("handoffTransferring") };
     if (this.view(projectId, threadId).where === "terminal") return { ok: false, message: w("handoffAlreadyThere") };
     const engine = agent.codeEngines().find((e) => e.id === agent.answering(engineId));
     if (!engine || engine.terminal?.mode === "none") return { ok: false, message: w("handoffBuiltin", { agent: engine?.title ?? engineId }) };

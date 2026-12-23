@@ -19,7 +19,7 @@ import { defineTool, requireProjectId, type RunHandle, type LedgerEntry } from "
 import { loadPlaybookDir, missingPlaybookCapabilities, resolvePlaybook, type PlaybookVariants } from "./playbooks.js";
 import { installPlaybook, PlaybookImportError, readSkills, uninstallLatest, validateSkill, type SkillPreview } from "./playbook-import.js";
 import { composeSkill, DRAFT_SYSTEM, draftPrompt, draftSchema, renameSkill } from "./playbook-draft.js";
-import { AgentStore, MIGRATIONS, TABLES, TAKEN_OVER, type PendingRecord } from "./store.js";
+import { AgentStore, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, type PendingRecord } from "./store.js";
 import { AgentMediaStore, type MediaRef, type MediaUpload, type MediaContent } from "./media.js";
 import { RULES_MAX_CHARS, afterInterruption, backgroundOpener, generalOpener, generalPrompt, rulesInstructions, BRIEF_MAX_CHARS } from "./prompt.js";
 import { COMPACT_SYSTEM, briefTooLong, parseBrief, withSection } from "./brief.js";
@@ -581,7 +581,7 @@ export class Agent extends Service implements AgentReader {
       ctx.ipc.handle("agent.setPermissionMode", (projectId, threadId, mode) => ctx.agent.setPermissionMode(projectId, threadId, mode));
       ctx.ipc.handle("agent.answer", (projectId, threadId, questionId, value) => ctx.agent.send(projectId, threadId, { kind: "answer", questionId, value }));
       ctx.ipc.handle("agent.pendings", (projectId) => ctx.agent.activities().flatMap((a) => (a.projectId === projectId && a.pending ? [a.pending] : [])));
-      ctx.ipc.handle("agent.cancel", (runId) => ctx.agent.cancel(runId, { stop: true }));
+      ctx.ipc.handle("agent.cancel", (runId) => ctx.agent.cancel(runId));
       ctx.ipc.handle("agent.steer", (projectId, threadId, steerId, text, attachments) => ctx.agent.steer(projectId, threadId, steerId, text, attachments));
       ctx.ipc.handle("agent.showing", (threadId) => ctx.agent.show(threadId));
       ctx.ipc.handle("agent.revert", (projectId, runId) => ctx.agent.revert(projectId, runId));
@@ -1241,6 +1241,7 @@ export class Agent extends Service implements AgentReader {
     this.generalStarts.add(key);
     this.generalTakeovers.add(key);
     try {
+      for (const thread of this.store.threadsForItem(projectId, itemId)) this.hold(projectId, thread.id);
       const active = this.activeRuns().filter(({ thread }) => thread.projectId === projectId && thread.itemId === itemId && thread.execution);
       for (const { run } of active) this.cancel(run.id);
       const deadline = Date.now() + 15_000;
@@ -1870,17 +1871,20 @@ export class Agent extends Service implements AgentReader {
   cancelWaiting(projectId: string, threadId: string): boolean {
     if (this.activeByThread.has(threadId) || !this.store.pending(projectId, threadId)) return false;
     this.store.clearPending(projectId, threadId);
-    this.store.recordStop(projectId, threadId, this.store.runs(projectId, threadId).at(-1)?.id ?? "");
+    this.hold(projectId, threadId);
     this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("stopped") }, null);
     this.broadcast(threadId, { type: "pending", pending: null });
     return true;
   }
 
-  /** Ends a run. `stop`: someone stopped the work, not only this run, so no wake-up starts it again before another run does. */
-  cancel(runId: string, opts: { stop?: boolean } = {}): boolean {
+  /** The work here was ended or taken elsewhere: no wake-up starts it again before another run does. A cancelled run says so itself. */
+  hold(projectId: string, threadId: string): void {
+    if (this.ctx.db.has(projectId)) this.store.recordHold(projectId, threadId);
+  }
+
+  cancel(runId: string): boolean {
     const rc = this.activeById.get(runId);
     if (rc) {
-      if (opts.stop) this.store.recordStop(rc.projectId, rc.threadId, runId);
       rc.abort.abort();
       return true;
     }
@@ -1888,9 +1892,13 @@ export class Agent extends Service implements AgentReader {
     // Reconcile directly against the DB row so the button isn't a silent no-op.
     const projectId = this.store.projectOfRun(runId);
     const run = projectId ? this.store.run(projectId, runId) : null;
-    if (!projectId || !run || run.status !== "running") return false;
+    if (!projectId || !run) return false;
+    if (run.status !== "running") {
+      // it ended by itself a moment before: the person still meant the work to stop
+      this.hold(projectId, run.threadId);
+      return false;
+    }
     if (run.elsewhere) throw new Error(this.words()("cancelElsewhere"));
-    if (opts.stop) this.store.recordStop(projectId, run.threadId, runId);
     const changes = this.store.changesOf(projectId, runId) + this.ctx.oplog.runChanges(projectId, runId).length;
     const view = this.store.endRun(projectId, runId, { status: "cancelled", stop: "cancelled", error: "Interrupted — no active process to cancel.", changes });
     this.broadcast(run.threadId, { type: "done", run: view });
@@ -2450,7 +2458,7 @@ export class Agent extends Service implements AgentReader {
     const cause = status === "error" ? limitCause(result) : null;
     const park = cause?.kind === "wait" ? this.park(rc.projectId, rc.threadId, { until: cause.until, runId: rc.run.id, attempt: tries + 1 }) : null;
     if (status === "done") this.store.setSwitchDeclined(rc.projectId, rc.threadId, null);
-    const run = this.store.endRun(rc.projectId, rc.run.id, { status, stop: takenOver ? TAKEN_OVER : result.stop, error: result.error, usage: result.usage, metrics: result.metrics, costUsd: result.costUsd, changes });
+    const run = this.store.endRun(rc.projectId, rc.run.id, { status, stop: takenOver ? TAKEN_OVER : result.stop === "cancelled" && rc.clock.timedOut ? TIMED_OUT : result.stop, error: result.error, usage: result.usage, metrics: result.metrics, costUsd: result.costUsd, changes });
     // what it said last, kept with the thread once the turn is over — never while it streams
     const lastText = this.store.lastText(rc.projectId, rc.threadId, rc.run.id);
     if (lastText) this.store.setSaid(rc.projectId, rc.threadId, firstSentence(lastText));
