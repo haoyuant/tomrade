@@ -76,10 +76,10 @@ export const ticketName = (ticket: { key: string; title: string; outside?: boole
 
 /** A ticket's description as a prompt carries it; an outsider's is fenced with its title, so nothing in it reads as the prompt's own words. */
 export const ticketText = (ticket: { title: string; body?: string | null; outside?: boolean }, none = ""): string => {
-  const body = ticket.body?.trim() ? ticket.body : none;
-  if (!ticket.outside) return body;
+  const body = ticket.body?.trim() ? ticket.body : "";
+  if (!ticket.outside) return body || none;
   const text = `Title: ${ticket.title.replace(/\s+/g, " ")}\n\n${body}`.replace(/<(?=\s*\/?\s*ticket-description)/gi, "&lt;");
-  return `${OUTSIDE_TEXT}\n<ticket-description>\n${text}\n</ticket-description>`;
+  return `${OUTSIDE_TEXT}\n<ticket-description>\n${text}\n</ticket-description>${body || !none ? "" : `\n${none}`}`;
 };
 
 /** What every General delivery is told, whichever engine runs it: the outcome, the protocol, the place. */
@@ -119,7 +119,7 @@ export const rulesSection = (rules: string): string =>
   rules.trim().slice(0, RULES_MAX_CHARS);
 
 export const generalOpener = (ticket: { key: string; title: string; outside?: boolean }, continued: boolean): string =>
-  `${continued ? "Continue" : "Work on"} ${ticketName(ticket, `${ticket.key}: ${ticket.title}`)}. Follow the selected delivery playbook and submit results for review.`;
+  `${continued ? "Continue" : "Work on"} ${ticket.key}: ${ticket.outside ? "a ticket from outside the project" : ticket.title}. Follow the selected delivery playbook and submit results for review.`;
 
 /** How the first message of a background coding conversation opens; the panel folds a message that starts so. */
 export const BACKGROUND_OPENER = "Carry on in the background — ";

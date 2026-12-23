@@ -61,10 +61,10 @@ const issueRefs = (body: string | null | undefined): string[] => [...new Set([..
 
 /**
  * The convention for a ticket that answers GitHub issues, without the leading "- "; empty when it answers none. Of an
- * outsider's description only the line the inbox put above it counts: the rest could name any repository.
+ * outsider's description only the first quoted line, the inbox's own, counts: the rest could name any repository.
  */
 export const issueLine = (body: string | null | undefined, outside = false): string => {
-  const refs = issueRefs(outside ? /^>.*/.exec(body ?? "")?.[0] : body);
+  const refs = issueRefs(outside ? /^>.*/m.exec(body ?? "")?.[0] : body);
   return refs.length
     ? `this ticket answers ${refs.join(", ")}: in commits and the pull request write "Refs ${refs[0]}", never Closes, Fixes or Resolves — the issue may need more tickets than this one, and Tomrade closes it once all of them ship`
     : "";

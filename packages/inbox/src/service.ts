@@ -443,6 +443,9 @@ function rowToEntry(r: EntryRow): InboxEntry {
   };
 }
 
+/** A title is one line, whatever its source sent. */
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
 /**
  * A project's inbox. Feedback and bug reports arrive from the sources the
  * project switched on and wait here; a person triages each one — accepts it as
@@ -450,9 +453,6 @@ function rowToEntry(r: EntryRow): InboxEntry {
  * reach the backlog. Tickets that came from here carry Source and Kind fields
  * and a count of how many times the same thing came in.
  */
-/** A title is one line, whatever its source sent. */
-const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
-
 export class Inbox extends Service implements InboxReader {
   static provide = "inbox";
   static inject = ["db", "items", "fields", "boards", "views"];
@@ -1066,17 +1066,17 @@ export class Inbox extends Service implements InboxReader {
 
   /**
    * The ticket an entry became, however it was edited since: nothing tells a person's sentences from the outsider's.
-   * Once the entry was reopened only the line `ticketBody` put on top still says so. Feedback merged into a ticket
+   * Once the entry was reopened only the quoted line `ticketBody` wrote still says so. Feedback merged into a ticket
    * leaves its description alone.
    */
   fromOutside(item: Item): boolean {
     if (!this.has(item.projectId)) return false;
     const db = this.db(item.projectId);
     if (db.prepare("SELECT 1 FROM plugin_inbox_entries WHERE item_id = ? AND status = 'accepted'").get(item.id)) return true;
-    const head = /^>.*/.exec(item.body ?? "")?.[0];
-    if (!head) return false;
+    const quotes = (item.body ?? "").match(/^>.*$/gm)?.join("\n");
+    if (!quotes) return false;
     const refs = db.prepare("SELECT external_id FROM plugin_inbox_entries WHERE project_id = ?").all(item.projectId) as Pick<EntryRow, "external_id">[];
-    return refs.some((r) => head.includes(`[${r.external_id}](`) || head.includes(`\`${r.external_id}\``));
+    return refs.some((r) => quotes.includes(` · [${r.external_id}](`) || quotes.includes(` · \`${r.external_id}\``));
   }
 
   private section(item: Item) {

@@ -113,12 +113,14 @@ describe("triage", () => {
     expect(t.inbox.fromOutside({ ...item, body: "Retry the login once." })).toBe(true);
     await t.inbox.reopen(t.p, entryId("app", "acme/app#1"));
     expect(t.inbox.fromOutside(item)).toBe(true);
+    expect(t.inbox.fromOutside({ ...item, body: `Goal: retry once.\n\n${item.body}` })).toBe(true);
 
     // Feedback counted on a person's own ticket leaves its description theirs, even one that names the issue.
     const own = t.ctx.items.create({ projectId: t.p, boardId: item.boardId, title: "Mine", body: "Fix acme/app#12.", by: "human" });
     await t.inbox.merge(t.p, entryId("app", "acme/app#12"), own.id);
     expect(t.inbox.fromOutside(own)).toBe(false);
     expect(t.inbox.fromOutside({ ...own, body: "> see [acme/app#123](https://x.test)" })).toBe(false);
+    expect(t.inbox.fromOutside({ ...own, body: "> see [acme/app#12](https://x.test)" })).toBe(false);
   });
 
   it("accepts an entry as a ticket that says where it came from, with Source and Kind fields and a view of such tickets", async () => {

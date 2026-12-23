@@ -41,9 +41,16 @@ describe("a ticket whose description came from outside", () => {
     expect(turn(false)).toContain(title);
   });
 
+  it("keeps Tomrade's own hint about an empty description out of the fence", () => {
+    const prompt = firstPrompt({ ...base, item: { ...(item as object), body: "" } as never, outside: true });
+    expect(prompt).toContain("</ticket-description>\n(no description yet");
+  });
+
   it("names only the issue the inbox put on top, not the ones an outsider links", () => {
     const linked = "> From GitHub Issues · [acme/app#12](https://github.com/acme/app/issues/12)\n\nSee https://github.com/evil/repo/issues/9";
     const prompt = firstPrompt({ ...base, item: { ...(item as object), body: linked } as never, outside: true });
     expect(prompt).toContain("this ticket answers acme/app#12:");
+    const edited = firstPrompt({ ...base, item: { ...(item as object), body: `Goal: retry once.\n\n${linked}` } as never, outside: true });
+    expect(edited).toContain("this ticket answers acme/app#12:");
   });
 });
