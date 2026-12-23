@@ -1,6 +1,7 @@
 /**
  * tomrade:// links, as IM replies carry them, open the ticket, the file or the
- * conversation in the main window — even from the projects screen.
+ * conversation in the main window — even from the projects screen. So does one
+ * clicked on a plugin's sidebar row.
  *
  *   pnpm build:backend && pnpm dev:ui   then
  *   pnpm --filter @tomrade/desktop test:deep-link
@@ -59,6 +60,12 @@ const run = async () => {
   deliverDeepLink(`tomrade://item/${encodeURIComponent(project.id)}/AL-999`);
   await sleep(800);
   check("a link to something gone changes nothing", decodeURIComponent(await $("location.hash")).includes("/f/Docs/release-plan.md"));
+
+  const other = ctx.items.create({ projectId: project.id, boardId: item.boardId, title: "Answer the vendor", status: "todo", by: "human" });
+  ctx.contributions.sidebarModule({ id: "demo.waiting", title: "Waiting", rows: () => [{ id: "demo.row", label: other.title, href: `tomrade://item/${encodeURIComponent(project.id)}/${other.key}` }] });
+  check("a plugin's sidebar row is shown", await waitFor(`!!document.querySelector('[data-row="demo.row"]')`));
+  await $(`document.querySelector('[data-row="demo.row"]')?.click()`);
+  check("clicking a sidebar row that links to a ticket opens it", await waitFor(`document.querySelector('aside.detail')?.getAttribute('aria-label')?.startsWith('${other.key} ')`), await $("document.querySelector('aside.detail')?.getAttribute('aria-label') ?? null"));
 
   win.destroy();
 };
