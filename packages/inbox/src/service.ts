@@ -450,6 +450,9 @@ function rowToEntry(r: EntryRow): InboxEntry {
  * reach the backlog. Tickets that came from here carry Source and Kind fields
  * and a count of how many times the same thing came in.
  */
+/** A title is one line, whatever its source sent. */
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
 export class Inbox extends Service implements InboxReader {
   static provide = "inbox";
   static inject = ["db", "items", "fields", "boards", "views"];
@@ -659,7 +662,7 @@ export class Inbox extends Service implements InboxReader {
     db.transaction(() => {
       for (const e of inputs) {
         const id = entryId(sourceId, e.externalId);
-        const title = e.title.trim() || e.body?.trim().split("\n")[0]?.slice(0, 120) || e.externalId;
+        const title = oneLine(e.title) || e.body?.trim().split("\n")[0]?.slice(0, 120) || e.externalId;
         const r = insert.run(id, projectId, sourceId, e.externalId, e.url ?? null, isKind(e.kind) ? e.kind : "feedback", e.reporter ?? null, title, e.body ?? "", JSON.stringify(e.attachments ?? []), e.receivedAt, now);
         if (r.changes) fresh.push(id);
       }
@@ -735,7 +738,7 @@ export class Inbox extends Service implements InboxReader {
     const item = this.home.items.create({
       projectId,
       boardId: opts.boardId ?? this.home.boards.defaultFor(projectId).id,
-      title: opts.title?.trim() || entry.title,
+      title: oneLine(opts.title ?? "") || oneLine(entry.title),
       body: this.ticketBody(entry),
       ...(opts.priority !== undefined ? { priority: opts.priority } : {}),
       fields,
@@ -1061,11 +1064,19 @@ export class Inbox extends Service implements InboxReader {
     this.db(projectId).prepare("UPDATE plugin_inbox_projects SET view_id = ?, updated_at = ? WHERE project_id = ?").run(view.id, Date.now(), projectId);
   }
 
-  /** Read off the description as it stands: once a person has rewritten it, the words are theirs. */
+  /**
+   * The ticket an entry became, however it was edited since: nothing tells a person's sentences from the outsider's.
+   * Once the entry was reopened only the line `ticketBody` put on top still says so. Feedback merged into a ticket
+   * leaves its description alone.
+   */
   fromOutside(item: Item): boolean {
-    if (!item.body || !this.has(item.projectId)) return false;
-    const rows = this.db(item.projectId).prepare(`SELECT external_id, body FROM plugin_inbox_entries WHERE item_id = ? AND status IN ${TRIAGED}`).all(item.id) as Pick<EntryRow, "external_id" | "body">[];
-    return rows.some((r) => item.body!.includes(r.external_id) || (!!r.body.trim() && item.body!.includes(r.body.trim())));
+    if (!this.has(item.projectId)) return false;
+    const db = this.db(item.projectId);
+    if (db.prepare("SELECT 1 FROM plugin_inbox_entries WHERE item_id = ? AND status = 'accepted'").get(item.id)) return true;
+    const head = /^>.*/.exec(item.body ?? "")?.[0];
+    if (!head) return false;
+    const refs = db.prepare("SELECT external_id FROM plugin_inbox_entries WHERE project_id = ?").all(item.projectId) as Pick<EntryRow, "external_id">[];
+    return refs.some((r) => head.includes(`[${r.external_id}](`) || head.includes(`\`${r.external_id}\``));
   }
 
   private section(item: Item) {

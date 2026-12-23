@@ -662,6 +662,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         host.notify(projectId);
         // An agent the person runs themselves took the ticket: not a session Tomrade started, nor a repeated claim.
         if (!tokened && !started && !again) contract(ctx, "analytics")?.activate("code.link", "claim_external");
+        const outside = contract(ctx, "inbox")?.fromOutside(item) ?? false;
         return {
           key: item.key,
           title: item.title,
@@ -695,8 +696,8 @@ export function registerTools(ctx: Context, host: ToolHost): void {
                 ]
               : []),
             `every commit message names ${item.key}`,
-            ...(issueLine(item.body) ? [issueLine(item.body)] : []),
-            ...(contract(ctx, "inbox")?.fromOutside(item) ? [OUTSIDE_TEXT] : []),
+            ...(issueLine(item.body, outside) ? [issueLine(item.body, outside)] : []),
+            ...(outside ? [OUTSIDE_TEXT] : []),
             local
               ? `this repository has no remote: do not push or open a pull request; after the full-diff review call link_code with scopeChecked: true and no prUrl; do not mark the ticket done — merging does`
               : "call link_code with the pull request URL when you open one; do not mark the ticket done — merging does",

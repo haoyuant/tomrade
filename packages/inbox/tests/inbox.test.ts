@@ -103,20 +103,22 @@ describe("pulling", () => {
 });
 
 describe("triage", () => {
-  it("says which tickets carry an outsider's words, until a person rewrites them", async () => {
+  it("says which tickets came from outside: the one an entry became, edited or reopened, and never a person's own", async () => {
     const t = await boot();
-    t.feed.push(report("R-AAAAAA", 1 * DAY), report("R-BBBBBB", 2 * DAY));
+    t.feed.push(report("acme/app#1", 1 * DAY, { title: "It\nbroke" }), report("acme/app#12", 2 * DAY));
     await t.inbox.setSource(t.p, "app", true);
-    const { item } = await t.inbox.accept(t.p, entryId("app", "R-AAAAAA"));
+    const { item } = await t.inbox.accept(t.p, entryId("app", "acme/app#1"));
+    expect(item.title).toBe("It broke");
     expect(t.inbox.fromOutside(item)).toBe(true);
-    expect(t.inbox.fromOutside({ ...item, body: "It broke." })).toBe(true);
-    expect(t.inbox.fromOutside({ ...item, body: "Retry the login once." })).toBe(false);
+    expect(t.inbox.fromOutside({ ...item, body: "Retry the login once." })).toBe(true);
+    await t.inbox.reopen(t.p, entryId("app", "acme/app#1"));
+    expect(t.inbox.fromOutside(item)).toBe(true);
 
-    // Feedback counted on a person's own ticket leaves its description theirs.
-    const own = t.ctx.items.create({ projectId: t.p, boardId: item.boardId, title: "Mine", body: "My words.", by: "human" });
+    // Feedback counted on a person's own ticket leaves its description theirs, even one that names the issue.
+    const own = t.ctx.items.create({ projectId: t.p, boardId: item.boardId, title: "Mine", body: "Fix acme/app#12.", by: "human" });
+    await t.inbox.merge(t.p, entryId("app", "acme/app#12"), own.id);
     expect(t.inbox.fromOutside(own)).toBe(false);
-    await t.inbox.merge(t.p, entryId("app", "R-BBBBBB"), own.id);
-    expect(t.inbox.fromOutside(own)).toBe(false);
+    expect(t.inbox.fromOutside({ ...own, body: "> see [acme/app#123](https://x.test)" })).toBe(false);
   });
 
   it("accepts an entry as a ticket that says where it came from, with Source and Kind fields and a view of such tickets", async () => {

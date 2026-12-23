@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { Agent, generalPrompt, promptSections, type TurnInput } from "@tomradex/agent";
+import { OUTSIDE_TEXT, Agent, generalPrompt, promptSections, type TurnInput } from "@tomradex/agent";
 import { Tools } from "@tomradex/tools";
 import { Settings } from "@tomradex/settings";
 import { fresh, settle } from "@tomradex/testkit";
@@ -63,6 +63,10 @@ it("prepares a delivery for a terminal agent, and puts the knobs picked at Start
     // Nothing ran: the terminal agent is the user's own process.
     expect(ctx.agent.store.messages(project.id, prepared.threadId)).toEqual([]);
     expect(items.get(project.id, item.id)).toMatchObject({ status: "doing", playbookId: "task.assist" });
+
+    expect(prepared.prompt).not.toContain(OUTSIDE_TEXT);
+    ctx.provide("inbox", { fromOutside: () => true } as never);
+    expect((await ctx.agent.prepareGeneral(project.id, item.id, { surface: "code" })).prompt).toContain(OUTSIDE_TEXT);
 
     // Starting headless on the same delivery continues the thread; the turn sees settings with the overrides on top.
     const started = await ctx.agent.startGeneral(project.id, item.id, { options: { model: "opus" } });
