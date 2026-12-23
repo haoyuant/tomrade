@@ -38,4 +38,7 @@ it("follows a ticket link clicked in the app, sends the web to the browser, and 
   await new Promise((done) => setTimeout(done));
   expect(electron.openExternal.mock.calls).toEqual([["https://example.com/"]]);
   expect(send).toHaveBeenCalledTimes(1);
+
+  open(" TOMRADE://item/p1/TOM-12");
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
 });
