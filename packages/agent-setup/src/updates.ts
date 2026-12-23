@@ -138,6 +138,7 @@ export function followsLatest(pkg: string, env: NodeJS.ProcessEnv = process.env,
 }
 
 const BACKUP = ".tomrade-backup-";
+const STALE_MS = 24 * 60 * 60_000;
 
 /**
  * Keeps an npm global package and its commands as they are, beside it on the
@@ -150,34 +151,47 @@ export async function keepPackage(prefix: string, pkg: string, platform: NodeJS.
   const modules = windows ? path.join(prefix, "node_modules") : path.join(prefix, "lib", "node_modules");
   const root = path.join(modules, ...pkg.split("/"));
   const { bin } = JSON.parse(await fs.promises.readFile(path.join(root, "package.json"), "utf8")) as { bin?: string | Record<string, string> };
-  // This package's own, so that another's update in the same prefix keeps its copy. One left by an update the app was closed in goes, now that the package reads fine.
+  // Left by an update the app was closed in. A fresh one may be in use, by another Tomrade on this machine.
   const mine = `${BACKUP}${pkg.replaceAll("/", "+")}@`;
-  for (const name of await fs.promises.readdir(modules)) if (name.startsWith(mine)) await fs.promises.rm(path.join(modules, name), { recursive: true, force: true });
+  for (const name of await fs.promises.readdir(modules)) {
+    const old = path.join(modules, name);
+    if (name.startsWith(mine) && Date.now() - (fs.statSync(old, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > STALE_MS) await fs.promises.rm(old, { recursive: true, force: true });
+  }
   const names = typeof bin === "string" ? [pkg.split("/").at(-1)!] : Object.keys(bin ?? {});
   const files = names.flatMap((name) => (windows ? ["", ".cmd", ".ps1"].map((ext) => path.join(prefix, name + ext)) : [path.join(prefix, "bin", name)]));
-  const commands = files.flatMap((file): { file: string; link?: string; body?: Buffer; mode: number }[] => {
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (!stat) return [];
-    return [stat.isSymbolicLink() ? { file, link: fs.readlinkSync(file), mode: stat.mode } : { file, body: fs.readFileSync(file), mode: stat.mode }];
-  });
   const kept = await fs.promises.mkdtemp(path.join(modules, mine));
+  const keptPackage = path.join(kept, "package");
+  const keptCommand = (file: string) => path.join(kept, "commands", path.basename(file));
+  const copy = (from: string, to: string) => fs.promises.cp(from, to, { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
+  const there = (file: string) => !!fs.lstatSync(file, { throwIfNoEntry: false });
   const drop = () => fs.promises.rm(kept, { recursive: true, force: true });
   try {
-    await fs.promises.cp(root, path.join(kept, "package"), { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
+    await copy(root, keptPackage);
+    await fs.promises.mkdir(path.join(kept, "commands"));
+    for (const file of files) if (there(file)) await copy(file, keptCommand(file));
   } catch (error) {
     await drop();
     throw error;
   }
   return {
     at: kept,
+    // Works from a copy, so what is kept stays whole if this fails halfway.
     async restore() {
-      await fs.promises.rm(root, { recursive: true, force: true });
+      const next = path.join(kept, "next");
+      const broken = path.join(kept, "broken");
+      await copy(keptPackage, next);
       await fs.promises.mkdir(path.dirname(root), { recursive: true });
-      await fs.promises.rename(path.join(kept, "package"), root);
-      for (const { file, link, body, mode } of commands) {
+      if (there(root)) await fs.promises.rename(root, broken);
+      try {
+        await fs.promises.rename(next, root);
+      } catch (error) {
+        if (there(broken)) await fs.promises.rename(broken, root);
+        throw error;
+      }
+      for (const file of files) {
+        if (!there(keptCommand(file))) continue;
         await fs.promises.rm(file, { force: true });
-        if (link !== undefined) await fs.promises.symlink(link, file);
-        else await fs.promises.writeFile(file, body!, { mode });
+        await copy(keptCommand(file), file);
       }
     },
     drop

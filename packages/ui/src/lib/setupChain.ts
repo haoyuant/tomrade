@@ -116,6 +116,14 @@ interface ChainOptions {
   update?: boolean;
 }
 
+/** What a retry installs again: an update that went in is not run twice for a sign-in or test after it — but Tomrade's own copy that failed its test was taken back out. */
+export function kindOfRetry(run: ChainRun | null): Pick<ChainOptions, "managed" | "update"> {
+  if (!run) return {};
+  const { managed, update, outcomes } = run;
+  if (update && outcomes.install?.state === "done" && !(managed && outcomes.test?.state === "failed")) return {};
+  return { managed, update };
+}
+
 const POLL_MS = 400;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -222,9 +230,7 @@ export function useSetupChain(engine: EngineView, projectId?: string | null) {
   };
   /** Starts over, stopping a run that is still going first; `registry` goes to npm for this install only, `method` picks how to sign in. A retry keeps the copy the run was installing. */
   const retry = async (options: ChainOptions) => {
-    // An update that went in is not run again for a sign-in or test after it.
-    const updated = state.current?.update && state.current.outcomes.install?.state === "done";
-    const { managed, update } = updated ? {} : (state.current ?? {});
+    const { managed, update } = kindOfRetry(state.current);
     if (state.current?.running) {
       cancel();
       await current.current;

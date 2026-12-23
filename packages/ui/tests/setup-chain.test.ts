@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { EngineView, LocalCliStatus } from "@tomradex/agent";
-import { chainSteps, offersOfficial } from "../src/lib/setupChain";
+import { chainSteps, kindOfRetry, offersOfficial } from "../src/lib/setupChain";
 
 // Only the chain's pure parts are under test; the hooks' screens and queries stay out.
 vi.mock("../src/lib/setup", () => ({}));
@@ -44,4 +44,14 @@ it("shows an update as the install step to run, though the CLI is there", () => 
   const ready = engine({ cli: cli(), tried: { ok: true, ms: 10, at: 1 } });
   expect(chainSteps(ready, null)[0]).toEqual({ id: "install", state: "done" });
   expect(chainSteps(ready, { running: true, update: true, outcomes: {} })[0]).toEqual({ id: "install", state: "pending", update: true });
+});
+
+it("does not run an update twice, unless the test took Tomrade's own copy back out", () => {
+  const done = { state: "done" } as const;
+  const failedTest = { state: "failed" } as const;
+  expect(kindOfRetry({ running: false, update: true, outcomes: { install: done } })).toEqual({});
+  expect(kindOfRetry({ running: false, update: true, outcomes: { install: done, test: failedTest } })).toEqual({});
+  expect(kindOfRetry({ running: false, update: true, managed: true, outcomes: { install: done, test: failedTest } })).toEqual({ update: true, managed: true });
+  expect(kindOfRetry({ running: false, update: true, outcomes: { install: failedTest } })).toEqual({ update: true });
+  expect(kindOfRetry({ running: false, managed: true, outcomes: { install: done } })).toEqual({ managed: true });
 });

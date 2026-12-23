@@ -119,7 +119,7 @@ export class AgentSetup extends Service {
     // A desktop app's own copy is updated with the app.
     if (!pkg || !cli?.path || cli.state !== "ready" || cli.insideApp || !current) return null;
     const source = this.updates.source(cli, pkg);
-    if ((source.kind === "npm" || source.kind === "self") && !this.updates.followsLatest(pkg)) return null;
+    if (source.kind !== "managed" && source.kind !== "brew" && !this.updates.followsLatest(pkg)) return null;
     const latest = versionIn((source.kind === "brew" ? await this.brewVersion(source.name, source.cask) : (await this.managedOffer(engine.id))?.version) ?? undefined);
     return latest ? { pkg, cli: { ...cli, path: cli.path }, current, latest, source } : null;
   }
@@ -272,7 +272,7 @@ export class AgentSetup extends Service {
         report: (progress) => (progress.phase === "failed" ? (last = progress) : report(progress)),
         signal,
         ...(registry ? { registry } : {})
-      });
+      }).catch((error: unknown): EngineSetupProgress => ({ engineId, step: "install", phase: "failed", failure: { kind: "exit", message: error instanceof Error ? error.message : String(error) } }));
       if (end.phase === "failed") {
         last ??= end;
         if (kept && !(await look()).version) {
@@ -291,7 +291,7 @@ export class AgentSetup extends Service {
     } finally {
       // Left over, it only takes room, and the next update clears it.
       await kept?.drop().catch((error: unknown) => this.ctx.logger("agent-setup").warn(error));
-      await engine.available({ fresh: true });
+      await engine.available({ fresh: true }).catch((error: unknown) => this.ctx.logger("agent-setup").warn(error));
     }
     if (last) report(last);
   }

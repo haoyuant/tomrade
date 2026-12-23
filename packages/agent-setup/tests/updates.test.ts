@@ -96,7 +96,19 @@ it.skipIf(process.platform === "win32")("keeps an npm package and puts it back w
   const two = await keepPackage(prefix, "two", "darwin");
   fs.rmSync(path.join(modules, "@a"), { recursive: true });
   fs.rmSync(path.join(prefix, "bin/one"));
+  // A second Tomrade starting the same update leaves the first one's copy; a day-old one goes.
+  const again = path.join(modules, ".tomrade-backup-two@old");
+  fs.mkdirSync(again);
+  fs.utimesSync(again, 0, 0);
+  const twoAgain = await keepPackage(prefix, "two", "darwin");
+  expect(fs.existsSync(two.at)).toBe(true);
+  expect(fs.existsSync(again)).toBe(false);
+  // With nothing to put back, what is installed stays.
+  await twoAgain.drop();
+  await expect(twoAgain.restore()).rejects.toThrow();
+  expect(fs.readFileSync(path.join(prefix, "bin/two"), "utf8")).toBe("old");
   await one.restore();
+  expect(fs.existsSync(path.join(one.at, "package/cli.js"))).toBe(true);
   expect(fs.readFileSync(path.join(prefix, "bin/one"), "utf8")).toBe("old");
   expect(fs.statSync(path.join(prefix, "bin/one")).mode & 0o111).not.toBe(0);
   await one.drop();
@@ -178,6 +190,12 @@ describe("an update", () => {
     const m = await machine(NPM, (_args, set) => (set(null), { code: 1, output: "ENOSPC" }));
     expect(await m.update()).toMatchObject({ phase: "failed", failure: { kind: "disk-full" } });
     expect(m.kept).toEqual(["keep", "restore", "drop"]);
+    expect(m.version()).toBe("1.0.0");
+  });
+
+  it("puts it back when the update throws", async () => {
+    const m = await machine(NPM, (_args, set) => { set(null); throw new Error("boom"); });
+    expect(await m.update()).toMatchObject({ phase: "failed" });
     expect(m.version()).toBe("1.0.0");
   });
 
