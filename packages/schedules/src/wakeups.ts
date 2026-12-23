@@ -230,13 +230,15 @@ export class Wakeups {
 
   /**
    * The conversation cannot take a turn now, but may later: it is running here or
-   * elsewhere, it waits on the person (any text would pass for their answer), or
-   * someone ended the work or took it elsewhere and nothing has run in it since.
+   * elsewhere, it waits on the person (any text would pass for their answer), its
+   * ticket is locked, or someone ended the work or took it elsewhere and nothing
+   * has run in it since.
    */
   private held(projectId: string, thread: ThreadSummary): boolean {
     const { agent } = this.ctx;
     return agent.activeRuns().some((a) => a.thread.id === thread.id)
       || !!agent.store.pending(projectId, thread.id)
+      || !!(thread.itemId && this.ctx.items.get(projectId, thread.itemId)?.humanLocked)
       || !agent.store.mayWake(projectId, thread.id)
       || !!agent.store.runningElsewhere(projectId, thread.id)
       || !!this.ctx.bail("agent/before-send", thread);

@@ -525,3 +525,22 @@ it("fires after a run the app's closing cut short, which nobody stopped", async 
     await t.ctx.fiber.dispose();
   }
 });
+
+it("waits while the conversation's own ticket is locked by a person", async () => {
+  const t = await boot();
+  try {
+    const board = t.ctx.boards.list(t.project.id)[0]!;
+    const item = t.ctx.items.create({ projectId: t.project.id, title: "Own", boardId: board.id, by: "human" });
+    const db = t.ctx.db.for(t.project.id);
+    db.prepare("UPDATE plugin_agent_threads SET item_id = ? WHERE id = ?").run(item.id, t.thread.id);
+    t.ctx.items.update(t.project.id, item.id, { humanLocked: true }, "human");
+    const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
+    await t.ctx.schedules.tick(T0 + 2 * MIN);
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
+    t.ctx.items.update(t.project.id, item.id, { humanLocked: false }, "human");
+    await t.ctx.schedules.tick(T0 + 3 * MIN);
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("fired");
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});

@@ -1877,7 +1877,7 @@ export class Agent extends Service implements AgentReader {
     return true;
   }
 
-  /** The work here was ended or taken elsewhere: no wake-up starts it again before another run does. A cancelled run says so itself. */
+  /** The work here was ended or taken elsewhere: no wake-up starts it again before another run does. */
   hold(projectId: string, threadId: string): void {
     if (this.ctx.db.has(projectId)) this.store.recordHold(projectId, threadId);
   }
@@ -1886,6 +1886,8 @@ export class Agent extends Service implements AgentReader {
     const rc = this.activeById.get(runId);
     if (rc) {
       rc.abort.abort();
+      // said now: the run may still end as timed out, or as cut short by the app closing
+      this.hold(rc.projectId, rc.threadId);
       return true;
     }
     // No in-memory RunCtx — e.g. the process restarted since this run began.

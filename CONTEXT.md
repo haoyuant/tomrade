@@ -76,7 +76,7 @@ says why. Limited per conversation and project, and to 5 wake-up turns in a
 conversation since the person last wrote in it: from the composer or a chat, into
 a running turn, or as an answer to a question. Wake-ups, routines and starts are
 not the person. One that is due waits while the conversation runs or asks the
-person something, and after anything but the agent's own ending (a Stop, a move to
+person something, while its ticket is locked, and after anything but the agent's own ending (a Stop, a move to
 a terminal, a takeover) until the conversation goes on. It runs on this machine while Tomrade
 is open; one that came due but could not fire is given up 24 hours later.
 It adds no authority: the turn is an ordinary one on the thread.

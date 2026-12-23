@@ -218,6 +218,13 @@ describe("the loop engine on the platform", () => {
     }
     expect((await settled(ctx, project.id, runId)).status).toBe("cancelled");
     expect(notes(runId)).toEqual([`Stopped: the run reached its time limit (1 min). ${hint}`]);
+
+    // a Stop holds however the run is then stored: here, as cut short by the app closing before it settled
+    const stopped = agent.newThread(project.id, "slow");
+    runId = agent.send(project.id, stopped.id, { kind: "text", text: "go" }).runId;
+    expect(agent.cancel(runId)).toBe(true);
+    agent.store.interruptRun(project.id, runId, "The app closed");
+    expect(agent.store.mayWake(project.id, stopped.id)).toBe(false);
   });
 
   it("answers chit-chat with no tools and no writes", async () => {
