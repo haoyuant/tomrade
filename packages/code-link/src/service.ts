@@ -1614,6 +1614,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     const session = this.store.session(projectId, sessionId);
     if (!session || session.state === "ended" || session.state === "lost") return false;
     const agent = this.ctx.get("agent");
+    // a terminal's or an idle session's conversation has no run to cancel: the ending is said here
+    if (session.threadId) agent?.hold(projectId, session.threadId);
     if (agent && session.threadId) for (const active of agent.activeRuns()) if (active.thread.id === session.threadId) agent.cancel(active.run.id);
     if (session.herdrPane) await this.ctx.get("terminals")?.closePane(session.herdrPane).catch(() => false);
     this.store.patchSession(projectId, session.id, { state: "ended", endedAt: Date.now(), activity: null });

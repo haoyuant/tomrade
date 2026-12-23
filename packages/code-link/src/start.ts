@@ -399,6 +399,7 @@ export class Starter {
         ...(opts.autoMerge ? { autoMerge: true } : {}),
         ...(role && opts.role === role.id ? { role: role.id } : {})
       });
+    if (mode === "terminal") agent.hold(projectId, thread.id);
     if (continued && (session.blocked || session.state === "error")) store.patchSession(projectId, session.id, { blocked: null, state: "idle", activity: null });
     // A continued session answers to whoever asked last, and merges by itself only if asked to this time.
     if (live && opts.requestedBy && (live.requestedBy !== opts.requestedBy || live.autoMerge !== !!opts.autoMerge)) store.patchSession(projectId, session.id, { requestedBy: opts.requestedBy, autoMerge: !!opts.autoMerge });
@@ -481,6 +482,7 @@ export class Starter {
     const locale = ctx.settings.locale?.() ?? "en";
     const now = Date.now();
     const session = store.createSession(projectId, { repoId: "", branch: "", itemIds: [], mode: "terminal", agent: engineId, threadId: thread.id, device: ctx.hub.deviceId, externalId: input.externalId });
+    agent.hold(projectId, thread.id);
     store.patchSession(projectId, session.id, { cwd: input.cwd, ...(thread.title ? { title: thread.title } : {}) });
     const files = this.host.sessions.bind(session, `ai:${engineId}` as Author, this.host.sessionDir(session.id), input.prompt);
     if (!files) return { ok: false, gate: "mcp", message: "the MCP server is not running — enable the mcp plugin" };
@@ -526,6 +528,7 @@ export class Starter {
     const command = this.command(terminalSettings, engineId, session, files, session.cwd, agent.optionsOf({ options: null }, engineId), bin);
     const workspace = this.workspaceOf(projectId);
     const launch = await this.host.herdr.launch({ cwd: session.cwd, command, env: { TOMRADE_MCP_TOKEN: files.token }, dir: files.dir, path: onPath, label: session.title || picked.engine.title, ...(workspace ? { workspace } : {}) }, terminalSettings.terminal);
+    if (session.threadId) agent.hold(projectId, session.threadId);
     const now = Date.now();
     store.patchSession(projectId, session.id, { state: "running", endedAt: null, activity: null, lastEventAt: now, ...(launch.paneId ? { herdrPane: launch.paneId } : {}) });
     this.host.notify(projectId);
@@ -795,6 +798,7 @@ export class Starter {
     const session =
       live ??
       store.createSession(projectId, { repoId: "", delivery: delivery.sequence, branch: "", itemIds: [item.id], mode, agent: engineId, threadId: thread.id, device: ctx.hub.deviceId, externalId });
+    if (mode === "terminal") agent.hold(projectId, thread.id);
     if (prepared.continued && (session.blocked || session.state === "error")) store.patchSession(projectId, session.id, { blocked: null, state: "idle", activity: null });
     const base = { ok: true as const, continued: prepared.continued, threadId: thread.id, sessionId: session.id, branch: "", worktree: null, cwd: prepared.cwd, mode: opts.mode, engine: engineId };
     const added = opts.message?.trim() ? `\n\n${opts.message.trim()}` : "";

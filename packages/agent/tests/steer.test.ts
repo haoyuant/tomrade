@@ -55,6 +55,8 @@ it("hands a message sent mid-turn to the model after the running tool, in the sa
     const steered = ctx.agent.thread(project.id, thread.id).messages.find((m) => m.block.type === "text" && m.block.steerId === "s1");
     expect(steered?.runId).toBe(run.runId);
     expect(ctx.agent.store.runs(project.id, thread.id)).toHaveLength(1);
+    // the send named no source; the word into the running turn is the person's
+    expect(ctx.agent.lastPersonInputAt(project.id, thread.id)).toBeGreaterThan(0);
   } finally { await done(); }
 });
 

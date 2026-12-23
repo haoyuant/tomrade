@@ -54,6 +54,8 @@ describe("IM common layer through the SDK", () => {
     expect(th.surface).toBe("assistant");
     expect(w.ctx.agent.thread(w.project.id, th.id).messages.filter(m => m.role === "user")).toHaveLength(1);
     expect(w.ctx.items.list({ projectId: w.project.id })).toHaveLength(0);
+    // a chat is another way for the person to write, not a relay
+    expect(w.ctx.agent.lastPersonInputAt(w.project.id, th.id)).toBeGreaterThan(0);
     await w.receive(message("two", "continue"));
     await ended(w, 2);
     expect(w.ctx.agent.store.threads(w.project.id)).toHaveLength(1);

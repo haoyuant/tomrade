@@ -73,9 +73,9 @@ Free, on macOS, Windows and Linux: **[tomrade.com/download](https://tomrade.com/
 
 | System | Installer | Notes |
 |---|---|---|
-| macOS 12+ (Apple silicon or Intel) | `.dmg` | Signed and notarized. |
+| macOS 12+ (Apple silicon or Intel) | `.dmg` | Signed and notarized. With [Homebrew](https://brew.sh): `brew install haoyuant/tap/tomrade` |
 | Windows 10 / 11, 64-bit | `.exe` | Not code-signed yet: **More info → Run anyway**. Read the [download page](https://tomrade.com/download) first if Smart App Control is on. See the [code signing policy](https://tomrade.com/code-signing/). |
-| Linux, x86-64 or arm64 | `.AppImage` | `chmod +x` and run; with no FUSE at all, add `--appimage-extract-and-run`. |
+| Linux, x86-64 or arm64 | `.AppImage` | `chmod +x` and run; with no FUSE at all, add `--appimage-extract-and-run`. On Debian and Ubuntu, with [apt](https://github.com/haoyuant/tomrade-apt): `curl -fsSL https://tomrade.com/apt.sh \| sudo sh` |
 
 It checks for updates and installs one only when you say so. The interface speaks English, 简体中文, 繁體中文, 日本語, Español, Deutsch, Français and Русский.
 

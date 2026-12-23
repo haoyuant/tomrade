@@ -19,7 +19,7 @@ import { defineTool, requireProjectId, type RunHandle, type LedgerEntry } from "
 import { loadPlaybookDir, missingPlaybookCapabilities, resolvePlaybook, type PlaybookVariants } from "./playbooks.js";
 import { installPlaybook, PlaybookImportError, readSkills, uninstallLatest, validateSkill, type SkillPreview } from "./playbook-import.js";
 import { composeSkill, DRAFT_SYSTEM, draftPrompt, draftSchema, renameSkill } from "./playbook-draft.js";
-import { AgentStore, MIGRATIONS, TABLES, TAKEN_OVER, type PendingRecord } from "./store.js";
+import { AgentStore, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, type PendingRecord } from "./store.js";
 import { AgentMediaStore, type MediaRef, type MediaUpload, type MediaContent } from "./media.js";
 import { RULES_MAX_CHARS, afterInterruption, backgroundOpener, generalOpener, generalPrompt, rulesInstructions, BRIEF_MAX_CHARS } from "./prompt.js";
 import { COMPACT_SYSTEM, briefTooLong, parseBrief, withSection } from "./brief.js";
@@ -425,6 +425,9 @@ function settleBy<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
+/** The delivery of an input the person made here; another transport passes its own request id with the same kind. */
+const fromPerson = () => ({ requestId: `person:${randomUUID()}`, source: { kind: "person" } });
+
 export class Agent extends Service implements AgentReader {
   static provide = "agent";
   static inject = ["db", "tools", "oplog", "settings"];
@@ -565,7 +568,7 @@ export class Agent extends Service implements AgentReader {
       ctx.ipc.handle("agent.deleteThread", (projectId, threadId) => ctx.agent.deleteThread(projectId, threadId));
       ctx.ipc.handle("agent.workdir", (projectId, threadId) => ctx.agent.workdir(projectId, threadId));
       ctx.ipc.handle("agent.send", (projectId, threadId, text, focus, attachments) => {
-        const sent = ctx.agent.send(projectId, threadId, { kind: "text", text, focus, attachments });
+        const sent = ctx.agent.send(projectId, threadId, { kind: "text", text, focus, attachments }, fromPerson());
         // Only the window sends through here: starts, routines and IM call send() themselves. The engine is the run's, which a fallback may have chosen.
         const engine = ctx.agent.store.runs(projectId, threadId).find((run) => run.id === sent.runId)?.engine ?? null;
         contract(ctx, "analytics")?.activate("agent.chat", "message_sent", engine);
@@ -1238,6 +1241,7 @@ export class Agent extends Service implements AgentReader {
     this.generalStarts.add(key);
     this.generalTakeovers.add(key);
     try {
+      for (const thread of this.store.threadsForItem(projectId, itemId)) this.hold(projectId, thread.id);
       const active = this.activeRuns().filter(({ thread }) => thread.projectId === projectId && thread.itemId === itemId && thread.execution);
       for (const { run } of active) this.cancel(run.id);
       const deadline = Date.now() + 15_000;
@@ -1729,8 +1733,17 @@ export class Agent extends Service implements AgentReader {
     return media;
   }
 
-  /** A transport retries the same request id without starting a second run, even after restart. */
+  /** When the person last wrote in the thread: a message, an answer or a word into a running turn, here or from a chat; null if never. */
+  lastPersonInputAt(projectId: string, threadId: string): number | null {
+    return this.store.lastPersonInputAt(projectId, threadId);
+  }
+
+  /**
+   * A transport retries the same request id without starting a second run, even after restart.
+   * A text is the person's only when its source says `kind: "person"`; an answer always is.
+   */
   send(projectId: string, threadId: string, input: UserInput, delivery?: { requestId: string; source?: Record<string, string> }): { runId: string } {
+    if (input.kind === "answer") delivery ??= fromPerson();
     const fingerprint = createHash("sha256").update(JSON.stringify([threadId, input, delivery?.source ?? null])).digest("hex");
     if (delivery) {
       if (!delivery.requestId.trim() || delivery.requestId.length > 512) throw new Error("Invalid input request id");
@@ -1837,9 +1850,13 @@ export class Agent extends Service implements AgentReader {
     const refs = this.attached(rc.thread, rc.engine, attachments);
     const steer = { id: steerId, text: text.trim(), ...(refs?.length ? { attachments: refs } : {}) };
     rc.steers.push(steer);
-    if (rc.forward) return this.handOver(rc, steer);
-    // an agent that queues them itself takes it once its turn is under way (steerTo)
-    if (starting) rc.held.push(steer);
+    if (rc.forward) {
+      if (!(await this.handOver(rc, steer))) return false;
+    } else if (starting) {
+      // an agent that queues them itself takes it once its turn is under way (steerTo)
+      rc.held.push(steer);
+    }
+    this.store.recordPersonInput(projectId, threadId, rc.run.id);
     return true;
   }
 
@@ -1854,22 +1871,35 @@ export class Agent extends Service implements AgentReader {
   cancelWaiting(projectId: string, threadId: string): boolean {
     if (this.activeByThread.has(threadId) || !this.store.pending(projectId, threadId)) return false;
     this.store.clearPending(projectId, threadId);
+    this.hold(projectId, threadId);
     this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("stopped") }, null);
     this.broadcast(threadId, { type: "pending", pending: null });
     return true;
+  }
+
+  /** The work here was ended or taken elsewhere: no wake-up starts it again before another run does. */
+  hold(projectId: string, threadId: string): void {
+    if (this.ctx.db.has(projectId)) this.store.recordHold(projectId, threadId);
   }
 
   cancel(runId: string): boolean {
     const rc = this.activeById.get(runId);
     if (rc) {
       rc.abort.abort();
+      // said now: the run may still end as timed out, or as cut short by the app closing
+      this.hold(rc.projectId, rc.threadId);
       return true;
     }
     // No in-memory RunCtx — e.g. the process restarted since this run began.
     // Reconcile directly against the DB row so the button isn't a silent no-op.
     const projectId = this.store.projectOfRun(runId);
     const run = projectId ? this.store.run(projectId, runId) : null;
-    if (!projectId || !run || run.status !== "running") return false;
+    if (!projectId || !run) return false;
+    if (run.status !== "running") {
+      // it ended by itself a moment before: the person still meant the work to stop
+      this.hold(projectId, run.threadId);
+      return false;
+    }
     if (run.elsewhere) throw new Error(this.words()("cancelElsewhere"));
     const changes = this.store.changesOf(projectId, runId) + this.ctx.oplog.runChanges(projectId, runId).length;
     const view = this.store.endRun(projectId, runId, { status: "cancelled", stop: "cancelled", error: "Interrupted — no active process to cancel.", changes });
@@ -2430,7 +2460,7 @@ export class Agent extends Service implements AgentReader {
     const cause = status === "error" ? limitCause(result) : null;
     const park = cause?.kind === "wait" ? this.park(rc.projectId, rc.threadId, { until: cause.until, runId: rc.run.id, attempt: tries + 1 }) : null;
     if (status === "done") this.store.setSwitchDeclined(rc.projectId, rc.threadId, null);
-    const run = this.store.endRun(rc.projectId, rc.run.id, { status, stop: takenOver ? TAKEN_OVER : result.stop, error: result.error, usage: result.usage, metrics: result.metrics, costUsd: result.costUsd, changes });
+    const run = this.store.endRun(rc.projectId, rc.run.id, { status, stop: takenOver ? TAKEN_OVER : result.stop === "cancelled" && rc.clock.timedOut ? TIMED_OUT : result.stop, error: result.error, usage: result.usage, metrics: result.metrics, costUsd: result.costUsd, changes });
     // what it said last, kept with the thread once the turn is over — never while it streams
     const lastText = this.store.lastText(rc.projectId, rc.threadId, rc.run.id);
     if (lastText) this.store.setSaid(rc.projectId, rc.threadId, firstSentence(lastText));

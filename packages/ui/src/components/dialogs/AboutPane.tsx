@@ -171,9 +171,12 @@ const host = (url: string) => {
   }
 };
 
+const APT_UPDATE = "sudo apt update && sudo apt install tomrade";
+
 /** Where this build stands against the feed, what to do about it, and how it should ask. */
 function UpdatePanel({ status, site }: { status: UpdateStatus; site: string }) {
   const { t, locale } = useI18n();
+  const toast = useToast();
   const { check, download, install, moveToApplications } = useUpdateActions();
   const [prefs, setPrefs] = useUpdatePrefs();
   useUpdatesOnScreen();
@@ -186,10 +189,15 @@ function UpdatePanel({ status, site }: { status: UpdateStatus; site: string }) {
     return (
       <div className="panel about-update" data-blocked={status.blocked}>
         <div className="about-update-head">
-          <p className="about-update-state">{t(status.blocked === "location" ? "about.moveNote" : status.blocked === "local-build" ? "about.localBuildNote" : "about.unsupportedNote")}</p>
+          <p className="about-update-state">{t(status.blocked === "location" ? "about.moveNote" : status.blocked === "local-build" ? "about.localBuildNote" : status.blocked === "apt" ? "about.aptNote" : "about.unsupportedNote")}</p>
           {status.blocked === "location" && (
             <button type="button" className="btn btn-secondary" disabled={moveToApplications.isPending} onClick={() => moveToApplications.mutate()}>
               {t("about.move")}
+            </button>
+          )}
+          {status.blocked === "apt" && (
+            <button type="button" className="btn btn-secondary" onClick={() => void navigator.clipboard?.writeText(APT_UPDATE).then(() => toast({ body: t("sessionBar.copied", { text: APT_UPDATE }) }))}>
+              {t("codeLink.copyCommand")}
             </button>
           )}
           {status.blocked === "unsupported" && (
@@ -199,6 +207,7 @@ function UpdatePanel({ status, site }: { status: UpdateStatus; site: string }) {
             </button>
           )}
         </div>
+        {status.blocked === "apt" && <code className="about-update-command">{APT_UPDATE}</code>}
       </div>
     );
   }
