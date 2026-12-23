@@ -464,3 +464,18 @@ it("keeps waiting for a ticket that was closed and reopened", async () => {
     await t.ctx.fiber.dispose();
   }
 });
+
+it("fires after a run the app's closing cut short, which nobody stopped", async () => {
+  const t = await boot();
+  try {
+    const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "cut short" });
+    await settle();
+    t.ctx.db.for(t.project.id).prepare("UPDATE plugin_agent_runs SET status = 'running' WHERE id = ?").run(runId);
+    t.ctx.agent.store.interruptRun(t.project.id, runId, "The app closed");
+    const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
+    await t.ctx.schedules.tick(T0 + 2 * MIN);
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("fired");
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});

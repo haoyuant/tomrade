@@ -236,7 +236,7 @@ export class Wakeups {
     const { agent } = this.ctx;
     return agent.activeRuns().some((a) => a.thread.id === thread.id)
       || !!agent.store.pending(projectId, thread.id)
-      || agent.store.lastRunStatus(projectId, thread.id) === "cancelled"
+      || agent.store.lastRunStopped(projectId, thread.id)
       || !!agent.store.runningElsewhere(projectId, thread.id)
       || !!this.ctx.bail("agent/before-send", thread);
   }

@@ -326,10 +326,10 @@ export class AgentStore {
       .run(requestId, threadId, fingerprint, runId, source ? JSON.stringify(source) : null, Date.now());
   }
 
-  /** How the thread's latest run stands; null when it never ran. */
-  lastRunStatus(projectId: string, threadId: string): RunStatus | null {
-    const row = this.db(projectId).prepare("SELECT status FROM plugin_agent_runs WHERE thread_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(threadId) as { status: RunStatus } | undefined;
-    return row?.status ?? null;
+  /** Whether the thread's latest run was stopped, and not just cut short by the app closing. */
+  lastRunStopped(projectId: string, threadId: string): boolean {
+    const row = this.db(projectId).prepare("SELECT status, stop FROM plugin_agent_runs WHERE thread_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(threadId) as Pick<RunRow, "status" | "stop"> | undefined;
+    return row?.status === "cancelled" && row.stop !== INTERRUPTED;
   }
 
   /** A word the person sent into a running turn: no run of its own and nothing to retry, only the time counts. */
