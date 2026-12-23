@@ -62,9 +62,9 @@ export type UpdatePhase =
 
 /**
  * Why this build cannot replace itself: a checkout updates with git; a local build (`--dir`) has no
- * app-update.yml to name its feed; a Mac copy outside Applications cannot be written.
+ * app-update.yml to name its feed; a Mac copy outside Applications cannot be written; apt updates its own package.
  */
-export type UpdateBlock = "checkout" | "local-build" | "location" | "unsupported";
+export type UpdateBlock = "checkout" | "local-build" | "location" | "apt" | "unsupported";
 
 export interface UpdateStatus {
   version: string;
@@ -330,11 +330,18 @@ export class Updates {
   }
 }
 
+/** Whether this is the copy the apt package put in place (haoyuant/tomrade-apt), which dpkg lists. */
+export function installedByApt(execPath = process.execPath, exists: (file: string) => boolean = fs.existsSync): boolean {
+  return execPath === "/opt/Tomrade/tomrade" && exists("/var/lib/dpkg/info/tomrade.list");
+}
+
 function blockedHere(): UpdateBlock | null {
   if (!app.isPackaged && !process.env.TOMRADE_UPDATE_URL) return "checkout";
   // electron-builder writes the feed file only for installer targets; without it every check fails with ENOENT.
   if (app.isPackaged && !process.env.TOMRADE_UPDATE_URL && !fs.existsSync(path.join(process.resourcesPath, "app-update.yml"))) return "local-build";
   if (process.platform === "darwin" && app.isPackaged && !app.isInApplicationsFolder()) return "location";
+  // Before APPIMAGE, which a terminal opened by some other AppImage passes on.
+  if (process.platform === "linux" && installedByApt()) return "apt";
   if (process.platform === "linux" && !process.env.APPIMAGE) return "unsupported";
   return null;
 }
