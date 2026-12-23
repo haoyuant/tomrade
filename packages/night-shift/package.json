@@ -41,6 +41,7 @@
     "@tomradex/herdr": "workspace:*",
     "@tomradex/mcp": "workspace:*",
     "@tomradex/repos": "workspace:*",
+    "@tomradex/roles": "workspace:*",
     "@tomradex/storage": "workspace:*",
     "@tomradex/testkit": "workspace:*",
     "@types/node": "^26.2.0",

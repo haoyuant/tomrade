@@ -8,6 +8,7 @@ import { fresh, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Agent } from "@tomradex/agent";
 import { Contributions } from "@tomradex/contributions";
+import { IMPLEMENTER, Roles } from "@tomradex/roles";
 import { NightShifts, PlanReply, applyEdit, insertGate } from "@tomradex/night-shift";
 
 interface FakeSession { id?: string; itemIds: string[]; state: string; mode: string; startedAt: number; threadId: string | null; blocked: null; ask: null; summary: string | null; lastEventAt?: number | null }
@@ -708,6 +709,30 @@ describe("nodes and work rules", () => {
       t.s.start(t.project.id, { itemIds: [a.id], engine: "fake", options: { model: "small" }, mode: "run" });
       await t.s.tick();
       expect(t.code.starts[0]!.opts).toMatchObject({ engine: "fake", options: {} });
+      expect(t.s.current(t.project.id)!.tickets[0]!.note).toBe("Fake no longer offers retired, so it runs with its own default");
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("leaves the model to the project's role before the one Start last used, and keeps what Start could not give", async () => {
+    const t = await boot();
+    try {
+      t.ctx.plugin(Roles);
+      await settle();
+      t.ctx.agent.engine(fakeEngine(true));
+      t.code.defaults = { mode: "run", engine: "fake", options: { model: "small" } };
+      t.ctx.roles.save(t.project.id, { id: IMPLEMENTER, title: "Implementer", engines: ["fake"] });
+      const plain = t.s.start(t.project.id, { itemIds: [t.make("A").id], mode: "run" });
+      expect(plain.settings).toMatchObject({ engine: "fake", options: { model: "small" } });
+      t.s.stop(t.project.id, plain.id);
+      await t.s.tick();
+      t.ctx.roles.save(t.project.id, { id: IMPLEMENTER, title: "Implementer", options: { fake: { model: "retired" } } });
+      const start = t.code.start.bind(t.code);
+      t.code.start = async (...args) => ({ ...(await start(...args)), engine: "fake", gone: ["retired"] }) as never;
+      expect(t.s.start(t.project.id, { itemIds: [t.make("B").id], mode: "run" }).settings.options).toBeUndefined();
+      await t.s.tick();
+      expect(t.code.starts.at(-1)!.opts.options).toBeUndefined();
       expect(t.s.current(t.project.id)!.tickets[0]!.note).toBe("Fake no longer offers retired, so it runs with its own default");
     } finally {
       await t.ctx.fiber.dispose();
