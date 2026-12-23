@@ -581,7 +581,7 @@ export class Agent extends Service implements AgentReader {
       ctx.ipc.handle("agent.setPermissionMode", (projectId, threadId, mode) => ctx.agent.setPermissionMode(projectId, threadId, mode));
       ctx.ipc.handle("agent.answer", (projectId, threadId, questionId, value) => ctx.agent.send(projectId, threadId, { kind: "answer", questionId, value }));
       ctx.ipc.handle("agent.pendings", (projectId) => ctx.agent.activities().flatMap((a) => (a.projectId === projectId && a.pending ? [a.pending] : [])));
-      ctx.ipc.handle("agent.cancel", (runId) => ctx.agent.cancel(runId));
+      ctx.ipc.handle("agent.cancel", (runId) => ctx.agent.cancel(runId, { stop: true }));
       ctx.ipc.handle("agent.steer", (projectId, threadId, steerId, text, attachments) => ctx.agent.steer(projectId, threadId, steerId, text, attachments));
       ctx.ipc.handle("agent.showing", (threadId) => ctx.agent.show(threadId));
       ctx.ipc.handle("agent.revert", (projectId, runId) => ctx.agent.revert(projectId, runId));
@@ -1870,14 +1870,17 @@ export class Agent extends Service implements AgentReader {
   cancelWaiting(projectId: string, threadId: string): boolean {
     if (this.activeByThread.has(threadId) || !this.store.pending(projectId, threadId)) return false;
     this.store.clearPending(projectId, threadId);
+    this.store.recordStop(projectId, threadId, this.store.runs(projectId, threadId).at(-1)?.id ?? "");
     this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("stopped") }, null);
     this.broadcast(threadId, { type: "pending", pending: null });
     return true;
   }
 
-  cancel(runId: string): boolean {
+  /** Ends a run. `stop`: someone stopped the work, not only this run, so no wake-up starts it again before another run does. */
+  cancel(runId: string, opts: { stop?: boolean } = {}): boolean {
     const rc = this.activeById.get(runId);
     if (rc) {
+      if (opts.stop) this.store.recordStop(rc.projectId, rc.threadId, runId);
       rc.abort.abort();
       return true;
     }
@@ -1887,6 +1890,7 @@ export class Agent extends Service implements AgentReader {
     const run = projectId ? this.store.run(projectId, runId) : null;
     if (!projectId || !run || run.status !== "running") return false;
     if (run.elsewhere) throw new Error(this.words()("cancelElsewhere"));
+    if (opts.stop) this.store.recordStop(projectId, run.threadId, runId);
     const changes = this.store.changesOf(projectId, runId) + this.ctx.oplog.runChanges(projectId, runId).length;
     const view = this.store.endRun(projectId, runId, { status: "cancelled", stop: "cancelled", error: "Interrupted — no active process to cancel.", changes });
     this.broadcast(run.threadId, { type: "done", run: view });

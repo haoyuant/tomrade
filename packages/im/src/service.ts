@@ -1274,7 +1274,7 @@ export class Im extends Service {
         if (text === "/stop") {
           const run = this.home.agent.activeRuns().find(r => r.thread.id === b.thread_id);
           if ((run || detail.pending) && b.actor_id !== event.actor.id) this.refuse(this.w("onlyInitiatorStops"));
-          const stopped = run ? this.home.agent.cancel(run.run.id) : this.home.agent.cancelWaiting(b.project_id, b.thread_id);
+          const stopped = run ? this.home.agent.cancel(run.run.id, { stop: true }) : this.home.agent.cancelWaiting(b.project_id, b.thread_id);
           this.store.run("UPDATE plugin_im_inbox SET state = 'cancelled' WHERE binding_id = ? AND state = 'queued' AND id != ?", b.id, row.id);
           this.enqueue(b, `stop:${row.id}`, { text: stopped ? this.w("stopRequested") : this.w("stoppedNothing") }, reply);
           this.accept(row); return;

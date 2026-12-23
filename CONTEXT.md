@@ -77,7 +77,7 @@ conversation since the person last wrote in it: from the composer or a chat, int
 a running turn, or as an answer to a question. Wake-ups, routines and starts are
 not the person. One that is due waits while the conversation runs, asks the
 person something, or was stopped by them. It runs on this machine while Tomrade
-is open; a timed one that could not fire is given up 24 hours after it was due.
+is open; one that came due but could not fire is given up 24 hours later.
 It adds no authority: the turn is an ordinary one on the thread.
 
 **Digest**:

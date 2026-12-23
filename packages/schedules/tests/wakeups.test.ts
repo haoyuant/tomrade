@@ -373,7 +373,7 @@ it("does not start again after the person's Stop until they go on", async () => 
     const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "busy" });
     await settle();
     const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
-    t.ctx.agent.cancel(runId);
+    t.ctx.agent.cancel(runId, { stop: true });
     t.gate.hold = false;
     t.gate.release!();
     await settle();
@@ -462,6 +462,55 @@ it("keeps waiting for a ticket that was closed and reopened", async () => {
     expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
   } finally {
     await t.ctx.fiber.dispose();
+  }
+});
+
+it("a Stop on an open question holds it too; a run that only ended early, as at its time limit, does not", async () => {
+  const t = await boot();
+  try {
+    t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "ask me" });
+    await settle();
+    const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
+    t.ctx.agent.store.setPending(t.project.id, t.thread.id, question);
+    expect(t.ctx.agent.cancelWaiting(t.project.id, t.thread.id)).toBe(true);
+    await t.ctx.schedules.tick(T0 + 2 * MIN);
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
+
+    const other = t.ctx.agent.newThread(t.project.id, "echo");
+    t.gate.hold = true;
+    const { runId } = t.ctx.agent.send(t.project.id, other.id, { kind: "text", text: "long" });
+    await settle();
+    t.ctx.agent.cancel(runId);
+    t.gate.hold = false;
+    t.gate.release!();
+    await settle();
+    expect(t.ctx.agent.store.run(t.project.id, runId)!.status).toBe("cancelled");
+    const free = t.w.schedule(t.project.id, other.id, null, { afterMinutes: 1 }, "later", T0);
+    await t.ctx.schedules.tick(T0 + 3 * MIN);
+    expect(t.w.get(t.project.id, free.id)!.state).toBe("fired");
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("a status reached in time is still told after the wait ran out, within its grace, and says why when it was not", async () => {
+  for (const [after, state] of [[2 * HOUR, "fired"], [25 * HOUR, "expired"]] as const) {
+    const t = await boot();
+    try {
+      const board = t.ctx.boards.list(t.project.id)[0]!;
+      const item = t.ctx.items.create({ projectId: t.project.id, title: "Watched", boardId: board.id, by: "human" });
+      const wake = t.w.schedule(t.project.id, t.thread.id, null, { onItemStatus: { key: item.key, status: "done" } }, "n", Date.now(), 60);
+      t.ctx.agent.store.setPending(t.project.id, t.thread.id, question);
+      t.ctx.items.update(t.project.id, item.id, { status: "done" }, "human");
+      await settle();
+      expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
+      t.ctx.agent.store.clearPending(t.project.id, t.thread.id);
+      await t.ctx.schedules.tick(Date.now() + after);
+      expect(t.w.get(t.project.id, wake.id)!.state).toBe(state);
+      if (state === "expired") expect(t.w.get(t.project.id, wake.id)!.outcome).toMatch(/reached Done, but this conversation could not take a turn/);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
   }
 });
 

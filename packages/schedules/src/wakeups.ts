@@ -87,21 +87,22 @@ function describe(t: WakeupTrigger, locale: LanguageTag, now: number): string {
   }
 }
 
-/** Why it fires, in words that stay true when it comes late. */
-function evaluate(t: WakeupTrigger, locale: LanguageTag, now: number, item: () => { status: ItemStatus } | null, since: () => string[]): string | null {
+/** Why it fires, in words that stay true when it comes late, and since when it is due; null while it waits. */
+function evaluate(t: WakeupTrigger, locale: LanguageTag, now: number, item: () => { status: ItemStatus } | null, since: () => { status: string; at: number }[]): { reason: string; at: number } | null {
   const w = SCHEDULE_WORDS(locale);
   switch (t.kind) {
     case "status": {
       const it = item();
-      if (!it) return w("wakeupReasonDeleted", { key: t.key });
+      if (!it) return { reason: w("wakeupReasonDeleted", { key: t.key }), at: now };
       // history, not the current status: it may have passed through the target and moved on
       const seen = since();
-      if (it.status === t.status || seen.includes(t.status)) return w("wakeupReasonStatus", { key: t.key, status: statusName(t.status, locale) });
+      const reached = seen.find((s) => s.status === t.status);
+      if (reached || it.status === t.status) return { reason: w("wakeupReasonStatus", { key: t.key, status: statusName(t.status, locale) }), at: reached?.at ?? now };
       // the current status only: a ticket closed and reopened can still get there
-      if (it.status === "done" || it.status === "cancelled") return w("wakeupReasonEnded", { key: t.key, status: statusName(it.status, locale), target: statusName(t.status, locale) });
+      if (it.status === "done" || it.status === "cancelled") return { reason: w("wakeupReasonEnded", { key: t.key, status: statusName(it.status, locale), target: statusName(t.status, locale) }), at: [...seen].reverse().find((s) => s.status === it.status)?.at ?? now };
       return null;
     }
-    case "time": return t.dueAt <= now ? SCHEDULE_WORDS(locale)("wakeupReasonTime", { time: untilLabel(t.dueAt, locale, t.dueAt) }) : null;
+    case "time": return t.dueAt <= now ? { reason: w("wakeupReasonTime", { time: untilLabel(t.dueAt, locale, t.dueAt) }), at: t.dueAt } : null;
   }
 }
 
@@ -230,13 +231,13 @@ export class Wakeups {
   /**
    * The conversation cannot take a turn now, but may later: it is running here or
    * elsewhere, it waits on the person (any text would pass for their answer), or
-   * the person stopped it and has not gone on since.
+   * it was stopped and nothing has run in it since.
    */
   private held(projectId: string, thread: ThreadSummary): boolean {
     const { agent } = this.ctx;
     return agent.activeRuns().some((a) => a.thread.id === thread.id)
       || !!agent.store.pending(projectId, thread.id)
-      || agent.store.lastRunStopped(projectId, thread.id)
+      || agent.store.stopped(projectId, thread.id)
       || !!agent.store.runningElsewhere(projectId, thread.id)
       || !!this.ctx.bail("agent/before-send", thread);
   }
@@ -268,21 +269,24 @@ export class Wakeups {
           db.prepare("DELETE FROM plugin_schedules_wakeups WHERE id = ?").run(wake.id);
           continue;
         }
-        const reason = evaluate(wake.trigger, locale, now, () => (wake.trigger.kind === "status" ? this.ctx.items.get(projectId, wake.trigger.itemId) : null), () => (wake.trigger.kind === "status" ? this.ctx.oplog.statusesSince(projectId, wake.trigger.itemId, wake.createdAt) : []));
+        const due = evaluate(wake.trigger, locale, now, () => (wake.trigger.kind === "status" ? this.ctx.items.get(projectId, wake.trigger.itemId) : null), () => (wake.trigger.kind === "status" ? this.ctx.oplog.statusesSince(projectId, wake.trigger.itemId, wake.createdAt) : []));
         const requestId = `wakeup:${wake.id}`;
         // sent just before a crash: its turn ran, only the row does not say so yet
         const sent = this.ctx.agent.store.inputReceipt(projectId, requestId);
         if (sent) {
-          this.finish(projectId, wake.id, "fired", w("wakeupFired", { time: untilLabel(now, locale, now), reason: reason ?? describe(wake.trigger, locale, now) }), now, sent.run_id);
+          this.finish(projectId, wake.id, "fired", w("wakeupFired", { time: untilLabel(now, locale, now), reason: due?.reason ?? describe(wake.trigger, locale, now) }), now, sent.run_id);
           continue;
         }
-        // also one that is due: it came while Tomrade was closed or the conversation was held, and its grace ran out
-        if (now >= wake.expiresAt) {
-          this.finish(projectId, wake.id, "expired", w("wakeupExpired", { trigger: describe(wake.trigger, locale, now), time: untilLabel(wake.expiresAt, locale, now) }), now);
+        // a timed one's `expiresAt` has its grace in it; a ticket's bounds the wait, and what came in time then gets the same grace
+        const deadline = wake.trigger.kind === "status" && due && due.at < wake.expiresAt ? Math.max(wake.expiresAt, due.at + GRACE) : wake.expiresAt;
+        if (now >= deadline) {
+          const time = untilLabel(deadline, locale, now);
+          this.finish(projectId, wake.id, "expired", due && due.at < wake.expiresAt ? w("wakeupMissed", { reason: due.reason, time }) : w("wakeupExpired", { trigger: describe(wake.trigger, locale, now), time }), now);
           continue;
         }
         // a turn this tick just started holds the thread's other wake-ups too
-        if (reason === null || this.held(projectId, thread)) continue;
+        if (!due || this.held(projectId, thread)) continue;
+        const { reason } = due;
         try {
           const text = w("wakeupTurn", { reason, note: wake.note });
           const { runId } = this.ctx.agent.send(projectId, wake.threadId, { kind: "text", text }, { requestId, source: { kind: "wakeup", wakeupId: wake.id } });
