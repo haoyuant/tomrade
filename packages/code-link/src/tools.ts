@@ -268,7 +268,8 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         );
         host.dropSuggested(projectId, item.id, repoId, branch);
         // Before the ticket moves: a merge asked for beforehand starts with that.
-        host.pullHandedOver(projectId, link);
+        // Attaching a branch hands nothing over.
+        if (args.prUrl || args.scopeChecked) host.pullHandedOver(projectId, link);
         host.reevaluate(projectId, item.id, repoId);
         if (session && !args.prUrl) host.handOver(projectId, item.id, repoId);
         const after = ctx.items.get(projectId, item.id)!;

@@ -102,6 +102,63 @@ describe.skipIf(process.platform === "win32")("merging a pull request", () => {
     expect(merges()).toEqual([forCommit("bbb")]);
   });
 
+  /** Hand-overs whose reads answer when the test says. */
+  async function slowReads() {
+    const t = await delivered("old");
+    const answers: ((sha: string) => void)[] = [];
+    const landing = (t.codeLink as unknown as { landing: { headOf(): Promise<string>; offering: Map<string, unknown> } }).landing;
+    vi.spyOn(landing, "headOf").mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const asked = (count: number) => expect.poll(() => answers.length).toBe(count);
+    const handOver = async (count: number) => {
+      await t.ctx.tools.execute("link_code", { key: t.key, branch: "tom-1/cart", prUrl: PR, scopeChecked: true }, { by: "ai:mcp", projectId: t.projectId });
+      await asked(count);
+    };
+    return { ...t, landing, answers, asked, handOver };
+  }
+
+  it("is for the later of two hand-overs, though the earlier one is read last", async () => {
+    const t = await slowReads();
+    await t.handOver(1);
+    await t.handOver(2);
+    t.answers[1]!("bbb");
+    await settle();
+    t.answers[0]!("aaa");
+    await settle();
+    const merging = t.codeLink.land(t.projectId, t.itemId);
+    await t.asked(3);
+    t.answers[2]!("bbb");
+    expect(await merging).toMatchObject({ merged: true });
+  });
+
+  it("waits for a hand-over that comes in while it waits for an earlier one", async () => {
+    const t = await slowReads();
+    await t.handOver(1);
+    const waiting = vi.spyOn(t.landing.offering, "get");
+    const merging = t.codeLink.land(t.projectId, t.itemId);
+    await expect.poll(() => waiting.mock.calls.length).toBe(1);
+    await t.handOver(2);
+    t.answers[0]!("aaa");
+    await settle();
+    // Only the two hand-overs have been read: the merge has not gone on without the second.
+    expect(t.answers).toHaveLength(2);
+    t.answers[1]!("bbb");
+    await t.asked(3);
+    t.answers[2]!("bbb");
+    expect(await merging).toMatchObject({ merged: true });
+    expect(merges()).toEqual([forCommit("bbb")]);
+  });
+
+  it("does not take attaching a branch for a hand-over", async () => {
+    const t = await delivered("aaa");
+    headIs("aaa");
+    const by = { by: "ai:mcp" as const, projectId: t.projectId };
+    await t.ctx.tools.execute("link_code", { key: t.key, branch: "tom-1/cart", prUrl: PR, scopeChecked: true }, by);
+    await reads(1);
+    headIs("bbb");
+    await t.ctx.tools.execute("link_code", { key: t.key, branch: "tom-1/cart" }, by);
+    expect(await t.codeLink.land(t.projectId, t.itemId)).toMatchObject({ merged: false, cause: "moved" });
+  });
+
   it("keeps the commit of one pull request when the ticket hands over another", async () => {
     const t = await delivered("aaa");
     headIs("aaa");

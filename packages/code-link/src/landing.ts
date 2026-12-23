@@ -348,7 +348,7 @@ export class Landing {
       if (!opts.head) return unread("-");
       head = opts.head;
     } else {
-      await this.offering.get(link.id);
+      while (this.offering.has(link.id)) await this.offering.get(link.id);
       try {
         head = await this.headOf(url, cwd, env);
       } catch (err) {
