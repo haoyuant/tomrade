@@ -204,6 +204,8 @@ describe("the loop engine on the platform", () => {
     }
     expect((await settled(ctx, project.id, runId)).status).toBe("cancelled");
     expect(notes(runId)).toEqual([`Stopped: the run reached its time limit (15 min). ${hint}`]);
+    // nobody stopped it, so a wake-up may go on with it
+    expect(agent.store.mayWake(project.id, thread.id)).toBe(true);
 
     // the next run takes the limit Settings now hold
     ctx.settings.set({ ...ctx.settings.get(), agent: { ...(ctx.settings.get().agent as object), maxRunMinutes: 1 } });
@@ -216,6 +218,13 @@ describe("the loop engine on the platform", () => {
     }
     expect((await settled(ctx, project.id, runId)).status).toBe("cancelled");
     expect(notes(runId)).toEqual([`Stopped: the run reached its time limit (1 min). ${hint}`]);
+
+    // a Stop holds however the run is then stored: here, as cut short by the app closing before it settled
+    const stopped = agent.newThread(project.id, "slow");
+    runId = agent.send(project.id, stopped.id, { kind: "text", text: "go" }).runId;
+    expect(agent.cancel(runId)).toBe(true);
+    agent.store.interruptRun(project.id, runId, "The app closed");
+    expect(agent.store.mayWake(project.id, stopped.id)).toBe(false);
   });
 
   it("answers chit-chat with no tools and no writes", async () => {
@@ -300,7 +309,10 @@ describe("the loop engine on the platform", () => {
     const detail = agent.thread(project.id, thread.id);
     expect(detail.pending?.question.options).toEqual(["Do it", "Leave them"]);
 
+    expect(agent.lastPersonInputAt(project.id, thread.id)).toBeNull();
     const second = agent.send(project.id, thread.id, { kind: "answer", questionId: detail.pending!.question.id, value: "Leave them" });
+    // an answer is always the person's, whoever passes it on
+    expect(agent.lastPersonInputAt(project.id, thread.id)).toBeGreaterThan(0);
     const run2 = await settled(ctx, project.id, second.runId);
     expect(run2.status).toBe("done");
     expect(agent.thread(project.id, thread.id).pending).toBeNull();

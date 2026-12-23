@@ -20,6 +20,8 @@ const toPark = (r: ParkedRow): ParkView => ({ threadId: r.thread_id, runId: r.ru
 
 /** How a run the app's closing cut short stopped — not cancelled by anyone. */
 const INTERRUPTED = "interrupted";
+/** `stop` of a run its time limit ended; its status is `cancelled`, like a stopped one's. */
+export const TIMED_OUT = "timed-out";
 /** How a run another machine was driving stopped when this one took its conversation over. */
 export const TAKEN_OVER = "taken-over";
 
@@ -324,6 +326,33 @@ export class AgentStore {
   recordInput(projectId: string, requestId: string, threadId: string, fingerprint: string, runId: string, source?: Record<string, string>): void {
     this.db(projectId).prepare("INSERT INTO plugin_agent_inputs (request_id, thread_id, fingerprint, run_id, source_json, created_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run(requestId, threadId, fingerprint, runId, source ? JSON.stringify(source) : null, Date.now());
+  }
+
+  /** The work here was ended or taken elsewhere without a run that says so; the thread rests until its next run. */
+  recordHold(projectId: string, threadId: string): void {
+    this.recordInput(projectId, `hold:${randomUUID()}`, threadId, "", "", { kind: "hold" });
+  }
+
+  /**
+   * Whether something other than the person may start the thread's next turn: only when its latest run came to
+   * its own end, ran out of time or was cut short by the app closing, and nobody ended the work since. Anything
+   * else rests until the next run, so an ending this does not know of keeps the agent still.
+   */
+  mayWake(projectId: string, threadId: string): boolean {
+    const db = this.db(projectId);
+    const last = db.prepare("SELECT status, stop, started_at FROM plugin_agent_runs WHERE thread_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(threadId) as Pick<RunRow, "status" | "stop" | "started_at"> | undefined;
+    const itsOwn = !last || last.status === "done" || last.status === "asked" || last.status === "error" || (last.status === "cancelled" && (last.stop === INTERRUPTED || last.stop === TIMED_OUT));
+    return itsOwn && !db.prepare("SELECT 1 FROM plugin_agent_inputs WHERE thread_id = ? AND json_extract(source_json, '$.kind') = 'hold' AND created_at >= ? LIMIT 1").get(threadId, last?.started_at ?? 0);
+  }
+
+  /** A word the person sent into a running turn: no run of its own and nothing to retry, only the time counts. */
+  recordPersonInput(projectId: string, threadId: string, runId: string): void {
+    this.recordInput(projectId, `person:${randomUUID()}`, threadId, "", runId, { kind: "person" });
+  }
+
+  lastPersonInputAt(projectId: string, threadId: string): number | null {
+    const row = this.db(projectId).prepare("SELECT MAX(created_at) AS t FROM plugin_agent_inputs WHERE thread_id = ? AND json_extract(source_json, '$.kind') = 'person'").get(threadId) as { t: number | null };
+    return row.t;
   }
 
   threads(projectId: string, surface: ThreadSurface | ThreadSurface[] | null = "assistant"): ThreadSummary[] {

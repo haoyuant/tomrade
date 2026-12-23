@@ -8,6 +8,7 @@
 .about-update-head { display: flex; align-items: center; gap: var(--space-3); }
 .about-update .about-update-state { flex: 1; min-width: 0; margin: 0; font-size: var(--text-sm); color: var(--fg-2); }
 .about-update-head .btn { margin-left: auto; flex-shrink: 0; }
+.about-update-command { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--fg); overflow-wrap: anywhere; user-select: all; }
 .about-update-bar { height: 4px; border-radius: 2px; background: var(--border-soft); overflow: hidden; }
 .about-update-bar span { display: block; height: 100%; background: var(--accent); transition: width 0.3s ease; }
 .about-update-error { margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
