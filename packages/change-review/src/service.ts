@@ -4,7 +4,7 @@ import path from "node:path";
 import { Context, Service } from "cordis";
 import { z } from "zod";
 import type { Engine, RunView, ThreadSummary } from "@tomradex/agent";
-import type { CodeLinkView, SessionView } from "@tomradex/code-link";
+import type { CodeLinkView, MergeReview, SessionView } from "@tomradex/code-link";
 import { errorMessage, localeOf } from "@tomradex/contracts";
 import type {} from "@tomradex/db";
 import { levelOf } from "@tomradex/dispatch";
@@ -210,6 +210,7 @@ export class ChangeReview extends Service {
       // A review cannot have survived a restart: its conversation was stopped with the app.
       for (const projectId of ctx.db.openIds()) this.reconcile(projectId);
       ctx.on("db/opened", (projectId) => this.reconcile(projectId));
+      ctx.effect(() => ctx.codeLink.reviewMergesWith((projectId, itemId) => this.mergeReview(projectId, itemId)), "change review merges");
     });
     // A ticket is delivered, and its branch moves, through its code links: each such change is a reason to look.
     this.home.on("codeLink/changed", (projectId) => this.schedule(projectId));
@@ -639,6 +640,37 @@ export class ChangeReview extends Service {
   /** How many reviews of this delivery already went to the agent by themselves. */
   private rounds(projectId: string, review: Pick<AgentReview, "itemId" | "delivery">): number {
     return this.store.reviews(projectId, review.itemId).filter((r) => r.delivery === review.delivery && r.handedAt !== null).length;
+  }
+
+  /**
+   * What a merge without a person has to know: whether the commit it would take has been reviewed, and what came of it.
+   * Null where the ticket's reviews do not start by themselves. A person's own merge never asks.
+   */
+  async mergeReview(projectId: string, itemId: string): Promise<MergeReview | null> {
+    const { items, codeLink } = this.home;
+    if (items.get(projectId, itemId)?.workType !== "coding" || !this.prefsFor(projectId, itemId).autoReview) return null;
+    const w = this.words();
+    const stopped = (why: string): MergeReview => ({ state: "stopped", why });
+    const waiting: MergeReview = { state: "waiting", why: w("mergeUnreviewed") };
+    // Its agent may be putting findings right, and a review going now says nothing yet.
+    if (codeLink.sessionsOf(projectId, itemId, { live: true }).some((session) => session.state === "running")) return waiting;
+    if (this.store.reviews(projectId, itemId).some((review) => review.state === "running")) return waiting;
+    const tip = await codeLink.mergeTip(projectId, itemId);
+    if (!tip) return stopped(w("mergeNoTip"));
+    const reviews = this.store.reviews(projectId, itemId);
+    const read = reviews.filter((review) => review.heads[tip.linkId]?.head === tip.head);
+    const last = read[0];
+    if (!last) {
+      // No review starts by itself while an earlier one's findings wait on the person.
+      const delivery = this.current(projectId, itemId)[0]?.delivery;
+      return reviews.some((review) => review.held && review.delivery === delivery) ? stopped(w("mergeHeld")) : waiting;
+    }
+    if (last.state === "running") return waiting;
+    if (last.state === "cancelled") return stopped(w("mergeReviewCancelled"));
+    if (last.state === "failed") return stopped(w("mergeReviewFailed", { why: last.error ?? "" }));
+    const ids = new Set(read.map((review) => review.id));
+    const errors = this.store.of(projectId, itemId).filter(({ state, finding }) => state === "open" && finding?.severity === "error" && (!finding.reviewId || ids.has(finding.reviewId))).length;
+    return errors ? stopped(w("mergeErrors", { n: errors })) : { state: "clear", head: tip.head };
   }
 
   /** The person has seen what waited on them for this ticket. */

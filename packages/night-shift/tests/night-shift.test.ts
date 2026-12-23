@@ -19,6 +19,8 @@ class FakeCodeLink extends Service {
   sessionsList: FakeSession[] = [];
   starts: { itemId: string; opts: Record<string, unknown> }[] = [];
   merges: string[] = [];
+  mergedAt: Record<string, unknown>[] = [];
+  moves = 0;
   checks = "passed";
   /** False plays a delivery with no branch or pull request. */
   inGit = true;
@@ -65,7 +67,12 @@ class FakeCodeLink extends Service {
     (this.ctx as Context).items.update(projectId, itemId, { status: "doing" }, "human");
     return { itemId, ok: true, threadId: `th-${itemId}` };
   }
-  async merge(projectId: string, itemId: string) {
+  async merge(projectId: string, itemId: string, opts: Record<string, unknown> = {}) {
+    this.mergedAt.push(opts);
+    if (this.moves > 0) {
+      this.moves -= 1;
+      return { merged: false, sha: null, message: "it moved", cause: "moved" };
+    }
     if (this.conflicts > 0) {
       this.conflicts -= 1;
       return { merged: false, sha: null, message: "not mergeable", cause: "conflict" };
@@ -2055,19 +2062,74 @@ class FakeChangeReview extends Service {
     this.sources.add(source);
     return () => void this.sources.delete(source);
   }
+  /** What it says of the commit a merge would take. */
+  verdict: { state: string; why?: string; head?: string } | null = null;
+  async mergeReview() {
+    return this.verdict;
+  }
   says(projectId: string, itemId: string) {
     return [...this.sources].map((source) => source(projectId, itemId)).find((said) => said) ?? null;
   }
 }
 
-describe("its own word on agent reviews", () => {
-  const bootWithReviews = async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-night-shift-"));
-    const f = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }], Agent, FakeCodeLink, FakeChangeReview, [NightShifts, { tickMs: 3_600_000, settleMs: 3_600_000 }]] });
-    await settle();
-    const make = (title: string) => f.items.create({ projectId: f.project.id, boardId: f.ctx.boards.list(f.project.id)[0]!.id, title, status: "todo", workType: "coding", by: "human" });
-    return { ...f, s: f.ctx.nightShift, reviews: f.ctx.changeReview as unknown as FakeChangeReview, make };
+const bootWithReviews = async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-night-shift-"));
+  const f = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }], Agent, FakeCodeLink, FakeChangeReview, [NightShifts, { tickMs: 3_600_000, settleMs: 3_600_000 }]] });
+  await settle();
+  const make = (title: string) => f.items.create({ projectId: f.project.id, boardId: f.ctx.boards.list(f.project.id)[0]!.id, title, status: "todo", workType: "coding", by: "human" });
+  return { ...f, code: f.ctx.codeLink as unknown as FakeCodeLink, s: f.ctx.nightShift, reviews: f.ctx.changeReview as unknown as FakeChangeReview, make };
+};
+
+describe("a merge that agent reviews have a say in", () => {
+  const delivered = async (verdict: FakeChangeReview["verdict"]) => {
+    const t = await bootWithReviews();
+    t.reviews.verdict = verdict;
+    const a = t.make("A");
+    t.s.start(t.project.id, { itemIds: [a.id], autoMerge: true, maxMinutes: 600 });
+    await t.s.tick();
+    t.items.update(t.project.id, a.id, { status: "verifying" }, "human");
+    t.code.sessionsList[0]!.state = "idle";
+    let at = Date.now();
+    const look = async () => {
+      await t.s.tick((at += 121_000));
+      return t.s.list(t.project.id, 1)[0]!.tickets[0]!;
+    };
+    return { ...t, a, look };
   };
+
+  it("waits, then merges the commit that was cleared; one that moved is looked at again", async () => {
+    const t = await delivered({ state: "waiting", why: "late" });
+    expect(await t.look()).toMatchObject({ merge: "waiting", mergeWaits: 1, why: null });
+    t.reviews.verdict = { state: "clear", head: "c2" };
+    t.code.moves = 1;
+    expect(await t.look()).toMatchObject({ merge: "waiting", mergeWaits: 2 });
+    await t.look();
+    expect(t.code.merges).toEqual([t.a.id]);
+    expect(t.code.mergedAt).toEqual([{ head: "c2" }, { head: "c2" }]);
+    await t.ctx.fiber.dispose();
+  });
+
+  it("is the person's when the review stops it, or never ends", async () => {
+    const stopped = await delivered({ state: "stopped", why: "2 errors" });
+    expect(await stopped.look()).toMatchObject({ state: "delivered", merge: "refused", note: "Not merged: 2 errors" });
+    const slow = await delivered({ state: "waiting", why: "late" });
+    for (let i = 0; i < 45; i++) await slow.look();
+    expect(await slow.look()).toMatchObject({ state: "delivered", merge: "refused", note: "Not merged: late" });
+    expect([stopped.code.merges, slow.code.merges]).toEqual([[], []]);
+    await stopped.ctx.fiber.dispose();
+    await slow.ctx.fiber.dispose();
+  });
+
+  it("goes as it always did where no review is due", async () => {
+    const t = await delivered(null);
+    await t.look();
+    expect(t.code.merges).toEqual([t.a.id]);
+    expect(t.code.mergedAt).toEqual([{}]);
+    await t.ctx.fiber.dispose();
+  });
+});
+
+describe("its own word on agent reviews", () => {
 
   it("holds for the run's own tickets while it goes, and not after", async () => {
     const t = await bootWithReviews();

@@ -585,3 +585,77 @@ it("reviews as before where the project has no roles plugin", async () => {
   await t.ctx.fiber.dispose();
 });
 
+
+it("answers for the commit a merge would take: waiting, clear, or the person's", async () => {
+  const t = await machine({ prefs: { autoReview: true }, status: "verifying" });
+  (t.ctx.codeLink as unknown as { mergeTip: unknown }).mergeTip = async () => (t.tip.sha ? { linkId: t.link.id, head: t.tip.sha } : null);
+  const answer = () => t.s.mergeReview(t.projectId, t.item.id);
+  const { session } = t.working("writer");
+  let end = (_failed?: string) => {};
+  let runId = "";
+  t.scripts.set("checker", (_input, io) => {
+    runId = io.run.id;
+    return new Promise<void>((resolve, reject) => (end = (failed) => (failed ? reject(new Error(failed)) : resolve())));
+  });
+  const began = async () => {
+    const before = t.told.length;
+    await t.s.look(t.projectId);
+    await until(() => t.told.length > before);
+    return t.s.reviews(t.projectId, t.item.id)[0]!;
+  };
+  const found = (severity: "info" | "warning" | "error", review?: string) => t.s.addFindings(t.projectId, t.item.id, [{ ...t.draft(), severity }], { reviewer: "ai:checker", ...(review ? { reviewId: review } : {}) })[0]!;
+
+  expect(await answer()).toMatchObject({ state: "waiting" });
+  const first = await began();
+  expect(await answer()).toMatchObject({ state: "waiting" });
+  const wrong = found("error", first.id);
+  found("warning", first.id);
+  found("info", first.id);
+  // A push lands while the review runs: what it says is of the commit before.
+  t.moveTo("c2");
+  end();
+  await t.over(first.id);
+  expect(await answer()).toMatchObject({ state: "waiting" });
+  t.moveTo("c1");
+  expect(await answer()).toMatchObject({ state: "stopped", why: expect.stringContaining("still open (1)") });
+  t.s.edit(t.projectId, wrong.id, { state: "resolved" });
+  expect(await answer()).toEqual({ state: "clear", head: "c1" });
+  t.s.edit(t.projectId, wrong.id, { state: "open" });
+
+  // The new commit gets its own review, and the old one's open error is not of it.
+  t.moveTo("c2");
+  const second = await began();
+  end();
+  await t.over(second.id);
+  expect(await answer()).toEqual({ state: "clear", head: "c2" });
+  // An error of no review Tomrade started has no commit to have grown old with.
+  const loose = found("error");
+  expect(await answer()).toMatchObject({ state: "stopped" });
+  t.s.remove(t.projectId, loose.id);
+
+  t.moveTo("c3");
+  const third = await began();
+  end("out of memory");
+  await t.over(third.id);
+  expect(await answer()).toMatchObject({ state: "stopped", why: expect.stringContaining("failed: ") });
+  t.moveTo("c4");
+  const fourth = await began();
+  t.ctx.agent.cancel(runId);
+  end();
+  await t.over(fourth.id);
+  expect(await answer()).toMatchObject({ state: "stopped", why: expect.stringContaining("stopped before it ended") });
+
+  // Findings that wait on the person keep the next commit from being reviewed.
+  t.moveTo("c5");
+  t.ctx.db.for(t.projectId).prepare("UPDATE plugin_changereview_reviews SET held = 1 WHERE id = ?").run(fourth.id);
+  expect(await answer()).toMatchObject({ state: "stopped", why: expect.stringContaining("wait for you") });
+  t.tip.sha = null;
+  expect(await answer()).toMatchObject({ state: "stopped", why: expect.stringContaining("could not be read") });
+  // Its agent at work may still move the branch.
+  t.ctx.codeLink.store.patchSession(t.projectId, session.id, { state: "running" });
+  expect(await answer()).toMatchObject({ state: "waiting" });
+
+  t.setPrefs({ autoReview: false });
+  expect(await answer()).toBeNull();
+  await t.ctx.fiber.dispose();
+});

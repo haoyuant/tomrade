@@ -235,7 +235,7 @@ export const takeOverLine = (from: string, cause: LimitCause, said: string | und
 export const retryLine = "The auto run put this ticket back in its queue after it stopped, and its turn has come again: whatever it waited on has landed. Bring your branch up to date with the default branch first, then carry on from where the work stopped.";
 
 export const MAX_RESUMES = 5;
-/** Two minutes between looks at a pull request's checks, for an hour and a half. */
+/** Two minutes between looks at a pull request's checks and its agent review, for an hour and a half. */
 export const MERGE_WAIT_MS = 2 * 60_000;
 export const MERGE_WAITS = 45;
 export const START_GRACE_MS = 60_000;
