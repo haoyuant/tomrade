@@ -709,7 +709,7 @@ export class CodeLink extends Service implements CodeLinkReader {
         summary: (projectId, itemId) => this.summary(projectId, itemId),
         mergeLocal: (projectId, itemId, opts) => this.mergeLocal(projectId, itemId, opts),
         land: (projectId, itemId) => this.land(projectId, itemId),
-        pullHandedOver: (projectId, itemId) => this.landing.handedOver(projectId, itemId),
+        pullHandedOver: (projectId, link) => this.landing.handedOver(projectId, link),
         startConfigFor: (projectId, threadId) => this.startConfigFor(projectId, threadId),
         startTickets: (projectId, request) => this.startTickets(projectId, request),
         resolveMerge: (projectId, itemId, requestedBy) => this.resolveMerge(projectId, itemId, requestedBy)

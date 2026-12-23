@@ -21,12 +21,14 @@ import { Repos, normalizeRemote } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { disposeFresh, FakeHerdr, fakeProgram, fresh, settle, herdrUnsupported } from "@tomradex/testkit";
+import { disposeFresh, FakeGh, FakeHerdr, fakeProgram, fresh, settle, herdrUnsupported } from "@tomradex/testkit";
 import { Herdr, herdrInstall } from "@tomradex/herdr";
 import { Tools, defineTool } from "@tomradex/tools";
 import { z } from "zod";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-code-start-"));
+// Reporting a pull request reads it: never the real gh, on whose account that would be.
+vi.stubEnv("PATH", `${new FakeGh(path.join(root, "gh")).dir}${path.delimiter}${process.env.PATH}`);
 // The contexts first: Windows will not delete the database files they still hold.
 afterAll(async () => {
   await disposeFresh();

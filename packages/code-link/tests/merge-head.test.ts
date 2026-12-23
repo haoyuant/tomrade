@@ -32,6 +32,11 @@ afterAll(async () => {
 
 const headIs = (sha: string) => gh.answer("pr view", { stdout: JSON.stringify({ headRefOid: sha, statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }) });
 const merges = () => gh.calls.filter((c) => c[0] === "pr" && c[1] === "merge");
+/** Until gh was asked this often for the pull request, and the answer is in. */
+const reads = async (count: number) => {
+  await expect.poll(() => gh.calls.filter((c) => c[0] === "pr" && c[1] === "view").length).toBeGreaterThanOrEqual(count);
+  await settle();
+};
 const forCommit = (sha: string) => ["pr", "merge", PR, "--squash", "--match-head-commit", sha];
 
 /** A delivered ticket whose pull request Tomrade last saw at `seen`. */
@@ -83,6 +88,35 @@ describe.skipIf(process.platform === "win32")("merging a pull request", () => {
     u.scanned("ddd");
     expect(await u.codeLink.land(u.projectId, u.itemId)).toMatchObject({ merged: false, cause: "moved" });
     expect(merges()).toHaveLength(1);
+  });
+
+  it("takes a second hand-over's commit when the session only says it is done again", async () => {
+    const t = await delivered("aaa");
+    headIs("aaa");
+    const by = { by: "ai:mcp" as const, projectId: t.projectId };
+    await t.ctx.tools.execute("link_code", { key: t.key, branch: "tom-1/cart", prUrl: PR, scopeChecked: true }, by);
+    await reads(1);
+    headIs("bbb");
+    await t.ctx.tools.execute("link_code", { key: t.key, branch: "tom-1/cart", scopeChecked: true }, by);
+    expect(await t.codeLink.land(t.projectId, t.itemId)).toMatchObject({ merged: true });
+    expect(merges()).toEqual([forCommit("bbb")]);
+  });
+
+  it("keeps the commit of one pull request when the ticket hands over another", async () => {
+    const t = await delivered("aaa");
+    headIs("aaa");
+    const by = { by: "ai:mcp" as const, projectId: t.projectId };
+    await t.ctx.tools.execute("link_code", { key: t.key, branch: "tom-1/cart", prUrl: PR, scopeChecked: true }, by);
+    await reads(1);
+    const site = t.ctx.repos.create({ projectId: t.projectId, remote: "https://github.com/acme/site.git" });
+    t.ctx.boards.create({ projectId: t.projectId, name: "Site", repoId: site.id } as never);
+    headIs("bbb");
+    t.scanned("bbb");
+    await t.ctx.tools.execute("link_code", { key: t.key, branch: "tom-1/cart", prUrl: "https://github.com/acme/site/pull/3", scopeChecked: true }, by);
+    await reads(2);
+    expect(t.codeLink.links(t.projectId, t.itemId).filter((l) => l.prUrl)).toHaveLength(2);
+    expect(await t.codeLink.land(t.projectId, t.itemId)).toMatchObject({ merged: false, cause: "moved" });
+    expect(merges()).toEqual([]);
   });
 
   it("holds a person's merge back once when commits came in since, then merges those", async () => {

@@ -70,8 +70,8 @@ export interface ToolHost {
   summary(projectId: string, itemId: string): CodeSummaryView;
   /** A repository with no remote: merge the ticket's branch into the default branch here. */
   mergeLocal(projectId: string, itemId: string, opts: { agent: boolean }): Promise<MergeLocalResult>;
-  /** An open pull request was linked: a merge on the person's word is for the commit it is at now. */
-  pullHandedOver(projectId: string, itemId: string): void;
+  /** A link with an open pull request was handed over, again perhaps: a merge on the person's word is for the commit it is at now. */
+  pullHandedOver(projectId: string, link: CodeLinkView): void;
   /** On the person's word: the ticket's pull request through gh, or its branch here without a remote; a conflict goes back to its session by itself. */
   land(projectId: string, itemId: string): Promise<MergeLocalResult & { resolving?: boolean }>;
   /** How tickets asked for in this conversation run, or that the person has to pick. */
@@ -268,7 +268,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         );
         host.dropSuggested(projectId, item.id, repoId, branch);
         // Before the ticket moves: a merge asked for beforehand starts with that.
-        if (args.prUrl && prState === "open") host.pullHandedOver(projectId, item.id);
+        host.pullHandedOver(projectId, link);
         host.reevaluate(projectId, item.id, repoId);
         if (session && !args.prUrl) host.handOver(projectId, item.id, repoId);
         const after = ctx.items.get(projectId, item.id)!;

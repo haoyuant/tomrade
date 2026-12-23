@@ -290,20 +290,21 @@ export class Landing {
   private readonly offeredHeads = new Map<string, string>();
   private readonly offering = new Map<string, Promise<void>>();
 
-  /** The ticket's pull request was just handed over: a merge the person asks for is for the commit it is at now. */
-  handedOver(projectId: string, itemId: string): void {
-    const link = this.currentLinks(projectId, itemId).find((l) => l.branch && !l.mergedSha && l.prUrl && l.prState === "open");
-    const repo = link ? this.ctx.repos.get(projectId, link.repoId) : null;
-    if (!link?.prUrl || !repo) return;
+  /** This link's pull request was just handed over: a merge the person asks for is for the commit it is at now. */
+  handedOver(projectId: string, link: CodeLinkView): void {
+    const repo = this.ctx.repos.get(projectId, link.repoId);
+    if (!link.prUrl || link.prState !== "open" || !repo) return;
     // Until it is read, the commit of an earlier hand-over is not this one's.
     this.offeredHeads.delete(link.id);
     const url = link.prUrl;
-    const read = (async () => {
-      const cwd = this.worktreeOf(projectId, itemId) ?? this.ctx.repos.checkout(repo.remote).checkout;
+    const read = async () => {
+      const cwd = this.worktreeOf(projectId, link.itemId) ?? this.ctx.repos.checkout(repo.remote).checkout;
       if (!cwd || !fs.existsSync(cwd) || !(await commandOk("gh"))) return;
-      this.offeredHeads.set(link.id, await this.headOf(url, cwd, await this.ctx.github.environment(this.git, cwd)));
-    })();
-    const settled = bestEffort(read, this.ctx.logger, `the commit of ${url}`).then(() => {
+      const head = await this.headOf(url, cwd, await this.ctx.github.environment(this.git, cwd));
+      // A later hand-over has a read of its own.
+      if (this.offering.get(link.id) === settled) this.offeredHeads.set(link.id, head);
+    };
+    const settled: Promise<void> = bestEffort(read(), this.ctx.logger, `the commit of ${url}`).then(() => {
       if (this.offering.get(link.id) === settled) this.offering.delete(link.id);
     });
     this.offering.set(link.id, settled);
@@ -433,8 +434,9 @@ export class Landing {
     }
     if (url) {
       const number = Number(/\/pull\/(\d+)/.exec(url)?.[1]) || null;
-      this.store.patchLink(projectId, link.id, { prUrl: url, prNumber: number, prState: "open", lastSeenAt: Date.now() });
-      this.handedOver(projectId, itemId);
+      const pr = { prUrl: url, prNumber: number, prState: "open" as const, lastSeenAt: Date.now() };
+      this.store.patchLink(projectId, link.id, pr);
+      this.handedOver(projectId, { ...link, ...pr });
       this.reevaluate(projectId, itemId, repo.id);
       return { pushed: true, url, created, message: created ? `opened ${url}` : `pull request already open: ${url}` };
     }
