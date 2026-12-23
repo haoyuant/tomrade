@@ -73,7 +73,7 @@ Free, on macOS, Windows and Linux: **[tomrade.com/download](https://tomrade.com/
 
 | System | Installer | Notes |
 |---|---|---|
-| macOS 12+ (Apple silicon or Intel) | `.dmg` | Signed and notarized. |
+| macOS 12+ (Apple silicon or Intel) | `.dmg` | Signed and notarized. With [Homebrew](https://brew.sh): `brew install haoyuant/tap/tomrade` |
 | Windows 10 / 11, 64-bit | `.exe` | Not code-signed yet: **More info → Run anyway**. Read the [download page](https://tomrade.com/download) first if Smart App Control is on. See the [code signing policy](https://tomrade.com/code-signing/). |
 | Linux, x86-64 or arm64 | `.AppImage` | `chmod +x` and run; with no FUSE at all, add `--appimage-extract-and-run`. |
 
