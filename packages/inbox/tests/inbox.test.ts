@@ -462,6 +462,8 @@ it("believes how a writer stands only from this machine's own pull, and for exac
   expect(standing("A")).toBe("trusted");
   t.db.prepare("UPDATE plugin_inbox_entries SET body = 'something else' WHERE id = ?").run(entryId("app", "A"));
   expect(standing("A")).toBeNull();
+  t.db.prepare("UPDATE plugin_inbox_entries SET body = 'It broke.', attachments_json = '[{}]' WHERE id = ?").run(entryId("app", "A"));
+  expect(standing("A")).toBeNull();
   // Came with the project's files first; the pull then says who wrote it, if it is the same text.
   t.feed.push(report("B", DAY));
   await t.inbox.refresh(t.p);

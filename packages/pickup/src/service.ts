@@ -6,7 +6,7 @@ import type {} from "@tomradex/db";
 import type {} from "@tomradex/digest";
 import { languageName, type Item } from "@tomradex/domain";
 import type {} from "@tomradex/ipc";
-import type { LlmService } from "@tomradex/llm";
+import { NotAModelFailure, type LlmService } from "@tomradex/llm";
 import type { SettingsSection } from "@tomradex/settings";
 import { ciSource } from "./ci.js";
 import { inboxSource } from "./inbox.js";
@@ -98,7 +98,7 @@ const REPLAY_MS = 90 * 86_400_000;
 const JUDGE_MS = 120_000;
 /** This many failures in a row are the model's, not the texts'. */
 const GIVE_UP_AFTER = 3;
-/** After a failed judgement the model is left alone this long: an outage must not use up the day. */
+/** After the model itself failed it is left alone this long: an outage must not use up the day. */
 const REST_MS = 60 * 60_000;
 
 const RuleSchema = z.object({
@@ -151,8 +151,8 @@ export class Pickup extends Service {
   private readonly replays = new Map<string, { ruleId: string; done: number; total: number; stop: AbortController }>();
   private readonly replayErrors = new Map<string, { ruleId: string; why: string }>();
   private readonly replayCuts = new Map<string, { ruleId: string; at: number }>();
-  /** Until when a project's model is left alone, and how often each event failed. */
-  private readonly resting = new Map<string, number>();
+  /** Until when a project's model is left alone and why, and how often each event failed. */
+  private readonly resting = new Map<string, { until: number; why: string }>();
   private readonly failures = new Map<string, number>();
   private readonly gone = new AbortController();
 
@@ -179,6 +179,8 @@ export class Pickup extends Service {
       },
       "pickup look"
     );
+    // Whatever kept the model from answering may just have been put right.
+    this.home.on("settings/changed", () => this.resting.clear());
     this.home.inject(["inbox", "items"], (ctx) => {
       ctx.pickup.source(inboxSource(ctx, () => this.words()));
       ctx.on("inbox/changed", (projectId) => this.soon(projectId, "inbox"));
@@ -289,7 +291,7 @@ export class Pickup extends Service {
           problem: this.problems.get(`${projectId}\n${source.id}`) ?? null
         }))
       ),
-      noModel: asks ? await this.noModel() : null,
+      noModel: asks ? ((await this.noModel()) ?? this.rest(projectId)) : null,
       spent: this.store.spent(projectId, "live", dayOf(Date.now())),
       cap: CAPS.live,
       replay: replay ? { ruleId: replay.ruleId, done: replay.done, total: replay.total } : null,
@@ -395,7 +397,9 @@ export class Pickup extends Service {
       this.store.recover(projectId, eventId, at, note);
       moved = true;
     }
-    for (const event of events) {
+    // What failed before comes last, so it can not keep the others waiting.
+    const failed = (event: PickupEvent) => this.failures.get(`${projectId}\n${event.id}`) ?? 0;
+    for (const event of [...events].sort((a, b) => failed(a) - failed(b))) {
       moved = (await this.meet(projectId, source, event)) || moved;
       if (this.gone.signal.aborted) return;
     }
@@ -419,12 +423,15 @@ export class Pickup extends Service {
       }
     }
     // Neither a missing or failing model nor a used-up day decides anything: the event waits for a later look.
-    if (!asks.length || (this.resting.get(projectId) ?? 0) > Date.now() || !this.left(projectId, "live") || (await this.noModel()) || !this.spend(projectId, "live")) return moved;
-    const { decisions, broke } = await this.judge(event, asks, this.gone.signal);
+    if (!asks.length || this.rest(projectId) || !this.left(projectId, "live") || (await this.noModel()) || !this.spend(projectId, "live")) return moved;
+    const { decisions, broke, down } = await this.judge(event, asks, this.gone.signal);
     if (this.gone.signal.aborted) return moved;
     const failure = `${projectId}\n${event.id}`;
     if (broke) {
-      this.resting.set(projectId, Date.now() + REST_MS);
+      if (down) {
+        this.resting.set(projectId, { until: Date.now() + REST_MS, why: decisions[0]!.reason });
+        moved = true;
+      }
       const times = (this.failures.get(failure) ?? 0) + 1;
       this.failures.set(failure, times);
       if (times < GIVE_UP_AFTER) return moved;
@@ -439,6 +446,11 @@ export class Pickup extends Service {
 
   private record(projectId: string, mode: Mode, rule: PickupRule, event: PickupEvent, decision: Decision): void {
     this.store.add(projectId, { mode, eventId: event.id, ruleId: rule.id, ruleHash: ruleHash(rule), source: rule.source, ...decision }, event, Date.now());
+  }
+
+  private rest(projectId: string): string | null {
+    const rest = this.resting.get(projectId);
+    return rest && rest.until > Date.now() ? rest.why : null;
   }
 
   private left(projectId: string, mode: Mode): boolean {
@@ -459,8 +471,8 @@ export class Pickup extends Service {
     return worker?.ok ? null : (worker?.reason ?? this.words()("noModel"));
   }
 
-  /** One call for every rule. Whatever goes wrong is not taken; `broke`: the call itself did. */
-  private async judge(event: PickupEvent, rules: PickupRule[], signal: AbortSignal): Promise<{ decisions: Decision[]; broke: boolean }> {
+  /** One call for every rule. Whatever goes wrong is not taken; `broke`: there was no answer; `down`: and that was the model's doing, not the text's. */
+  private async judge(event: PickupEvent, rules: PickupRule[], signal: AbortSignal): Promise<{ decisions: Decision[]; broke: boolean; down: boolean }> {
     const say = this.words();
     try {
       const llm = this.home.get("llm") as LlmService;
@@ -469,9 +481,9 @@ export class Pickup extends Service {
         system: judgeSystem(languageName(this.home.settings.locale()), tag), user: judgeUser(event, rules, tag), maxTokens: 3_000, temperature: 0, repair: false, timeoutMs: JUDGE_MS, purpose: "pickup", signal
       });
       const decisions = decide(event, rules, answer).map((d) => (d.outcome === "unproven" ? { ...d, reason: say("unproven", { reason: d.reason }) } : d.outcome === "failed" ? { ...d, reason: say("noAnswer") } : d));
-      return { decisions, broke: false };
+      return { decisions, broke: false, down: false };
     } catch (error) {
-      return { decisions: rules.map(() => ({ outcome: "failed", reason: say("judgeFailed", { why: errorMessage(error).slice(0, 300) }), quote: null })), broke: true };
+      return { decisions: rules.map(() => ({ outcome: "failed", reason: say("judgeFailed", { why: errorMessage(error).slice(0, 300) }), quote: null })), broke: true, down: !(error instanceof NotAModelFailure) };
     }
   }
 

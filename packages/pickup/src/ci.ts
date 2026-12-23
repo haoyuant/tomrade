@@ -24,8 +24,8 @@ export interface CiRun {
   red: boolean;
   /** Neither red nor green when both are false: cancelled, skipped. */
   green: boolean;
-  /** When it began to be run again: what it was no longer holds, and what it will be is not known. */
-  again: number | null;
+  /** When it began, while it has not ended: how it will end, or end again, is not known. */
+  going: number | null;
 }
 
 /** Runs of one workflow that failed with no success between them. */
@@ -42,7 +42,7 @@ const RED = new Set(["failure", "timed_out", "startup_failure"]);
 // that things pass again, but one that fails may have been given anything.
 const EVENTS = ["push", "schedule", "workflow_dispatch"] as const;
 /** The longest a run on GitHub's machines goes; one held up longer holds up nothing here. */
-const AGAIN_MS = 6 * 3_600_000;
+const GOING_MS = 6 * 3_600_000;
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const time = (value: unknown): number => Date.parse(str(value)) || 0;
@@ -59,9 +59,16 @@ export function runsOf(raw: unknown, branch: string): CiRun[] {
       const attempt = Number(r.run_attempt) || 1;
       return {
         id: Number(r.id), workflow: String(r.workflow_id), name: str(r.name) || "CI", n: Number(r.run_number), attempt, sha: str(r.head_sha), at: time(r.created_at), done: time(r.updated_at), url: str(r.html_url) || null,
-        red: ended && r.event !== "workflow_dispatch" && RED.has(str(r.conclusion)), green: ended && r.conclusion === "success", again: !ended && attempt > 1 ? time(r.run_started_at) : null
+        red: ended && r.event !== "workflow_dispatch" && RED.has(str(r.conclusion)), green: ended && r.conclusion === "success", going: ended ? null : time(r.run_started_at) || time(r.created_at)
       };
     });
+}
+
+/** Each workflow up to its first run still going: two failures around that one are in a row only if it fails too. */
+export function settled(runs: CiRun[], now = Date.now()): CiRun[] {
+  const until = new Map<string, number>();
+  for (const run of runs) if (run.going !== null && now - run.going < GOING_MS) until.set(run.workflow, Math.min(until.get(run.workflow) ?? Infinity, run.n));
+  return runs.filter((run) => run.n < (until.get(run.workflow) ?? Infinity));
 }
 
 export function streaksOf(runs: CiRun[]): Streak[] {
@@ -115,9 +122,7 @@ export function eventOf(place: Place, streak: Streak, stillRed: Set<number>, wor
  * shares a run number with it, or when that one never ended and nothing passed between them.
  */
 export function follow(place: Place, all: CiRun[], stillRed: Set<number>, known: Stretch[], words: PickupWords, now = Date.now()): LiveEvents {
-  // While a run is being run again its workflow says nothing certain: the next look will.
-  const moving = new Set(all.filter((r) => r.again !== null && now - r.again < AGAIN_MS).map((r) => r.workflow));
-  const runs = all.filter((r) => !moving.has(r.workflow));
+  const runs = settled(all, now);
   const greens = runs.filter((r) => r.green);
   const events = new Map<string, PickupEvent>();
   for (const streak of streaksOf(runs).reverse()) {
@@ -190,7 +195,8 @@ export function ciSource(ctx: Context, words: () => PickupWords, reader: GitHubR
       }
       if (more) cut = Math.max(cut ?? 0, oldest);
     }
-    return { runs: [...runs.values()], cut };
+    // Every kind from the same moment on, or a pass that was not read would leave two failures side by side.
+    return { runs: [...runs.values()].filter((run) => run.at >= (cut ?? 0)), cut };
   };
 
   /** Of the runs that failed alone after a re-run, those an earlier attempt failed too: it may have been cancelled instead. */
@@ -227,7 +233,8 @@ export function ciSource(ctx: Context, words: () => PickupWords, reader: GitHubR
       const out: PickupEvent[] = [];
       let cut: number | null = null;
       for (const place of await places(projectId)) {
-        const { runs, cut: short } = await runsSince(place, from, PAST_PAGES);
+        const { runs: read, cut: short } = await runsSince(place, from, PAST_PAGES);
+        const runs = settled(read);
         if (short) cut = Math.max(cut ?? 0, short);
         const red = await stillRed(place, runs);
         out.push(...streaksOf(runs).map((streak) => eventOf(place, streak, red, words())));

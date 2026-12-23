@@ -436,8 +436,9 @@ function parseSuggestion(json: string | null): InboxSuggestion | null {
 /** Stable across machines: two of them pulling the same report make one entry. */
 export const entryId = (source: string, externalId: string): string => createHash("sha1").update(`${source}\n${externalId}`).digest("hex").slice(0, 24);
 
+type Written = Pick<EntryRow, "source" | "external_id" | "reporter" | "url" | "title" | "body" | "attachments_json">;
 /** Who wrote what: a standing holds for exactly this. */
-const written = (e: Pick<EntryRow, "reporter" | "url" | "title" | "body">): string => createHash("sha1").update(JSON.stringify([e.reporter, e.url, e.title, e.body])).digest("hex");
+const written = (e: Written): string => createHash("sha1").update(JSON.stringify([e.source, e.external_id, e.reporter, e.url, e.title, e.body, e.attachments_json])).digest("hex");
 
 function rowToEntry(r: EntryRow): InboxEntry {
   let attachments: InboxAttachment[] = [];
@@ -686,7 +687,7 @@ export class Inbox extends Service implements InboxReader {
       `INSERT OR IGNORE INTO plugin_inbox_entries (id, project_id, source, external_id, url, kind, reporter, title, body, attachments_json, received_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
-    const row = db.prepare("SELECT reporter, url, title, body FROM plugin_inbox_entries WHERE id = ? AND project_id = ?");
+    const row = db.prepare("SELECT source, external_id, reporter, url, title, body, attachments_json FROM plugin_inbox_entries WHERE id = ? AND project_id = ?");
     const stand = db.prepare("INSERT INTO plugin_inbox_standings (entry_id, project_id, standing, of) VALUES (?, ?, ?, ?) ON CONFLICT(entry_id) DO UPDATE SET standing = excluded.standing, of = excluded.of");
     const now = Date.now();
     const fresh: string[] = [];
@@ -696,8 +697,8 @@ export class Inbox extends Service implements InboxReader {
         const title = oneLine(e.title) || e.body?.trim().split("\n")[0]?.slice(0, 120) || e.externalId;
         const r = insert.run(id, projectId, sourceId, e.externalId, e.url ?? null, isKind(e.kind) ? e.kind : "feedback", e.reporter ?? null, title, e.body ?? "", JSON.stringify(e.attachments ?? []), e.receivedAt, now);
         if (r.changes) fresh.push(id);
-        const of = e.standing ? written({ reporter: e.reporter ?? null, url: e.url ?? null, title, body: e.body ?? "" }) : null;
-        const kept = of ? (row.get(id, projectId) as Pick<EntryRow, "reporter" | "url" | "title" | "body"> | undefined) : undefined;
+        const of = e.standing ? written({ source: sourceId, external_id: e.externalId, reporter: e.reporter ?? null, url: e.url ?? null, title, body: e.body ?? "", attachments_json: JSON.stringify(e.attachments ?? []) }) : null;
+        const kept = of ? (row.get(id, projectId) as Written | undefined) : undefined;
         if (kept && written(kept) === of) stand.run(id, projectId, e.standing, of);
       }
     });

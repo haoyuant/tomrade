@@ -31,7 +31,7 @@ export { deepseekKey, deepseekProvider, type DeepSeekKey } from "./search/deepse
 export { kimiKey, kimiProvider, type KimiKey } from "./search/kimi.js";
 export type { ModelListResult, ModelProviderSpec, ModelProviderView, ModelWire, ProviderProfile, ProviderSignIn } from "./provider.js";
 export type { KeptTest } from "./kept-tests.js";
-export { LlmError, MediaRefused, NativeMediaRefused, NativeSearchRefused, type LlmErrorResponse } from "./errors.js";
+export { LlmError, MediaRefused, NativeMediaRefused, NativeSearchRefused, type LlmErrorResponse, NotAModelFailure } from "./errors.js";
 export { OpenAiCompatible, type OpenAiConfig } from "./openai.js";
 export { AnthropicModel, type AnthropicConfig } from "./anthropic.js";
 export type { ModelCapabilities } from "./capabilities.js";

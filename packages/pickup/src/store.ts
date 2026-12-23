@@ -192,7 +192,7 @@ export class PickupStore {
     const rows = this.db(projectId)
       .prepare(
         `SELECT event_id AS eventId, stream_key AS key, MIN(stream_from) AS "from", MAX(stream_last) AS last, MIN(recovered_at IS NOT NULL) AS ended FROM plugin_pickup_records
-         WHERE project_id = ? AND mode = 'live' AND source = ? AND stream_key IS NOT NULL GROUP BY event_id, stream_key ORDER BY last DESC LIMIT ?`
+         WHERE project_id = ? AND mode = 'live' AND source = ? AND stream_key IS NOT NULL GROUP BY event_id, stream_key ORDER BY MAX(at) DESC LIMIT ?`
       )
       .all(projectId, source, STRETCHES) as (Stream & { eventId: string; ended: number })[];
     return rows.map((row) => ({ ...row, ended: !!row.ended }));

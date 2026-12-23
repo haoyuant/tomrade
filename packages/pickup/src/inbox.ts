@@ -21,14 +21,18 @@ function entryEvent(entry: InboxEntry, words: PickupWords): PickupEvent {
   };
 }
 
-/** A day's judgements are few: people with access first, then everyone's first entry before anyone's second, so nobody's flood holds up the rest. */
+/**
+ * A day's judgements are few: people with access first, then everyone's first entry before anyone's second, so nobody's flood holds up the rest.
+ * Where the source cannot tell who wrote, as with reports that each carry a code of their own, all of it is one writer's.
+ */
 function inTurn(entries: InboxEntry[]): InboxEntry[] {
   const count = new Map<string, number>();
   return [...entries]
     .sort((a, b) => a.receivedAt - b.receivedAt)
     .map((entry) => {
-      const nth = count.get(entry.reporter ?? "") ?? 0;
-      count.set(entry.reporter ?? "", nth + 1);
+      const writer = entry.standing ? `by ${entry.reporter}` : `from ${entry.source}`;
+      const nth = count.get(writer) ?? 0;
+      count.set(writer, nth + 1);
       return { entry, turn: entry.standing === "trusted" ? -1 : nth };
     })
     .sort((a, b) => a.turn - b.turn)

@@ -2,9 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Service, type Context } from "cordis";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { Digest } from "@tomradex/digest";
 import { Inbox, type InboxEntryInput, type TriageChange, type TriageSuggestion } from "@tomradex/inbox";
+import { NotAModelFailure } from "@tomradex/llm";
 import { Pickup, type PickupEvent } from "@tomradex/pickup";
 import { Settings } from "@tomradex/settings";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
@@ -32,6 +33,7 @@ class FakeLlm extends Service {
   }
 }
 
+afterEach(() => void vi.restoreAllMocks());
 const dirs: string[] = [];
 afterAll(async () => {
   await disposeFresh();
@@ -204,12 +206,41 @@ describe("a new inbox entry", () => {
     }
     expect(t.llm.asked).toHaveLength(3);
     expect(t.live(rule.id)).toMatchObject([{ outcome: "failed", reason: "It could not be judged: timed out" }]);
+    expect((await t.s.view(t.p)).noModel).toBe("It could not be judged: timed out");
     clock.mockReturnValue(start + 4 * 3_600_000);
     t.llm.answer = () => (t.rule({ id: rule.id, condition: "Something else" }), { rules: [{ id: "R1", verdict: "no", reason: "" }] });
     await t.arrive("B");
     await t.look();
     clock.mockRestore();
     expect(t.live(rule.id).map((r) => [r.title, r.stale])).toEqual([["Report A", true]]);
+  });
+
+  it("holds up nobody else when the model can not answer for one text", async () => {
+    const t = await boot();
+    await t.s.setOn(t.p, true);
+    const rule = t.rule();
+    t.llm.answer = ({ user }) => {
+      if (user.includes("Report BAD")) throw new NotAModelFailure("not the shape");
+      return { rules: [{ id: "R1", verdict: "no", reason: "No." }] };
+    };
+    await t.arrive("BAD");
+    await t.arrive("GOOD", { reporter: "kim" });
+    await t.look();
+    expect(t.live(rule.id).map((r) => r.title)).toEqual(["Report GOOD"]);
+    expect((await t.s.view(t.p)).noModel).toBeNull();
+    for (let i = 0; i < 3; i++) await t.look();
+    expect(t.live(rule.id).map((r) => r.outcome).sort()).toEqual(["failed", "unmatched"]);
+    expect(t.llm.asked).toHaveLength(4);
+  });
+
+  it("counts reports whose writer the source cannot tell as one writer's", async () => {
+    const t = await boot();
+    await t.s.setOn(t.p, true);
+    t.rule();
+    for (let i = 0; i < 3; i++) await t.arrive(`CODE${i}`, { reporter: `R-${i}`, standing: null, receivedAt: Date.now() + i });
+    await t.arrive("PERSON", { reporter: "kim", receivedAt: Date.now() + 100 });
+    await t.look();
+    expect(t.llm.asked.map((a) => /Report (\w+)/.exec(a.user)![1])).toEqual(["CODE0", "PERSON", "CODE1", "CODE2"]);
   });
 
   it("takes turns: people with access first, and nobody's flood holds up the others", async () => {
