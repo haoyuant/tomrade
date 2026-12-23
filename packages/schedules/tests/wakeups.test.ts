@@ -38,7 +38,7 @@ async function boot(language: "en" | "zh" = "en") {
 }
 
 it("fires one turn in the same thread when due, in the person's language, and not again", async () => {
-  for (const [language, prefix] of [["en", "Wake-up: it is 10:30."], ["zh", "唤醒：现在是 10:30。"]] as const) {
+  for (const [language, prefix] of [["en", "Wake-up: it was due at 10:30."], ["zh", "唤醒：原定于 10:30。"]] as const) {
     const t = await boot(language);
     try {
       const made = t.call("schedule_wakeup", { when: { afterMinutes: 30 }, note: "check the build" });
@@ -68,7 +68,7 @@ it("a re-send after a crash between send and the row update starts no second tur
   const t = await boot();
   try {
     const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 5 }, "again", T0);
-    const text = "Wake-up: it is 10:05. You scheduled it to: again\nThis turn was started by your wake-up, not by the person. Carry on with what you said you would do; anything outward-facing still needs the person's yes.";
+    const text = "Wake-up: it was due at 10:05. You scheduled it to: again\nThis turn was started by your wake-up, not by the person. Carry on with what you said you would do; anything outward-facing still needs the person's yes.";
     const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text }, { requestId: `wakeup:${wake.id}`, source: { kind: "wakeup", wakeupId: wake.id } });
     await settle();
     await t.ctx.schedules.tick(T0 + 9 * MIN);
@@ -330,4 +330,137 @@ it("cancel errors, state name included, come out in the person's language", asyn
     expect(() => t.w.cancel(t.project.id, null, id)).toThrow("这个唤醒已经结束（已取消）");
     expect(() => t.w.cancel(t.project.id, null, "nope")).toThrow("这个对话里没有这个唤醒");
   } finally { await t.ctx.fiber.dispose(); }
+});
+
+const question = { kind: "ask" as const, workflow: null, step: null, state: null, question: { id: "q1", text: "May I push?", options: ["Yes", "No"] }, accepts: "options" as const, waiveRule: null, waiveOn: [] };
+
+it("leaves a question that waits on the person alone, and fires once it is answered", async () => {
+  const t = await boot();
+  try {
+    const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
+    t.ctx.agent.store.setPending(t.project.id, t.thread.id, question);
+    await t.ctx.schedules.tick(T0 + 2 * MIN);
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
+    expect(t.ctx.agent.store.pending(t.project.id, t.thread.id)?.question.id).toBe("q1");
+    t.ctx.agent.send(t.project.id, t.thread.id, { kind: "answer", questionId: "q1", value: "Yes" });
+    await settle();
+    await t.ctx.schedules.tick(T0 + 3 * MIN);
+    await settle();
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("fired");
+    expect(t.heard).toHaveLength(2);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("gives up on one held by an unanswered question past its grace", async () => {
+  const t = await boot();
+  try {
+    const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
+    t.ctx.agent.store.setPending(t.project.id, t.thread.id, question);
+    await t.ctx.schedules.tick(T0 + 25 * HOUR);
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("expired");
+    expect(t.heard).toEqual([]);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("does not start again after the person's Stop until they go on", async () => {
+  const t = await boot();
+  try {
+    t.gate.hold = true;
+    const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "busy" });
+    await settle();
+    const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
+    t.ctx.agent.cancel(runId);
+    t.gate.hold = false;
+    t.gate.release!();
+    await settle();
+    expect(t.ctx.agent.store.run(t.project.id, runId)!.status).toBe("cancelled");
+    await t.ctx.schedules.tick(T0 + 2 * MIN);
+    await settle();
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
+    t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "go on" });
+    await settle();
+    await t.ctx.schedules.tick(T0 + 3 * MIN);
+    await settle();
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("fired");
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("waits while the conversation is open elsewhere instead of failing", async () => {
+  const t = await boot();
+  try {
+    let open = true;
+    t.ctx.on("agent/before-send", () => (open ? "it goes on in a terminal" : undefined));
+    const wake = t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 1 }, "later", T0);
+    await t.ctx.schedules.tick(T0 + 2 * MIN);
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
+    open = false;
+    await t.ctx.schedules.tick(T0 + 3 * MIN);
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("fired");
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("keeps counting wake-ups spaced over more than a week, until the person writes", async () => {
+  const t = await boot();
+  try {
+    let at = T0;
+    for (let i = 0; i < 5; i++) {
+      t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 2880 }, "chain", at);
+      at += 48 * HOUR;
+      await t.ctx.schedules.tick(at);
+      await settle();
+    }
+    expect(t.heard).toHaveLength(5);
+    expect(() => t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 2880 }, "chain", at)).toThrow(/since the person last wrote/);
+    const db = t.ctx.db.for(t.project.id);
+    const rows = () => (db.prepare("SELECT COUNT(*) AS n FROM plugin_schedules_wakeups").get() as { n: number }).n;
+    expect(rows()).toBe(5);
+    t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "hi" }, { requestId: "person:1", source: { kind: "person" } });
+    await settle();
+    // the message is stamped with the real clock; the chain ran ahead of it
+    db.prepare("UPDATE plugin_agent_inputs SET created_at = ? WHERE request_id = 'person:1'").run(at + MIN);
+    await t.ctx.schedules.tick(at + 8 * 24 * HOUR);
+    expect(rows()).toBe(0);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("refuses a ticket's own conversation waiting for that ticket to be done", async () => {
+  const t = await boot();
+  try {
+    const board = t.ctx.boards.list(t.project.id)[0]!;
+    const item = t.ctx.items.create({ projectId: t.project.id, title: "Own", boardId: board.id, by: "human" });
+    t.ctx.db.for(t.project.id).prepare("UPDATE plugin_agent_threads SET item_id = ? WHERE id = ?").run(item.id, t.thread.id);
+    const when = (status: string) => ({ when: { onItemStatus: { key: item.key, status } }, note: "n" });
+    expect(() => t.call("schedule_wakeup", when("done"))).toThrow(/own conversation/);
+    expect(t.call("schedule_wakeup", when("verifying")).trigger).toContain(item.key);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("keeps waiting for a ticket that was closed and reopened", async () => {
+  const { t, wake, move } = await watched("doing");
+  try {
+    t.gate.hold = true;
+    t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "busy" });
+    await settle();
+    move("done");
+    move("todo");
+    t.gate.hold = false;
+    t.gate.release!();
+    await settle();
+    await t.ctx.schedules.tick(Date.now() + MIN);
+    expect(t.w.get(t.project.id, wake.id)!.state).toBe("pending");
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
 });

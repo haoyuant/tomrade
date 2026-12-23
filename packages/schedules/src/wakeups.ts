@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "cordis";
 import { z } from "zod";
 import { ITEM_STATUSES, type ItemStatus, type LanguageTag } from "@tomradex/domain";
-import { untilLabel } from "@tomradex/agent";
+import { untilLabel, type ThreadSummary } from "@tomradex/agent";
 import { errorMessage } from "@tomradex/contracts";
 import { defineTool, requireProjectId, type ToolInvocation } from "@tomradex/tools";
 import { nextRun } from "./cadence.js";
@@ -87,7 +87,7 @@ function describe(t: WakeupTrigger, locale: LanguageTag, now: number): string {
   }
 }
 
-/** Why it fired, in words that do not depend on when the tick ran: a re-send after a crash must be the same input. */
+/** Why it fires, in words that stay true when it comes late. */
 function evaluate(t: WakeupTrigger, locale: LanguageTag, now: number, item: () => { status: ItemStatus } | null, since: () => string[]): string | null {
   const w = SCHEDULE_WORDS(locale);
   switch (t.kind) {
@@ -97,8 +97,8 @@ function evaluate(t: WakeupTrigger, locale: LanguageTag, now: number, item: () =
       // history, not the current status: it may have passed through the target and moved on
       const seen = since();
       if (it.status === t.status || seen.includes(t.status)) return w("wakeupReasonStatus", { key: t.key, status: statusName(t.status, locale) });
-      const ended = [...seen].reverse().find((s) => s === "done" || s === "cancelled") as ItemStatus | undefined;
-      if (ended || it.status === "done" || it.status === "cancelled") return w("wakeupReasonEnded", { key: t.key, status: statusName(ended ?? it.status, locale), target: statusName(t.status, locale) });
+      // the current status only: a ticket closed and reopened can still get there
+      if (it.status === "done" || it.status === "cancelled") return w("wakeupReasonEnded", { key: t.key, status: statusName(it.status, locale), target: statusName(t.status, locale) });
       return null;
     }
     case "time": return t.dueAt <= now ? SCHEDULE_WORDS(locale)("wakeupReasonTime", { time: untilLabel(t.dueAt, locale, t.dueAt) }) : null;
@@ -139,6 +139,9 @@ export class Wakeups {
       const item = this.ctx.items.getByKey(projectId, onStatus.key);
       if (!item) throw new Error(`No ticket ${onStatus.key}`);
       if (item.status === onStatus.status) throw new Error(SCHEDULE_WORDS(this.locale())("wakeupAlready", { key: item.key, status: statusName(item.status, this.locale()) }));
+      const thread = this.ctx.agent.store.thread(projectId, threadId);
+      // its own ticket's conversation takes no turn once the ticket is closed
+      if (thread?.itemId === item.id && (onStatus.status === "done" || (onStatus.status === "cancelled" && thread.execution))) throw new Error(`This is ${item.key}'s own conversation, which takes no more turns once ${item.key} is closed. Do what is left before that, or create a ticket for what comes after it.`);
       trigger = { kind: "status", itemId: item.id, key: item.key, status: onStatus.status };
       expiresAt = now + (expiresAfterMinutes ?? 1440) * MINUTE;
     } else {
@@ -224,38 +227,65 @@ export class Wakeups {
     this.changed(projectId);
   }
 
+  /**
+   * The conversation cannot take a turn now, but may later: it is running here or
+   * elsewhere, it waits on the person (any text would pass for their answer), or
+   * the person stopped it and has not gone on since.
+   */
+  private held(projectId: string, thread: ThreadSummary): boolean {
+    const { agent } = this.ctx;
+    return agent.activeRuns().some((a) => a.thread.id === thread.id)
+      || !!agent.store.pending(projectId, thread.id)
+      || agent.store.lastRunStatus(projectId, thread.id) === "cancelled"
+      || !!agent.store.runningElsewhere(projectId, thread.id)
+      || !!this.ctx.bail("agent/before-send", thread);
+  }
+
+  /** Finished rows go after a week, except the fired ones the bound still counts. */
+  private clean(projectId: string, now: number): void {
+    const db = this.db(projectId);
+    const old = now - KEEP_FINISHED;
+    db.prepare("DELETE FROM plugin_schedules_wakeups WHERE state NOT IN ('pending', 'fired') AND ended_at < ?").run(old);
+    const threads = db.prepare("SELECT DISTINCT thread_id AS id FROM plugin_schedules_wakeups WHERE state = 'fired' AND ended_at < ?").all(old) as { id: string }[];
+    for (const { id } of threads) {
+      db.prepare("DELETE FROM plugin_schedules_wakeups WHERE thread_id = ? AND state = 'fired' AND ended_at < ? AND ended_at <= ?").run(id, old, this.ctx.agent.lastPersonInputAt(projectId, id) ?? 0);
+    }
+  }
+
   /** Fires what is due and gives up on what ran out, in every open project. Reads current state, so a missed event costs only time. */
   tick(now = Date.now()): void {
     const locale = this.locale();
     const w = SCHEDULE_WORDS(locale);
     for (const projectId of this.ctx.db.openIds()) {
       const db = this.db(projectId);
-      db.prepare("DELETE FROM plugin_schedules_wakeups WHERE state != 'pending' AND ended_at < ?").run(now - KEEP_FINISHED);
+      this.clean(projectId, now);
       const rows = db.prepare("SELECT * FROM plugin_schedules_wakeups WHERE project_id = ? AND state = 'pending' ORDER BY created_at").all(projectId) as Row[];
       if (!rows.length) continue;
-      const busy = new Set(this.ctx.agent.activeRuns().map((a) => a.thread.id));
-      const fired = new Set<string>();
       for (const row of rows) {
         const wake = view(row);
-        if (!this.ctx.agent.store.thread(projectId, wake.threadId)) {
+        const thread = this.ctx.agent.store.thread(projectId, wake.threadId);
+        if (!thread) {
           db.prepare("DELETE FROM plugin_schedules_wakeups WHERE id = ?").run(wake.id);
           continue;
         }
         const reason = evaluate(wake.trigger, locale, now, () => (wake.trigger.kind === "status" ? this.ctx.items.get(projectId, wake.trigger.itemId) : null), () => (wake.trigger.kind === "status" ? this.ctx.oplog.statusesSince(projectId, wake.trigger.itemId, wake.createdAt) : []));
-        if (reason === null) {
-          if (now >= wake.expiresAt) this.finish(projectId, wake.id, "expired", w("wakeupExpired", { trigger: describe(wake.trigger, locale, now), time: untilLabel(wake.expiresAt, locale, now) }), now);
+        const requestId = `wakeup:${wake.id}`;
+        // sent just before a crash: its turn ran, only the row does not say so yet
+        const sent = this.ctx.agent.store.inputReceipt(projectId, requestId);
+        if (sent) {
+          this.finish(projectId, wake.id, "fired", w("wakeupFired", { time: untilLabel(now, locale, now), reason: reason ?? describe(wake.trigger, locale, now) }), now, sent.run_id);
           continue;
         }
-        if (busy.has(wake.threadId) || fired.has(wake.threadId)) continue;
-        // a time wake-up that came due while Tomrade was closed fires only within its grace
+        // also one that is due: it came while Tomrade was closed or the conversation was held, and its grace ran out
         if (now >= wake.expiresAt) {
           this.finish(projectId, wake.id, "expired", w("wakeupExpired", { trigger: describe(wake.trigger, locale, now), time: untilLabel(wake.expiresAt, locale, now) }), now);
           continue;
         }
-        fired.add(wake.threadId);
+        // a turn this tick just started holds the thread's other wake-ups too
+        if (reason === null || this.held(projectId, thread)) continue;
         try {
           const text = w("wakeupTurn", { reason, note: wake.note });
-          const { runId } = this.ctx.agent.send(projectId, wake.threadId, { kind: "text", text }, { requestId: `wakeup:${wake.id}`, source: { kind: "wakeup", wakeupId: wake.id } });
+          const { runId } = this.ctx.agent.send(projectId, wake.threadId, { kind: "text", text }, { requestId, source: { kind: "wakeup", wakeupId: wake.id } });
           this.finish(projectId, wake.id, "fired", w("wakeupFired", { time: untilLabel(now, locale, now), reason }), now, runId);
         } catch (err) {
           this.finish(projectId, wake.id, "failed", w("wakeupFailed", { error: errorMessage(err) }), now);

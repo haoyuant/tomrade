@@ -508,10 +508,10 @@ export function WakeupBlock({ card, projectId }: { card: WakeupCard; projectId: 
   return (
     <div className="tool-card" data-testid="wakeup-card" data-state={card.state}>
       <div className="tool-head">
-        <Icon name="i-alarm" size={12} /> {card.trigger} <span className="tag">{t(`agentPanel.wakeup${card.state[0]!.toUpperCase()}${card.state.slice(1)}` as MessageKey)}</span>
+        <Icon name="i-alarm" size={12} /> {card.dueAt ? t("agentPanel.wakeupDue", { time: clockLabel(card.dueAt) }) : card.trigger} <span className="tag">{t(`agentPanel.wakeup${card.state[0]!.toUpperCase()}${card.state.slice(1)}` as MessageKey)}</span>
       </div>
       <p className="tool-row">{card.note}</p>
-      {pending && <p className="tool-row meta-txt dense num">{card.dueAt ? t("agentPanel.wakeupDue", { time: clockLabel(card.dueAt) }) : t("agentPanel.wakeupGivesUp", { time: clockLabel(card.expiresAt) })}</p>}
+      {pending && !card.dueAt && <p className="tool-row meta-txt dense num">{t("agentPanel.wakeupGivesUp", { time: clockLabel(card.expiresAt) })}</p>}
       {!pending && card.outcome && <p className="tool-row meta-txt dense">{card.outcome}</p>}
       <p className="tool-row meta-txt dense">{t("agentPanel.wakeupOpenOnly")}</p>
       {pending && (
