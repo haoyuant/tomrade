@@ -709,6 +709,7 @@ export class CodeLink extends Service implements CodeLinkReader {
         summary: (projectId, itemId) => this.summary(projectId, itemId),
         mergeLocal: (projectId, itemId, opts) => this.mergeLocal(projectId, itemId, opts),
         land: (projectId, itemId) => this.land(projectId, itemId),
+        pullHandedOver: (projectId, itemId) => this.landing.handedOver(projectId, itemId),
         startConfigFor: (projectId, threadId) => this.startConfigFor(projectId, threadId),
         startTickets: (projectId, request) => this.startTickets(projectId, request),
         resolveMerge: (projectId, itemId, requestedBy) => this.resolveMerge(projectId, itemId, requestedBy)
@@ -1912,7 +1913,8 @@ export class CodeLink extends Service implements CodeLinkReader {
   async merge(projectId: string, itemId: string, opts: Pick<MergeOptions, "head"> = {}): Promise<MergeLocalResult> {
     const result = await this.landing.merge(projectId, itemId, opts);
     const item = this.ctx.items.get(projectId, itemId);
-    if (item) this.reportMerge(projectId, item, result.merged ? "merged" : "refused", result.message, result.cause);
+    // An auto run waits for the newer commit's checks: nothing for the person to do yet.
+    if (item && !(opts.head && result.cause === "moved")) this.reportMerge(projectId, item, result.merged ? "merged" : "refused", result.message, result.cause);
     return result;
   }
 

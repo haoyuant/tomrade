@@ -286,13 +286,39 @@ export class Landing {
     return { stat: stat.stdout.trim(), patch: patch.stdout.slice(0, maxBytes), lines };
   }
 
-  /** The head a person was told of when their merge was held back, by code link: said again, the merge is for that one. */
-  private readonly toldHeads = new Map<string, string>();
+  /** The pull request head a person's merge is for, by code link: the one handed over, or a newer one they were told of. A scan never moves it. */
+  private readonly offeredHeads = new Map<string, string>();
+  private readonly offering = new Map<string, Promise<void>>();
+
+  /** The ticket's pull request was just handed over: a merge the person asks for is for the commit it is at now. */
+  handedOver(projectId: string, itemId: string): void {
+    const link = this.currentLinks(projectId, itemId).find((l) => l.branch && !l.mergedSha && l.prUrl && l.prState === "open");
+    const repo = link ? this.ctx.repos.get(projectId, link.repoId) : null;
+    if (!link?.prUrl || !repo) return;
+    // Until it is read, the commit of an earlier hand-over is not this one's.
+    this.offeredHeads.delete(link.id);
+    const url = link.prUrl;
+    const read = (async () => {
+      const cwd = this.worktreeOf(projectId, itemId) ?? this.ctx.repos.checkout(repo.remote).checkout;
+      if (!cwd || !fs.existsSync(cwd) || !(await commandOk("gh"))) return;
+      this.offeredHeads.set(link.id, await this.headOf(url, cwd, await this.ctx.github.environment(this.git, cwd)));
+    })();
+    const settled = bestEffort(read, this.ctx.logger, `the commit of ${url}`).then(() => {
+      if (this.offering.get(link.id) === settled) this.offering.delete(link.id);
+    });
+    this.offering.set(link.id, settled);
+  }
+
+  private async headOf(url: string, cwd: string, env: Record<string, string>): Promise<string> {
+    const { headRefOid } = JSON.parse(await exec("gh", ["pr", "view", url, "--json", "headRefOid"], cwd, env)) as { headRefOid?: string };
+    if (!headRefOid) throw new Error("gh named no commit");
+    return headRefOid;
+  }
 
   /**
    * Merge the ticket's open pull request with gh, by the first method the repository allows: squash, then merge commit,
    * then rebase. Always one named commit: the one asked for, else the pull request's head as long as it is the one
-   * Tomrade last saw. Without a commit to name, nothing is merged.
+   * handed over, or, where that is not known, the one last scanned. Without a commit to name, nothing is merged.
    */
   async mergePr(projectId: string, itemId: string, opts: MergeOptions = {}): Promise<MergeResult> {
     const w = this.words();
@@ -309,22 +335,26 @@ export class Landing {
     if (!cwd || !fs.existsSync(cwd)) return no(w("mergeNoCheckout", { repo: repo.name }), "no-checkout");
     if (!(await commandOk("gh"))) return no(w("mergeNoGh"), "no-gh");
     const env = await this.ctx.github.environment(this.git, cwd);
-    const moved = () => {
-      void bestEffort(this.scan(projectId), this.ctx.logger, `code scan of ${projectId} after ${item.key}'s pull request moved`);
-      return no(w("mergePrMoved", { pr: link.prUrl! }), "moved");
+    const url = link.prUrl;
+    const moved = (to: string) => {
+      // An auto run tells nobody: the person's own merge is still for what they were offered.
+      if (opts.head === undefined) this.offeredHeads.set(link.id, to);
+      return no(w("mergePrMoved", { pr: url, sha: to.slice(0, 7) }), "moved");
     };
-    let head = opts.head;
-    if (!head) {
+    const unread = (error: string) => no(w("mergePrNoHead", { pr: url, error }), "refused");
+    let head: string;
+    if (opts.head !== undefined) {
+      if (!opts.head) return unread("-");
+      head = opts.head;
+    } else {
+      await this.offering.get(link.id);
       try {
-        head = (JSON.parse(await exec("gh", ["pr", "view", link.prUrl, "--json", "headRefOid"], cwd, env)) as { headRefOid?: string }).headRefOid;
+        head = await this.headOf(url, cwd, env);
       } catch (err) {
-        return no(w("mergePrNoHead", { pr: link.prUrl, error: lastLine(errorMessage(err)) }), "refused");
+        return unread(lastLine(errorMessage(err)));
       }
-      if (!head) return no(w("mergePrNoHead", { pr: link.prUrl, error: "headRefOid" }), "refused");
-      if (!opts.handedOver && link.headSha && link.headSha !== head && this.toldHeads.get(link.id) !== head) {
-        this.toldHeads.set(link.id, head);
-        return moved();
-      }
+      const offered = this.offeredHeads.get(link.id) ?? link.headSha;
+      if (!opts.handedOver && offered && offered !== head) return moved(head);
     }
     let method = "--squash";
     try {
@@ -337,11 +367,13 @@ export class Landing {
       await exec("gh", ["pr", "merge", link.prUrl, method, "--match-head-commit", head], cwd, env);
     } catch (err) {
       const error = lastLine(errorMessage(err)) || errorMessage(err);
-      if (/head branch was modified|expected head/i.test(error)) return moved();
+      // Read again rather than told from gh's words: a protected branch refuses newer commits before comparing them.
+      const now = await this.headOf(url, cwd, env).catch(() => head);
+      if (now !== head) return moved(now);
       // GitHub names a conflict as "not mergeable"; everything else (checks, protection, reviews) stays with the person.
       return no(w("mergePrRefused", { pr: link.prUrl, error }), /not mergeable|conflict/i.test(error) ? "conflict" : "refused");
     }
-    this.toldHeads.delete(link.id);
+    this.offeredHeads.delete(link.id);
     this.store.patchLink(projectId, link.id, { prState: "merged", lastSeenAt: Date.now() });
     this.reevaluate(projectId, itemId, repo.id);
     this.notify(projectId);
@@ -402,6 +434,7 @@ export class Landing {
     if (url) {
       const number = Number(/\/pull\/(\d+)/.exec(url)?.[1]) || null;
       this.store.patchLink(projectId, link.id, { prUrl: url, prNumber: number, prState: "open", lastSeenAt: Date.now() });
+      this.handedOver(projectId, itemId);
       this.reevaluate(projectId, itemId, repo.id);
       return { pushed: true, url, created, message: created ? `opened ${url}` : `pull request already open: ${url}` };
     }

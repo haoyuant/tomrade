@@ -264,6 +264,25 @@ it("merges the commit whose checks it read, and looks again when newer ones came
   }
 });
 
+it("leaves the merge to the person when the pull request never stops moving", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    t.s.start(t.project.id, { itemIds: [a.id], autoMerge: true });
+    await t.s.tick();
+    t.items.update(t.project.id, a.id, { status: "verifying" }, "human");
+    t.code.sessionsList[0]!.state = "idle";
+    t.code.checks = "passed";
+    t.code.moves = 1000;
+    const ticket = () => t.s.list(t.project.id, 1)[0]!.tickets[0]!;
+    for (let i = 0; i < 60 && ticket().merge !== "refused"; i += 1) await t.s.tick(Date.now() + i * 3 * 60_000);
+    expect(ticket()).toMatchObject({ merge: "refused", mergeWaits: 45 });
+    expect(t.code.merges).toEqual([]);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
 it("red checks are never merged", async () => {
   const t = await boot();
   try {

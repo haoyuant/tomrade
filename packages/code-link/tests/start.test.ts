@@ -2694,8 +2694,10 @@ describe("starting tickets from a conversation", () => {
     await untilRunsSettle(agent);
     expect(codeLink.sessionsOf(project.id, c.id)[0]).toMatchObject({ autoMerge: true });
     const sessionC = codeLink.sessionsOf(project.id, c.id)[0]!;
+    const land = vi.spyOn(codeLink, "land");
     await sessionContext.run({ projectId: project.id, sessionId: sessionC.id }, () => ctx.tools.execute("link_code", { scopeChecked: true }, { by: "ai:chatty", projectId: project.id }));
     await expect.poll(() => ctx.items.get(project.id, c.id)!.status).toBe("done");
+    expect(land).toHaveBeenCalledWith(project.id, c.id, { handedOver: true });
     expect(agent.store.cards(project.id, thread.id).find((c2) => c2.id === `merge-${c.id}-1`)?.data).toMatchObject({ state: "merged" });
   });
 

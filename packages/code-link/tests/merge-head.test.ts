@@ -53,16 +53,36 @@ async function delivered(seen: string | null) {
   vi.spyOn(bag.ctx.repos, "checkout").mockReturnValue({ checkout } as never);
   vi.spyOn(codeLink, "scan").mockResolvedValue(undefined as never);
   const item = bag.items.create({ projectId, boardId: bag.board.id, title: "Cart badge", workType: "coding", status: "verifying", by: "human" });
-  codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: "tom-1/cart" }, { headSha: seen, prUrl: PR, prNumber: 7, prState: "open", lastSeenAt: Date.now() });
-  return { codeLink, projectId, itemId: item.id };
+  const link = codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: "tom-1/cart" }, { headSha: seen, prUrl: PR, prNumber: 7, prState: "open", lastSeenAt: Date.now() });
+  return { ctx: bag.ctx, codeLink, projectId, itemId: item.id, key: item.key, scanned: (sha: string) => codeLink.store.patchLink(projectId, link.id, { headSha: sha }) };
 }
 
 describe.skipIf(process.platform === "win32")("merging a pull request", () => {
-  it("merges the commit Tomrade last saw, by name", async () => {
+  it("merges the commit last scanned when none was handed over here, by name", async () => {
     const t = await delivered("aaa");
     headIs("aaa");
     expect(await t.codeLink.land(t.projectId, t.itemId)).toMatchObject({ merged: true });
     expect(merges()).toEqual([forCommit("aaa")]);
+  });
+
+  it("holds a person's merge to the commit handed over, whatever was scanned before or since", async () => {
+    const t = await delivered("aaa");
+    headIs("bbb");
+    await t.ctx.tools.execute("link_code", { key: t.key, branch: "tom-1/cart", prUrl: PR, scopeChecked: true }, { by: "ai:mcp", projectId: t.projectId });
+    expect(await t.codeLink.land(t.projectId, t.itemId)).toMatchObject({ merged: true });
+    expect(merges()).toEqual([forCommit("bbb")]);
+
+    const u = await delivered("aaa");
+    await u.ctx.tools.execute("link_code", { key: u.key, branch: "tom-1/cart", prUrl: PR, scopeChecked: true }, { by: "ai:mcp", projectId: u.projectId });
+    await expect.poll(() => gh.calls.filter((c) => c[0] === "pr" && c[1] === "view").length).toBeGreaterThanOrEqual(3);
+    headIs("ccc");
+    // A scan saw the newer commit; nobody looked at it.
+    u.scanned("ccc");
+    expect(await u.codeLink.land(u.projectId, u.itemId)).toMatchObject({ merged: false, cause: "moved", message: expect.stringContaining("ccc") });
+    headIs("ddd");
+    u.scanned("ddd");
+    expect(await u.codeLink.land(u.projectId, u.itemId)).toMatchObject({ merged: false, cause: "moved" });
+    expect(merges()).toHaveLength(1);
   });
 
   it("holds a person's merge back once when commits came in since, then merges those", async () => {
@@ -85,14 +105,16 @@ describe.skipIf(process.platform === "win32")("merging a pull request", () => {
     expect(merges()).toEqual([forCommit("bbb")]);
   });
 
-  it("merges only the commit whose checks were read, and says so when GitHub finds another", async () => {
+  it("merges only the commit whose checks were read, and tells a newer one from any refusal", async () => {
     const t = await delivered("aaa");
     headIs("bbb");
     const standing = await t.codeLink.prStanding(t.projectId, t.itemId);
     expect(standing).toEqual({ checks: "passed", head: "bbb" });
-    gh.answer("pr merge", { stderr: "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)" } as never);
+    gh.answer("pr merge", { stderr: "X Pull request acme/app#7 is not mergeable: the base branch policy prohibits the merge." } as never);
+    expect(await t.codeLink.merge(t.projectId, t.itemId, { head: standing.head })).toMatchObject({ merged: false, cause: "conflict" });
+    headIs("ccc");
     expect(await t.codeLink.merge(t.projectId, t.itemId, { head: standing.head })).toMatchObject({ merged: false, cause: "moved" });
-    expect(merges()).toEqual([forCommit("bbb")]);
+    expect(merges()).toEqual([forCommit("bbb"), forCommit("bbb")]);
   });
 
   it("merges nothing when the pull request's commit cannot be read", async () => {
@@ -100,6 +122,7 @@ describe.skipIf(process.platform === "win32")("merging a pull request", () => {
     gh.answer("pr view", { stderr: "HTTP 502" } as never);
     expect(await t.codeLink.land(t.projectId, t.itemId)).toMatchObject({ merged: false, cause: "refused" });
     expect(await t.codeLink.prStanding(t.projectId, t.itemId)).toEqual({ checks: "unknown", head: null });
+    expect(await t.codeLink.merge(t.projectId, t.itemId, { head: null })).toMatchObject({ merged: false, cause: "refused" });
     gh.answer("pr view", { stdout: "{}" });
     expect(await t.codeLink.land(t.projectId, t.itemId)).toMatchObject({ merged: false, cause: "refused" });
     expect(merges()).toEqual([]);
