@@ -370,6 +370,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
           : result.resolving ? "the branch conflicted with the default branch, so the ticket's session is bringing it up to date by itself, and Tomrade merges once it hands over: say so in one line and end your turn"
           : result.cause === "conflict" ? "the branch still conflicts after its session was sent back: ask the user (ask_user) whether to send the session back again (resolve_merge) or to resolve it themselves, and wait for their answer"
           : result.cause === "dirty" ? "the person's checkout has uncommitted changes on the default branch: ask the user (ask_user) to commit or stash there and say when it is done, and wait; then merge_ticket again"
+          : result.cause === "moved" ? "the pull request got new commits since it was last looked at: tell the user, ask them (ask_user) whether to merge with those commits in, and wait; on a yes, merge_ticket again"
           : result.cause === "no-pr" ? "there is no open pull request yet: the session pushes and opens one; once it has, merge_ticket again"
           : "Tomrade could not merge it, and the ticket now waits on the user: say why in one line, then ask the user (ask_user) what to do next — for example they merge it on GitHub themselves, or you try merge_ticket again once what the message names is fixed — and wait for their answer. Never end with only the error";
         return { key: item.key, ...result, ...(next ? { next } : {}) };
