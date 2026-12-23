@@ -2324,7 +2324,8 @@ A **sidebar module** sits in the project sidebar beside Files, Routines and the
 backlog, drawn by the same shell: its head (icon and title, running `command`
 when clicked) and, when it has `rows`, a fold button on the left and the rows
 under it — each a label with an optional `icon`, a quieter `detail` line, a
-`count`, and a `command` to run or an `href` to open. `rows` is computed per
+`count`, and a `command` to run or an `href` to open: a web link, or
+`tomrade://item/<projectId>/<key>` for a ticket. `rows` is computed per
 project; returning null hides the module there, and a module without `rows` is
 a single door. `count`, also per project, puts a number at the head's end —
 what waits there — and shows nothing for null or 0. A first-party module may
