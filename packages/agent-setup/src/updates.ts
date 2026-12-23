@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { EngineInstaller, LocalCliStatus } from "@tomradex/agent";
 
@@ -36,10 +37,12 @@ const SELF_UPDATE: Record<string, { args: string[]; within: RegExp }> = {
 };
 
 /** Package managers that keep global commands their own way, each with the command that updates one. */
-const BY_HAND: { within: RegExp; command(pkg: string): string }[] = [
+const BY_HAND: { within: RegExp; command(pkg: string): string | null }[] = [
   { within: /\/\.volta\/|\/Volta\//, command: (pkg) => `volta install ${pkg}@latest` },
   { within: /\/\.bun\//, command: (pkg) => `bun add -g ${pkg}@latest` },
-  { within: /\/mise\/(?:installs|shims)\//, command: (pkg) => `mise upgrade npm:${pkg}` },
+  // A command npm put under a Node that mise installed is still npm's.
+  { within: /\/mise\/installs\/npm-/, command: (pkg) => `mise upgrade npm:${pkg}` },
+  { within: /\/mise\/shims\//, command: () => null },
   { within: /\/pnpm\//, command: (pkg) => `pnpm add -g ${pkg}@latest` },
   { within: /\/(?:\.yarn|yarn\/global|Yarn)\//, command: (pkg) => `yarn global add ${pkg}@latest` }
 ];
@@ -68,8 +71,9 @@ export function updateSource(cli: Pick<LocalCliStatus, "path" | "source" | "plat
   if (!cli.path) return { kind: "manual", command: null };
   const real = disk.real(cli.path);
   const places = [slashed(cli.path), slashed(real)];
-  const brew = cli.platform === "darwin" ? /\/(Cellar|Caskroom)\/([^/]+)\//.exec(places[1]) : null;
-  if (brew) return { kind: "brew", name: brew[2], cask: brew[1] === "Caskroom" };
+  // Under a keg's own lib/node_modules lies what npm put in Homebrew's node; a formula keeps its package in libexec.
+  const brew = /\/(Cellar|Caskroom)\/([^/]+)\/(?![^/]+\/lib\/node_modules\/)/.exec(places[1]);
+  if (brew) return cli.platform === "darwin" ? { kind: "brew", name: brew[2], cask: brew[1] === "Caskroom" } : { kind: "manual", command: `brew upgrade ${brew[2]}` };
   const hand = BY_HAND.find(({ within }) => places.some((place) => within.test(place)));
   if (hand) return { kind: "manual", command: hand.command(pkg) };
   if (cli.platform === "win32") {
@@ -122,20 +126,77 @@ export async function brewLatest(name: string, cask: boolean, get: typeof fetch 
   }
 }
 
-/** Whether one `ps` command line is this CLI: started by name or path, or as a script node runs. */
-export function runsCli(line: string, name: string): boolean {
-  const [program = "", script = ""] = line.trim().split(/\s+/);
-  const base = (file: string) => file.split("/").at(-1);
-  return base(program) === name || (base(program) === "node" && base(script) === name);
+/** Claude Code's own setting for which releases it follows: on `stable`, the newest version is not the one its owner asked for. */
+export function followsLatest(pkg: string, env: NodeJS.ProcessEnv = process.env, home = os.homedir()): boolean {
+  if (pkg !== "@anthropic-ai/claude-code") return true;
+  try {
+    const settings = JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "settings.json"), "utf8")) as { autoUpdatesChannel?: unknown };
+    return settings.autoUpdatesChannel === undefined || settings.autoUpdatesChannel === "latest";
+  } catch {
+    return true;
+  }
+}
+
+const BACKUP = ".tomrade-backup-";
+
+/**
+ * Keeps an npm global package and its commands as they are, beside it on the
+ * same disk (a clone where the disk can): npm moves the old one aside before it
+ * downloads, and one stopped there leaves neither. Throws when it cannot be
+ * kept — then nothing should be replaced either.
+ */
+export async function keepPackage(prefix: string, pkg: string, platform: NodeJS.Platform): Promise<{ at: string; restore(): Promise<void>; drop(): Promise<void> }> {
+  const windows = platform === "win32";
+  const modules = windows ? path.join(prefix, "node_modules") : path.join(prefix, "lib", "node_modules");
+  const root = path.join(modules, ...pkg.split("/"));
+  const { bin } = JSON.parse(await fs.promises.readFile(path.join(root, "package.json"), "utf8")) as { bin?: string | Record<string, string> };
+  // This package's own, so that another's update in the same prefix keeps its copy. One left by an update the app was closed in goes, now that the package reads fine.
+  const mine = `${BACKUP}${pkg.replaceAll("/", "+")}@`;
+  for (const name of await fs.promises.readdir(modules)) if (name.startsWith(mine)) await fs.promises.rm(path.join(modules, name), { recursive: true, force: true });
+  const names = typeof bin === "string" ? [pkg.split("/").at(-1)!] : Object.keys(bin ?? {});
+  const files = names.flatMap((name) => (windows ? ["", ".cmd", ".ps1"].map((ext) => path.join(prefix, name + ext)) : [path.join(prefix, "bin", name)]));
+  const commands = files.flatMap((file): { file: string; link?: string; body?: Buffer; mode: number }[] => {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return [];
+    return [stat.isSymbolicLink() ? { file, link: fs.readlinkSync(file), mode: stat.mode } : { file, body: fs.readFileSync(file), mode: stat.mode }];
+  });
+  const kept = await fs.promises.mkdtemp(path.join(modules, mine));
+  const drop = () => fs.promises.rm(kept, { recursive: true, force: true });
+  try {
+    await fs.promises.cp(root, path.join(kept, "package"), { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
+  } catch (error) {
+    await drop();
+    throw error;
+  }
+  return {
+    at: kept,
+    async restore() {
+      await fs.promises.rm(root, { recursive: true, force: true });
+      await fs.promises.mkdir(path.dirname(root), { recursive: true });
+      await fs.promises.rename(path.join(kept, "package"), root);
+      for (const { file, link, body, mode } of commands) {
+        await fs.promises.rm(file, { force: true });
+        if (link !== undefined) await fs.promises.symlink(link, file);
+        else await fs.promises.writeFile(file, body!, { mode });
+      }
+    },
+    drop
+  };
+}
+
+/** Whether one process's command line is this CLI: started by name or path, or as a script of its package that node runs. */
+export function runsCli(line: string, name: string, pkg: string): boolean {
+  const [program = "", script = ""] = [...line.trim().matchAll(/"([^"]*)"|(\S+)/g)].map((m) => slashed(m[1] ?? m[2]));
+  const base = (file: string) => file.split("/").at(-1)!.replace(/\.(?:exe|cmd)$/i, "");
+  return base(program) === name || (base(program) === "node" && (base(script) === name || script.includes(`/node_modules/${pkg}/`)));
 }
 
 /** Whether the CLI runs anywhere on this machine; false when the system does not say. */
-export function cliRunning(name: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
-  const [command, args] = platform === "win32" ? ["tasklist", ["/NH", "/FO", "CSV", "/FI", `IMAGENAME eq ${name}.exe`]] : ["ps", ["-axo", "command="]];
+export function cliRunning(name: string, pkg: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  const [command, args] = platform === "win32"
+    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | ForEach-Object CommandLine"]] as const
+    : ["ps", ["-axo", "command="]] as const;
   return new Promise((resolve) => {
-    execFile(command as string, args as string[], { timeout: 5000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
-      if (error) return resolve(false);
-      resolve(platform === "win32" ? stdout.toLowerCase().includes(`"${name.toLowerCase()}.exe"`) : stdout.split("\n").some((line) => runsCli(line, name)));
-    });
+    execFile(command, args, { timeout: 5000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout) => resolve(!error && stdout.split(/\r?\n/).some((line) => runsCli(line, name, pkg))));
   });
 }

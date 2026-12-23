@@ -182,7 +182,7 @@ export function useSetupChain(engine: EngineView, projectId?: string | null) {
     try {
       // The backend runs each step only as far as needed — one already satisfied comes back done at
       // once — so the chain never waits on a fresh look of every engine here.
-      const steps: ("install" | "sign-in")[] = needsInstall(view) || official || managed || update ? ["install", "sign-in"] : needsSignIn(view) || !view.ok ? ["sign-in"] : [];
+      const steps: ("install" | "sign-in")[] = needsInstall(view) || official || managed || update ? ["install", "sign-in"] : needsSignIn(view) || !view.ok || options.method ? ["sign-in"] : [];
       for (const step of steps) {
         const end = await drive(step, options);
         patch({ outcomes: { ...state.current?.outcomes, [step]: { id: step, state: end.phase === "done" ? "done" : "failed", progress: end } } });
@@ -222,7 +222,9 @@ export function useSetupChain(engine: EngineView, projectId?: string | null) {
   };
   /** Starts over, stopping a run that is still going first; `registry` goes to npm for this install only, `method` picks how to sign in. A retry keeps the copy the run was installing. */
   const retry = async (options: ChainOptions) => {
-    const { managed, update } = state.current ?? {};
+    // An update that went in is not run again for a sign-in or test after it.
+    const updated = state.current?.update && state.current.outcomes.install?.state === "done";
+    const { managed, update } = updated ? {} : (state.current ?? {});
     if (state.current?.running) {
       cancel();
       await current.current;

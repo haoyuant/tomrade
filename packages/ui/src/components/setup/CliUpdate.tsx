@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { EngineView } from "@tomradex/agent";
 import { useCurrentProject } from "~/components/dialogs/plugins/parts";
 import { invoke } from "~/lib/api";
@@ -19,12 +19,27 @@ export function useCliUpdate(engine: EngineView) {
 export function CliUpdateRow({ engine }: { engine: EngineView }) {
   const { t, tx } = useI18n();
   const qc = useQueryClient();
-  const update = useCliUpdate(engine).data;
+  const query = useCliUpdate(engine);
+  const update = query.data;
+  const [asking, setAsking] = useState(false);
   const chain = useSetupChain(engine, useCurrentProject() ?? null);
   const version = engine.cli?.version;
   const ended = !!chain.run && !chain.running;
   // Updated here, or by the person elsewhere: what was offered may be what now runs.
-  useEffect(() => void qc.invalidateQueries({ queryKey: keys.agentSetup.update(engine.id) }), [qc, engine.id, version, ended]);
+  const seen = useRef({ version, ended });
+  useEffect(() => {
+    if (seen.current.version === version && seen.current.ended === ended) return;
+    seen.current = { version, ended };
+    void qc.invalidateQueries({ queryKey: keys.agentSetup.update(engine.id) });
+  }, [qc, engine.id, version, ended]);
+  // The CLI may have been started since this was asked: that is said first, and another press goes on.
+  const run = async () => {
+    if (!update) return;
+    setAsking(true);
+    const now = await query.refetch().finally(() => setAsking(false));
+    if (now.data?.inUse && !update.inUse) return;
+    chain.startUpdate(update.source === "managed");
+  };
   if (!update && !chain.run) return null;
   return (
     <div className="setup-chain" data-testid={`cli-update-${engine.id}`}>
@@ -33,7 +48,7 @@ export function CliUpdateRow({ engine }: { engine: EngineView }) {
           <span className="row" style={{ gap: "var(--space-2)" }}>
             <span className="meta-txt">{t("setup.updateAvailable", { latest: update.latest, current: update.current })}</span>
             {update.source !== "manual" && (
-              <button type="button" className="btn btn-secondary btn-sm" data-testid={`cli-update-run-${engine.id}`} onClick={() => chain.startUpdate(update.source === "managed")}>
+              <button type="button" className="btn btn-secondary btn-sm" data-testid={`cli-update-run-${engine.id}`} disabled={asking} onClick={() => void run()}>
                 {t("setup.updateRun")}
               </button>
             )}
