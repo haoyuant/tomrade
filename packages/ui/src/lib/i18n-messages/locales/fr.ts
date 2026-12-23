@@ -288,6 +288,7 @@ export const fr: PartialMessages = {
     moveNote: "Tomrade ne peut se mettre à jour que depuis le dossier Applications.",
     move: "Déplacer vers Applications",
     unsupportedNote: "Cette copie ne peut pas se mettre à jour elle-même. Les nouvelles versions sont sur tomrade.com.",
+    aptNote: "apt met à jour cette copie. Lancez la commande, puis redémarrez Tomrade.",
     localBuildNote: "Build local : ne recherche pas de mises à jour.",
     autoCheck: "Rechercher automatiquement les mises à jour",
     autoCheckNote: "Vérifie une fois après le lancement, puis toutes les heures. Rien n’est téléchargé sans votre accord.",

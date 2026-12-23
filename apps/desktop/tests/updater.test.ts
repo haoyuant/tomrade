@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({ app: {}, dialog: {} }));
 vi.mock("electron-updater", () => ({ default: {} }));
-import { feedOrder, inMainlandChina, UPDATE_FEEDS, Updates, updatesSection, withInstallerWindow, type UpdateFeeds, type UpdateSource, type UpdateStatus } from "../src/updater.js";
+import { feedOrder, inMainlandChina, installedByApt, UPDATE_FEEDS, Updates, updatesSection, withInstallerWindow, type UpdateFeeds, type UpdateSource, type UpdateStatus } from "../src/updater.js";
 
 class FakeFeed extends EventEmitter {
   channel: string | null = null;
@@ -52,6 +52,16 @@ function setup(opts: { quit?: boolean; blocked?: "checkout"; squirrel?: EventEmi
   });
   return { feed, seen, updates, prepareToQuit, cancelQuit };
 }
+
+describe("installedByApt", () => {
+  const listed = (file: string) => file === "/var/lib/dpkg/info/tomrade.list";
+
+  it("knows the copy the package put in place, and no other", () => {
+    expect(installedByApt("/opt/Tomrade/tomrade", listed)).toBe(true);
+    expect(installedByApt("/tmp/.mount_TomradXyz/tomrade", listed)).toBe(false);
+    expect(installedByApt("/opt/Tomrade/tomrade", () => false)).toBe(false);
+  });
+});
 
 describe("updates", () => {
   beforeEach(() => vi.useFakeTimers());

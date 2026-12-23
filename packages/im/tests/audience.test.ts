@@ -109,8 +109,10 @@ describe("who sees what in IM", () => {
     expect(reminder.content.text).toBe("**Test needs your approval**\nRun the deploy?\n\n" + w.ctx.agent.thread(w.project.id, desk.id).pending!.question.text);
     expect(reminder.content.actions?.map(a => [a.label, a.style])).toEqual([["Allow", "primary"], ["Deny", undefined]]);
 
+    expect(w.ctx.agent.lastPersonInputAt(w.project.id, desk.id)).toBeNull();
     await w.receive(press("p1", reminder.content.actions![0].token, "dm-owner"));
     await expect.poll(() => w.ctx.agent.thread(w.project.id, desk.id).messages.some(m => m.block.type === "text" && m.block.text === "permission:Allow"), { timeout: 5000 }).toBe(true);
+    expect(w.ctx.agent.lastPersonInputAt(w.project.id, desk.id)).toBeGreaterThan(0);
     await expect.poll(() => w.to("dm-owner")).toContain("Answered: Allow");
     // A second press finds it handled.
     await w.receive(press("p2", reminder.content.actions![1].token, "dm-owner"));

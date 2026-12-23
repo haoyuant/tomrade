@@ -1,5 +1,5 @@
 /** One digest to where the person is reached while away: every open project, told only once it reached them. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { NOTIFICATIONS_SECTION, type NotificationPrefs } from "@tomradex/attention";
 import { Digest, type DigestReading, type Fact } from "@tomradex/digest";
 import { fresh, settle as ready } from "@tomradex/testkit";
@@ -138,10 +138,14 @@ it("shares one position with the assistant's tool, so nothing is said twice", as
 
   f.items.update(p, a.id, { status: "verifying" }, "ai:test");
   expect(await tool()).toMatchObject({ new: 1 });
+  // A slot after every look so far and before the next, on any machine: a look is recorded at the moment it began.
+  const looked = f.ctx.digest.told(p)!.at;
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(looked), { interval: 1 });
+  const slot = Date.now();
   expect(await tell()).toBe("nothing");
   expect(said).toHaveLength(1);
   // Having looked is recorded even with nothing to say.
-  expect(missedSlot({ get: (name: string) => (name === "attention" ? { batches: () => true, holds: () => false, digestSlot: () => Date.now() - 1 } : f.ctx.get(name)) } as never)).toBe(false);
+  expect(missedSlot({ get: (name: string) => (name === "attention" ? { batches: () => true, holds: () => false, digestSlot: () => slot } : f.ctx.get(name)) } as never)).toBe(false);
 });
 
 describe("tickets that became ready", () => {
