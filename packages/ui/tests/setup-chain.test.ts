@@ -39,3 +39,9 @@ it("ends a terminal-only agent's chain with a check it can pass", () => {
   expect(chainSteps(terminal, null).at(-1)).toEqual({ id: "terminal", state: "done" });
   expect(chainSteps({ ...terminal, ok: false, need: "sign-in" }, null).at(-1)).toEqual({ id: "terminal", state: "pending" });
 });
+
+it("shows an update as the install step to run, though the CLI is there", () => {
+  const ready = engine({ cli: cli(), tried: { ok: true, ms: 10, at: 1 } });
+  expect(chainSteps(ready, null)[0]).toEqual({ id: "install", state: "done" });
+  expect(chainSteps(ready, { running: true, update: true, outcomes: {} })[0]).toEqual({ id: "install", state: "pending", update: true });
+});

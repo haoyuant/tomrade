@@ -118,7 +118,8 @@ export const keys = {
   },
 
   agentSetup: {
-    managed: (engineId: string) => ["agentSetup", "managed", engineId] as const
+    managed: (engineId: string) => ["agentSetup", "managed", engineId] as const,
+    update: (engineId: string) => ["agentSetup", "update", engineId] as const
   },
   machineSetup: {
     git: ["machineSetup", "git"] as const
