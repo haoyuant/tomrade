@@ -1,5 +1,6 @@
 import type { ItemStatus } from "@tomradex/domain";
 import type { Judgement } from "./brief.js";
+import type { WaitRefused } from "./wait.js";
 
 /** Where a shift's agents work: a terminal pane the person can watch, or a background session in the assistant panel. */
 export type ShiftMode = "terminal" | "run";
@@ -29,6 +30,10 @@ export interface ShiftSettings {
   whenLimited?: WhenLimited;
   /** Absent on a run from before there was a choice: the person. */
   approver?: Approver;
+  /** While the run goes, its deliveries are reviewed by an agent, or not; absent goes as the project's settings say. */
+  autoReview?: boolean;
+  /** While the run goes, review findings go to the ticket's agent by themselves, or wait; absent goes as the project's settings say. */
+  autoHandBack?: boolean;
 }
 
 /**
@@ -75,7 +80,9 @@ export type Why =
   | { kind: "found"; fromKey: string; text: string }
   | { kind: "switched"; from: string; to: string; cause: LimitCause }
   | { kind: "no-engine"; engine: string }
-  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" };
+  | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
+  | { kind: "waits-on"; key: string; text: string }
+  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" };
 
 export interface ShiftTicket {
   itemId: string;
@@ -104,6 +111,12 @@ export interface ShiftTicket {
   origin?: { fromId: string; fromKey: string; why: string };
   /** The person added it to a run already going, at this moment. */
   joinedAt?: number;
+  /** It stopped, and the person put it back in the queue at this moment: it goes on where it was. */
+  retriedAt?: number;
+  /** Its agent said this ticket had to land first, and the run put it back in the queue to wait. Once a run. */
+  waited?: { itemId: string; key: string; at: number; text: string };
+  /** Its agent said so and the run could not wait: the reason it gives the person when it stops. */
+  waitRefused?: { key: string; reason: WaitRefused; text: string };
   /** What stopped it, while it is limited. `noEngine`: no other agent could take it, so it waits this one out. */
   limit?: { cause: LimitCause; noEngine?: boolean };
   /** Oldest first; the last `to` is the agent it goes on with. */
@@ -139,7 +152,7 @@ export interface ShiftStep {
   why: Why | null;
 }
 
-export type StepKind = "started" | "limited" | "delivered" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "reconfigured" | "edit-refused" | "switched";
+export type StepKind = "started" | "limited" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched";
 
 export interface NightShift {
   id: string;
@@ -218,6 +231,9 @@ export const takeOverLine = (from: string, cause: LimitCause, said: string | und
     "Its commits and any uncommitted changes are here and are part of the work: read git log and git status first, keep them, and go on from where it stopped."
   ].filter(Boolean).join("\n");
 
+/** What the agent of a ticket put back in the queue is told when its turn comes again. */
+export const retryLine = "The auto run put this ticket back in its queue after it stopped, and its turn has come again: whatever it waited on has landed. Bring your branch up to date with the default branch first, then carry on from where the work stopped.";
+
 export const MAX_RESUMES = 5;
 /** Two minutes between looks at a pull request's checks, for an hour and a half. */
 export const MERGE_WAIT_MS = 2 * 60_000;
@@ -265,6 +281,8 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean): 
 function settle(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean): ShiftTicket {
   const next = read(t, f, now, switching);
   if (t.conflictRetried && next.state === "failed") return { ...next, state: "needs-you", why: { kind: "conflict-unresolved" } };
+  // It stopped as it was told to: what it said it waits on is the reason, not that it stopped.
+  if (next.waitRefused && next.state === "needs-you" && next.why?.kind === "stopped") return { ...next, why: { kind: "wait-refused", ...next.waitRefused } };
   if (next.state === "limited" || !next.limit) return next;
   const { limit: _over, ...rest } = next;
   return rest;
@@ -310,6 +328,8 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
       if (t.approval === "person" && t.why) return t;
       return { ...t, approval: "person" as const, why: { kind: "accept-yours" as const } };
     }
+    // A review gate: the person was to review and merge this one, and what waits on it goes on once they have.
+    if (t.state === "delivered" && !settingsFor(settings, t).autoMerge) return t.why?.kind === "review-gate" ? t : { ...t, why: { kind: "review-gate" as const } };
     if (t.state === "delivered" && merging(t) && (t.merge === "none" || t.merge === "waiting") && (t.mergeAt ?? 0) <= now && f.session?.state !== "running") {
       actions.push({ kind: "merge", itemId: t.itemId });
       return t;
@@ -344,7 +364,8 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     if (mayGoOn(t, factsOf(t.itemId))) return !halt;
     // What waits on a verdict waits with it, for as long as the run may start anything.
     if (t.state === "delivered" && factsOf(t.itemId).handover) return !halt;
-    if (t.state === "delivered") return merging(t) ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : factsOf(t.itemId).session?.state === "running";
+    // Left for the person to merge, it is waited for as long as the run may start anything.
+    if (t.state === "delivered") return merging(t) ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : factsOf(t.itemId).session?.state === "running" || !halt;
     return t.state === "queued" && canStart(t, on);
   };
   const canStart = (t: ShiftTicket, seen: Set<string>): boolean =>
@@ -390,7 +411,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     return { shift: { ...shift, tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
   }
   // A delivery waiting on the person keeps the run open only for what waits on it; one the model has yet to judge keeps it open itself.
-  const landing = (t: ShiftTicket) => (factsOf(t.itemId).handover ? t.approval === "model" : willLand(t, new Set()));
+  const landing = (t: ShiftTicket) => (factsOf(t.itemId).handover ? t.approval === "model" : merging(t) ? willLand(t, new Set()) : factsOf(t.itemId).session?.state === "running");
   const active = actions.length > 0 || tickets.some((t) => WORKING.has(t.state) || (t.state === "delivered" && landing(t)) || (t.state === "queued" && canStart(t, new Set())));
   const next: NightShift = { ...shift, tickets, halt, failStreak };
   if (active) return { shift: next, actions };
@@ -406,6 +427,9 @@ export const isStuck = (kind: StepKind): boolean => kind === "needs-you" || kind
 /** A delivery that waits for the person to accept it. */
 export const awaitsPerson = (t: Pick<ShiftTicket, "state" | "approval">): boolean => t.state === "delivered" && t.approval === "person";
 
+/** A delivery stopped at its review gate: it waits for the person to review and merge it. */
+export const atGate = (t: Pick<ShiftTicket, "state" | "why">): boolean => t.state === "delivered" && t.why?.kind === "review-gate";
+
 const STEP_OF: Partial<Record<TicketState, StepKind>> = { limited: "limited", delivered: "delivered", done: "merged", "needs-you": "needs-you", failed: "failed", skipped: "skipped" };
 
 /** What changed between two looks at a run, once each: a state a ticket stays in says nothing new. */
@@ -418,6 +442,7 @@ export function stepsBetween(before: NightShift, after: NightShift, at: number):
     if (moved && t.switches!.length > (prior?.switches?.length ?? 0)) return [{ ...step("switched"), why: { kind: "switched", from: moved.from, to: moved.to, cause: moved.cause } }];
     if (t.merge === "refused" && prior?.merge !== "refused") return [step("refused")];
     if (awaitsPerson(t) && !(prior && awaitsPerson(prior))) return [step("awaits-you")];
+    if (atGate(t) && !(prior && atGate(prior))) return [step("gate")];
     if (t.state === "done" && prior?.state !== "done" && t.approval) return [{ ...step("accepted"), why: t.approval === "accepted" ? { kind: "accepted-by-model" } : null }];
     if (prior?.state === t.state) return [];
     if (t.state === "running") return prior?.state === "queued" ? [step("started")] : [];

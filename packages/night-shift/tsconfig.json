@@ -12,6 +12,7 @@
     { "path": "../contracts" },
     { "path": "../agent" },
     { "path": "../alerts" },
+    { "path": "../change-review" },
     { "path": "../files" },
     { "path": "../llm" },
     { "path": "../code-link" },

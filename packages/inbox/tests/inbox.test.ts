@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Contributions } from "@tomradex/contributions";
+import { Digest } from "@tomradex/digest";
 import { fresh, settle } from "@tomradex/testkit";
 import { Inbox, entryId, type InboxEntry, type InboxEntryInput, type InboxSource, type TriageChange, type TriageSuggestion } from "@tomradex/inbox";
 
@@ -33,6 +34,32 @@ async function boot(source: Partial<InboxSource> = {}) {
 }
 
 const report = (externalId: string, at: number, extra: Partial<InboxEntryInput> = {}): InboxEntryInput => ({ externalId, title: `Report ${externalId}`, body: "It broke.", kind: "bug", reporter: externalId, receivedAt: at, ...extra });
+
+describe("in a digest", () => {
+  it("says how many wait for triage, again when a newer one arrives, and nothing once none do", async () => {
+    const t = await boot();
+    const digest = t.ctx.plugin(Digest);
+    await settle();
+    const facts = async () => (await t.ctx.digest.read(t.p)).facts.filter((f) => f.section === "inbox");
+    expect(await facts()).toEqual([]);
+    t.feed.push(report("R-AAAAAA", 1 * DAY), report("R-BBBBBB", 2 * DAY));
+    await t.inbox.setSource(t.p, "app", true);
+    const first = await facts();
+    expect(first).toMatchObject([{ section: "inbox", new: true, data: { count: 2 } }]);
+    const reading = await t.ctx.digest.read(t.p);
+    t.ctx.digest.settle(t.p, reading.position, reading.asOf);
+    expect((await facts()).map((f) => f.new)).toEqual([false]);
+    t.feed.push(report("R-CCCCCC", 3 * DAY));
+    await t.inbox.refresh(t.p);
+    expect(await facts()).toMatchObject([{ new: true, data: { count: 3 } }]);
+    for (const entry of t.inbox.list(t.p)) await t.inbox.close(t.p, entry.id, "wontfix");
+    expect(await facts()).toEqual([]);
+    // Without the digest the inbox is as it was.
+    await digest.dispose();
+    expect(t.ctx.get("digest")).toBeUndefined();
+    expect(t.inbox.count(t.p)).toBe(0);
+  });
+});
 
 describe("pulling", () => {
   it("pulls only from the sources a project switched on, once per entry, from where it left off", async () => {

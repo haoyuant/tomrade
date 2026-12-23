@@ -366,7 +366,8 @@ it("offers itself in the palette and shows on the status bar while it goes", asy
     await f.ctx.nightShift.tick();
     f.items.update(f.project.id, a.id, { status: "verifying" }, "human");
     await f.ctx.nightShift.tick();
-    expect((await f.ctx.contributions.statusItems({ projectId: f.project.id })).find((s) => s.id === "night-shift")).toMatchObject({ text: "Auto run 1/2", opens: "night-shift" });
+    // a run that does not merge by itself waits at each delivery for the person
+    expect((await f.ctx.contributions.statusItems({ projectId: f.project.id })).find((s) => s.id === "night-shift")).toMatchObject({ text: "Auto run 1/2 · 1 need you", opens: "night-shift" });
   } finally {
     await f.ctx.fiber.dispose();
   }
@@ -751,13 +752,38 @@ describe("telling the person", () => {
       await t.s.tick();
       await t.s.tick();
       expect(told).toHaveLength(1);
-      expect(told[0]!.notices).toEqual([{ key: expect.stringContaining(":started:"), title: `${a.key} Alpha`, body: "Started" }]);
+      expect(told[0]!.notices).toEqual([{ key: expect.stringContaining(":started:"), title: `${a.key} Alpha`, body: "Started", itemId: a.id, kind: "started" }]);
       expect(told[0]!.stuck).toBeNull();
       deliver(t, a.id);
       await t.s.tick();
       await t.s.tick();
       const steps = t.s.list(t.project.id, 1)[0]!.steps.map((s) => [s.key, s.kind]);
-      expect(steps).toEqual([[a.key, "started"], [a.key, "delivered"], [expect.any(String), "started"]]);
+      // a run that does not merge by itself leaves each delivery at its review gate
+      expect(steps).toEqual([[a.key, "started"], [a.key, "gate"], [expect.any(String), "started"]]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("says a delivery waits at its review gate, as one that holds up the run, and goes on once the person merges it", async () => {
+    const t = await boot();
+    try {
+      const told = listen(t);
+      const a = t.make("Alpha");
+      const b = t.make("Beta");
+      t.items.update(t.project.id, a.id, { blocks: [b.id] }, "human");
+      t.s.start(t.project.id, { itemIds: [a.id, b.id], autoMerge: true, nodes: { [a.id]: { autoMerge: false } } });
+      await t.s.tick();
+      deliver(t, a.id);
+      await t.s.tick();
+      const at = told.find((x) => x.notices.some((n) => (n as { kind?: string }).kind === "gate"));
+      expect(at?.notices.at(-1)).toMatchObject({ itemId: a.id, title: `${a.key} Alpha`, body: "Waiting for your review at its gate: At its review gate: once you review and merge its pull request, what depends on it goes on" });
+      expect(at?.stuck).toEqual({ title: "Your auto run needs you", body: "1 need you, 1 of 2 delivered" });
+      expect(t.s.current(t.project.id)).toMatchObject({ status: "running", awaitsYou: 1 });
+      expect(t.s.current(t.project.id)!.tickets[1]!.note).toBe(`Waits for you to review and merge ${a.key}`);
+      t.items.update(t.project.id, a.id, { status: "done" }, "human");
+      await t.s.tick();
+      expect(t.s.current(t.project.id)!.tickets.map((x) => x.state)).toEqual(["done", "running"]);
     } finally {
       await t.ctx.fiber.dispose();
     }
@@ -1705,6 +1731,383 @@ describe("a delivery with no pull request", () => {
       expect(shift.tickets.map((t) => [t.config?.approver, t.configFrom?.kind])).toEqual([["model", "rule"], ["person", "manual"]]);
     } finally {
       await f.ctx.fiber.dispose();
+    }
+  });
+});
+
+describe("a ticket that stopped goes back in the queue", () => {
+  type T = Awaited<ReturnType<typeof boot>>;
+  const ticketOf = (t: T, id: string) => t.s.current(t.project.id)?.tickets.find((x) => x.itemId === id);
+  const sessionOf = (t: T, id: string) => t.code.sessionsList.find((s) => s.itemIds.includes(id))!;
+  /** Two tickets at work side by side; the first one's session is the one these tests stop. */
+  const going = async (t: T, more: Record<string, unknown> = {}) => {
+    const [a, b] = [t.make("A"), t.make("B")];
+    const shift = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2, ...more });
+    await t.s.tick();
+    // what starts later must read as the later session
+    sessionOf(t, a.id).startedAt -= 1000;
+    return { a, b, shift };
+  };
+
+  it("one that failed starts again in its conversation, on its branch, and the run says so", async () => {
+    const t = await boot();
+    try {
+      const { a, b, shift } = await going(t);
+      sessionOf(t, a.id).state = "error";
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "failed", canRetry: true });
+      expect(ticketOf(t, b.id)).toMatchObject({ state: "running", canRetry: false });
+      t.s.edit(t.project.id, shift.id, { retry: [a.id] });
+      await t.s.tick();
+      expect(t.code.starts.map((x) => x.itemId)).toEqual([a.id, b.id, a.id]);
+      expect(String(t.code.starts[2]!.opts.message)).toMatch(/back in its queue/);
+      expect(String(t.code.starts[0]!.opts.message)).not.toMatch(/back in its queue/);
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running", threadId: `th-${a.id}`, branch: `b/${a.id}`, resumes: 0, canRetry: false });
+      expect(ticketOf(t, a.id)?.retriedAt).toBeGreaterThan(0);
+      expect((t.s.current(t.project.id)?.steps ?? []).filter((step) => step.kind === "retried").map((step) => step.key)).toEqual([a.key]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("with something it waits on still open, it waits, and starts by itself once that has merged", async () => {
+    const t = await boot();
+    try {
+      const { a, b, shift } = await going(t, { autoMerge: true });
+      // its agent ended its turn with nothing delivered: B has to land first
+      sessionOf(t, a.id).state = "waiting";
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "needs-you", why: { kind: "stopped" }, canRetry: true });
+      t.items.update(t.project.id, b.id, { blocks: [a.id] }, "human");
+      t.s.edit(t.project.id, shift.id, { retry: [a.id] });
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", why: { kind: "waits-upstream", keys: [b.key] }, threadId: `th-${a.id}` });
+      expect(t.code.starts).toHaveLength(2);
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "human");
+      sessionOf(t, b.id).state = "idle";
+      await vi.waitFor(async () => {
+        await t.s.tick(Date.now() + 3 * 60_000);
+        expect(t.code.starts.map((x) => x.itemId)).toEqual([a.id, b.id, a.id]);
+      });
+      expect(t.code.merges).toEqual([b.id]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("refuses one at work, one delivered, one whose agent asked a question, and one not in the run", async () => {
+    const t = await boot();
+    try {
+      const { a, b, shift } = await going(t, { concurrency: 3 });
+      const outside = t.make("Outside");
+      // a third at work keeps the run open while the other two stop
+      t.s.edit(t.project.id, shift.id, { add: [t.make("C").id] });
+      await t.s.tick();
+      const retry = (id: string, more: Record<string, unknown> = {}) => () => t.s.edit(t.project.id, shift.id, { retry: [id], ...more });
+      expect(retry(a.id)).toThrow(/has not stopped/);
+      expect(retry(outside.id)).toThrow(/is not in this run/);
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "human");
+      sessionOf(t, b.id).state = "idle";
+      Object.assign(sessionOf(t, a.id), { state: "waiting", ask: { text: "Which one?" } });
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "needs-you", why: { kind: "asked" }, canRetry: false });
+      expect(retry(a.id)).toThrow(/waiting for your answer/);
+      expect(retry(b.id)).toThrow(/is delivered/);
+      sessionOf(t, a.id).state = "error";
+      Object.assign(sessionOf(t, a.id), { ask: null });
+      await t.s.tick();
+      expect(retry(a.id, { remove: [{ itemId: a.id, stop: true }] })).toThrow(/cannot leave the plan and go back/);
+      expect(t.code.starts).toHaveLength(3);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("takes none once the run is stopping", async () => {
+    const t = await boot();
+    try {
+      const { a, shift } = await going(t);
+      sessionOf(t, a.id).state = "error";
+      await t.s.tick();
+      t.s.stop(t.project.id, shift.id);
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "failed", canRetry: false });
+      expect(() => t.s.edit(t.project.id, shift.id, { retry: [a.id] })).toThrow(/finishing/);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("leaves alone one that moved on before the change arrived", async () => {
+    const t = await boot();
+    try {
+      const { a } = await going(t);
+      const stored = t.s.current(t.project.id)!;
+      const applied = applyEdit(stored, { add: [], remove: [], nodes: {}, retry: [a.id] }, 5);
+      expect(applied.shift.tickets.find((x) => x.itemId === a.id)).toMatchObject({ state: "running" });
+      expect(applied.steps).toMatchObject([{ kind: "edit-refused", why: { kind: "edit-late" } }]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("on an agent's ask it is the person's to allow, and nothing goes back where nobody can be asked", async () => {
+    const t = await boot();
+    try {
+      const { a } = await going(t);
+      sessionOf(t, a.id).state = "error";
+      await t.s.tick();
+      const by = "ai:test" as const;
+      expect(await t.ctx.tools.execute("edit_night_shift", { retry: [a.key] }, { by, projectId: t.project.id })).toMatchObject({ changed: false });
+      const questions: string[] = [];
+      const inRun = (said: string) => ({ by, projectId: t.project.id, ask: async (text: string) => (questions.push(text), said) });
+      expect(await t.ctx.tools.execute("edit_night_shift", { retry: [a.key] }, inRun("Don't"))).toMatchObject({ changed: false });
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "failed" });
+      expect(questions[0]).toContain(`↻ ${a.key} A`);
+      expect(await t.ctx.tools.execute("edit_night_shift", { retry: [a.key] }, inRun("Change it"))).toMatchObject({ changed: true, retried: [a.key] });
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+});
+
+describe("a ticket whose agent says another must land first", () => {
+  type T = Awaited<ReturnType<typeof boot>>;
+  const ticketOf = (t: T, id: string) => t.s.current(t.project.id)?.tickets.find((x) => x.itemId === id);
+  const sessionOf = (t: T, id: string) => t.code.sessionsList.find((s) => s.itemIds.includes(id))!;
+  const stepsOf = (t: T, kind: string) => (t.s.current(t.project.id)?.steps ?? []).filter((step) => step.kind === kind);
+  /** A and B at work side by side, C behind them. */
+  const going = async (t: T, more: Record<string, unknown> = {}) => {
+    const [a, b, c] = [t.make("A"), t.make("B"), t.make("C")];
+    const shift = t.s.start(t.project.id, { itemIds: [a.id, b.id, c.id], concurrency: 2, autoMerge: true, ...more });
+    await t.s.tick();
+    sessionOf(t, a.id).startedAt -= 1000;
+    return { a, b, c, shift };
+  };
+  /** Its agent ends its turn, as the tool told it to. */
+  const stops = async (t: T, id: string) => {
+    sessionOf(t, id).state = "waiting";
+    await t.s.tick();
+  };
+
+  it("goes back in the queue, frees its place, and goes on in its conversation once that one has merged", async () => {
+    const t = await boot();
+    try {
+      const { a, b, c } = await going(t);
+      expect(String(t.code.starts[0]!.opts.message)).toMatch(/wait_for_ticket with from: "TOM-\d+"/);
+      expect(t.s.wait(t.project.id, a.key, b.key, "It needs B's new column.")).toMatchObject({ waiting: true, on: b.key, note: expect.stringMatching(/End your turn now/) });
+      expect(t.items.get(t.project.id, a.id)!.blockedBy).toEqual([b.id]);
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", why: { kind: "waits-upstream", keys: [b.key] }, threadId: `th-${a.id}`, branch: `b/${a.id}`, waited: { itemId: b.id, key: b.key, text: "It needs B's new column." } });
+      expect(stepsOf(t, "waits")).toMatchObject([{ key: a.key, why: { kind: "waits-on", key: b.key }, note: expect.stringContaining(b.key) }]);
+      // a wait is no failure, and its place goes to the next ticket
+      expect(t.s.current(t.project.id)).toMatchObject({ failStreak: 0, counts: { failed: 0, "needs-you": 0 } });
+      expect(t.code.starts.map((x) => x.itemId)).toEqual([a.id, b.id, c.id]);
+      // its agent ending its turn changes nothing: it waits in the queue
+      await stops(t, a.id);
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "queued" });
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "human");
+      sessionOf(t, b.id).state = "idle";
+      await vi.waitFor(async () => {
+        await t.s.tick(Date.now() + 3 * 60_000);
+        expect(t.code.starts.map((x) => x.itemId)).toEqual([a.id, b.id, c.id, a.id]);
+      });
+      expect(t.code.merges).toEqual([b.id]);
+      const again = String(t.code.starts[3]!.opts.message);
+      expect(again).toContain(`${b.key}, which this ticket waited on, has merged`);
+      expect(again).toMatch(/Bring your branch up to date/);
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running", threadId: `th-${a.id}` });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("does not wait a second time in the same run: the second is the person's, and names what it waits on", async () => {
+    const t = await boot();
+    try {
+      const { a, b, c } = await going(t);
+      t.s.wait(t.project.id, a.key, b.key, "It needs B.");
+      await t.s.tick();
+      t.items.update(t.project.id, b.id, { status: "done" }, "human");
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
+      expect(t.s.wait(t.project.id, a.key, c.key, "Now it needs C.")).toMatchObject({ waiting: false, note: expect.stringMatching(/waited once in this run already/) });
+      // nothing is recorded for a wait the run does not take
+      expect(t.items.get(t.project.id, a.id)!.blockedBy).toEqual([b.id]);
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
+      t.code.sessionsList.filter((s) => s.itemIds.includes(a.id)).forEach((s) => (s.state = "waiting"));
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "needs-you", why: { kind: "wait-refused", key: c.key, reason: "again", text: "Now it needs C." } });
+      expect(ticketOf(t, a.id)!.note).toContain(c.key);
+      expect(t.s.current(t.project.id)!.failStreak).toBe(0);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("is the person's when nobody is working on the other ticket, and waits when it is at work elsewhere", async () => {
+    const t = await boot();
+    try {
+      const { a, b } = await going(t);
+      const idle = t.make("Nobody's");
+      const elsewhere = t.make("Elsewhere");
+      t.items.update(t.project.id, elsewhere.id, { status: "doing" }, "human");
+      expect(t.s.wait(t.project.id, a.key, idle.key, "It needs that.")).toMatchObject({ waiting: false, note: expect.stringMatching(/nobody is working on that ticket/) });
+      expect(t.items.get(t.project.id, a.id)!.blockedBy).toEqual([]);
+      await stops(t, a.id);
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "needs-you", why: { kind: "wait-refused", key: idle.key, reason: "unworked" } });
+      expect(stepsOf(t, "waits")).toEqual([]);
+      expect(t.s.wait(t.project.id, b.key, elsewhere.key, "It needs that.")).toMatchObject({ waiting: true });
+      await t.s.tick();
+      expect(ticketOf(t, b.id)).toMatchObject({ state: "queued", why: { kind: "waits-elsewhere", keys: [elsewhere.key] } });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("waits on one the person is to merge at its review gate, and goes on in its conversation once they have", async () => {
+    const t = await boot();
+    try {
+      const { a, b } = await going(t, { autoMerge: false });
+      expect(t.s.wait(t.project.id, a.key, b.key, "It needs B.")).toMatchObject({ waiting: true, on: b.key });
+      await stops(t, a.id);
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", waited: { key: b.key } });
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "human");
+      sessionOf(t, b.id).state = "idle";
+      await t.s.tick();
+      expect(ticketOf(t, b.id)).toMatchObject({ state: "delivered", why: { kind: "review-gate" } });
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", why: { kind: "waits-merge", keys: [b.key] } });
+      expect(t.s.current(t.project.id)).toMatchObject({ status: "running", counts: { "needs-you": 0 } });
+      expect(t.code.merges).toEqual([]);
+      // the person reviews and merges it
+      t.items.update(t.project.id, b.id, { status: "done" }, "human");
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running", threadId: `th-${a.id}` });
+      expect(String(t.code.starts.at(-1)!.opts.message)).toContain(`${b.key}, which this ticket waited on, has merged`);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("is the person's when the other ticket waits on it in turn, when that one stopped, and once the run starts nothing more", async () => {
+    const t = await boot();
+    try {
+      const { a, b, c, shift } = await going(t);
+      // C waits on A, so A cannot wait on C
+      t.items.update(t.project.id, a.id, { blocks: [c.id] }, "human");
+      expect(t.s.wait(t.project.id, a.key, c.key, "It needs C.")).toMatchObject({ waiting: false, note: expect.stringMatching(/waits on this one in turn/) });
+      expect(t.items.get(t.project.id, a.id)!.blockedBy).toEqual([]);
+      sessionOf(t, b.id).state = "error";
+      await t.s.tick();
+      expect(ticketOf(t, b.id)).toMatchObject({ state: "failed" });
+      expect(t.s.wait(t.project.id, a.key, b.key, "It needs B.")).toMatchObject({ waiting: false, note: expect.stringMatching(/nobody is working on that ticket/) });
+      t.s.stop(t.project.id, shift.id);
+      const d = t.make("D");
+      t.items.update(t.project.id, d.id, { status: "doing" }, "human");
+      expect(t.s.wait(t.project.id, a.key, d.key, "It needs D.")).toMatchObject({ waiting: false, note: expect.stringMatching(/the run starts nothing more/) });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("says so when there is nothing to wait for, and refuses a ticket that is not at work in the run", async () => {
+    const t = await boot();
+    try {
+      const { a, c } = await going(t);
+      const done = t.make("Done");
+      t.items.update(t.project.id, done.id, { status: "done" }, "human");
+      expect(t.s.wait(t.project.id, a.key, done.key, "It needs that.")).toMatchObject({ waiting: false, note: expect.stringMatching(/is done already/) });
+      expect(() => t.s.wait(t.project.id, a.key, a.key, "Itself.")).toThrow(/cannot wait on itself/);
+      expect(() => t.s.wait(t.project.id, a.key, "TOM-9999", "Unknown.")).toThrow(/not on the backlog/);
+      expect(() => t.s.wait(t.project.id, c.key, a.key, "Not started.")).toThrow(/is not at work in this run/);
+      expect(() => t.s.wait(t.project.id, done.key, a.key, "Outside.")).toThrow(/No auto run is working on/);
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("is declared by the ticket's agent through wait_for_ticket", async () => {
+    const t = await boot();
+    try {
+      const { a, b } = await going(t);
+      const said = await t.ctx.tools.execute("wait_for_ticket", { from: a.key.toLowerCase(), on: b.key, why: "It needs B's new column." }, { by: "ai:claude-code", projectId: t.project.id });
+      expect(said).toMatchObject({ waiting: true, on: b.key });
+      await t.s.tick();
+      expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", waited: { key: b.key } });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+});
+
+class FakeChangeReview extends Service {
+  static provide = "changeReview";
+  sources = new Set<(projectId: string, itemId: string) => Partial<{ autoReview: boolean; autoHandBack: boolean }> | null>();
+  constructor(ctx: Context) {
+    super(ctx, "changeReview");
+  }
+  runPrefs(source: (projectId: string, itemId: string) => Partial<{ autoReview: boolean; autoHandBack: boolean }> | null) {
+    this.sources.add(source);
+    return () => void this.sources.delete(source);
+  }
+  says(projectId: string, itemId: string) {
+    return [...this.sources].map((source) => source(projectId, itemId)).find((said) => said) ?? null;
+  }
+}
+
+describe("its own word on agent reviews", () => {
+  const bootWithReviews = async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-night-shift-"));
+    const f = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }], Agent, FakeCodeLink, FakeChangeReview, [NightShifts, { tickMs: 3_600_000, settleMs: 3_600_000 }]] });
+    await settle();
+    const make = (title: string) => f.items.create({ projectId: f.project.id, boardId: f.ctx.boards.list(f.project.id)[0]!.id, title, status: "todo", workType: "coding", by: "human" });
+    return { ...f, s: f.ctx.nightShift, reviews: f.ctx.changeReview as unknown as FakeChangeReview, make };
+  };
+
+  it("holds for the run's own tickets while it goes, and not after", async () => {
+    const t = await bootWithReviews();
+    try {
+      const a = t.make("A");
+      const away = t.make("Not in the run");
+      const shift = t.s.start(t.project.id, { itemIds: [a.id], autoReview: true, autoHandBack: false });
+      expect(shift.settings).toMatchObject({ autoReview: true, autoHandBack: false });
+      expect(t.reviews.says(t.project.id, a.id)).toEqual({ autoReview: true, autoHandBack: false });
+      expect(t.reviews.says(t.project.id, away.id)).toBeNull();
+      t.s.stop(t.project.id, shift.id);
+      await t.s.tick();
+      expect(t.s.current(t.project.id)).toBeNull();
+      expect(t.reviews.says(t.project.id, a.id)).toBeNull();
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("says nothing where the person left it to the project's settings", async () => {
+    const t = await bootWithReviews();
+    try {
+      const a = t.make("A");
+      const shift = t.s.start(t.project.id, { itemIds: [a.id] });
+      expect(shift.settings).not.toHaveProperty("autoReview");
+      expect(t.reviews.says(t.project.id, a.id)).toBeNull();
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("is never an agent's to set: asking for a run takes no word on reviews", async () => {
+    const t = await bootWithReviews();
+    try {
+      const tool = t.ctx.tools.list().find((x) => x.name === "start_night_shift")!;
+      const shape = (tool.input as unknown as { shape: Record<string, unknown> }).shape;
+      expect(Object.keys(shape)).not.toEqual(expect.arrayContaining(["autoReview"]));
+      expect(Object.keys(shape).some((key) => /review|handback/i.test(key))).toBe(false);
+    } finally {
+      await t.ctx.fiber.dispose();
     }
   });
 });

@@ -114,6 +114,7 @@ if (window.tomrade) {
     void queryClient.invalidateQueries({ queryKey: keys.changeReview.comments(projectId, itemId) });
     void queryClient.invalidateQueries({ queryKey: keys.changeReview.prefs(projectId, itemId) });
   });
+  subscribe("changeReview.prefsChanged", (projectId) => void queryClient.invalidateQueries({ queryKey: keys.changeReview.projectPrefs(projectId) }));
   subscribe("roles.changed", (projectId) => void queryClient.invalidateQueries({ queryKey: keys.roles.list(projectId) }));
   subscribe("codeLink.changed", (projectId) => {
     void queryClient.invalidateQueries({ queryKey: keys.codeLink.all(projectId) });

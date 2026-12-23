@@ -53,6 +53,7 @@ import { isMergedPr, scorecardPrs, summarizeScorecard, type Scorecard, type Scor
 import { CodeLinkStore, MIGRATIONS, TABLES, type CodeLinkView, type DeliveryView, type ProposalView, type Readiness, type RepoStatePatch, type RepoStateView, type SessionFilter, type SessionView } from "./store.js";
 import { readSnapshot, saveSnapshot, snapshotFile } from "./snapshots.js";
 import { askLine, doingLine, permissionAsk, questionAsk } from "./ask.js";
+import { digestSource } from "./digest.js";
 import { Review, type ReviewCursor, type ReviewPage, type ReviewSaid, type ReviewTicket, type ReviewView, type SessionOutcome } from "./review.js";
 import { recordOf, resumeCommand } from "./titles.js";
 import { AUTO_TERMINAL, TerminalSettings, commandOk, exec, locatedCommand, terminalApps, terminalPath } from "./terminal.js";
@@ -667,6 +668,9 @@ export class CodeLink extends Service implements CodeLinkReader {
     this.home.inject(["repos"], () => {
       for (const projectId of this.ctx.db.openIds()) void this.scans.migrateCredentialHelpers(projectId);
     });
+
+    // Only with the digest loaded; without it nothing here changes.
+    this.home.inject(["digest", "oplog"], (ctx) => void ctx.digest.source(digestSource(ctx, this)));
 
     this.home.inject(["tools"], (ctx) => {
       // A ticket an agent files while it holds none is the one it works: the terminal it speaks from takes it, so

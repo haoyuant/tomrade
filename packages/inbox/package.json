@@ -22,6 +22,7 @@
     "@tomradex/contracts": "workspace:*",
     "@tomradex/contributions": "workspace:*",
     "@tomradex/db": "workspace:*",
+    "@tomradex/digest": "workspace:*",
     "@tomradex/domain": "workspace:*",
     "@tomradex/fields": "workspace:*",
     "@tomradex/ipc": "workspace:*",

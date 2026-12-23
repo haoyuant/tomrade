@@ -211,13 +211,17 @@ export function shiftOrder(chosen: Item[]): Item[] {
 
 export type ShiftNote = { kind: "after" | "after-merge" | "outside" | "elsewhere"; keys: string[] } | null;
 
-/** Why a chosen ticket will not start at once, or at all: `open` holds every ticket still open, chosen or not. */
-export function shiftNote(item: Item, chosen: ReadonlySet<string>, open: ReadonlyMap<string, Item>, autoMerge: boolean): ShiftNote {
+/**
+ * Why a chosen ticket will not start at once, or at all: `open` holds every ticket still open, chosen or not. `gated` says
+ * which upstream tickets the run leaves for the person to merge.
+ */
+export function shiftNote(item: Item, chosen: ReadonlySet<string>, open: ReadonlyMap<string, Item>, gated: (id: string) => boolean): ShiftNote {
   const waits = item.blockedBy.flatMap((id) => open.get(id) ?? []);
   const outside = waits.filter((b) => !chosen.has(b.id));
   const stranded = outside.filter((b) => !atWorkElsewhere(b));
   if (stranded.length) return { kind: "outside", keys: stranded.map((b) => b.key) };
   if (outside.length && outside.length === waits.length) return { kind: "elsewhere", keys: outside.map((b) => b.key) };
   if (!waits.length) return null;
-  return { kind: autoMerge ? "after" : "after-merge", keys: waits.map((b) => b.key) };
+  const yours = waits.filter((b) => gated(b.id));
+  return yours.length ? { kind: "after-merge", keys: yours.map((b) => b.key) } : { kind: "after", keys: waits.map((b) => b.key) };
 }

@@ -27,11 +27,15 @@ class FakeCode extends Service {
   /** While set, a start waits for it, as a real one waits on its worktree and engine. */
   hold: Promise<void> | null = null;
   constructor(ctx: Context) { super(ctx, "codeLink"); }
-  summary() { return { links: [], session: null, proposals: [] }; }
+  /** The session that holds a ticket, by ticket id. */
+  sessions = new Set<string>();
+  started: { projectId: string; itemId: string }[] = [];
+  summary(_projectId: string, itemId: string) { return { links: [], session: this.sessions.has(itemId) ? { state: "working", blocked: null } : null, proposals: [] }; }
   resolve() { return { state: "accepted" }; }
   startDefaults() { return { mode: "run", engine: "test", options: { model: "deep" }, permissionMode: "auto" }; }
   async start(projectId: string, itemId: string, opts: StartOpts) {
     this.starts.push(opts);
+    this.started.push({ projectId, itemId });
     if (this.hold) await this.hold;
     if (this.gate && !(this.gate.gate === "blocked" && opts.allowBlocked) && !(this.gate.cause?.releasable && opts.releaseBranch)) return { ok: false, ...this.gate };
     const item = this.ctx.items.get(projectId, itemId)!;
@@ -459,5 +463,95 @@ describe("starting a ticket from IM", () => {
     await w.receive(act("go", confirm.content.actions![0].token, undefined, { group: true }));
     await w.said(/^Started/);
     expect(w.code.starts).toHaveLength(1);
+  });
+});
+
+describe("a start offered in a message nobody asked for", () => {
+  const YEAR = 365 * 86_400_000;
+  /** The person paired with this computer, with a direct chat open. */
+  const paired = async () => {
+    const w = await boot();
+    const im = w.ctx.settings.get().im as Record<string, unknown>;
+    w.ctx.settings.set({ ...w.ctx.settings.get(), im: ImSettings.parse({ ...im, identities: [{ connectionId: "bot", tenantId: "team", actorId: "owner", pairedAt: 1 }] }) });
+    await w.receive(say("hello", "hello"));
+    await w.said(/^re:hello$/);
+    await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
+    const offer = async (key: string, starts: { projectId: string; itemId: string; status: string }[]) => {
+      expect(w.ctx.im.announce({ key, title: `Digest ${key}`, body: "Ready to start", starts })).toBe(true);
+      return (await w.said(new RegExp(`^\\*\\*Digest ${key}\\*\\*`))).content.actions ?? [];
+    };
+    const make = (title: string, extra: Record<string, unknown> = {}) => w.ctx.items.create({ projectId: w.project.id, boardId: w.board.id, title, workType: "coding", status: "todo", by: "human", ...extra });
+    return { ...w, offer, make };
+  };
+
+  it("carries Start and Adjust settings for each ticket, and starts an unchanged ticket however late the press", async () => {
+    const w = await paired();
+    const second = w.make("Second");
+    const actions = await w.offer("d1", [{ projectId: w.project.id, itemId: w.item.id, status: "todo" }, { projectId: w.project.id, itemId: second.id, status: "todo" }, { projectId: w.project.id, itemId: "gone", status: "todo" }]);
+    expect(actions.map(a => a.label)).toEqual([`Start ${w.item.key}`, `Adjust settings ${w.item.key}`, `Start ${second.key}`, `Adjust settings ${second.key}`]);
+    // The offer outlives any other button, and the conversation the chat held when it was made.
+    const rows = w.ctx.im.store.all<{ expires_at: number }>("SELECT expires_at FROM plugin_im_actions WHERE token IN (?, ?)", actions[0]!.token, actions[2]!.token);
+    expect(rows.every(r => r.expires_at > Date.now() + 10 * YEAR)).toBe(true);
+    w.ctx.im.store.run("UPDATE plugin_im_actions SET created_at = created_at - ? WHERE token = ?", YEAR, actions[2]!.token);
+    await w.receive(say("new", "/new"));
+    await w.said(/^New conversation started$/);
+
+    await w.receive(act("late", actions[2]!.token));
+    await w.said(new RegExp(`^Started ${second.key} with Test\\.`));
+    expect(w.code.started).toEqual([{ projectId: w.project.id, itemId: second.id }]);
+    expect(w.code.starts[0]).toMatchObject({ mode: "run", engine: "test", options: { model: "deep" }, permissionMode: "auto" });
+    // The other ticket's buttons are still its own.
+    await w.receive(act("adjust", actions[1]!.token));
+    const card = await w.said(new RegExp(`^Start ${w.item.key}`));
+    expect(card.content.actions!.map(a => a.label)).toEqual(["Start"]);
+    await w.receive(act("go", card.content.actions![0]!.token));
+    await w.said(new RegExp(`^Started ${w.item.key} with Test\\.`));
+    expect(w.code.started.at(-1)).toEqual({ projectId: w.project.id, itemId: w.item.id });
+  });
+
+  it("one ticket is offered with plain Start and Adjust settings, and a message that offers nothing has no buttons", async () => {
+    const w = await paired();
+    expect((await w.offer("d1", [{ projectId: w.project.id, itemId: w.item.id, status: "todo" }])).map(a => a.label)).toEqual(["Start", "Adjust settings"]);
+    expect(await w.offer("d2", [])).toEqual([]);
+  });
+
+  it("does not start a ticket that moved, waits on another again, or was taken, and says which", async () => {
+    const w = await paired();
+    const [moved, blocked, taken, blocker] = [w.make("Moved"), w.make("Blocked"), w.make("Taken"), w.make("Blocker")];
+    const actions = await w.offer("d1", [moved, blocked, taken].map(i => ({ projectId: w.project.id, itemId: i.id, status: "todo" })));
+    w.ctx.items.update(w.project.id, moved.id, { status: "doing" }, "human");
+    w.ctx.items.addRelation(w.project.id, blocker.id, blocked.id);
+    w.code.sessions.add(taken.id);
+
+    await w.receive(act("a", actions[0]!.token));
+    await w.said(new RegExp(`^${moved.key} is now Doing, so it wasn't started\\.$`));
+    await w.receive(act("b", actions[2]!.token));
+    await w.said(new RegExp(`^${blocked.key} now waits on ${blocker.key}, so it wasn't started\\.$`));
+    await w.receive(act("c", actions[4]!.token));
+    await w.said(new RegExp(`^Someone is already working on ${taken.key}, so it wasn't started\\.$`));
+    expect(w.code.started).toEqual([]);
+    // Adjust settings shows what would run; its Start is held to the same check.
+    w.code.sessions.clear();
+    await w.receive(act("d", actions[5]!.token));
+    const card = await w.said(new RegExp(`^Start ${taken.key}`));
+    w.ctx.items.update(w.project.id, taken.id, { status: "backlog" }, "human");
+    await w.receive(act("e", card.content.actions![0]!.token));
+    await w.said(new RegExp(`^${taken.key} is now Backlog, so it wasn't started\\.$`));
+    expect(w.code.started).toEqual([]);
+  });
+
+  it("starts a ticket of another project where it lives, and says where to follow it", async () => {
+    const w = await paired();
+    const garden = w.ctx.projects.create({ name: "Garden", keyPrefix: "GAR" });
+    const board = w.ctx.boards.list(garden.id)[0] ?? w.ctx.boards.create({ projectId: garden.id, name: "Main" });
+    const rose = w.ctx.items.create({ projectId: garden.id, boardId: board.id, title: "Prune the roses", workType: "coding", status: "todo", by: "human" });
+    const actions = await w.offer("d1", [{ projectId: garden.id, itemId: rose.id, status: "todo" }]);
+    expect(actions.map(a => a.label)).toEqual(["Start", "Adjust settings"]);
+    await w.receive(act("go", actions[0]!.token));
+    const started = await w.said(new RegExp(`^Started ${rose.key} with Test\\.`));
+    expect(started.content.text).toContain("It runs in the project “Garden”. Switch this chat to it with /project to follow it.");
+    expect(started.content.actions ?? []).toEqual([]);
+    expect(w.code.started).toEqual([{ projectId: garden.id, itemId: rose.id }]);
+    expect(w.ctx.agent.store.threads(garden.id).some(t => t.itemId === rose.id)).toBe(true);
   });
 });

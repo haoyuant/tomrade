@@ -2008,6 +2008,62 @@ describe("starting a ticket", () => {
     expect(await codeLink.start(project.id, long.id, { mode: "terminal", message: huge })).toMatchObject({ ok: true, command: expect.stringMatching(/--query-file ".*prompt\.md"$/) });
   });
 
+  it("lets a terminal kept open after its run ends go on calling Tomrade as a session without a ticket, whichever way the run ended", async () => {
+    const { codeLink, ctx, project, repo, checkout, ticket } = await machine(codeRepo());
+    await ctx.repos.setCheckout(repo!.remote, checkout!);
+    ctx.settings.set({ ...ctx.settings.get(), codeLink: { terminal: "none" } });
+    const { Mcp } = await import("@tomradex/mcp");
+    await ctx.plugin(Mcp, { port: 0 });
+    await settle();
+    const ends: [string, (sessionId: string, token: string) => Promise<void>][] = [
+      ["its hook says SessionEnd", async (_id, token) => void (await fetch(ctx.mcp.eventUrlFor(token)!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "SessionEnd", session_id: "cli-end" }) }))],
+      ["code link ends it", async (id) => codeLink.sessions.end(project.id, id, "ended", true)],
+      ["its process is gone", async (id) => {
+        fs.writeFileSync(path.join(codeLink.sessionDir(id), "pid"), "99999\n");
+        codeLink.sessions.sweep(project.id);
+      }]
+    ];
+    for (const [how, end] of ends) {
+      const item = ticket(`Ended when ${how}`);
+      const started = await codeLink.start(project.id, item.id, { mode: "terminal" });
+      if (!started.ok) throw new Error(started.message);
+      const config = JSON.parse(fs.readFileSync(path.join(codeLink.sessionDir(started.sessionId), "mcp.json"), "utf8")) as { mcpServers: { tomrade: { url: string; headers: Record<string, string> } } };
+      const token = config.mcpServers.tomrade.headers["X-Tomrade-Run"];
+      const client = new Client({ name: "kept-open", version: "0" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(config.mcpServers.tomrade.url), { requestInit: { headers: { "X-Tomrade-Run": token } } }));
+      // While the run lasts, the backlog is not its to edit.
+      expect((await client.callTool({ name: "change_status", arguments: { id: item.id, status: "backlog" } })).isError, how).toBe(true);
+      await end(started.sessionId, token);
+      expect(codeLink.store.session(project.id, started.sessionId)!.state, how).toBe("ended");
+      const listed = await client.callTool({ name: "list_items", arguments: {} });
+      expect(listed.isError, how).not.toBe(true);
+      expect(JSON.stringify(listed.content)).toContain(item.key);
+      const filed = await client.callTool({ name: "create_item", arguments: { title: `Filed after ${how}` } });
+      expect(filed.isError, how).not.toBe(true);
+      expect(ctx.items.list({ projectId: project.id }).find((i) => i.title === `Filed after ${how}`)).toMatchObject({ updatedBy: "ai:mcp" });
+      await client.close();
+    }
+
+    // The run's worktree is gone and the person moved to the main checkout: the opening hook says Tomrade follows
+    // the session and names the MCP tools, and those tools answer over the old token.
+    const item = ticket("Moved to the main checkout");
+    const started = await codeLink.start(project.id, item.id, { mode: "terminal" });
+    if (!started.ok) throw new Error(started.message);
+    const config = JSON.parse(fs.readFileSync(path.join(codeLink.sessionDir(started.sessionId), "mcp.json"), "utf8")) as { mcpServers: { tomrade: { url: string; headers: Record<string, string> } } };
+    const token = config.mcpServers.tomrade.headers["X-Tomrade-Run"];
+    const worktree = codeLink.store.session(project.id, started.sessionId)!.worktree;
+    codeLink.sessions.end(project.id, started.sessionId, "ended", true);
+    if (worktree) fs.rmSync(worktree, { recursive: true, force: true });
+    const opening = await fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "SessionStart", session_id: "cli-after", cwd: checkout, source: "clear" }) });
+    expect(await opening.text()).toContain("Tomrade follows this session");
+    const client = new Client({ name: "kept-open", version: "0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(config.mcpServers.tomrade.url), { requestInit: { headers: { "X-Tomrade-Run": token } } }));
+    const listed = await client.callTool({ name: "list_items", arguments: {} });
+    expect(listed.isError).not.toBe(true);
+    expect(JSON.stringify(listed.content)).toContain(item.key);
+    await client.close();
+  });
+
   it("starts Gemini CLI and OpenCode only in a terminal, each with its own session-only MCP config", async () => {
     const world = await machine(codeRepo());
     const { codeLink, ctx, project, repo, checkout, ticket } = world;

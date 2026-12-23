@@ -12,6 +12,7 @@ import { FilesBlock } from "~/components/files/FilesBlock";
 import { RepositoriesBlock } from "./RepositoriesBlock";
 import { RulesBlock } from "./RulesBlock";
 import { RolesBlock } from "./RolesBlock";
+import { ReviewBlock } from "./ReviewBlock";
 import { BriefBlock } from "./BriefBlock";
 import { StorageBlock } from "./StorageBlock";
 import { errorSpec, useToast } from "~/lib/toast";
@@ -141,7 +142,7 @@ export function ProjectSettingsDialog({
   );
 }
 
-type ProjectSettingsPane = "overview" | "closed" | "rules" | "roles" | "brief" | "storage" | "repositories" | "files" | "lifecycle";
+type ProjectSettingsPane = "overview" | "closed" | "rules" | "roles" | "review" | "brief" | "storage" | "repositories" | "files" | "lifecycle";
 
 /** What the closed-days switch turns on with. */
 const DEFAULT_CLOSED_DAYS = 30;
@@ -299,6 +300,12 @@ function SettingsFace({ project, onClose, onRequestDelete, section }: { project:
       label: t("roles.label"),
       icon: "i-tag",
       render: () => <><SectionHead title={t("roles.label")}>{t("roles.lede")}</SectionHead><RolesBlock projectId={project.id} /></>
+    },
+    {
+      id: "review",
+      label: t("codeLink.projectReviewLabel"),
+      icon: "i-eye",
+      render: () => <><SectionHead title={t("codeLink.projectReviewLabel")}>{t("codeLink.projectReviewLede")}</SectionHead><ReviewBlock projectId={project.id} /></>
     },
     {
       id: "brief",

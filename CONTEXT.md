@@ -78,3 +78,22 @@ is an ordinary one on the thread.
 Concurrent independent evidence additions merge. Incompatible deliveries,
 conflicting reviews or undo that would break submitted references stop sync for
 reconciliation rather than silently declaring a false completion.
+
+**Digest**:
+What changed in a project since the person was last told, as facts gathered
+with no model. A fact's id changes only when what it describes changes, so a
+fact that still stands is news once. Each project has one position on this
+machine: reading leaves it where it is, telling the person moves it, and
+everything that tells (the assistant, a digest sent on its own) shares it. The
+facts come from sources, registered by the packages that own them. A person
+may ask for one every few hours, on the hour, in place of a notice per event;
+what needs them now is never held back for it. A digest sent to a chat offers
+Start on the tickets that just became ready; nothing starts without that press.
+_Avoid_: Workcheck, roundup, summary
+
+**Quiet hours**:
+The times of day a person asked not to be disturbed. Nothing is sent to their
+direct chat or their phone then, except what needs them now when they asked
+for that, and except a chat they are writing in. When the hours end, one
+**Digest** says what happened. Notifications on the computer are not held: the
+system has its own focus mode. A group chat is not held: it is not theirs alone.

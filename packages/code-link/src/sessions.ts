@@ -371,6 +371,8 @@ export class Sessions {
     return {
       author,
       projectId: session.projectId,
+      // The person often keeps talking to the agent after its run: it goes on as a session without a ticket.
+      outlive: true,
       execute: async (name: string, args: unknown, signal?: AbortSignal) => {
         if (OUT_OF_SCOPE_TOOLS.has(name)) {
           throw new Error(`${name}: a coding session cannot edit the backlog or another ticket — finish the current ticket, then use a separate planning or coding session`);
@@ -854,6 +856,21 @@ export class Sessions {
     });
     const moved = (!!state && state !== session.state) || asks || (ask !== undefined && (ask === null ? session.ask !== null : !sameAsk(ask, session.ask))) || (patch.blocked !== undefined && patch.blocked !== session.blocked) || (!!patch.herdrPane && patch.herdrPane !== session.herdrPane) || (!!patch.terminal && patch.terminal !== session.terminal);
     this.options.onChange(projectId, moved ? "moved" : "doing");
+    if (patch.herdrPane && patch.herdrPane !== session.herdrPane) this.leavePane(sessionId, patch.herdrPane, patch.externalId ?? session.externalId);
+  }
+
+  /**
+   * A pane runs one agent at a time: another conversation there now means the one before left it without its end
+   * being heard, so its sessions end as that end would have ended them.
+   */
+  private leavePane(sessionId: string, pane: string, conversation: string | null): void {
+    if (!conversation) return;
+    for (const projectId of this.ctx.db.openIds()) {
+      for (const s of this.store.sessions(projectId, { live: true })) {
+        if (s.id === sessionId || s.herdrPane !== pane || !s.externalId || s.externalId === conversation || s.state === "lost") continue;
+        this.end(projectId, s.id, "ended", false, `pane ${pane} now runs conversation ${conversation}`);
+      }
+    }
   }
 
   /** `quiet` skips the follow-up rescan, for sessions closed because their tickets are already done; `why` goes to the log. */

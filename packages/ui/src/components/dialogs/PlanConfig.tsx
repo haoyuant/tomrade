@@ -105,6 +105,7 @@ export function NodeConfigPanel({ item, rule, override, engines, allEngines, onC
           </select>
         </Field>
       </div>
+      {config.autoMerge === false && <p className="meta-txt" data-testid="plan-config-gate-hint">{t("nightShift.gateHint")}</p>}
       {override && <button type="button" className="tlink" data-testid="plan-config-reset" onClick={() => onChange(null)}>{t("nightShift.resetNode")}</button>}
       </div>
       </Fold>
@@ -170,6 +171,7 @@ function RuleEditor({ rule, index, count, engines, onChange, onDelete, onMove }:
           </Field>
         </div>
       )}
+      {!rule.then.skip && rule.then.autoMerge === false && <p className="meta-txt">{t("nightShift.gateHint")}</p>}
       <Field label={t("nightShift.thenNotOn")} htmlFor={`${id}-not-on`}>
         <input
           id={`${id}-not-on`}

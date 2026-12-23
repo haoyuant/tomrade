@@ -17,7 +17,7 @@ export function StartReviewPrefs({ projectId, itemId, disabled }: { projectId: s
   const prefs = useTicketReviewPrefs(projectId, itemId);
   const set = useSetTicketReviewPrefs(projectId, itemId);
   if (!prefs.data) return null;
-  const { own, machine } = prefs.data;
+  const { own, follows } = prefs.data;
   const onOff = (value: boolean) => t(value ? "codeLink.settingOn" : "codeLink.settingOff");
   const change = (patch: Partial<TicketReviewPrefs>) => set.mutate(patch, { onError: (error) => toast({ body: readableError(error) }) });
   const busy = disabled || set.isPending;
@@ -28,7 +28,7 @@ export function StartReviewPrefs({ projectId, itemId, disabled }: { projectId: s
         <div className="field" style={{ flex: 1 }}>
           <label htmlFor="stReviewAuto">{t("codeLink.reviewAutoLabel")}</label>
           <select id="stReviewAuto" className="select" data-testid="start-review-auto" value={choiceOf(own.autoReview)} disabled={busy} onChange={(event) => change({ autoReview: valueOf(event.target.value) })}>
-            <option value="follow">{t("codeLink.reviewFollow", { value: onOff(machine.autoReview) })}</option>
+            <option value="follow">{t("codeLink.reviewFollow", { value: onOff(follows.autoReview) })}</option>
             <option value="on">{t("codeLink.reviewOn")}</option>
             <option value="off">{t("codeLink.reviewOff")}</option>
           </select>
@@ -36,7 +36,7 @@ export function StartReviewPrefs({ projectId, itemId, disabled }: { projectId: s
         <div className="field" style={{ flex: 1 }}>
           <label htmlFor="stReviewHandBack">{t("codeLink.reviewHandBackLabel")}</label>
           <select id="stReviewHandBack" className="select" data-testid="start-review-hand-back" value={choiceOf(own.autoHandBack)} disabled={busy} onChange={(event) => change({ autoHandBack: valueOf(event.target.value) })}>
-            <option value="follow">{t("codeLink.reviewFollow", { value: onOff(machine.autoHandBack) })}</option>
+            <option value="follow">{t("codeLink.reviewFollow", { value: onOff(follows.autoHandBack) })}</option>
             <option value="on">{t("codeLink.handBackOn")}</option>
             <option value="off">{t("codeLink.handBackOff")}</option>
           </select>

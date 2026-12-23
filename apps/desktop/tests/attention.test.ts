@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const shown = vi.hoisted(() => [] as string[]);
+const badge = vi.hoisted(() => [] as number[]);
 vi.mock("electron", () => ({
-  app: { on: () => {}, off: () => {}, setBadgeCount: () => {} },
+  app: { on: () => {}, off: () => {}, setBadgeCount: (n: number) => void badge.push(n) },
   BrowserWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
   Notification: class {
     static isSupported = () => true;
@@ -234,32 +235,24 @@ describe("the attention row", () => {
   afterEach(() => {
     for (const dispose of disposers.splice(0)) dispose();
     shown.length = 0;
+    badge.length = 0;
   });
   const start = () => {
-    const state = {
-      sessions: [] as unknown[], client: false, cells: undefined as Record<string, number> | undefined, interrupted: [] as { id: string; itemId: string | null; engine: string; error: string }[],
-      suspected: [] as { projectId: string; threadId: string; itemId: string | null; engine: string; text: string }[],
-      merges: [] as { key: string; projectId: string; itemId: string; threadId: string | null; text: string }[]
-    };
+    const state = { client: false, cells: undefined as Record<string, number> | undefined, asked: 0, prefs: {} as Partial<NotificationPrefs>, quiet: false };
     const listeners = new Map<string, Listener>();
     const sent: unknown[][] = [];
     const revealed: unknown[][] = [];
     const services: Record<string, unknown> = {
-      codeLink: { sessionsOf: () => state.sessions, mergeNotices: () => state.merges, showSession: async (...args: unknown[]) => (revealed.push(args), true) },
-      db: { openIds: () => ["p"] },
-      terminals: { kind: "herdr" },
-      herdr: { clientAttached: async () => state.client },
-      watchdog: { notices: () => state.suspected }
+      codeLink: { showSession: async (...args: unknown[]) => (revealed.push(args), true) },
+      herdr: { clientAttached: async () => state.client }
     };
     const ctx = {
       settings: { register: () => {}, locale: () => "en", get: () => ({}) },
-      agent: {
-        codeEngines: () => [{ id: "claude", title: "Claude Code" }], activities: () => [],
-        store: {
-          thread: () => null, messages: () => [],
-          interruptedThreads: () => state.interrupted,
-          interruptedRun: (_projectId: string, threadId: string) => ({ error: state.interrupted.find((th) => th.id === threadId)?.error ?? null })
-        }
+      agent: { codeEngines: () => [{ id: "claude", title: "Claude Code" }], store: { messages: () => [] } },
+      attention: {
+        refresh: () => void state.asked++,
+        prefs: () => ({ ...NOTIFICATIONS_SECTION.defaults, ...state.prefs }),
+        holds: (urgent: boolean) => state.quiet && !(urgent && state.prefs.quietUrgent === true)
       },
       get: (name: string) => services[name],
       bail: (name: string) => (name === "codeLink/session-cells" ? state.cells : undefined),
@@ -270,83 +263,76 @@ describe("the attention row", () => {
       logger: { warn: () => {} }
     };
     attention.apply(ctx as never, { waitingDelayMs: 0 });
-    return { state, listeners, sent, revealed };
+    /** The list as `ctx.attention` read it. */
+    const listed = async (entries: AttentionEntry[]) => {
+      listeners.get("attention/changed")!(entries);
+      await vi.advanceTimersByTimeAsync(50);
+    };
+    return { state, listeners, sent, revealed, listed };
   };
-  const waitingIn = (id: string, pane: string | null) => ({ id, state: "waiting", threadId: null, itemIds: [], agent: "claude", activity: "Allow command?", summary: null, herdrPane: pane });
+
+  it("asks for the list when it starts, counts it on the badge, and leaves what waited at launch untold", async () => {
+    const { state, listed } = start();
+    expect(state.asked).toBe(1);
+    await listed([entry("thread:a", "question")]);
+    expect(badge).toEqual([1]);
+    expect(shown).toEqual([]);
+    await listed([entry("thread:a", "question"), entry("merge:i1", "waiting", { who: "Tomrade" })]);
+    expect(badge).toEqual([1, 2]);
+    expect(shown).toEqual(["Tomrade is waiting for you"]);
+  });
+
+  it("in quiet hours sends nothing to a phone, still notifies on the desktop, and lets what waits on the person through when asked to", async () => {
+    const posted: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => (posted.push(url), { ok: true, status: 200, text: async () => "" }));
+    try {
+      const { state, listed, listeners } = start();
+      state.prefs = { away: "push", pushNtfyCredential: "https://ntfy.sh/topic" };
+      await listed([]);
+      state.quiet = true;
+      await listed([entry("thread:a", "question")]);
+      listeners.get("nightShift/briefed")!({ id: "s1" }, { title: "Your night shift is done", body: "" });
+      listeners.get("nightShift/step")!({ id: "s1" }, [], { title: "TOM-1 stopped", body: "" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(posted).toEqual([]);
+      expect(shown).toEqual(["Claude Code is asking you something"]);
+
+      state.prefs = { ...state.prefs, quietUrgent: true };
+      await listed([entry("thread:a", "question"), entry("thread:b", "permission")]);
+      listeners.get("nightShift/briefed")!({ id: "s2" }, { title: "Your night shift is done", body: "" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(posted).toHaveLength(1);
+      listeners.get("nightShift/step")!({ id: "s2" }, [], { title: "TOM-2 stopped", body: "" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(posted).toHaveLength(2);
+
+      state.quiet = false;
+      listeners.get("nightShift/briefed")!({ id: "s3" }, { title: "Your night shift is done", body: "" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(posted).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("leaves a herdr pane's session to herdr while a client of its own shows it, and tells it otherwise", async () => {
-    const { state, listeners } = start();
-    await vi.advanceTimersByTimeAsync(300);
+    const { state, listed } = start();
+    await listed([]);
     state.client = true;
-    state.sessions = [waitingIn("s1", "w1:p1")];
-    listeners.get("codeLink/changed")!("p");
-    await vi.advanceTimersByTimeAsync(300);
+    await listed([entry("session:s1", "waiting", { toldIn: "herdr" })]);
     expect(shown).toEqual([]);
     // only Tomrade's Terminal window shows the panes: nobody else tells the person
     state.client = false;
-    state.sessions = [waitingIn("s1", "w1:p1"), waitingIn("s2", "w1:p2")];
-    listeners.get("codeLink/changed")!("p");
-    await vi.advanceTimersByTimeAsync(300);
+    await listed([entry("session:s1", "waiting", { toldIn: "herdr" }), entry("session:s2", "waiting", { toldIn: "herdr" })]);
     expect(shown).toEqual(["Claude Code is waiting for you"]);
   });
 
-  it("lists a merge Tomrade could not make as waiting on the person, until it is no longer", async () => {
-    const { state, listeners, sent } = start();
-    const listed = () => (sent.filter(([channel]) => channel === "attention.changed").at(-1)?.[1] ?? []) as AttentionEntry[];
-    await vi.advanceTimersByTimeAsync(300);
-    state.merges = [{ key: "i1", projectId: "p", itemId: "i1", threadId: "t", text: "TOM-1 was not merged: it conflicts with main" }];
-    listeners.get("codeLink/changed")!("p");
-    await vi.advanceTimersByTimeAsync(300);
-    expect(listed()).toEqual([expect.objectContaining({ key: "merge:i1", threadId: "t", itemId: "i1", kind: "waiting", who: "Tomrade", text: "TOM-1 was not merged: it conflicts with main" })]);
-    expect(shown).toEqual(["Tomrade is waiting for you"]);
-    state.merges = [];
-    listeners.get("codeLink/changed")!("p");
-    await vi.advanceTimersByTimeAsync(300);
-    expect(listed()).toEqual([]);
-  });
-
-  it("lists a conversation the app's closing interrupted as stopped, in what its note said, until it is no longer", async () => {
-    const { state, listeners, sent } = start();
-    const listed = () => (sent.filter(([channel]) => channel === "attention.changed").at(-1)?.[1] ?? []) as AttentionEntry[];
-    state.interrupted = [{ id: "t", itemId: null, engine: "loop", error: "Interrupted — the app closed while this run was in progress." }];
-    await vi.advanceTimersByTimeAsync(300);
-    expect(listed()).toEqual([expect.objectContaining({ key: "thread:t", threadId: "t", kind: "stuck", who: null, text: "Interrupted — the app closed while this run was in progress.", interrupted: true })]);
-    // there at launch, and told all the same
+  it("tells a conversation the app's closing interrupted though it was there at launch, and a run the watchdog suspects", async () => {
+    const { listed } = start();
+    await listed([entry("thread:t", "stuck", { who: null, interrupted: true })]);
     expect(shown).toEqual(["The assistant stopped"]);
-    state.interrupted = [];
-    listeners.get("agent/interrupted-changed")!("p", "t");
-    await vi.advanceTimersByTimeAsync(300);
-    expect(listed()).toEqual([]);
-  });
-
-  it("lists a run the watchdog suspects as that, says so in its own words, and drops it when it no longer is", async () => {
-    const { state, listeners, sent } = start();
-    const listed = () => (sent.filter(([channel]) => channel === "attention.changed").at(-1)?.[1] ?? []) as AttentionEntry[];
-    await vi.advanceTimersByTimeAsync(300);
-    state.suspected = [{ projectId: "p", threadId: "t", itemId: null, engine: "claude", text: "No activity for 16 min." }];
-    listeners.get("watchdog/changed")!();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(listed()).toEqual([expect.objectContaining({ key: "thread:t", threadId: "t", kind: "suspect", who: null, text: "No activity for 16 min." })]);
-    expect(shown).toEqual(["The assistant may be stuck"]);
-    state.suspected = [];
-    listeners.get("watchdog/changed")!();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(listed()).toEqual([]);
-  });
-
-  it("lets a real wait speak for a conversation the watchdog also suspects, and opens a background run by its session", async () => {
-    const { state, listeners, sent } = start();
-    const listed = () => (sent.filter(([channel]) => channel === "attention.changed").at(-1)?.[1] ?? []) as AttentionEntry[];
-    await vi.advanceTimersByTimeAsync(300);
-    state.sessions = [{ id: "s1", state: "waiting", threadId: "t", itemIds: [], agent: "claude", activity: "Allow?", summary: null, herdrPane: null }];
-    state.suspected = [{ projectId: "p", threadId: "t", itemId: null, engine: "claude", text: "No activity." }];
-    listeners.get("watchdog/changed")!();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(listed()).toEqual([expect.objectContaining({ key: "thread:t", kind: "waiting" })]);
-    state.sessions = [{ id: "s1", state: "running", threadId: "t", itemIds: [], agent: "claude", activity: null, summary: null, herdrPane: null }];
-    listeners.get("watchdog/changed")!();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(listed()).toEqual([expect.objectContaining({ key: "thread:t", kind: "suspect", sessionId: "s1" })]);
+    await listed([entry("thread:t", "stuck", { who: null, interrupted: true }), entry("thread:u", "suspect", { who: null })]);
+    expect(shown).toEqual(["The assistant stopped", "The assistant may be stuck"]);
   });
 
   it("opens a terminal session in its cell while its Terminal window is open, and in the main window's panel otherwise", async () => {

@@ -5,6 +5,7 @@ import type { Author, FieldDef, Item, Priority } from "@tomradex/domain";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/contributions";
 import type {} from "@tomradex/db";
+import type {} from "@tomradex/digest";
 import type {} from "@tomradex/fields";
 import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/items";
@@ -496,6 +497,16 @@ export class Inbox extends Service {
       ctx.ipc.handle("inbox.suggest", (projectId, entryId) => inbox().suggest(projectId, entryId));
       ctx.ipc.handle("inbox.adopt", (projectId, entryId, opts) => inbox().adopt(projectId, entryId, opts ?? {}));
       ctx.on("inbox/changed", (projectId) => ctx.ipc.send("inbox.changed", projectId));
+    });
+    // What waits for triage, in a digest: told again when something newer arrives. Only with the digest loaded.
+    ctx.inject(["digest"], (ctx) => {
+      ctx.digest.source({
+        id: "inbox",
+        facts: (projectId) => {
+          const count = this.count(projectId);
+          return count > 0 ? [{ id: `inbox:${this.list(projectId)[0]?.id ?? count}`, section: "inbox", data: { count } }] : [];
+        }
+      });
     });
     ctx.inject(["contributions"], (ctx) => {
       ctx.contributions.sidebarModule({ id: "inbox", title: () => this.words()("module"), icon: "i-inbox", opens: "inbox", count: ({ projectId }) => this.count(projectId), badge: true });

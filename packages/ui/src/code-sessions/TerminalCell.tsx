@@ -14,6 +14,7 @@ import { fileLinks } from "./fileLinks";
 import { clipboardKey, isInterrupt, modifiedEnter } from "./keys";
 import { offerClipboard } from "./clipboard";
 import { frameBatch } from "./frames";
+import { heldFrames } from "./held";
 
 /** Every cell's fit, once a frame and together. */
 const fits = frameBatch();
@@ -248,21 +249,56 @@ export function TerminalCell({ cell, sessionId, pane, tokens, font, labels, auto
     const clipboard = offerClipboard(cell, { canCopy, copy: () => { copy(); refocus(); }, paste: () => { paste(); refocus(); } });
     // The last frame handed to xterm; a snapshot says it is of the screen as of this one.
     let seq = 0;
+    const attach = () => send({ type: "attach", cell, sessionId: attachAs.current, cols: terminal.cols, rows: terminal.rows });
+    // A cell nobody can see (the window hidden, the cell folded or scrolled away) parses nothing: it keeps its frames
+    // and draws them in one go when it shows, or, when too many went by, attaches again for the pane's whole screen.
+    const held = heldFrames();
+    let onScreen = true;
+    let repainting = false;
+    const seen = () => onScreen && document.visibilityState !== "hidden";
+    const catchUp = () => {
+      const due = held.take();
+      if (due) {
+        seq = due.seq;
+        terminal.write(due.bytes);
+      } else if (held.stale && !repainting) {
+        repainting = true;
+        attach();
+      }
+    };
+    const sight = new IntersectionObserver((entries) => {
+      onScreen = entries.at(-1)?.isIntersecting ?? onScreen;
+      if (seen()) catchUp();
+    });
+    sight.observe(el);
+    const shown = () => seen() && catchUp();
+    document.addEventListener("visibilitychange", shown);
     const off = onCell(cell, (post) => {
       if (post.type === "frame") {
-        seq = post.seq;
-        terminal.write(post.bytes);
+        if (post.full) repainting = false;
+        if (seen() && !held.stale) {
+          catchUp();
+          seq = post.seq;
+          terminal.write(post.bytes);
+        } else {
+          held.hold(post);
+          if (seen()) catchUp();
+        }
       } else if (post.type === "scrolled") {
         setScroll({ offset: post.offset, max: post.max, rows: post.rows });
       } else if (post.type === "reattach") setAttempt((n) => n + 1);
       else if (post.type === "closed") setClosed(post.reason);
       else if (post.type === "snapshot") {
+        // The recording needs the screen as it is: a hidden cell catches up first. A stale one attaches again, which
+        // starts the recording afresh and asks anew.
+        catchUp();
+        if (held.stale) return;
         // Taken once every frame before it is on the screen: xterm draws what it was given in order.
         const asOf = seq;
         terminal.write("", () => send({ type: "snapshot", cell, token: post.token, seq: asOf, width: terminal.cols, height: terminal.rows, bytes: new TextEncoder().encode(serialize.serialize({ excludeModes: true, excludeAltBuffer: true })) }));
       }
     });
-    send({ type: "attach", cell, sessionId: attachAs.current, cols: terminal.cols, rows: terminal.rows });
+    attach();
     const input = terminal.onData((data) => send({ type: "input", cell, data }));
     const sized = terminal.onResize(({ cols, rows }) => send({ type: "resize", cell, cols, rows }));
     terminal.attachCustomWheelEventHandler((e) => {
@@ -320,7 +356,11 @@ export function TerminalCell({ cell, sessionId, pane, tokens, font, labels, auto
     const refit = () => {
       try {
         const dims = fit.proposeDimensions();
-        if (dims && Number.isFinite(dims.cols) && Number.isFinite(dims.rows) && (dims.cols !== terminal.cols || dims.rows !== terminal.rows)) fit.fit();
+        if (dims && Number.isFinite(dims.cols) && Number.isFinite(dims.rows) && (dims.cols !== terminal.cols || dims.rows !== terminal.rows)) {
+          // What was held drew at the old size: it goes in before the grid changes, as it would have.
+          catchUp();
+          fit.fit();
+        }
       } catch {
         // hidden for a moment
       }
@@ -330,6 +370,8 @@ export function TerminalCell({ cell, sessionId, pane, tokens, font, labels, auto
     if (focusOnAttach.current) terminal.focus();
     return () => {
       observer.disconnect();
+      sight.disconnect();
+      document.removeEventListener("visibilitychange", shown);
       fits.cancel(refit);
       clipboard();
       selection.dispose();
