@@ -1,13 +1,13 @@
 import type { Item } from "@tomradex/domain";
-import type { PickupEvent, Stream } from "./rules.js";
-import type { PickupRecord } from "./store.js";
+import type { PickupEvent } from "./rules.js";
+import type { PickupRecord, Stretch } from "./store.js";
 
 export interface LiveScope {
   projectId: string;
   /** When the source's oldest rule was turned on. */
   since: number;
-  /** Events of this source that were still going on at the last look. */
-  open: (Stream & { eventId: string })[];
+  /** What is on record of this source's events that go on over time. */
+  known: Stretch[];
 }
 
 export interface LiveEvents {
@@ -25,8 +25,8 @@ export interface PickupSource {
   /** Null when it can be read in this project; otherwise why not, in the person's language. */
   unavailable(projectId: string): Promise<string | null>;
   live(scope: LiveScope): Promise<LiveEvents>;
-  /** What already happened since `from`, newest first, to try a rule on. */
-  past(projectId: string, from: number): Promise<PickupEvent[]>;
+  /** What already happened since `from`, newest first, to try a rule on. `cut`: nothing before it could be read. */
+  past(projectId: string, from: number): Promise<{ events: PickupEvent[]; cut?: number | null }>;
   /** A person asked for a ticket of it. */
   take(projectId: string, record: PickupRecord): Promise<Item>;
 }

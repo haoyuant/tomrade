@@ -80,7 +80,7 @@ describe("off", () => {
   it("asks no model and reads no source without a rule that is on, or with the project's switch off", async () => {
     const t = await boot();
     const read = vi.fn(async () => ({ events: [] }));
-    t.s.source({ id: "probe", title: () => "Probe", conditional: true, unavailable: async () => null, live: read, past: async () => [], take: vi.fn() });
+    t.s.source({ id: "probe", title: () => "Probe", conditional: true, unavailable: async () => null, live: read, past: async () => ({ events: [] }), take: vi.fn() });
     const rule = t.rule({ source: "probe" });
     await t.look("probe");
     await t.s.setOn(t.p, true);
@@ -188,18 +188,39 @@ describe("a new inbox entry", () => {
     expect(t.llm.asked).toHaveLength(30);
   });
 
-  it("is written down as not taken when the model fails, and dropped when the rule changed meanwhile", async () => {
+  it("is written down as not taken once the model failed three times, and dropped when the rule changed meanwhile", async () => {
     const t = await boot();
     await t.s.setOn(t.p, true);
     const rule = t.rule();
     t.llm.answer = () => { throw new Error("timed out"); };
     await t.arrive("A");
-    await t.look();
+    // Left alone for an hour after each failure, so an outage does not use up the day.
+    const clock = vi.spyOn(Date, "now");
+    const start = Date.now();
+    for (const hour of [0, 0, 1.1, 2.2]) {
+      clock.mockReturnValue(start + hour * 3_600_000);
+      await t.look();
+      if (hour < 2) expect(t.live(rule.id)).toEqual([]);
+    }
+    expect(t.llm.asked).toHaveLength(3);
     expect(t.live(rule.id)).toMatchObject([{ outcome: "failed", reason: "It could not be judged: timed out" }]);
+    clock.mockReturnValue(start + 4 * 3_600_000);
     t.llm.answer = () => (t.rule({ id: rule.id, condition: "Something else" }), { rules: [{ id: "R1", verdict: "no", reason: "" }] });
     await t.arrive("B");
     await t.look();
+    clock.mockRestore();
     expect(t.live(rule.id).map((r) => [r.title, r.stale])).toEqual([["Report A", true]]);
+  });
+
+  it("takes turns: people with access first, and nobody's flood holds up the others", async () => {
+    const t = await boot();
+    await t.s.setOn(t.p, true);
+    t.rule();
+    for (let i = 0; i < 3; i++) await t.arrive(`FLOOD${i}`, { reporter: "loud", receivedAt: Date.now() + i });
+    await t.arrive("OTHER", { reporter: "kim", receivedAt: Date.now() + 100 });
+    await t.arrive("OURS", { standing: "trusted", receivedAt: Date.now() + 200 });
+    await t.look();
+    expect(t.llm.asked.map((a) => /Report (\w+)/.exec(a.user)![1])).toEqual(["OURS", "FLOOD0", "OTHER", "FLOOD1", "FLOOD2"]);
   });
 
   it("becomes a ticket only when a person says so, once", async () => {
@@ -226,7 +247,7 @@ describe("something that goes on", () => {
     let now: PickupEvent[] = [];
     let ended: { eventId: string; at: number; note: string }[] = [];
     const open = vi.fn();
-    t.s.source({ id: "ci", title: () => "CI", conditional: false, unavailable: async () => null, live: async (scope) => (open(scope.open), { events: now, recovered: ended }), past: async () => now, take: vi.fn() });
+    t.s.source({ id: "ci", title: () => "CI", conditional: false, unavailable: async () => null, live: async (scope) => (open(scope.known), { events: now, recovered: ended }), past: async () => ({ events: now }), take: async (projectId) => t.items.create({ projectId, boardId: t.board.id, title: "Fix CI", by: "human" }) });
     await t.s.setOn(t.p, true);
     const rule = t.rule({ source: "ci", condition: "ignored here" });
     const see = async (events: PickupEvent[], recovered: typeof ended = []) => {
@@ -235,7 +256,7 @@ describe("something that goes on", () => {
       await t.look("ci");
       return t.live(rule.id);
     };
-    return { ...t, s: t.s, rule, see, open };
+    return { ...t, s: t.s, rule, see, open, save: t.rule };
   }
 
   it("is one record from the first failure to its proof to its end, with no model", async () => {
@@ -246,14 +267,47 @@ describe("something that goes on", () => {
     expect(await t.see([failing({ state: "ready", recoveredAt: 9 })])).toMatchObject([{ outcome: "matched", recoveredAt: 9 }]);
     expect(t.llm.asked).toEqual([]);
     await t.see([]);
-    expect(t.open.mock.calls.at(-1)).toEqual([[]]);
-    expect(t.open.mock.calls[1]).toEqual([[{ eventId: "ci:1", key: "k", from: 1, last: 1 }]]);
+    expect(t.open.mock.calls[1]).toEqual([[{ eventId: "ci:1", key: "k", from: 1, last: 1, ended: false }]]);
+    expect(t.open.mock.calls.at(-1)).toEqual([[{ eventId: "ci:1", key: "k", from: 1, last: 2, ended: true }]]);
   });
 
   it("does not count when it passed before there was proof", async () => {
     const t = await ci();
     await t.see([failing()]);
     expect(await t.see([], [{ eventId: "ci:1", at: 5, note: "Passed." }])).toMatchObject([{ outcome: "recovered", reason: "Passed.", recoveredAt: 5 }]);
+  });
+
+  it("keeps its ticket and what the person said when a trial is run again", async () => {
+    const t = await ci();
+    await t.see([failing({ state: "ready" })]);
+    await t.s.replay(t.p, t.rule.id);
+    const key = { mode: "replay" as const, eventId: "ci:1", ruleId: t.rule.id };
+    const item = await t.s.take(t.p, key);
+    t.s.mark(t.p, key, true);
+    await t.s.replay(t.p, t.rule.id);
+    expect(t.s.records(t.p, t.rule.id).replay).toMatchObject([{ itemId: item.id, wrong: true }]);
+    expect((await t.s.take(t.p, key)).id).toBe(item.id);
+    expect((await t.s.take(t.p, { ...key, mode: "live" })).id).toBe(item.id);
+  });
+
+  it("does not count on a first failure from before the rule was turned on again", async () => {
+    const t = await ci();
+    await t.see([failing({ at: Date.now() })]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await t.s.setOn(t.p, false);
+    await t.s.setOn(t.p, true);
+    expect(await t.see([failing({ state: "ready" })])).toEqual([]);
+  });
+
+  it("forgets a problem with its source once no rule looks there", async () => {
+    const t = await ci();
+    t.s.source({ id: "ci", title: () => "CI", conditional: false, unavailable: async () => null, live: async () => { throw new Error("no access"); }, past: async () => ({ events: [] }), take: vi.fn() });
+    await t.look("ci");
+    const problem = async () => (await t.s.view(t.p)).sources.find((source) => source.id === "ci")!.problem;
+    expect(await problem()).toBe("no access");
+    t.save({ id: t.rule.id, source: "ci", on: false });
+    await t.look("ci");
+    expect(await problem()).toBeNull();
   });
 
   it("stays out of sight when it began before the rule, and is not taken for new later", async () => {
@@ -311,7 +365,12 @@ it("adds one line to a digest, until it is answered", async () => {
   await t.arrive("A");
   await t.look();
   expect(await said()).toEqual(["1 thing matched a pickup rule: Report A. Nothing was started."]);
-  t.s.mark(t.p, { mode: "live", eventId: t.live(rule.id)[0]!.eventId, ruleId: rule.id }, true);
+  const wrong = { mode: "live" as const, eventId: t.live(rule.id)[0]!.eventId, ruleId: rule.id };
+  t.s.mark(t.p, wrong, true);
+  expect(await said()).toEqual([]);
+  t.s.mark(t.p, wrong, false);
+  expect(await said()).toHaveLength(1);
+  t.s.remove(t.p, rule.id);
   expect(await said()).toEqual([]);
 });
 

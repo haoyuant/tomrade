@@ -25,9 +25,19 @@ CREATE TABLE IF NOT EXISTS plugin_pickup_records (
   stream_key   TEXT,
   stream_from  INTEGER,
   stream_last  INTEGER,
-  item_id      TEXT,
-  wrong        INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (project_id, mode, event_id, rule_id)
+);
+CREATE TABLE IF NOT EXISTS plugin_pickup_tickets (
+  project_id TEXT NOT NULL,
+  event_id   TEXT NOT NULL,
+  item_id    TEXT NOT NULL,
+  PRIMARY KEY (project_id, event_id)
+);
+CREATE TABLE IF NOT EXISTS plugin_pickup_wrong (
+  project_id TEXT NOT NULL,
+  event_id   TEXT NOT NULL,
+  rule_id    TEXT NOT NULL,
+  PRIMARY KEY (project_id, event_id, rule_id)
 );
 CREATE TABLE IF NOT EXISTS plugin_pickup_days (
   project_id TEXT NOT NULL,
@@ -43,6 +53,9 @@ CREATE TABLE IF NOT EXISTS plugin_pickup_days (
 /** The rules are this machine's, and so is what came of them. */
 export const TABLES = {
   plugin_pickup_records: { project: "project_id", export: false },
+  // What a person answered, apart from the records: a trial run again starts those over.
+  plugin_pickup_tickets: { project: "project_id", export: false },
+  plugin_pickup_wrong: { project: "project_id", export: false },
   plugin_pickup_days: { project: "project_id", export: false }
 } as const;
 
@@ -104,22 +117,42 @@ export interface RecordKey {
 
 export type NewRecord = RecordKey & { ruleHash: string; source: string; outcome: Outcome; reason: string; quote: string | null };
 
+/** Records with what a person answered; filter on `r.`. */
+const RECORDS = `SELECT r.*, t.item_id AS item_id, w.event_id IS NOT NULL AS wrong FROM plugin_pickup_records r
+  LEFT JOIN plugin_pickup_tickets t ON t.project_id = r.project_id AND t.event_id = r.event_id
+  LEFT JOIN plugin_pickup_wrong w ON w.project_id = r.project_id AND w.event_id = r.event_id AND w.rule_id = r.rule_id`;
+
 /** How many of a rule's records are shown. */
 const SHOWN = 100;
+
+/** One stretch of something that goes on over time. */
+export interface Stretch extends Stream {
+  eventId: string;
+  ended: boolean;
+}
+/** Far more than any window read holds. */
+const STRETCHES = 500;
 
 export class PickupStore {
   constructor(private readonly db: (projectId: string) => ProjectDb) {}
 
   get(projectId: string, key: RecordKey): PickupRecord | null {
-    const row = this.db(projectId).prepare("SELECT * FROM plugin_pickup_records WHERE project_id = ? AND mode = ? AND event_id = ? AND rule_id = ?").get(projectId, key.mode, key.eventId, key.ruleId) as Row | undefined;
+    const row = this.db(projectId).prepare(`${RECORDS} WHERE r.project_id = ? AND r.mode = ? AND r.event_id = ? AND r.rule_id = ?`).get(projectId, key.mode, key.eventId, key.ruleId) as Row | undefined;
     return row ? toRecord(row) : null;
   }
 
   list(projectId: string, ruleId: string, mode: Mode): PickupRecord[] {
     const rows = this.db(projectId)
-      .prepare("SELECT * FROM plugin_pickup_records WHERE project_id = ? AND rule_id = ? AND mode = ? AND outcome != 'before' ORDER BY at DESC LIMIT ?")
+      .prepare(`${RECORDS} WHERE r.project_id = ? AND r.rule_id = ? AND r.mode = ? AND r.outcome != 'before' ORDER BY ${mode === "replay" ? "r.outcome = 'matched' DESC, " : ""}r.at DESC LIMIT ?`)
       .all(projectId, ruleId, mode, SHOWN) as Row[];
     return rows.map(toRecord);
+  }
+
+  /** A trial in numbers, however many of its records are shown. */
+  tally(projectId: string, ruleId: string, ruleHash: string): { matched: number; total: number } {
+    return this.db(projectId)
+      .prepare("SELECT COALESCE(SUM(outcome = 'matched'), 0) AS matched, COUNT(*) AS total FROM plugin_pickup_records WHERE project_id = ? AND rule_id = ? AND rule_hash = ? AND mode = 'replay'")
+      .get(projectId, ruleId, ruleHash) as { matched: number; total: number };
   }
 
   /** One decision per event and rule: a second one is dropped. */
@@ -136,10 +169,15 @@ export class PickupStore {
   }
 
   /** What was still open has moved on. True when the person would see a difference. */
-  follow(projectId: string, record: PickupRecord, event: PickupEvent, now: number): boolean {
+  follow(projectId: string, record: PickupRecord, event: PickupEvent, since: number, now: number): boolean {
     const db = this.db(projectId);
-    if (event.stream) db.prepare("UPDATE plugin_pickup_records SET stream_last = ?, url = ? WHERE project_id = ? AND mode = ? AND event_id = ? AND rule_id = ?").run(event.stream.last, event.url, projectId, record.mode, record.eventId, record.ruleId);
-    const outcome = record.outcome !== "waiting" ? record.outcome : event.state === "ready" ? "matched" : event.state === "recovered" ? "recovered" : "waiting";
+    // The stretch only grows: a run being run again is out of sight for a while, and still part of it.
+    if (event.stream)
+      db.prepare("UPDATE plugin_pickup_records SET url = CASE WHEN ? >= stream_last THEN ? ELSE url END, stream_from = MIN(stream_from, ?), stream_last = MAX(stream_last, ?) WHERE project_id = ? AND mode = ? AND event_id = ? AND rule_id = ?").run(
+        event.stream.last, event.url, event.stream.from, event.stream.last, projectId, record.mode, record.eventId, record.ruleId
+      );
+    // Turned off and on again meanwhile: it began before what the rule now looks at.
+    const outcome = record.outcome !== "waiting" ? record.outcome : record.at < since ? "before" : event.state === "ready" ? "matched" : event.state === "recovered" ? "recovered" : "waiting";
     const recoveredAt = record.recoveredAt ?? event.recoveredAt;
     if (outcome === record.outcome && recoveredAt === record.recoveredAt) return false;
     const moved = outcome !== record.outcome;
@@ -149,14 +187,15 @@ export class PickupStore {
     return true;
   }
 
-  /** Events of a source that were still going on when last seen. */
-  open(projectId: string, source: string): (Stream & { eventId: string })[] {
-    return this.db(projectId)
+  /** The stretches of a source on record, newest first: every one, since what is read of an ended one shrinks too. */
+  stretches(projectId: string, source: string): Stretch[] {
+    const rows = this.db(projectId)
       .prepare(
-        `SELECT event_id AS eventId, stream_key AS key, MIN(stream_from) AS "from", MAX(stream_last) AS last FROM plugin_pickup_records
-         WHERE project_id = ? AND mode = 'live' AND source = ? AND stream_key IS NOT NULL AND recovered_at IS NULL GROUP BY event_id, stream_key`
+        `SELECT event_id AS eventId, stream_key AS key, MIN(stream_from) AS "from", MAX(stream_last) AS last, MIN(recovered_at IS NOT NULL) AS ended FROM plugin_pickup_records
+         WHERE project_id = ? AND mode = 'live' AND source = ? AND stream_key IS NOT NULL GROUP BY event_id, stream_key ORDER BY last DESC LIMIT ?`
       )
-      .all(projectId, source) as (Stream & { eventId: string })[];
+      .all(projectId, source, STRETCHES) as (Stream & { eventId: string; ended: number })[];
+    return rows.map((row) => ({ ...row, ended: !!row.ended }));
   }
 
   recover(projectId: string, eventId: string, at: number, note: string): void {
@@ -172,22 +211,27 @@ export class PickupStore {
     this.db(projectId).prepare("DELETE FROM plugin_pickup_records WHERE project_id = ? AND rule_id = ? AND mode = 'replay'").run(projectId, ruleId);
   }
 
-  took(projectId: string, eventId: string, itemId: string): void {
-    this.db(projectId).prepare("UPDATE plugin_pickup_records SET item_id = ? WHERE project_id = ? AND event_id = ?").run(itemId, projectId, eventId);
+  /** With its rule goes all that was recorded under it; a ticket made of an event stays known. */
+  forget(projectId: string, ruleId: string): void {
+    const db = this.db(projectId);
+    db.prepare("DELETE FROM plugin_pickup_records WHERE project_id = ? AND rule_id = ?").run(projectId, ruleId);
+    db.prepare("DELETE FROM plugin_pickup_wrong WHERE project_id = ? AND rule_id = ?").run(projectId, ruleId);
   }
 
-  mark(projectId: string, key: RecordKey, wrong: boolean): void {
-    this.db(projectId).prepare("UPDATE plugin_pickup_records SET wrong = ? WHERE project_id = ? AND mode = ? AND event_id = ? AND rule_id = ?").run(wrong ? 1 : 0, projectId, key.mode, key.eventId, key.ruleId);
+  took(projectId: string, eventId: string, itemId: string): void {
+    this.db(projectId).prepare("INSERT INTO plugin_pickup_tickets (project_id, event_id, item_id) VALUES (?, ?, ?) ON CONFLICT(project_id, event_id) DO UPDATE SET item_id = excluded.item_id").run(projectId, eventId, itemId);
+  }
+
+  mark(projectId: string, eventId: string, ruleId: string, wrong: boolean): void {
+    this.db(projectId).prepare(wrong ? "INSERT OR IGNORE INTO plugin_pickup_wrong (project_id, event_id, rule_id) VALUES (?, ?, ?)" : "DELETE FROM plugin_pickup_wrong WHERE project_id = ? AND event_id = ? AND rule_id = ?").run(projectId, eventId, ruleId);
   }
 
   /** What would have been taken since then and nobody has answered: neither made a ticket nor called wrong, and still so. */
-  unanswered(projectId: string, since: number): { eventId: string; ruleId: string }[] {
-    return this.db(projectId)
-      .prepare(
-        `SELECT event_id AS eventId, rule_id AS ruleId FROM plugin_pickup_records
-         WHERE project_id = ? AND mode = 'live' AND outcome = 'matched' AND wrong = 0 AND item_id IS NULL AND recovered_at IS NULL AND judged_at > ? ORDER BY judged_at DESC, event_id`
-      )
-      .all(projectId, since) as { eventId: string; ruleId: string }[];
+  unanswered(projectId: string, since: number): PickupRecord[] {
+    const rows = this.db(projectId)
+      .prepare(`${RECORDS} WHERE r.project_id = ? AND r.mode = 'live' AND r.outcome = 'matched' AND w.event_id IS NULL AND t.item_id IS NULL AND r.recovered_at IS NULL AND r.judged_at > ? ORDER BY r.judged_at DESC, r.event_id`)
+      .all(projectId, since) as Row[];
+    return rows.map(toRecord);
   }
 
   /** Judgements asked for on a day; kept, so a restart does not give the day a second allowance. */

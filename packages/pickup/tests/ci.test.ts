@@ -6,7 +6,7 @@ const words = PICKUP_WORDS("en");
 const place = { repo: "acme/app", branch: "main" };
 const run = (n: number, conclusion: "red" | "green" | "cancelled", over: Partial<CiRun> = {}): CiRun => ({
   id: 1000 + n, workflow: "7", name: "CI", n, attempt: 1, sha: `${n}`.padEnd(40, "a"), at: n * 1000, done: n * 1000 + 500, url: `https://github.com/acme/app/actions/runs/${1000 + n}`,
-  red: conclusion === "red", green: conclusion === "green", ...over
+  red: conclusion === "red", green: conclusion === "green", again: null, ...over
 });
 const states = (runs: CiRun[], stillRed = new Set<number>()) => streaksOf(runs).map((s) => eventOf(place, s, stillRed, words).state);
 
@@ -31,67 +31,98 @@ describe("what counts as failing", () => {
   });
 
   it("reads only finished pushes and schedules of this repository: not a fork's branch of the same name", () => {
-    const raw = (over: Record<string, unknown>) => ({ id: 1, workflow_id: 7, name: "CI", run_number: 1, run_attempt: 1, head_sha: "a", status: "completed", conclusion: "failure", event: "push", head_repository: { full_name: "Acme/App" }, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:10:00Z", html_url: "u", ...over });
-    const of = (...rows: Record<string, unknown>[]) => runsOf({ workflow_runs: rows.map(raw) }, "acme/app").length;
+    const raw = (over: Record<string, unknown>) => ({ id: 1, workflow_id: 7, name: "CI", run_number: 1, run_attempt: 1, head_sha: "a", status: "completed", conclusion: "failure", event: "push", head_branch: "main", repository: { id: 5, full_name: "acme/app" }, head_repository: { id: 5 }, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:10:00Z", html_url: "u", ...over });
+    const of = (...rows: Record<string, unknown>[]) => runsOf({ workflow_runs: rows.map(raw) }, "main").length;
     expect(of({})).toBe(1);
-    expect(of({ event: "pull_request" }, { head_repository: { full_name: "someone/app" } }, { head_repository: null }, { status: "in_progress" })).toBe(0);
-    expect(runsOf({ workflow_runs: [raw({ conclusion: "cancelled" })] }, "acme/app")[0]).toMatchObject({ red: false, green: false });
-    expect(runsOf(null, "acme/app")).toEqual([]);
+    expect(of({ event: "pull_request" }, { head_repository: { id: 6 } }, { head_branch: "x" }, { head_repository: null }, { repository: null, head_repository: null })).toBe(0);
+    expect(runsOf({ workflow_runs: [raw({ conclusion: "cancelled" })] }, "main")[0]).toMatchObject({ red: false, green: false });
+    expect(runsOf({ workflow_runs: [raw({ event: "workflow_dispatch" }), raw({ event: "workflow_dispatch", conclusion: "success" })] }, "main").map((r) => [r.red, r.green])).toEqual([[false, false], [false, true]]);
+    expect(runsOf({ workflow_runs: [raw({ status: "in_progress", conclusion: null, run_attempt: 2, run_started_at: "2026-12-02T00:00:00Z" }), raw({ status: "queued", conclusion: null })] }, "main").map((r) => r.again)).toEqual([Date.parse("2026-12-02T00:00:00Z"), null]);
+    expect(runsOf(null, "main")).toEqual([]);
   });
 });
 
 describe("a streak from one look to the next", () => {
-  const open = (from: number, last: number) => [{ eventId: "ci:acme/app:7:1001", key: "acme/app:7", from, last }];
+  const open = (from: number, last: number, ended = false) => [{ eventId: "ci:acme/app@main:7:1001", key: "acme/app@main:7", from, last, ended }];
 
   it("stays the same one when its start is no longer read, or its first run passed on a re-run while later ones fail", () => {
-    expect(follow(place, [run(5, "red"), run(6, "red")], new Set(), open(1, 4), words).events.map((e) => e.id)).toEqual(["ci:acme/app:7:1001"]);
+    expect(follow(place, [run(5, "red"), run(6, "red")], new Set(), open(1, 4), words).events.map((e) => e.id)).toEqual(["ci:acme/app@main:7:1001"]);
     const again = follow(place, [run(1, "green"), run(2, "red")], new Set(), open(1, 2), words);
-    expect(again.events.map((e) => e.id)).toEqual(["ci:acme/app:7:1001"]);
+    expect(again.events.map((e) => e.id)).toEqual(["ci:acme/app@main:7:1001"]);
     expect(again.recovered).toEqual([]);
   });
 
   it("ends when its last failure passes on a re-run or a later run passes, and what fails after is another", () => {
-    expect(follow(place, [run(1, "green")], new Set(), open(1, 1), words)).toMatchObject({ events: [], recovered: [{ eventId: "ci:acme/app:7:1001" }] });
+    expect(follow(place, [run(1, "green")], new Set(), open(1, 1), words)).toMatchObject({ events: [], recovered: [{ eventId: "ci:acme/app@main:7:1001" }] });
     const next = follow(place, [run(1, "red"), run(2, "green"), run(3, "red")], new Set(), open(1, 1), words);
-    expect(next.events.map((e) => [e.id, e.state])).toEqual([["ci:acme/app:7:1001", "recovered"], ["ci:acme/app:7:1003", "waiting"]]);
+    expect(next.events.map((e) => [e.id, e.state])).toEqual([["ci:acme/app@main:7:1001", "recovered"], ["ci:acme/app@main:7:1003", "waiting"]]);
     const later = follow(place, [run(2, "green"), run(3, "red")], new Set(), open(1, 1), words);
-    expect(later.recovered.map((r) => r.eventId)).toEqual(["ci:acme/app:7:1001"]);
-    expect(later.events.map((e) => e.id)).toEqual(["ci:acme/app:7:1003"]);
+    expect(later.recovered.map((r) => r.eventId)).toEqual(["ci:acme/app@main:7:1001"]);
+    expect(later.events.map((e) => e.id)).toEqual(["ci:acme/app@main:7:1003"]);
+  });
+
+  it("stays the same one after it ended, however much of it is still read", () => {
+    const ids = (runs: CiRun[]) => follow(place, runs, new Set(), open(1, 3, true), words).events.map((e) => e.id);
+    expect(ids([run(2, "red"), run(3, "red"), run(4, "green")])).toEqual(["ci:acme/app@main:7:1001"]);
+    expect(ids([run(3, "red"), run(4, "green")])).toEqual(["ci:acme/app@main:7:1001"]);
+    expect(ids([run(4, "green"), run(5, "red")])).toEqual(["ci:acme/app@main:7:1005"]);
+  });
+
+  it("says nothing of a workflow while a run of it is run again, unless that is held up", () => {
+    const runs = [run(1, "red"), run(2, "cancelled", { again: 1_000 }), run(3, "red"), run(4, "red", { workflow: "8" })];
+    expect(follow(place, runs, new Set(), open(1, 3), words, 2_000).events.map((e) => e.stream!.key)).toEqual(["acme/app@main:8"]);
+    expect(follow(place, runs, new Set(), open(1, 3), words, 9 * 3_600_000).events).toHaveLength(2);
   });
 
   it("leaves another repository's alone, and one with no run read since", () => {
-    expect(follow({ ...place, repo: "acme/other" }, [run(9, "green")], new Set(), open(1, 1), words)).toEqual({ events: [], recovered: [] });
+    for (const other of [{ ...place, repo: "acme/other" }, { ...place, branch: "dev" }]) expect(follow(other, [run(9, "green")], new Set(), open(1, 1), words)).toEqual({ events: [], recovered: [] });
     expect(follow(place, [], new Set(), open(1, 1), words)).toEqual({ events: [], recovered: [] });
   });
 });
 
 describe("reading GitHub", () => {
   const raw = (n: number, conclusion: string, over: Record<string, unknown> = {}) => ({
-    id: 1000 + n, workflow_id: 7, name: "CI", run_number: n, run_attempt: 1, head_sha: `${n}`.padEnd(40, "a"), status: "completed", conclusion, event: "push",
-    head_repository: { full_name: "acme/app" }, created_at: `2026-12-${String(n).padStart(2, "0")}T00:00:00Z`, updated_at: `2026-12-${String(n).padStart(2, "0")}T00:10:00Z`, html_url: `run/${n}`, ...over
+    id: 1000 + n, workflow_id: 7, name: "CI", run_number: n, run_attempt: 1, head_sha: `${n}`.padEnd(40, "a"), status: "completed", conclusion, event: "push", head_branch: "rel/1&x", repository: { id: 5 },
+    head_repository: { id: 5 }, created_at: new Date(n * 86_400_000).toISOString(), updated_at: new Date(n * 86_400_000 + 1).toISOString(), html_url: `run/${n}`, ...over
   });
-  const source = (rows: Record<string, unknown>[], attempts: Record<string, string> = {}) => {
+  const source = (answer: (route: URLSearchParams) => Record<string, unknown>[], attempts: Record<string, string> = {}) => {
     const asked: string[] = [];
     const ctx = { repos: { list: () => [{ remote: "git@github.com:acme/app.git", defaultBranch: "rel/1&x" }, { remote: "https://gitlab.com/a/b.git", defaultBranch: "main" }] } };
     const reader = {
       read: async <T>(route: string, pick: (raw: unknown) => T): Promise<T> => {
         asked.push(route);
         const attempt = /attempts\/(\d+)$/.exec(route)?.[1];
-        return pick(attempt ? { conclusion: attempts[attempt] } : { workflow_runs: rows });
+        return pick(attempt ? { conclusion: attempts[attempt] } : { workflow_runs: answer(new URL(route, "https://x").searchParams) });
       }
     };
     return { asked, ci: ciSource(ctx as never, () => words, reader) };
   };
+  const pushes = (...rows: Record<string, unknown>[]) => (q: URLSearchParams) => (q.get("event") === "push" ? rows : []);
 
-  it("asks for the default branch of the GitHub repositories only", async () => {
-    const { asked, ci } = source([raw(3, "failure"), raw(2, "failure"), raw(1, "success")]);
-    expect(await ci.past("p", 0)).toMatchObject([{ state: "ready", url: "run/3", note: "2 runs in a row failed, 2aaaaaa to 3aaaaaa." }]);
-    expect(asked).toEqual(["/repos/acme/app/actions/runs?branch=rel%2F1%26x&status=completed&created=%3E%3D1970-01-01&per_page=100&page=1"]);
+  it("asks for the default branch of the GitHub repositories only, each kind of run apart", async () => {
+    const { asked, ci } = source(pushes(raw(3, "failure"), raw(2, "failure"), raw(1, "success")));
+    expect(await ci.past("p", 0)).toMatchObject({ cut: null, events: [{ state: "ready", url: "run/3", note: "2 runs in a row failed, 2aaaaaa to 3aaaaaa." }] });
+    expect(asked[0]).toBe("/repos/acme/app/actions/runs?branch=rel%2F1%26x&event=push&created=%3E%3D1970-01-01&per_page=100&page=1");
+    expect(asked.map((route) => new URL(route, "https://x").searchParams.get("event"))).toEqual(["push", "schedule", "workflow_dispatch"]);
   });
 
   it("counts a re-run only when an earlier attempt failed too, not when it was cancelled", async () => {
-    const again = [raw(2, "failure", { run_attempt: 3 })];
-    expect((await source(again, { 2: "cancelled", 1: "failure" }).ci.past("p", 0))[0]!.state).toBe("ready");
-    expect((await source(again, { 2: "cancelled", 1: "cancelled" }).ci.past("p", 0))[0]!.state).toBe("waiting");
+    const again = pushes(raw(2, "failure", { run_attempt: 3 }));
+    const state = async (attempts: Record<string, string>) => (await source(again, attempts).ci.past("p", 0)).events[0]!.state;
+    expect(await state({ 2: "cancelled", 1: "failure" })).toBe("ready");
+    expect(await state({ 2: "cancelled", 1: "cancelled" })).toBe("waiting");
+  });
+
+  it("reads on past the thousand GitHub lists at once, and says where it had to stop", async () => {
+    const list = (total: number) => (q: URLSearchParams) => {
+      if (q.get("event") !== "push") return [];
+      const until = q.get("created")!.split("..")[1];
+      const all = Array.from({ length: total }, (_, i) => total - i).filter((n) => !until || n * 86_400_000 <= Date.parse(until)).slice(0, 1000);
+      return all.slice((Number(q.get("page")) - 1) * 100, Number(q.get("page")) * 100).map((n) => raw(n, n === 5 || n === 6 ? "failure" : "success"));
+    };
+    expect(await source(list(1500)).ci.past("p", 0)).toMatchObject({ cut: null, events: [{ state: "ready" }] });
+    const long = await source(list(5000)).ci.past("p", 0);
+    expect(long.events).toEqual([]);
+    expect(long.cut).toBeGreaterThan(0);
   });
 });

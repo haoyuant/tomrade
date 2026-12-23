@@ -4,8 +4,9 @@ import { GitHubReader, type GitHubReads } from "@tomradex/github";
 import { githubRepo } from "@tomradex/inbox-github";
 import type {} from "@tomradex/items";
 import type {} from "@tomradex/repos";
-import type { PickupEvent, Stream } from "./rules.js";
+import type { PickupEvent } from "./rules.js";
 import type { LiveEvents, PickupSource } from "./source.js";
+import type { Stretch } from "./store.js";
 import type { PickupWords } from "./words.js";
 
 /** One finished workflow run, as far as deciding needs it. */
@@ -23,6 +24,8 @@ export interface CiRun {
   red: boolean;
   /** Neither red nor green when both are false: cancelled, skipped. */
   green: boolean;
+  /** When it began to be run again: what it was no longer holds, and what it will be is not known. */
+  again: number | null;
 }
 
 /** Runs of one workflow that failed with no success between them. */
@@ -35,20 +38,30 @@ export interface Streak {
 
 // Cancelled is a person's or a newer push's doing, not a failure.
 const RED = new Set(["failure", "timed_out", "startup_failure"]);
-// A pull request from a fork whose branch is also called main is not this repository's branch.
-const EVENTS = new Set(["push", "schedule"]);
+// A pull request from a fork whose branch is also called main is not this repository's branch. A run by hand may show
+// that things pass again, but one that fails may have been given anything.
+const EVENTS = ["push", "schedule", "workflow_dispatch"] as const;
+/** The longest a run on GitHub's machines goes; one held up longer holds up nothing here. */
+const AGAIN_MS = 6 * 3_600_000;
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const time = (value: unknown): number => Date.parse(str(value)) || 0;
 
-export function runsOf(raw: unknown, repo: string): CiRun[] {
+const idOf = (repo: unknown): unknown => (repo as { id?: unknown } | null)?.id;
+
+export function runsOf(raw: unknown, branch: string): CiRun[] {
   const rows = (raw as { workflow_runs?: unknown } | null)?.workflow_runs;
   return (Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [])
-    .filter((r) => r.status === "completed" && EVENTS.has(str(r.event)) && str((r.head_repository as { full_name?: unknown } | null)?.full_name).toLowerCase() === repo.toLowerCase())
-    .map((r) => ({
-      id: Number(r.id), workflow: String(r.workflow_id), name: str(r.name) || "CI", n: Number(r.run_number), attempt: Number(r.run_attempt) || 1, sha: str(r.head_sha),
-      at: time(r.created_at), done: time(r.updated_at), url: str(r.html_url) || null, red: RED.has(str(r.conclusion)), green: r.conclusion === "success"
-    }));
+    // By id: a renamed repository answers under its new name.
+    .filter((r) => EVENTS.some((event) => event === r.event) && r.head_branch === branch && idOf(r.repository) !== undefined && idOf(r.head_repository) === idOf(r.repository))
+    .map((r) => {
+      const ended = r.status === "completed";
+      const attempt = Number(r.run_attempt) || 1;
+      return {
+        id: Number(r.id), workflow: String(r.workflow_id), name: str(r.name) || "CI", n: Number(r.run_number), attempt, sha: str(r.head_sha), at: time(r.created_at), done: time(r.updated_at), url: str(r.html_url) || null,
+        red: ended && r.event !== "workflow_dispatch" && RED.has(str(r.conclusion)), green: ended && r.conclusion === "success", again: !ended && attempt > 1 ? time(r.run_started_at) : null
+      };
+    });
 }
 
 export function streaksOf(runs: CiRun[]): Streak[] {
@@ -76,58 +89,64 @@ interface Place {
   branch: string;
 }
 
-const eventId = (place: Place, streak: Streak): string => `ci:${place.repo}:${streak.workflow}:${streak.runs[0]!.id}`;
+const keyOf = (place: Place, workflow: string): string => `${place.repo}@${place.branch}:${workflow}`;
 
 /** `stillRed`: runs that failed on an earlier attempt too. */
 export function eventOf(place: Place, streak: Streak, stillRed: Set<number>, words: PickupWords): PickupEvent {
   const first = streak.runs[0]!;
   const last = streak.runs.at(-1)!;
+  const key = keyOf(place, streak.workflow);
   const row = streak.runs.length > 1;
   const proven = row || stillRed.has(first.id);
   const note = row
     ? words("ciRow", { count: streak.runs.length, first: short(first.sha), last: short(last.sha) })
     : words(proven ? "ciRerun" : streak.green ? "ciRecovered" : "ciWaiting", { sha: short(first.sha) });
   return {
-    id: eventId(place, streak), at: first.at, state: proven ? "ready" : streak.green ? "recovered" : "waiting",
+    // It happened when it failed, not when it began.
+    id: `ci:${key}:${first.id}`, at: first.done, state: proven ? "ready" : streak.green ? "recovered" : "waiting",
     title: words("ciTitle", { workflow: last.name, branch: place.branch, repo: place.repo }), url: last.url, who: null, standing: null, text: "", note,
-    recoveredAt: streak.green?.done ?? null, stream: { key: `${place.repo}:${streak.workflow}`, from: first.n, last: last.n }
+    recoveredAt: streak.green?.done ?? null, stream: { key, from: first.n, last: last.n }
   };
 }
 
 /**
- * Streaks as they stand now against the ones already on record. The window read has an end, and a re-run can turn an
- * old run green, so a streak may seem to start elsewhere than last time: it stays the same one until a run at or after
- * the last failure on record passes.
+ * Streaks as they stand now against the ones on record. What is read has an end, old runs finish late and a re-run can
+ * turn one green, so the same streak may seem to start or stop elsewhere than last time. It is the same one when it
+ * shares a run number with it, or when that one never ended and nothing passed between them.
  */
-export function follow(place: Place, runs: CiRun[], stillRed: Set<number>, open: (Stream & { eventId: string })[], words: PickupWords): LiveEvents {
+export function follow(place: Place, all: CiRun[], stillRed: Set<number>, known: Stretch[], words: PickupWords, now = Date.now()): LiveEvents {
+  // While a run is being run again its workflow says nothing certain: the next look will.
+  const moving = new Set(all.filter((r) => r.again !== null && now - r.again < AGAIN_MS).map((r) => r.workflow));
+  const runs = all.filter((r) => !moving.has(r.workflow));
+  const greens = runs.filter((r) => r.green);
   const events = new Map<string, PickupEvent>();
-  const recovered: NonNullable<LiveEvents["recovered"]> = [];
-  const streaks = streaksOf(runs).reverse();
-  const known = new Map<Streak, string>();
-  for (const was of open.filter((o) => o.key.startsWith(`${place.repo}:`))) {
-    const workflow = was.key.slice(place.repo.length + 1);
-    const greens = runs.filter((r) => r.workflow === workflow && r.green && r.n >= was.last);
-    const same = streaks.find((s) => s.workflow === workflow && !known.has(s) && s.runs.at(-1)!.n >= was.from && !greens.some((g) => g.n < s.runs[0]!.n));
-    if (same) known.set(same, was.eventId);
-    else if (greens.length) {
-      const green = greens.reduce((a, b) => (a.n <= b.n ? a : b));
-      recovered.push({ eventId: was.eventId, at: green.done, note: words("ciRecovered", { sha: short(green.sha) }) });
-    }
-  }
-  const settled = new Set(recovered.map((r) => r.eventId));
-  // Newest first, and one event per id: an older stretch must not close the one that goes on.
-  for (const streak of [...streaks].sort((a, b) => Number(known.has(b)) - Number(known.has(a)))) {
+  for (const streak of streaksOf(runs).reverse()) {
     const event = eventOf(place, streak, stillRed, words);
-    const id = known.get(streak) ?? event.id;
-    if (!events.has(id) && !settled.has(id)) events.set(id, { ...event, id });
+    const { key, from, last } = event.stream!;
+    const mine = known.filter((was) => was.key === key);
+    const same =
+      mine.find((was) => from <= was.last && last >= was.from) ??
+      mine.find((was) => !was.ended && was.last < from && !greens.some((g) => g.workflow === streak.workflow && g.n >= was.last && g.n < from));
+    const id = same?.eventId ?? event.id;
+    // Newest first: an older piece of the same streak must not close it.
+    if (!events.has(id)) events.set(id, { ...event, id });
+  }
+  const recovered: NonNullable<LiveEvents["recovered"]> = [];
+  for (const was of known) {
+    if (was.ended || events.has(was.eventId)) continue;
+    const green = greens.filter((g) => keyOf(place, g.workflow) === was.key && g.n >= was.last).sort((a, b) => a.n - b.n)[0];
+    if (green) recovered.push({ eventId: was.eventId, at: green.done, note: words("ciRecovered", { sha: short(green.sha) }) });
   }
   return { events: [...events.values()].sort((a, b) => a.at - b.at), recovered };
 }
 
 const DAY = 86_400_000;
 const PER_PAGE = 100;
+/** Pages of each kind of run. */
 const LIVE_PAGES = 3;
-const PAST_PAGES = 10;
+const PAST_PAGES = 30;
+/** GitHub answers a filtered list only this far; further back takes a list that ends earlier. */
+const LIST_PAGES = 10;
 /** Long enough for a scheduled weekly run to be seen twice. */
 const LIVE_WINDOW = 14 * DAY;
 /** Attempts of one run looked back through. */
@@ -145,17 +164,33 @@ export function ciSource(ctx: Context, words: () => PickupWords, reader: GitHubR
     return found.filter((p): p is Place => !!p);
   };
 
-  const runsSince = async (place: Place, from: number, pages: number): Promise<CiRun[]> => {
+  /** `cut`: where reading stopped short of `from`. */
+  const runsSince = async (place: Place, from: number, pages: number): Promise<{ runs: CiRun[]; cut: number | null }> => {
     // By day, so the route and with it the remembered answer hold for a day.
     const since = new Date(from).toISOString().slice(0, 10);
-    const runs: CiRun[] = [];
-    for (let page = 1; page <= pages; page++) {
-      const route = `/repos/${place.repo}/actions/runs?branch=${encodeURIComponent(place.branch)}&status=completed&created=${encodeURIComponent(`>=${since}`)}&per_page=${PER_PAGE}&page=${page}`;
-      const { all, kept } = await reader.read(route, (raw) => ({ all: ((raw as { workflow_runs?: unknown[] } | null)?.workflow_runs ?? []).length, kept: runsOf(raw, place.repo) }));
-      runs.push(...kept);
-      if (all < PER_PAGE) break;
+    const runs = new Map<number, CiRun>();
+    let cut: number | null = null;
+    // Kind by kind: on a busy repository most runs are of issues and comments, and would fill every page.
+    for (const event of EVENTS) {
+      let until = "";
+      let oldest = 0;
+      let more = true;
+      for (let read = 0; more && read < pages; read++) {
+        const page = (read % LIST_PAGES) + 1;
+        if (read && page === 1) until = new Date(oldest).toISOString();
+        const created = until ? `${since}..${until}` : `>=${since}`;
+        const route = `/repos/${place.repo}/actions/runs?branch=${encodeURIComponent(place.branch)}&event=${event}&created=${encodeURIComponent(created)}&per_page=${PER_PAGE}&page=${page}`;
+        const got = await reader.read(route, (raw) => {
+          const rows = (raw as { workflow_runs?: { created_at?: unknown }[] } | null)?.workflow_runs ?? [];
+          return { count: rows.length, oldest: time(rows.at(-1)?.created_at), kept: runsOf(raw, place.branch) };
+        });
+        for (const run of got.kept) runs.set(run.id, run);
+        if (got.oldest) oldest = got.oldest;
+        more = got.count === PER_PAGE;
+      }
+      if (more) cut = Math.max(cut ?? 0, oldest);
     }
-    return [...new Map(runs.map((r) => [r.id, r])).values()];
+    return { runs: [...runs.values()], cut };
   };
 
   /** Of the runs that failed alone after a re-run, those an earlier attempt failed too: it may have been cancelled instead. */
@@ -178,11 +213,11 @@ export function ciSource(ctx: Context, words: () => PickupWords, reader: GitHubR
     title: () => words()("sourceCi"),
     conditional: false,
     unavailable: async (projectId) => ((await places(projectId)).length ? null : words()("noGithubRepo")),
-    live: async ({ projectId, open }) => {
+    live: async ({ projectId, known }) => {
       const out: LiveEvents = { events: [], recovered: [] };
       for (const place of await places(projectId)) {
-        const runs = await runsSince(place, Date.now() - LIVE_WINDOW, LIVE_PAGES);
-        const seen = follow(place, runs, await stillRed(place, runs), open, words());
+        const { runs } = await runsSince(place, Date.now() - LIVE_WINDOW, LIVE_PAGES);
+        const seen = follow(place, runs, await stillRed(place, runs), known, words());
         out.events.push(...seen.events);
         out.recovered!.push(...(seen.recovered ?? []));
       }
@@ -190,12 +225,14 @@ export function ciSource(ctx: Context, words: () => PickupWords, reader: GitHubR
     },
     past: async (projectId, from) => {
       const out: PickupEvent[] = [];
+      let cut: number | null = null;
       for (const place of await places(projectId)) {
-        const runs = await runsSince(place, from, PAST_PAGES);
+        const { runs, cut: short } = await runsSince(place, from, PAST_PAGES);
+        if (short) cut = Math.max(cut ?? 0, short);
         const red = await stillRed(place, runs);
         out.push(...streaksOf(runs).map((streak) => eventOf(place, streak, red, words())));
       }
-      return out.sort((a, b) => b.at - a.at);
+      return { events: out.sort((a, b) => b.at - a.at), cut };
     },
     take: async (projectId, record) =>
       ctx.items.create({ projectId, boardId: ctx.boards.defaultFor(projectId).id, title: record.title, body: words()("ticketBody", { title: record.title, note: record.reason, url: record.url ?? "" }), by: "human" })

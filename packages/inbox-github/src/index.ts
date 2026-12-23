@@ -58,6 +58,8 @@ export interface Issue {
   html_url: string;
   user: { login: string; type?: string } | null;
   author_association?: string;
+  /** Set when an app wrote it with that person's account: a form or a help desk passes on anyone's words. */
+  performed_via_github_app?: unknown;
   labels: (string | { name?: string })[];
   state: "open" | "closed";
   created_at: string;
@@ -131,7 +133,7 @@ export function toEntry(repo: string, issue: Issue): InboxEntryInput {
     url: issue.html_url,
     kind: kindOf(issue.labels),
     reporter: issue.user?.login ?? null,
-    standing: isBot(issue.user) ? "bot" : issue.author_association ? (isTrusted(issue.author_association) ? "trusted" : "outside") : null,
+    standing: isBot(issue.user) ? "bot" : issue.author_association ? (isTrusted(issue.author_association) && !issue.performed_via_github_app ? "trusted" : "outside") : null,
     title: issue.title,
     body: issue.body ?? "",
     receivedAt: Date.parse(issue.created_at)

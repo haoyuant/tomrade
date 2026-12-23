@@ -21,6 +21,20 @@ function entryEvent(entry: InboxEntry, words: PickupWords): PickupEvent {
   };
 }
 
+/** A day's judgements are few: people with access first, then everyone's first entry before anyone's second, so nobody's flood holds up the rest. */
+function inTurn(entries: InboxEntry[]): InboxEntry[] {
+  const count = new Map<string, number>();
+  return [...entries]
+    .sort((a, b) => a.receivedAt - b.receivedAt)
+    .map((entry) => {
+      const nth = count.get(entry.reporter ?? "") ?? 0;
+      count.set(entry.reporter ?? "", nth + 1);
+      return { entry, turn: entry.standing === "trusted" ? -1 : nth };
+    })
+    .sort((a, b) => a.turn - b.turn)
+    .map(({ entry }) => entry);
+}
+
 /** What waits in the inbox: read from there, so nothing more is asked of where it came from. */
 export function inboxSource(ctx: Context, words: () => PickupWords): PickupSource {
   const waiting = new Map<string, number>();
@@ -40,9 +54,9 @@ export function inboxSource(ctx: Context, words: () => PickupWords): PickupSourc
         waiting.set(entry.id, from);
         return now - from >= TRIAGE_WAIT_MS;
       });
-      return { events: ready.reverse().map((entry) => entryEvent(entry, words())) };
+      return { events: inTurn(ready).map((entry) => entryEvent(entry, words())) };
     },
-    past: async (projectId, from) => ctx.inbox.list(projectId, "all").filter((entry) => entry.receivedAt >= from).map((entry) => entryEvent(entry, words())),
+    past: async (projectId, from) => ({ events: ctx.inbox.list(projectId, "all").filter((entry) => entry.receivedAt >= from).map((entry) => entryEvent(entry, words())) }),
     take: async (projectId, record) => {
       const id = record.eventId.slice("inbox:".length);
       const entry = ctx.inbox.get(projectId, id);

@@ -7,6 +7,7 @@ const standing = (over: Partial<Issue>) => toEntry("acme/app", issue(over)).stan
 it("takes the writer's standing from GitHub, never from the text", () => {
   for (const word of ["OWNER", "MEMBER", "COLLABORATOR"]) expect(standing({ author_association: word })).toBe("trusted");
   for (const word of ["CONTRIBUTOR", "NONE", "FIRST_TIME_CONTRIBUTOR"]) expect(standing({ author_association: word })).toBe("outside");
+  expect(standing({ author_association: "MEMBER", performed_via_github_app: { id: 1 } })).toBe("outside");
   expect(standing({})).toBeNull();
   expect(standing({ author_association: "MEMBER", user: { login: "deps[bot]" } })).toBe("bot");
   expect(standing({ author_association: "OWNER", user: { login: "deps", type: "Bot" } })).toBe("bot");

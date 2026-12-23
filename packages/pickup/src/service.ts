@@ -10,7 +10,7 @@ import type { LlmService } from "@tomradex/llm";
 import type { SettingsSection } from "@tomradex/settings";
 import { ciSource } from "./ci.js";
 import { inboxSource } from "./inbox.js";
-import { Answer, decide, judgeSystem, judgeUser, ruleHash, type Decision, type PickupEvent, type PickupRule } from "./rules.js";
+import { Answer, decide, judgeSystem, judgeUser, newTag, ruleHash, type Decision, type PickupEvent, type PickupRule } from "./rules.js";
 import type { PickupSource } from "./source.js";
 import { MIGRATIONS, PickupStore, TABLES, type Mode, type PickupRecord, type RecordKey } from "./store.js";
 import { PICKUP_WORDS, type PickupWords } from "./words.js";
@@ -35,6 +35,8 @@ export interface PickupView {
   replay: { ruleId: string; done: number; total: number } | null;
   /** Why the last trial of a rule stopped early, until the next one. */
   replayError: { ruleId: string; why: string } | null;
+  /** Where the last trial could not read further back, until the next one. */
+  replayCut: { ruleId: string; at: number } | null;
 }
 
 export interface PickupRecordView extends PickupRecord {
@@ -45,7 +47,10 @@ export interface PickupRecordView extends PickupRecord {
 
 export interface PickupRecords {
   live: PickupRecordView[];
+  /** What matched first. */
   replay: PickupRecordView[];
+  /** The whole trial under the rule's present wording, shown or not. */
+  tally: { matched: number; total: number };
 }
 
 declare module "cordis" {
@@ -93,6 +98,8 @@ const REPLAY_MS = 90 * 86_400_000;
 const JUDGE_MS = 120_000;
 /** This many failures in a row are the model's, not the texts'. */
 const GIVE_UP_AFTER = 3;
+/** After a failed judgement the model is left alone this long: an outage must not use up the day. */
+const REST_MS = 60 * 60_000;
 
 const RuleSchema = z.object({
   id: z.string(),
@@ -138,11 +145,16 @@ export class Pickup extends Service {
   private readonly home: Context;
   private readonly store: PickupStore;
   private readonly sources = new Map<string, PickupSource>();
-  private readonly looking = new Map<string, Promise<void>>();
+  private readonly looking = new Map<string, { now: Promise<void>; next: Promise<void> | null }>();
   private readonly settling = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly problems = new Map<string, string>();
   private readonly replays = new Map<string, { ruleId: string; done: number; total: number; stop: AbortController }>();
   private readonly replayErrors = new Map<string, { ruleId: string; why: string }>();
+  private readonly replayCuts = new Map<string, { ruleId: string; at: number }>();
+  /** Until when a project's model is left alone, and how often each event failed. */
+  private readonly resting = new Map<string, number>();
+  private readonly failures = new Map<string, number>();
+  private readonly gone = new AbortController();
 
   constructor(
     ctx: Context,
@@ -161,6 +173,7 @@ export class Pickup extends Service {
     this.home.effect(
       () => () => {
         clearInterval(timer);
+        this.gone.abort();
         for (const wait of this.settling.values()) clearTimeout(wait);
         for (const replay of this.replays.values()) replay.stop.abort();
       },
@@ -182,7 +195,10 @@ export class Pickup extends Service {
       ctx.ipc.handle("pickup.save", (projectId, rule) => this.save(projectId, rule));
       ctx.ipc.handle("pickup.remove", (projectId, ruleId) => this.remove(projectId, ruleId));
       ctx.ipc.handle("pickup.records", (projectId, ruleId) => this.records(projectId, ruleId));
-      ctx.ipc.handle("pickup.replay", (projectId, ruleId) => void this.replay(projectId, ruleId));
+      ctx.ipc.handle("pickup.replay", (projectId, ruleId) => {
+        // What stops it from beginning is told to whoever asked; the trial itself goes on behind.
+        void this.replay(projectId, ruleId);
+      });
       ctx.ipc.handle("pickup.stopReplay", (projectId) => this.replays.get(projectId)?.stop.abort());
       ctx.ipc.handle("pickup.mark", (projectId, key, wrong) => this.mark(projectId, key, wrong));
       ctx.ipc.handle("pickup.take", (projectId, key) => this.take(projectId, key));
@@ -253,6 +269,7 @@ export class Pickup extends Service {
   remove(projectId: string, ruleId: string): void {
     const prefs = this.prefs(projectId);
     if (this.replays.get(projectId)?.ruleId === ruleId) this.replays.get(projectId)!.stop.abort();
+    this.store.forget(projectId, ruleId);
     this.write(projectId, { ...prefs, rules: prefs.rules.filter((rule) => rule.id !== ruleId) });
   }
 
@@ -276,7 +293,8 @@ export class Pickup extends Service {
       spent: this.store.spent(projectId, "live", dayOf(Date.now())),
       cap: CAPS.live,
       replay: replay ? { ruleId: replay.ruleId, done: replay.done, total: replay.total } : null,
-      replayError: this.replayErrors.get(projectId) ?? null
+      replayError: this.replayErrors.get(projectId) ?? null,
+      replayCut: this.replayCuts.get(projectId) ?? null
     };
   }
 
@@ -285,11 +303,11 @@ export class Pickup extends Service {
     const hash = rule ? ruleHash(rule) : null;
     const of = (mode: Mode): PickupRecordView[] =>
       this.store.list(projectId, ruleId, mode).map((record) => ({ ...record, stale: record.ruleHash !== hash, itemKey: record.itemId ? (this.home.items.get(projectId, record.itemId)?.key ?? null) : null }));
-    return { live: of("live"), replay: of("replay") };
+    return { live: of("live"), replay: of("replay"), tally: hash ? this.store.tally(projectId, ruleId, hash) : { matched: 0, total: 0 } };
   }
 
   mark(projectId: string, key: RecordKey, wrong: boolean): void {
-    this.store.mark(projectId, key, wrong);
+    this.store.mark(projectId, key.eventId, key.ruleId, wrong);
     this.home.emit("pickup/changed", projectId);
   }
 
@@ -308,13 +326,13 @@ export class Pickup extends Service {
   }
 
   private facts(projectId: string, since: number) {
-    if (!this.prefs(projectId).on) return [];
-    const events = [...new Set(this.store.unanswered(projectId, since).map((r) => r.eventId))];
-    if (!events.length) return [];
-    const newest = this.store.unanswered(projectId, since)[0]!;
-    const title = this.store.get(projectId, { mode: "live", ...newest })?.title ?? "";
+    const prefs = this.prefs(projectId);
+    const now = new Map(prefs.on ? prefs.rules.filter((rule) => rule.on).map((rule) => [rule.id, ruleHash(rule)]) : []);
+    const waiting = now.size ? this.store.unanswered(projectId, since).filter((record) => now.get(record.ruleId) === record.ruleHash) : [];
+    if (!waiting.length) return [];
+    const count = new Set(waiting.map((record) => record.eventId)).size;
     const say = this.words();
-    return [{ id: `pickup:${newest.eventId}`, section: "pickup", data: { count: events.length, text: events.length === 1 ? say("digestOne", { title }) : say("digestMany", { count: events.length }) } }];
+    return [{ id: `pickup:${waiting[0]!.eventId}`, section: "pickup", data: { count, text: count === 1 ? say("digestOne", { title: waiting[0]!.title }) : say("digestMany", { count }) } }];
   }
 
   // ── live ───────────────────────────────────────────────────────────────────
@@ -325,7 +343,8 @@ export class Pickup extends Service {
   }
 
   private async lookAll(): Promise<void> {
-    for (const projectId of this.home.db.openIds()) for (const sourceId of this.sources.keys()) await this.look(projectId, sourceId);
+    // Side by side: a slow model or repository holds up only its own.
+    await Promise.all(this.home.db.openIds().flatMap((projectId) => [...this.sources.keys()].map((sourceId) => this.look(projectId, sourceId))));
   }
 
   private soonAll(projectId: string): void {
@@ -343,33 +362,43 @@ export class Pickup extends Service {
     this.settling.set(key, wait);
   }
 
-  /** One look at one source; a look under way is waited for, then what came since is read. Without a rule that is on, it asks nothing. */
+  /** One look at one source. While one is under way a single one more waits, for what came since. Without a rule that is on, it asks nothing. */
   look(projectId: string, sourceId: string): Promise<void> {
     const key = `${projectId}\n${sourceId}`;
-    const run = (this.looking.get(key) ?? Promise.resolve()).then(() => this.lookNow(projectId, sourceId)).catch((error: unknown) => {
-      this.problems.set(key, errorMessage(error));
-      this.home.logger("pickup").warn(`looking at ${sourceId} failed: ${errorMessage(error)}`);
-      this.home.emit("pickup/changed", projectId);
-    });
-    this.looking.set(key, run);
-    return run.finally(() => {
-      if (this.looking.get(key) === run) this.looking.delete(key);
-    });
+    const going = this.looking.get(key);
+    if (going) return (going.next ??= going.now.then(() => this.look(projectId, sourceId)));
+    const now = this.lookNow(projectId, sourceId)
+      .catch((error: unknown) => {
+        if (this.gone.signal.aborted) return;
+        this.problems.set(key, errorMessage(error));
+        this.home.logger("pickup").warn(`looking at ${sourceId} failed: ${errorMessage(error)}`);
+        this.home.emit("pickup/changed", projectId);
+      })
+      .finally(() => this.looking.delete(key));
+    this.looking.set(key, { now, next: null });
+    return now;
   }
 
   private async lookNow(projectId: string, sourceId: string): Promise<void> {
     const source = this.sources.get(sourceId);
     const rules = this.active(projectId, sourceId);
-    if (!source || !rules.length || !this.home.db.openIds().includes(projectId)) return;
-    if (await source.unavailable(projectId)) return;
+    const key = `${projectId}\n${sourceId}`;
+    if (!source || !rules.length || !this.home.db.openIds().includes(projectId) || (await source.unavailable(projectId))) {
+      if (this.problems.delete(key)) this.home.emit("pickup/changed", projectId);
+      return;
+    }
     const since = Math.min(...rules.map((rule) => rule.since!));
-    const { events, recovered } = await source.live({ projectId, since, open: this.store.open(projectId, sourceId) });
-    let moved = this.problems.delete(`${projectId}\n${sourceId}`);
+    const { events, recovered } = await source.live({ projectId, since, known: this.store.stretches(projectId, sourceId) });
+    if (this.gone.signal.aborted) return;
+    let moved = this.problems.delete(key);
     for (const { eventId, at, note } of recovered ?? []) {
       this.store.recover(projectId, eventId, at, note);
       moved = true;
     }
-    for (const event of events) moved = (await this.meet(projectId, source, event)) || moved;
+    for (const event of events) {
+      moved = (await this.meet(projectId, source, event)) || moved;
+      if (this.gone.signal.aborted) return;
+    }
     if (moved) this.home.emit("pickup/changed", projectId);
   }
 
@@ -379,7 +408,7 @@ export class Pickup extends Service {
     const asks: PickupRule[] = [];
     for (const rule of this.active(projectId, source.id)) {
       const had = this.store.get(projectId, { mode: "live", eventId: event.id, ruleId: rule.id });
-      if (had) moved = this.store.follow(projectId, had, event, Date.now()) || moved;
+      if (had) moved = this.store.follow(projectId, had, event, rule.since!, Date.now()) || moved;
       else if (event.at < rule.since!) {
         // Remembered, so the rest of something already under way is not taken for something new.
         if (event.stream) this.record(projectId, "live", rule, event, { outcome: "before", reason: "", quote: null });
@@ -389,9 +418,18 @@ export class Pickup extends Service {
         moved = true;
       }
     }
-    // Neither a missing model nor a used-up day decides anything: the event waits for the next look.
-    if (!asks.length || (await this.noModel()) || !this.spend(projectId, "live")) return moved;
-    const decisions = await this.judge(event, asks);
+    // Neither a missing or failing model nor a used-up day decides anything: the event waits for a later look.
+    if (!asks.length || (this.resting.get(projectId) ?? 0) > Date.now() || !this.left(projectId, "live") || (await this.noModel()) || !this.spend(projectId, "live")) return moved;
+    const { decisions, broke } = await this.judge(event, asks, this.gone.signal);
+    if (this.gone.signal.aborted) return moved;
+    const failure = `${projectId}\n${event.id}`;
+    if (broke) {
+      this.resting.set(projectId, Date.now() + REST_MS);
+      const times = (this.failures.get(failure) ?? 0) + 1;
+      this.failures.set(failure, times);
+      if (times < GIVE_UP_AFTER) return moved;
+    }
+    this.failures.delete(failure);
     const now = new Map(this.active(projectId, source.id).map((rule) => [rule.id, ruleHash(rule)]));
     asks.forEach((rule, at) => {
       if (now.get(rule.id) === ruleHash(rule)) this.record(projectId, "live", rule, event, decisions[at]!);
@@ -403,10 +441,13 @@ export class Pickup extends Service {
     this.store.add(projectId, { mode, eventId: event.id, ruleId: rule.id, ruleHash: ruleHash(rule), source: rule.source, ...decision }, event, Date.now());
   }
 
+  private left(projectId: string, mode: Mode): boolean {
+    return this.store.spent(projectId, mode, dayOf(Date.now())) < CAPS[mode];
+  }
+
   private spend(projectId: string, mode: Mode): boolean {
-    const day = dayOf(Date.now());
-    if (this.store.spent(projectId, mode, day) >= CAPS[mode]) return false;
-    this.store.spend(projectId, mode, day);
+    if (!this.left(projectId, mode)) return false;
+    this.store.spend(projectId, mode, dayOf(Date.now()));
     return true;
   }
 
@@ -418,24 +459,26 @@ export class Pickup extends Service {
     return worker?.ok ? null : (worker?.reason ?? this.words()("noModel"));
   }
 
-  /** One call for every rule. Whatever goes wrong is written down as not taken. */
-  private async judge(event: PickupEvent, rules: PickupRule[], signal?: AbortSignal): Promise<Decision[]> {
+  /** One call for every rule. Whatever goes wrong is not taken; `broke`: the call itself did. */
+  private async judge(event: PickupEvent, rules: PickupRule[], signal: AbortSignal): Promise<{ decisions: Decision[]; broke: boolean }> {
     const say = this.words();
     try {
       const llm = this.home.get("llm") as LlmService;
+      const tag = newTag();
       const answer = await llm.completeJson(Answer, {
-        system: judgeSystem(languageName(this.home.settings.locale())), user: judgeUser(event, rules), maxTokens: 3_000, temperature: 0, repair: false, timeoutMs: JUDGE_MS, purpose: "pickup", signal
+        system: judgeSystem(languageName(this.home.settings.locale()), tag), user: judgeUser(event, rules, tag), maxTokens: 3_000, temperature: 0, repair: false, timeoutMs: JUDGE_MS, purpose: "pickup", signal
       });
-      return decide(event, rules, answer).map((d) => (d.outcome === "unproven" ? { ...d, reason: say("unproven", { reason: d.reason }) } : d.outcome === "failed" ? { ...d, reason: say("noAnswer") } : d));
+      const decisions = decide(event, rules, answer).map((d) => (d.outcome === "unproven" ? { ...d, reason: say("unproven", { reason: d.reason }) } : d.outcome === "failed" ? { ...d, reason: say("noAnswer") } : d));
+      return { decisions, broke: false };
     } catch (error) {
-      return rules.map(() => ({ outcome: "failed", reason: say("judgeFailed", { why: errorMessage(error).slice(0, 300) }), quote: null }));
+      return { decisions: rules.map(() => ({ outcome: "failed", reason: say("judgeFailed", { why: errorMessage(error).slice(0, 300) }), quote: null })), broke: true };
     }
   }
 
   // ── replay ─────────────────────────────────────────────────────────────────
 
   /** Tries a rule on what already happened. It works with the rules off, since a person asks for each one. */
-  async replay(projectId: string, ruleId: string): Promise<void> {
+  replay(projectId: string, ruleId: string): Promise<void> {
     const rule = this.prefs(projectId).rules.find((r) => r.id === ruleId);
     const source = rule && this.sources.get(rule.source);
     if (!rule || !source) throw new Error(this.words()("unknownRule"));
@@ -443,15 +486,22 @@ export class Pickup extends Service {
     const state = { ruleId, done: 0, total: 0, stop: new AbortController() };
     this.replays.set(projectId, state);
     this.replayErrors.delete(projectId);
+    this.replayCuts.delete(projectId);
     this.home.emit("pickup/changed", projectId);
+    return this.tryAll(projectId, rule, source, state);
+  }
+
+  private async tryAll(projectId: string, rule: PickupRule, source: PickupSource, state: { ruleId: string; done: number; total: number; stop: AbortController }): Promise<void> {
+    const ruleId = rule.id;
     try {
       const noModel = rule.condition ? await this.noModel() : null;
       if (noModel) throw new Error(noModel);
       const unavailable = await source.unavailable(projectId);
       if (unavailable) throw new Error(unavailable);
-      const events = await source.past(projectId, Date.now() - REPLAY_MS);
+      const { events, cut } = await source.past(projectId, Date.now() - REPLAY_MS);
       if (state.stop.signal.aborted) return;
       this.store.clearReplay(projectId, ruleId);
+      if (cut) this.replayCuts.set(projectId, { ruleId, at: cut });
       state.total = events.length;
       let failed = 0;
       for (const event of events) {
@@ -466,7 +516,7 @@ export class Pickup extends Service {
         if (failed >= GIVE_UP_AFTER) throw new Error(decision.reason);
       }
     } catch (error) {
-      this.replayErrors.set(projectId, { ruleId, why: errorMessage(error) });
+      if (!state.stop.signal.aborted) this.replayErrors.set(projectId, { ruleId, why: errorMessage(error) });
     } finally {
       this.replays.delete(projectId);
       this.home.emit("pickup/changed", projectId);
@@ -477,6 +527,6 @@ export class Pickup extends Service {
     if (event.state !== "ready") return { outcome: event.state, reason: event.note, quote: null };
     if (!rule.condition) return { outcome: "matched", reason: event.note, quote: null };
     if (!this.spend(projectId, "replay")) return { outcome: "capped", reason: this.words()("capped", { max: CAPS.replay }), quote: null };
-    return (await this.judge(event, [rule], signal))[0]!;
+    return (await this.judge(event, [rule], signal)).decisions[0]!;
   }
 }

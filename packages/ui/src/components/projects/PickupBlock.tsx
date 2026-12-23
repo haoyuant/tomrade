@@ -145,7 +145,7 @@ function Results({ projectId, rule, view, dirty, onLeave }: { projectId: string;
       <div className="stack-1" data-testid="pickup-trial">
         <div className="row" style={{ gap: "var(--space-2)" }}>
           <Eyebrow>{t("pickup.trialHead")}</Eyebrow>
-          {current.length > 0 && !running && <span className="meta-txt num" data-testid="pickup-trial-summary">{t("pickup.trialSummary", { matched: current.filter((r) => r.outcome === "matched").length, total: current.length })}</span>}
+          {current.length > 0 && !running && <span className="meta-txt num" data-testid="pickup-trial-summary">{t("pickup.trialSummary", { matched: records.data!.tally.matched, total: records.data!.tally.total })}</span>}
           <Spacer />
           {running ? (
             <>
@@ -160,6 +160,8 @@ function Results({ projectId, rule, view, dirty, onLeave }: { projectId: string;
         </div>
         <p className="meta-txt dense">{t("pickup.trialHint")}</p>
         {view.replayError?.ruleId === rule.id && !running && <p className="meta-txt dense" role="status">{t("pickup.trialStopped", { why: view.replayError.why })}</p>}
+        {view.replayCut?.ruleId === rule.id && !running && <p className="meta-txt dense" role="status">{t("pickup.trialCut", { when: agoLabel(view.replayCut.at) })}</p>}
+        {!running && current.length > 0 && records.data!.tally.total > current.length && <p className="meta-txt dense">{t("pickup.trialShown", { n: current.length })}</p>}
         {!running && !current.length && <p className="meta-txt">{t(tried.length ? "pickup.trialStale" : "pickup.trialEmpty")}</p>}
       </div>
       <Records projectId={projectId} records={current} onLeave={onLeave} />

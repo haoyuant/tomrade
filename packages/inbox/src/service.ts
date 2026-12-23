@@ -332,7 +332,12 @@ ALTER TABLE plugin_inbox_outbox ADD COLUMN tried_at INTEGER;
   {
     version: 6,
     up: `
-ALTER TABLE plugin_inbox_entries ADD COLUMN standing TEXT;
+CREATE TABLE IF NOT EXISTS plugin_inbox_standings (
+  entry_id   TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  standing   TEXT NOT NULL,
+  of         TEXT NOT NULL
+);
 `
   }
 ];
@@ -347,6 +352,8 @@ export const TABLES = {
   plugin_inbox_entries: { project: "project_id", export: { order: "id" }, untouched: "status = 'new' AND triaged_at IS NULL AND reply IS NULL" },
   plugin_inbox_projects: { project: "project_id", export: { order: "project_id" } },
   plugin_inbox_pulls: { project: "project_id", export: false },
+  // Who may be trusted is what this machine heard from the source: a shared project's files could claim anything.
+  plugin_inbox_standings: { project: "project_id", export: false },
   plugin_inbox_outbox: { project: { via: "entry_id", table: "plugin_inbox_entries" }, export: false }
 } as const;
 
@@ -358,7 +365,6 @@ interface EntryRow {
   url: string | null;
   kind: string;
   reporter: string | null;
-  standing: string | null;
   title: string;
   body: string;
   attachments_json: string;
@@ -378,6 +384,9 @@ interface EntryRow {
   updated_at: number;
   /** From the outbox, when its last try failed. */
   send_error?: string | null;
+  standing?: string | null;
+  /** What the standing was heard about. */
+  standing_of?: string | null;
 }
 
 interface ProjectRow {
@@ -400,8 +409,9 @@ interface PullRow {
 }
 
 const TRIAGED = "('accepted', 'merged')";
-/** Entries with why their triage failed to reach the source; filter on `e.`. */
-const ENTRIES = "SELECT e.*, o.error AS send_error FROM plugin_inbox_entries e LEFT JOIN plugin_inbox_outbox o ON o.entry_id = e.id";
+/** Entries with why their triage failed to reach the source, and how their writers stand; filter on `e.`. */
+const ENTRIES =
+  "SELECT e.*, o.error AS send_error, s.standing AS standing, s.of AS standing_of FROM plugin_inbox_entries e LEFT JOIN plugin_inbox_outbox o ON o.entry_id = e.id LEFT JOIN plugin_inbox_standings s ON s.entry_id = e.id";
 /** Failed tries are tried again by themselves this many times, further apart each time; then only when a person says. */
 const AUTO_TRIES = 10;
 const MAX_WAIT_MS = 6 * 3_600_000;
@@ -426,6 +436,9 @@ function parseSuggestion(json: string | null): InboxSuggestion | null {
 /** Stable across machines: two of them pulling the same report make one entry. */
 export const entryId = (source: string, externalId: string): string => createHash("sha1").update(`${source}\n${externalId}`).digest("hex").slice(0, 24);
 
+/** Who wrote what: a standing holds for exactly this. */
+const written = (e: Pick<EntryRow, "reporter" | "url" | "title" | "body">): string => createHash("sha1").update(JSON.stringify([e.reporter, e.url, e.title, e.body])).digest("hex");
+
 function rowToEntry(r: EntryRow): InboxEntry {
   let attachments: InboxAttachment[] = [];
   try {
@@ -439,7 +452,7 @@ function rowToEntry(r: EntryRow): InboxEntry {
     url: r.url,
     kind: isKind(r.kind) ? r.kind : "feedback",
     reporter: r.reporter,
-    standing: INBOX_STANDINGS.find((s) => s === r.standing) ?? null,
+    standing: r.standing && r.standing_of === written(r) ? (INBOX_STANDINGS.find((s) => s === r.standing) ?? null) : null,
     title: r.title,
     body: r.body,
     attachments,
@@ -670,17 +683,22 @@ export class Inbox extends Service implements InboxReader {
   add(projectId: string, sourceId: string, inputs: InboxEntryInput[]): number {
     const db = this.db(projectId);
     const insert = db.prepare(
-      `INSERT OR IGNORE INTO plugin_inbox_entries (id, project_id, source, external_id, url, kind, reporter, standing, title, body, attachments_json, received_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT OR IGNORE INTO plugin_inbox_entries (id, project_id, source, external_id, url, kind, reporter, title, body, attachments_json, received_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
+    const row = db.prepare("SELECT reporter, url, title, body FROM plugin_inbox_entries WHERE id = ? AND project_id = ?");
+    const stand = db.prepare("INSERT INTO plugin_inbox_standings (entry_id, project_id, standing, of) VALUES (?, ?, ?, ?) ON CONFLICT(entry_id) DO UPDATE SET standing = excluded.standing, of = excluded.of");
     const now = Date.now();
     const fresh: string[] = [];
     db.transaction(() => {
       for (const e of inputs) {
         const id = entryId(sourceId, e.externalId);
         const title = oneLine(e.title) || e.body?.trim().split("\n")[0]?.slice(0, 120) || e.externalId;
-        const r = insert.run(id, projectId, sourceId, e.externalId, e.url ?? null, isKind(e.kind) ? e.kind : "feedback", e.reporter ?? null, e.standing ?? null, title, e.body ?? "", JSON.stringify(e.attachments ?? []), e.receivedAt, now);
+        const r = insert.run(id, projectId, sourceId, e.externalId, e.url ?? null, isKind(e.kind) ? e.kind : "feedback", e.reporter ?? null, title, e.body ?? "", JSON.stringify(e.attachments ?? []), e.receivedAt, now);
         if (r.changes) fresh.push(id);
+        const of = e.standing ? written({ reporter: e.reporter ?? null, url: e.url ?? null, title, body: e.body ?? "" }) : null;
+        const kept = of ? (row.get(id, projectId) as Pick<EntryRow, "reporter" | "url" | "title" | "body"> | undefined) : undefined;
+        if (kept && written(kept) === of) stand.run(id, projectId, e.standing, of);
       }
     });
     if (fresh.length) {
