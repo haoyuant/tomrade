@@ -713,6 +713,42 @@ describe("the extension host", () => {
     expect(w.ctx.contributions.layoutFile("someone/demo", "layout.js")).toBeNull();
   });
 
+  it("lets a plugin hold tickets only when its manifest grants it", async () => {
+    const gates: string[] = [];
+    class FakeAgent extends Service {
+      static provide = "agent";
+      constructor(ctx: Context) {
+        super(ctx, "agent");
+      }
+    }
+    class FakeRuns extends Service {
+      static provide = "nightShift";
+      constructor(ctx: Context) {
+        super(ctx, "nightShift");
+      }
+      gate(by: string) {
+        return this.ctx.effect(() => {
+          gates.push(by);
+          return () => void gates.splice(gates.indexOf(by), 1);
+        });
+      }
+    }
+    const w = await fresh({ plugins: [FakeAgent, FakeRuns] });
+    const contexts: PluginContext[] = [];
+    const grab = definePlugin({ inject: ["agent"], apply: (p) => void contexts.push(p) });
+    w.ctx.plugin(sdk(grab, { id: "someone/plain", namespace: "plain", origin: "extension", root: dir, dataDir: dir }));
+    w.ctx.plugin(sdk(grab, { id: "someone/demo", namespace: "demo", origin: "extension", root: dir, dataDir: dir, title: "Demo", holdTickets: true }));
+    await settle();
+    const [plain, demo] = contexts as [PluginContext, PluginContext];
+    await expect(plain.agent.ticketStarting(() => {})).rejects.toThrow(/does not grant permissions\.holdTickets/);
+    const off = await demo.agent.ticketStarting(() => ({ hold: "wait" }));
+    await settle();
+    expect(gates).toEqual(["Demo"]);
+    off();
+    await settle();
+    expect(gates).toEqual([]);
+  });
+
   it("opens a working window only for a plugin whose manifest grants it, titled with the plugin's name, and posts to it", async () => {
     fs.writeFileSync(path.join(dir, "face.html"), "<p>hi</p>");
     const specs: { id: string; title: string; kind?: string; minWidth?: number; minHeight?: number }[] = [];

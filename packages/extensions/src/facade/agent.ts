@@ -1,5 +1,5 @@
 import type { AgentRequest } from "@tomradex/agent";
-import type { AgentApi, LocalAgentOptions, LocalAgentSpec, ModelRequest, ModelRequestChange } from "@tomradex/plugin-sdk";
+import type { AgentApi, LocalAgentOptions, LocalAgentSpec, ModelRequest, ModelRequestChange, StartingTicket } from "@tomradex/plugin-sdk";
 import type { Host } from "../host.js";
 import { localAgentOf } from "./local-agent.js";
 import { CLI_HOOK_MS, HOOK_MS, copy, type Facade } from "./shared.js";
@@ -8,6 +8,11 @@ import { errorMessage } from "@tomradex/contracts";
 /** The app's conductor for local agents (`@tomradex/engine-acp`), reached by its service name. */
 interface LocalAgentsService {
   register(spec: LocalAgentSpec<LocalAgentOptions>): () => void;
+}
+
+/** Auto runs (`@tomradex/night-shift`), reached by their service name. */
+interface AutoRunsService {
+  gate(by: string, check: (ticket: StartingTicket) => Promise<{ hold: string } | void>): () => void;
 }
 
 /** A request as a plugin's hook sees it: plain data, its own copy. */
@@ -73,6 +78,17 @@ export const agentApi = ({ host }: Facade): AgentApi => {
             return typeof answer?.continue === "string" && answer.continue.trim() ? { continue: answer.continue } : undefined;
           })
         );
+      }),
+    ticketStarting: (hook) =>
+      host.call(() => {
+        agent();
+        if (host.identity.origin === "extension" && !host.identity.holdTickets) throw new Error(`${host.identity.id} asks to hold tickets but its manifest does not grant permissions.holdTickets`);
+        // The run keeps the time and notes a hook that throws, so neither is caught here.
+        const run = host.back(hook, "ticket starting hook");
+        const fiber = host.ctx.inject(["nightShift"], (ctx) => {
+          (ctx.get("nightShift") as AutoRunsService).gate(host.identity.title ?? host.identity.id, run);
+        });
+        return host.disposerOf(() => void fiber.dispose());
       }),
     localAgent: (spec) =>
       host.call(() => {

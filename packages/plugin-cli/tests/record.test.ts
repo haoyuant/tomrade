@@ -11,6 +11,14 @@ it("records the CLI agent hook events a plugin hears, all of them when it names 
   expect(new Set(rec.agentHooks)).toEqual(new Set(["session-start", "prompt", "pre-tool", "post-tool", "stop", "session-end"]));
 });
 
+it("records that a plugin asks to hold tickets", async () => {
+  const rec = emptyRecording();
+  const ctx = recordingContext("queue", ["agent"], rec);
+  expect(rec.holdsTickets).toBe(false);
+  await ctx.agent.ticketStarting(() => ({ hold: "wait" }));
+  expect(rec.holdsTickets).toBe(true);
+});
+
 it("records the model providers a plugin registers, and what keeps one from working", async () => {
   const rec = emptyRecording();
   const ctx = recordingContext("acme", ["models"], rec);

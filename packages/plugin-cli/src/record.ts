@@ -47,6 +47,8 @@ export interface Recording {
   inboxSources: string[];
   /** The CLI agent hook events it hears. */
   agentHooks: string[];
+  /** It asks to hold tickets an auto run is about to start, which needs SDK 0.2.34 and `permissions.holdTickets`. */
+  holdsTickets: boolean;
   modelProviders: string[];
   localAgents: string[];
   /** Local agents that name an installer script, which needs SDK 0.2.18. */
@@ -65,7 +67,7 @@ export interface Recording {
   stopped: string | null;
 }
 
-export const emptyRecording = (): Recording => ({ tools: [], commands: [], badges: [], statusItems: [], sections: [], graphs: [], layouts: [], sidebarModules: [], playbooks: [], settings: [], surfaces: [], tables: [], imAdapters: [], webSearchProviders: [], inboxSources: [], agentHooks: [], modelProviders: [], localAgents: [], localAgentInstallers: [], localAgentOneClick: [], localAgentArchives: [], invalid: [], imContracts: [], violations: [], stopped: null });
+export const emptyRecording = (): Recording => ({ tools: [], commands: [], badges: [], statusItems: [], sections: [], graphs: [], layouts: [], sidebarModules: [], playbooks: [], settings: [], surfaces: [], tables: [], imAdapters: [], webSearchProviders: [], inboxSources: [], agentHooks: [], holdsTickets: false, modelProviders: [], localAgents: [], localAgentInstallers: [], localAgentOneClick: [], localAgentArchives: [], invalid: [], imContracts: [], violations: [], stopped: null });
 
 const noop = () => {};
 const DRY = "dry run: nothing is written while a plugin is inspected";
@@ -82,7 +84,7 @@ const ARCHIVE_ARCH: LocalAgentInstallerArchive["platform"]["arch"][] = ["x64", "
  */
 export function recordingContext(namespace: string, allowed: ServiceName[], rec: Recording): PluginContext {
   const settings = new Map<string, unknown>();
-  const note = (kind: keyof Omit<Recording, "violations" | "stopped" | "imContracts" | "invalid">, id: string, label: string) => {
+  const note = (kind: keyof Omit<Recording, "violations" | "stopped" | "imContracts" | "invalid" | "holdsTickets">, id: string, label: string) => {
     rec[kind].push(id);
     if (!ownsId(namespace, id)) rec.violations.push({ kind: label, id });
     return Promise.resolve(noop);
@@ -178,6 +180,10 @@ export function recordingContext(namespace: string, allowed: ServiceName[], rec:
     },
     get agent(): AgentApi {
       return need("agent", { playbook: (spec) => note("playbooks", spec.id, "playbook"), request: async () => noop, requestError: async () => noop, turnEnding: async () => noop,
+        ticketStarting: async () => {
+          rec.holdsTickets = true;
+          return noop;
+        },
         cliHook: async (spec) => {
           rec.agentHooks.push(...(spec.events?.length ? spec.events : CLI_HOOK_EVENTS));
           return noop;

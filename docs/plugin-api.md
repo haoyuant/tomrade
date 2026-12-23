@@ -123,7 +123,7 @@ returns is disposed when the service goes.
 | `settings` | `register({ title, schema, defaults })` — the card is drawn from the schema — `get`, `set` |
 | `tools` | `register(defineTool(…))` (SDK 0.2.6: `kit` keeps a rarely needed tool out of each request until the model loads it; `kit(id, purpose)` says what the kit is for), `list`, `call`, `gate(check)` (throw to refuse any tool call; SDK 0.2.12: answer `{ args }` or `{ result }` — see [Policies](#policies)) |
 | `contributions` | `command`, `badge`, `statusItem`, `section`, `graph`, `sidebarModule`; SDK 0.2.31: `layout` — see [Contributions](#contributions); callbacks may be async |
-| `agent` | `playbook({ id, title, when, body, tools })`; SDK 0.2.14: `request(hook)`, `requestError(hook)`, `turnEnding(hook)` — the in-app conversation's loop, see [Hooks in the agent's loop](#hooks-in-the-agents-loop); SDK 0.2.15: `cliHook({ events, tools, agents, handle })` — the CLI agents' hooks, see [Hooks in CLI agents](#hooks-in-cli-agents); SDK 0.2.17: `localAgent(spec)`, see [Local agents](#local-agents) — SDK 0.2.23 takes `acp.terminal: { via: "link" }` in place of the deprecated `acp.terminalViaLink`, which an older plugin may still send; SDK 0.2.25 takes `setup.download` and `setup.desktop`; SDK 0.2.26 takes `{ npm: package }` installers and `setup.signInRun`, which the app runs itself as one-click setup; SDK 0.2.27 takes `{ archive: { url, file, platform } }` installers, a zip the app downloads and unpacks itself |
+| `agent` | `playbook({ id, title, when, body, tools })`; SDK 0.2.14: `request(hook)`, `requestError(hook)`, `turnEnding(hook)` — the in-app conversation's loop, see [Hooks in the agent's loop](#hooks-in-the-agents-loop); SDK 0.2.15: `cliHook({ events, tools, agents, handle })` — the CLI agents' hooks, see [Hooks in CLI agents](#hooks-in-cli-agents); SDK 0.2.17: `localAgent(spec)`, see [Local agents](#local-agents) — SDK 0.2.23 takes `acp.terminal: { via: "link" }` in place of the deprecated `acp.terminalViaLink`, which an older plugin may still send; SDK 0.2.25 takes `setup.download` and `setup.desktop`; SDK 0.2.26 takes `{ npm: package }` installers and `setup.signInRun`, which the app runs itself as one-click setup; SDK 0.2.27 takes `{ archive: { url, file, platform } }` installers, a zip the app downloads and unpacks itself; SDK 0.2.34: `ticketStarting(hook)`, see [Holding a ticket in an auto run](#holding-a-ticket-in-an-auto-run) |
 | `surfaces` | `open({ id, document, … })` — a document inside the plugin's own package, never a remote page (SDK 0.2.7: `onClose()` says the window is gone, however it went; the handle's calls then reject). SDK 0.2.11: `kind: "window"` (with `minWidth` / `minHeight`) opens a working window and needs `permissions.window`; `post(message)` sends one message to the document; see [Auxiliary desktop surfaces](#auxiliary-desktop-surfaces) |
 | `alerts` | `sounds()` (the system's, its own alert sound first), `play(sound, { volume })` — `system:<name>` or an audio file's absolute path, played by the host — and `notify({ title, body })`, a silent system notification. SDK 0.2.4 |
 | `oplog` | `recent`, `history` |
@@ -1250,6 +1250,42 @@ await ctx.agent.request((request) => ({ system: `${request.system}\n\nAnswer in 
 await ctx.agent.requestError((failure) => (failure.message.includes("overloaded") ? { profile: "backup" } : undefined));
 await ctx.agent.turnEnding((ending) => (ending.continued === 0 && !ending.text.includes("tests pass") ? { continue: "Run the tests before you finish." } : undefined));
 ```
+
+### Holding a ticket in an auto run
+
+An auto run asks plugins each time it is about to start a ticket from its queue
+(SDK 0.2.34, `inject: ["agent"]`). `ctx.agent.ticketStarting(hook)` gets
+`{ projectId, runId, itemId, key, title }` and answers `{ hold: "why" }` to keep
+the ticket in the queue for now, or nothing to let it start. It needs
+`permissions.holdTickets` in the manifest, shown to the person before they
+install; registering without it is refused.
+
+```json
+"engines": { "sdk": "^0.2.34" },
+"permissions": { "holdTickets": true, "why": { "holdTickets": "Starts no new work while your decision queue is full." } }
+```
+
+```ts
+await ctx.agent.ticketStarting(async ({ projectId }) => {
+  const waiting = (await ctx.items.list({ projectId })).filter((item) => item.status === "verifying").length;
+  return waiting >= 5 ? { hold: `${waiting} deliveries are waiting for your review` } : undefined;
+});
+```
+
+- The run shows the reason, cut at 300 characters, under the plugin's title. It
+  asks again about a minute later, and other tickets take their turn meanwhile.
+- A hold is never a failure. The run's own limits still apply: a ticket still
+  held at the deadline is skipped, as any other queued one is.
+- Every plugin is asked at once, and one hold is enough. One that throws, holds
+  without a reason, takes longer than five seconds or is removed is passed over:
+  the ticket starts and the run says which plugin did not answer.
+- Only a run's own starts are asked about. A person's Start goes straight
+  through, also on a ticket the run holds, and the run then follows that session.
+- Work already begun is not asked about: a ticket going on after a usage limit,
+  or moving to another agent, goes on.
+
+The sandbox behind `tomrade-plugin test` has no auto run, so the hook is not
+called there; keep the decision in a function of its own and test that.
 
 ### Hooks in CLI agents
 

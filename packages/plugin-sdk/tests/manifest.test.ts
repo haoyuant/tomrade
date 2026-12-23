@@ -12,6 +12,11 @@ it("grants no windows unless the manifest says so, and shows a window as a reaso
   expect(riskOf(manifest({ window: true, exec: true }))).toEqual({ level: "high", reasons: ["exec", "window"] });
 });
 
+it("lets a plugin hold tickets only when the manifest says so, and shows it as a reason to look closer", () => {
+  expect(manifest().permissions.holdTickets).toBe(false);
+  expect(riskOf(manifest({ holdTickets: true }))).toEqual({ level: "elevated", reasons: ["hold-tickets"] });
+});
+
 it("names a layout drawn inside Tomrade's window as high risk, and grants it only when the manifest says so", () => {
   expect(manifest().permissions.renderer).toBe(false);
   const native = manifest({ renderer: true, why: { renderer: "Draws the timeline with the app's own popovers." } });

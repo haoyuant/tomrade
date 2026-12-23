@@ -34,6 +34,7 @@ export interface HostTestInput {
   title?: string;
   window?: boolean;
   renderer?: boolean;
+  holdTickets?: boolean;
   dir: string;
   /** A directory the plugin may write: its data dir and the throwaway settings file go here. */
   tmp: string;
@@ -164,7 +165,7 @@ export async function testPlugin(input: HostTestInput): Promise<HostTestResult> 
     w.items.create({ projectId: w.project.id, boardId: w.board.id, title: "One that is done", status: "done", by: "human" })
   ];
   const before = new Set(w.ctx.tools.list().map((t) => t.name));
-  const fiber = w.ctx.plugin(sdk(p as never, { id: input.id, namespace: input.namespace, origin: "extension", root: input.dir, dataDir: input.tmp, title: input.title, window: input.window, renderer: input.renderer }), configOf(p));
+  const fiber = w.ctx.plugin(sdk(p as never, { id: input.id, namespace: input.namespace, origin: "extension", root: input.dir, dataDir: input.tmp, title: input.title, window: input.window, renderer: input.renderer, holdTickets: input.holdTickets }), configOf(p));
   try {
     await Promise.race([fiber, timeout(5_000, "loading the plugin")]);
     await settle();

@@ -605,6 +605,7 @@ export const de: PartialMessages = {
     runsByExemption: "Läuft auf dieser Version, weil du {{version}} zugelassen hast.",
     withdrawExemption: "Zurücknehmen",
     risk_window: "Öffnet eigene Fenster, die Tastatureingaben empfangen",
+    "risk_hold-tickets": "Kann Tickets zurückhalten, die ein Auto-Lauf gleich starten würde",
     "risk_raw-database": "Öffnet die Datenbank direkt, an Verlauf und Rückgängig vorbei",
     "risk_core-table-writes": "Schreibt die eigenen Tabellen der App an Verlauf und Rückgängig vorbei",
     "risk_dynamic-code": "Führt Code aus, der sich vorab nicht lesen lässt",

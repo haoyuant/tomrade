@@ -97,6 +97,7 @@ export async function runSandboxed(mode: "inspect" | "test", dir: string, opts: 
     title: manifest.title,
     window: manifest.permissions.window,
     renderer: manifest.permissions.renderer,
+    holdTickets: manifest.permissions.holdTickets,
     full: manifest.context === "full",
     tmp,
     scenario: opts.scenario ? path.join(pluginDir, opts.scenario) : null

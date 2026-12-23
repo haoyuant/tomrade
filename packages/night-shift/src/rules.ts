@@ -82,7 +82,22 @@ export type Why =
   | { kind: "no-engine"; engine: string }
   | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
   | { kind: "waits-on"; key: string; text: string }
+  | { kind: "held"; by: string; text: string }
+  | { kind: "unanswered"; gates: UnansweredGate[] }
   | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" };
+
+/** A plugin's word that a ticket is not to start yet: the run asks again at `until`. */
+export interface Hold {
+  by: string;
+  text: string;
+  until: number;
+}
+
+/** A plugin that was asked about a ticket and did not say, so the ticket started without it. */
+export interface UnansweredGate {
+  by: string;
+  reason: "slow" | "failed" | "gone";
+}
 
 export interface ShiftTicket {
   itemId: string;
@@ -117,6 +132,8 @@ export interface ShiftTicket {
   waited?: { itemId: string; key: string; at: number; text: string };
   /** Its agent said so and the run could not wait: the reason it gives the person when it stops. */
   waitRefused?: { key: string; reason: WaitRefused; text: string };
+  /** A plugin keeps it in the queue for now; gone once it starts. */
+  held?: Hold;
   /** What stopped it, while it is limited. `noEngine`: no other agent could take it, so it waits this one out. */
   limit?: { cause: LimitCause; noEngine?: boolean };
   /** Oldest first; the last `to` is the agent it goes on with. */
@@ -152,7 +169,7 @@ export interface ShiftStep {
   why: Why | null;
 }
 
-export type StepKind = "started" | "limited" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched";
+export type StepKind = "started" | "limited" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "waits" | "held" | "reconfigured" | "edit-refused" | "switched";
 
 export interface NightShift {
   id: string;
@@ -398,7 +415,9 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   const held = tickets.some((t) => t.state === "limited" && (t.limitedUntil ?? 0) > now);
   tickets = tickets.map((t) => {
     if (t.state !== "queued") return t;
-    if (halt || held || busy >= settings.concurrency || factsOf(t.itemId).blockers.length) return { ...t, why: whyWaiting(t) };
+    const onHold: Why | null = t.held && !halt ? { kind: "held", by: t.held.by, text: t.held.text } : null;
+    if (halt || held || busy >= settings.concurrency || factsOf(t.itemId).blockers.length) return { ...t, why: whyWaiting(t) ?? onHold };
+    if (t.held && t.held.until > now) return { ...t, why: onHold };
     busy += 1;
     actions.push({ kind: "start", itemId: t.itemId });
     return { ...t, state: "running" as const, why: null, startedAt: now, nudgedAt: now };
@@ -444,6 +463,7 @@ export function stepsBetween(before: NightShift, after: NightShift, at: number):
     if (awaitsPerson(t) && !(prior && awaitsPerson(prior))) return [step("awaits-you")];
     if (atGate(t) && !(prior && atGate(prior))) return [step("gate")];
     if (t.state === "done" && prior?.state !== "done" && t.approval) return [{ ...step("accepted"), why: t.approval === "accepted" ? { kind: "accepted-by-model" } : null }];
+    if (t.state === "queued" && t.held && !prior?.held) return [step("held")];
     if (prior?.state === t.state) return [];
     if (t.state === "running") return prior?.state === "queued" ? [step("started")] : [];
     const kind = STEP_OF[t.state];

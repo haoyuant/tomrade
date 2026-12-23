@@ -58,6 +58,8 @@ describe("update rules", () => {
   it("never moves by itself to a version that reaches further, is riskier, or was revoked", () => {
     const wider = row("1.1.0", { manifest: manifest({ version: "1.1.0", inject: ["items", "db"], permissions: { network: ["api.example.com"], fs: "none", exec: false } }) });
     expect(planUpdate(installed, [row("1.0.0"), wider], [])).toMatchObject({ automatic: false, expands: ["service:db", "host:api.example.com"] });
+    const holds = row("1.1.0", { manifest: manifest({ version: "1.1.0", permissions: { holdTickets: true } }) });
+    expect(planUpdate(installed, [row("1.0.0"), holds], [])).toMatchObject({ automatic: false, expands: ["holdTickets"] });
     expect(planUpdate(installed, [row("1.0.0"), row("1.1.0", { risk: "high" })], [])?.reasons).toContain("it is riskier than the installed version");
     expect(planUpdate(installed, [row("1.0.0"), row("1.1.0")], [{ plugin_id: "alice/notes", versions: ">=1.1.0", reason: "broken" }])).toBeNull();
     expect(planUpdate(installed, [row("1.0.0"), row("2.0.0", { sdk_range: "^9.0.0" })], [])).toBeNull();
