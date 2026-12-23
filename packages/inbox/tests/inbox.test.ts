@@ -103,6 +103,22 @@ describe("pulling", () => {
 });
 
 describe("triage", () => {
+  it("says which tickets carry an outsider's words, until a person rewrites them", async () => {
+    const t = await boot();
+    t.feed.push(report("R-AAAAAA", 1 * DAY), report("R-BBBBBB", 2 * DAY));
+    await t.inbox.setSource(t.p, "app", true);
+    const { item } = await t.inbox.accept(t.p, entryId("app", "R-AAAAAA"));
+    expect(t.inbox.fromOutside(item)).toBe(true);
+    expect(t.inbox.fromOutside({ ...item, body: "It broke." })).toBe(true);
+    expect(t.inbox.fromOutside({ ...item, body: "Retry the login once." })).toBe(false);
+
+    // Feedback counted on a person's own ticket leaves its description theirs.
+    const own = t.ctx.items.create({ projectId: t.p, boardId: item.boardId, title: "Mine", body: "My words.", by: "human" });
+    expect(t.inbox.fromOutside(own)).toBe(false);
+    await t.inbox.merge(t.p, entryId("app", "R-BBBBBB"), own.id);
+    expect(t.inbox.fromOutside(own)).toBe(false);
+  });
+
   it("accepts an entry as a ticket that says where it came from, with Source and Kind fields and a view of such tickets", async () => {
     const t = await boot();
     t.feed.push(report("R-AAAAAA", Date.UTC(2026, 9, 14), { url: "https://example.com/r/1" }));

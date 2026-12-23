@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Context } from "cordis";
 import { z } from "zod";
-import type {} from "@tomradex/agent";
+import { OUTSIDE_TEXT } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/items";
 import { remoteIdentity } from "@tomradex/repos";
@@ -696,6 +696,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
               : []),
             `every commit message names ${item.key}`,
             ...(issueLine(item.body) ? [issueLine(item.body)] : []),
+            ...(contract(ctx, "inbox")?.fromOutside(item) ? [OUTSIDE_TEXT] : []),
             local
               ? `this repository has no remote: do not push or open a pull request; after the full-diff review call link_code with scopeChecked: true and no prUrl; do not mark the ticket done — merging does`
               : "call link_code with the pull request URL when you open one; do not mark the ticket done — merging does",

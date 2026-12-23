@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Context } from "cordis";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { Agent, type Engine } from "@tomradex/agent";
+import { Agent, OUTSIDE_TEXT, type Engine } from "@tomradex/agent";
 import { CodeLink, hookCommand, posixHookCommand, writeConnectFiles as writeWith, type ConnectAgent, type ConnectFileWriter, type ConnectInput, type LocalConnect } from "@tomradex/code-link";
 import { Contributions } from "@tomradex/contributions";
 import { Mcp } from "@tomradex/mcp";
@@ -952,6 +952,16 @@ describe("a ticket an agent files for itself", () => {
     await fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "cli-2", cwd: checkout, tool_name: "mcp__tomrade__create_item", tool_input: { title: "Write the README" } }) });
     const filed = (await ctx.tools.execute("create_item", { title: "Write the README" }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-b" })) as { id: string };
     expect(codeLink.sessionsOf(project.id, filed.id).map((s) => s.id)).toEqual([second.id]);
+  });
+
+  it("says a claimed ticket's description is an outsider's when the inbox says so, and nothing of a person's own", async () => {
+    const { ctx, project, board, items } = await machine();
+    const sent = items.create({ projectId: project.id, boardId: board.id, title: "Sent in", body: "It broke.", by: "human" });
+    const own = items.create({ projectId: project.id, boardId: board.id, title: "Mine", body: "My words.", by: "human" });
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id } as never);
+    const claim = async (key: string) => ((await ctx.tools.execute("claim_ticket", { key }, { by: "ai:mcp" as const, projectId: project.id })) as { conventions: string[] }).conventions;
+    expect(await claim(sent.key)).toContain(OUTSIDE_TEXT);
+    expect(await claim(own.key)).not.toContain(OUTSIDE_TEXT);
   });
 
   it("claims the row its conversation opened last, not the one the connection was bound to before", async () => {

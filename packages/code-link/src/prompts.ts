@@ -1,4 +1,4 @@
-import { attachmentsLine, waitsOnLine } from "@tomradex/agent";
+import { attachmentsLine, ticketText, waitsOnLine } from "@tomradex/agent";
 import { languageName, type Item, type LanguageTag, type Repo } from "@tomradex/domain";
 import type { Decision } from "./decisions.js";
 import type { CodeLinkView, RepoStateView, SessionView } from "./store.js";
@@ -26,6 +26,8 @@ export interface FirstPromptInput {
   locale?: LanguageTag;
   /** The ticket of the same repository that was started first and so adds the CLAUDE.md; set when it is not this one. */
   claudeMdBy?: string | null;
+  /** The description carries text sent in from outside the project. */
+  outside?: boolean;
 }
 
 /**
@@ -96,7 +98,7 @@ export function firstPrompt(input: FirstPromptInput): string {
     `Follow the playbook first: open_playbook("${playbook}").`,
     "",
     "Ticket:",
-    item.body?.trim() || "(no description yet — read the backlog around it, and ask before assuming)",
+    item.body?.trim() ? ticketText(item.body.trim(), input.outside) : "(no description yet — read the backlog around it, and ask before assuming)",
     attachmentsLine(item.body),
     "",
     `Repository: ${repo.name} (${input.local ? "local, no remote" : repo.remote}) · default branch ${repo.defaultBranch} · your branch ${branch}.`,
@@ -120,13 +122,13 @@ export function firstPrompt(input: FirstPromptInput): string {
 }
 
 /** Picking a thread back up: where it stopped, what the branch looks like now. */
-export function continuePrompt(item: Item, repo: Repo, session: SessionView | null, link: CodeLinkView | null, completionPolicy: "merge" | "human" = "human", local = false, locale: LanguageTag = "en", merge = false): string {
+export function continuePrompt(item: Item, repo: Repo, session: SessionView | null, link: CodeLinkView | null, completionPolicy: "merge" | "human" = "human", local = false, locale: LanguageTag = "en", merge = false, outside = false): string {
   const parts = [
     `Continue ${item.key} — "${item.title}" on branch ${link?.branch ?? session?.branch ?? "(see the thread)"}.`,
     languageLine(locale),
     "",
     "Ticket:",
-    item.body?.trim() || "(no description)",
+    item.body?.trim() ? ticketText(item.body.trim(), outside) : "(no description)",
     attachmentsLine(item.body),
     "",
     session?.summary ? `Last note: ${session.summary}` : "",

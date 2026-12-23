@@ -11,7 +11,7 @@ import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/items";
 import type {} from "@tomradex/settings";
 import { INBOX_WORDS, type InboxWords } from "./words.js";
-import { bestEffort, errorMessage, localeOf } from "@tomradex/contracts";
+import { bestEffort, errorMessage, localeOf, type InboxReader } from "@tomradex/contracts";
 
 export const INBOX_KINDS = ["bug", "feedback", "idea"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
@@ -450,7 +450,7 @@ function rowToEntry(r: EntryRow): InboxEntry {
  * reach the backlog. Tickets that came from here carry Source and Kind fields
  * and a count of how many times the same thing came in.
  */
-export class Inbox extends Service {
+export class Inbox extends Service implements InboxReader {
   static provide = "inbox";
   static inject = ["db", "items", "fields", "boards", "views"];
   static Config = InboxConfig;
@@ -1059,6 +1059,13 @@ export class Inbox extends Service {
       by
     );
     this.db(projectId).prepare("UPDATE plugin_inbox_projects SET view_id = ?, updated_at = ? WHERE project_id = ?").run(view.id, Date.now(), projectId);
+  }
+
+  /** Read off the description as it stands: once a person has rewritten it, the words are theirs. */
+  fromOutside(item: Item): boolean {
+    if (!item.body || !this.has(item.projectId)) return false;
+    const rows = this.db(item.projectId).prepare(`SELECT external_id, body FROM plugin_inbox_entries WHERE item_id = ? AND status IN ${TRIAGED}`).all(item.id) as Pick<EntryRow, "external_id" | "body">[];
+    return rows.some((r) => item.body!.includes(r.external_id) || (!!r.body.trim() && item.body!.includes(r.body.trim())));
   }
 
   private section(item: Item) {

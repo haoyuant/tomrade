@@ -1358,7 +1358,7 @@ export class Agent extends Service implements AgentReader {
     if (Object.keys(patch).length) items!.update(projectId, itemId, patch, "human");
     const where = await this.workdir(projectId, thread.id, { create: true, revive: true });
     if (!where.cwd) throw new Error(where.problem ?? "no working folder for this delivery");
-    const ticket = { key: item.key, title: item.title, body: item.body, waitsOn };
+    const ticket = { key: item.key, title: item.title, body: item.body, outside: contract(this.ctx, "inbox")?.fromOutside(item) ?? false, waitsOn };
     // A terminal agent gets no system prompt from Tomrade, so whatever an
     // in-app turn would be told has to travel in the brief itself.
     const context: { projectId: string; itemId: string; filesIndex?: string } = { projectId, itemId };
@@ -2175,7 +2175,7 @@ export class Agent extends Service implements AgentReader {
     if (!thread.itemId) return undefined;
     const items = contract(this.ctx, "items");
     const item = items?.get(thread.projectId, thread.itemId);
-    return item ? { id: item.id, key: item.key, title: item.title, branch: thread.branch, workType: item.workType, body: item.body, waitsOn: this.waitsOn(thread.projectId, item) } : undefined;
+    return item ? { id: item.id, key: item.key, title: item.title, branch: thread.branch, workType: item.workType, body: item.body, outside: contract(this.ctx, "inbox")?.fromOutside(item) ?? false, waitsOn: this.waitsOn(thread.projectId, item) } : undefined;
   }
 
   /** Open dependencies are the human's call at Start; once work is under way they are what the agent is told, not a reason to stop it. */

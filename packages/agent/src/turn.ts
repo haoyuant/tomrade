@@ -21,7 +21,7 @@ export interface TurnInput {
   purpose: TurnPurpose;
   permissionMode?: string;
   /** The ticket a code thread implements — the branch it must stay on, the key its commits must name. */
-  ticket?: { id: string; key: string; title: string; branch: string | null; workType?: "coding" | "general"; body?: string | null; completionPolicy?: "merge" | "human"; waitsOn?: OpenDependency[] };
+  ticket?: { id: string; key: string; title: string; branch: string | null; workType?: "coding" | "general"; body?: string | null; outside?: boolean; completionPolicy?: "merge" | "human"; waitsOn?: OpenDependency[] };
   execution?: GeneralExecution;
   input: UserInput;
   /** Full persisted history, the triggering user message included. */
