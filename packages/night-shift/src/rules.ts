@@ -107,6 +107,8 @@ export interface ShiftTicket {
   configFrom?: { kind: "manual" } | { kind: "rule"; name: string };
   /** The agent its config named could not run, so it went as the run goes. */
   engineLost?: string;
+  /** What its rule or role named that the agent no longer offers: it runs with the agent's default instead. */
+  optionsLost?: { engine: string; values: string[] };
   /** It was not on the plan: an agent found it, and the worker model said to do it now. */
   origin?: { fromId: string; fromKey: string; why: string };
   /** The person added it to a run already going, at this moment. */

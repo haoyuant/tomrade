@@ -5,7 +5,7 @@ const session = (over: Partial<SessionView> & { id: string; startedAt: number })
   projectId: "p", repoId: "r", delivery: 1, branch: "tom-634/raw-output", itemIds: ["i"], worked: [], marks: [], asked: 0, mode: "terminal", agent: "claude-code",
   externalId: null, threadId: null, worktree: "/wt/tom-634", herdrPane: null, terminal: null, title: null, cwd: null, transcript: null, prompted: true, withoutTicket: null,
   recordSavedAt: null, recordCut: false, state: "ended", lastEventAt: null, lastToolAt: null, lastCommitAt: null, summary: null, activity: null, blocked: null,
-  requestedBy: null, autoMerge: false, device: "here", endedAt: null, ...over
+  requestedBy: null, autoMerge: false, role: null, model: null, device: "here", endedAt: null, ...over
 });
 const link = (over: Partial<CodeLinkView>): CodeLinkView => ({
   id: "l", projectId: "p", itemId: "i", repoId: "r", delivery: 1, branch: "tom-634/raw-output", headSha: null, headAt: null, ahead: 0, behind: 0, mergedSha: null,
@@ -60,4 +60,11 @@ it("warns when two live conversations work in one folder, naming the later one t
 it("gives a second session a branch beside the ticket's own that nothing has yet", () => {
   expect(apartBranch("tom-634/raw-output", ["tom-634/raw-output"])).toBe("tom-634/raw-output-b");
   expect(apartBranch("tom-634/raw-output", ["tom-634/raw-output", "tom-634/raw-output-b", "tom-634/raw-output-c"])).toBe("tom-634/raw-output-d");
+});
+
+it("names the model of the agent that has the conversation now, by its latest session that knows one", () => {
+  const one = (...sessions: SessionView[]) => ticketTimeline(sessions, []).entries[0]!.model;
+  expect(one(session({ id: "a", startedAt: 1, threadId: "t", model: "sonnet" }), session({ id: "b", startedAt: 2, threadId: "t", model: "opus" }), session({ id: "c", startedAt: 3, threadId: "t" }))).toBe("opus");
+  // another agent took it over and has not said: the first one's model is not its own
+  expect(one(session({ id: "a", startedAt: 1, threadId: "t", model: "sonnet" }), session({ id: "b", startedAt: 2, threadId: "t", agent: "codex" }))).toBeNull();
 });

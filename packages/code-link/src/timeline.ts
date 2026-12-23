@@ -18,6 +18,8 @@ export interface TimelineEntry {
   /** Its first session. */
   id: string;
   agent: string;
+  /** The model that did the work, as the agent named it, else the one it was started with; null when neither is known. */
+  model: string | null;
   /** The project's role it works as (a role's id), when a Start of it named one. */
   role: string | null;
   startedAt: number;
@@ -56,7 +58,7 @@ const placeOf = (s: SessionView): TimelinePlace => (s.mode === "headless" ? "pan
  * The ticket's conversations from its sessions: the sessions of one thread (the panel and the cells it moved to) or of
  * one agent conversation (a resume carries its id) make one entry, each with where it went and what came of it.
  */
-export function ticketTimeline(sessions: SessionView[], links: CodeLinkView[], files: number | null = null): TicketTimeline {
+export function ticketTimeline(sessions: SessionView[], links: CodeLinkView[], files: number | null = null, modelOf: (session: SessionView) => string | null = (s) => s.model): TicketTimeline {
   const byStart = [...new Map(sessions.map((s) => [s.id, s])).values()].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
   const groups: SessionView[][] = [];
   const byThread = new Map<string, SessionView[]>();
@@ -79,6 +81,7 @@ export function ticketTimeline(sessions: SessionView[], links: CodeLinkView[], f
     return {
       id: group[0]!.id,
       agent: last.agent,
+      model: [...group].reverse().filter((s) => s.agent === last.agent).map(modelOf).find((model) => !!model) ?? null,
       role: [...group].reverse().find((s) => s.role)?.role ?? null,
       startedAt: group[0]!.startedAt,
       endedAt: live ? null : Math.max(...group.map((s) => s.endedAt ?? s.lastEventAt ?? s.startedAt)),

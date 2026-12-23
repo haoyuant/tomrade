@@ -540,7 +540,7 @@ it("reviews as the project's role: its agents in its order, its instructions aft
   expect(plain).toMatchObject({ pick: "checker", role: REVIEWER, roles: [{ id: REVIEWER, title: "Reviewer" }] });
 
   // a role that names its agents is answered in its order, even by the author's own
-  const security = t.ctx.roles.save(t.projectId, { title: "Security review", stage: "review", engines: ["blunt", "writer", "checker"], instructions: "Look for injection first." });
+  const security = t.ctx.roles.save(t.projectId, { title: "Security review", stage: "review", engines: ["blunt", "writer", "checker"], options: { writer: { model: "large" } }, instructions: "Look for injection first." });
   const choices = await t.s.reviewers(t.projectId, t.item.id, security.id);
   expect(choices).toMatchObject({ pick: "writer", role: security.id });
   expect(choices.roles.map((role) => role.title)).toEqual(["Reviewer", "Security review"]);
@@ -548,6 +548,7 @@ it("reviews as the project's role: its agents in its order, its instructions aft
   const review = await t.s.review(t.projectId, t.item.id, { role: security.id });
   expect(review).toMatchObject({ engine: "writer", same: true, role: security.id, roleTitle: "Security review" });
   await t.over(review.id);
+  expect(t.ctx.agent.store.thread(t.projectId, review.threadId)!.options).toEqual({ model: "large" });
   const asked = t.told.at(-1)!;
   expect(asked).toMatchObject({ engine: "writer", mode: "plan" });
   expect(asked.text).toContain("</review-request>\n\n<role name=\"Security review\">");

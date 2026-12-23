@@ -1557,7 +1557,16 @@ export class CodeLink extends Service implements CodeLinkReader {
   async timeline(projectId: string, itemId: string): Promise<TicketTimeline> {
     const sessions = [...this.store.sessions(projectId, { itemId }), ...this.store.movedOn(projectId, itemId)];
     const links = currentLinks(this.store, projectId, itemId);
-    return ticketTimeline(sessions, links, await this.filesChanged(projectId, primaryOf(links)));
+    return ticketTimeline(sessions, links, await this.filesChanged(projectId, primaryOf(links)), (s) => this.modelOf(projectId, s));
+  }
+
+  /** The model a session worked on: what its runs or hooks named, else the one its conversation was started with. */
+  private modelOf(projectId: string, session: SessionView): string | null {
+    const agent = this.ctx.get("agent");
+    const thread = session.threadId ? agent?.store.thread(projectId, session.threadId) : null;
+    const ran = agent && thread && session.mode === "headless" ? agent.store.runs(projectId, thread.id).filter((run) => run.engine === session.agent).map((run) => run.metrics?.providerModel).filter((model) => !!model).at(-1) : null;
+    const chosen = thread?.engine === session.agent ? thread.options?.model : null;
+    return ran ?? session.model ?? (typeof chosen === "string" && chosen ? chosen : null);
   }
 
   /**

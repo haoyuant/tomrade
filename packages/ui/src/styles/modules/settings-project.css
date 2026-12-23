@@ -82,6 +82,8 @@ button.fld-row:focus-visible { outline: none; border-color: var(--accent); box-s
 .role-list__brief { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .role-editor { padding: var(--space-3); border-top: 1px solid var(--border-soft); }
 .role-engines { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 0 var(--space-2); padding: 0; list-style: none; }
-.role-engines__item { display: flex; gap: var(--space-2); align-items: center; }
+.role-engines__item { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .role-engines__name { flex: 1; min-width: 0; }
+.role-engines__options { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2) var(--space-3); }
+.role-engines__options:empty { display: none; }
 .role-engines__up { transform: rotate(180deg); }

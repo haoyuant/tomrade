@@ -73,6 +73,8 @@ interface HookPayload {
   /** Where the agent runs, and its own record of the conversation (Claude Code names both on every hook). */
   cwd?: string;
   transcript_path?: string;
+  /** The model the session runs on (Claude Code names it as a session starts, Codex on every hook). */
+  model?: string;
   /** UserPromptSubmit: what the person said. */
   prompt?: string;
   /** What the agent itself calls the conversation, for agents that know a title before a transcript exists. */
@@ -660,6 +662,7 @@ export class Sessions {
     }
     const patch: Parameters<Sessions["touch"]>[2] = {};
     if (typeof p.session_id === "string" && p.session_id) patch.externalId = p.session_id;
+    if (typeof p.model === "string" && p.model.trim() && p.model.trim() !== session.model) patch.model = p.model.trim().slice(0, 100);
     if (pane && !p.herdr) patch.herdrPane = pane;
     else if (p.herdr && named) patch.herdrPane = named;
     if (typeof p.terminal === "string" && p.terminal.trim() && p.terminal.trim() !== session.terminal) patch.terminal = p.terminal.trim().slice(0, 64);
@@ -827,7 +830,7 @@ export class Sessions {
   }
 
   /** Any sign of life, with what it says about the session. */
-  touch(projectId: string, sessionId: string, patch: { state?: SessionState; externalId?: string; herdrPane?: string; terminal?: string; endedAt?: number; tool?: boolean; summary?: string; activity?: string | null; failedTool?: string; ask?: SessionAsk | null; blocked?: SessionBlock | null } = {}): void {
+  touch(projectId: string, sessionId: string, patch: { state?: SessionState; externalId?: string; herdrPane?: string; terminal?: string; model?: string; endedAt?: number; tool?: boolean; summary?: string; activity?: string | null; failedTool?: string; ask?: SessionAsk | null; blocked?: SessionBlock | null } = {}): void {
     const session = this.store.session(projectId, sessionId);
     if (!session) return;
     const now = Date.now();
@@ -847,6 +850,7 @@ export class Sessions {
       ...(patch.externalId ? { externalId: patch.externalId } : {}),
       ...(patch.herdrPane ? { herdrPane: patch.herdrPane } : {}),
       ...(patch.terminal ? { terminal: patch.terminal } : {}),
+      ...(patch.model ? { model: patch.model } : {}),
       ...(patch.endedAt ? { endedAt: patch.endedAt } : {}),
       ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
       ...(patch.activity !== undefined ? { activity: patch.activity } : {}),

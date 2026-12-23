@@ -15,7 +15,7 @@ import { StartReviewPrefs } from "./StartReviewPrefs";
 import { RunOn } from "./RunOn";
 import { asksElsewhere, labelMiss, runOnState, targetOf, takers, useDevices } from "~/lib/devices";
 import { useI18n } from "~/lib/i18n";
-import { useRoleMode, useRoles } from "~/lib/roles";
+import { useRoleMode, useRoleOptions, useRoles } from "~/lib/roles";
 import { pickFallbackName } from "~/lib/engines";
 import { engineStateLabel } from "~/lib/localCli";
 import { useHintToast } from "~/lib/onboarding";
@@ -315,7 +315,11 @@ function StartTicketDialog({
     else if (rememberedStart && findEngine(candidates, rememberedStart.engine)?.id === engineId) for (const [key, value] of Object.entries(rememberedStart.options ?? {})) if (typeof value === "string") out[key] = value;
     return out;
   }, [thread, engineId, rememberedStart, candidates]);
-  const pickValues = chosenPicks ?? threadPicks;
+  // As with its limit, a role's options are the role's to apply: only what the person picked, or the conversation already has, is sent in their place.
+  const roleOptions = useRoleOptions(projectId, role, engineId);
+  const byRoleOptions = !chosenPicks && !(thread?.engine === engineId && thread.options) && (roleOptions.isLoading || !!roleOptions.data);
+  const rolePicks = Object.fromEntries(Object.entries(roleOptions.data?.options ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  const pickValues = chosenPicks ?? (byRoleOptions ? rolePicks : threadPicks);
   const setPick = (key: string, value: string) => setChosenPicks({ ...pickValues, [key]: value });
   const pickTitle = (pick: EnginePick) => (pick.key === "model" || pick.key === "profile" ? t("agentPanel.modelHead") : pick.key === "effort" ? t("agentPanel.effortHead") : pick.title);
 
@@ -425,7 +429,7 @@ function StartTicketDialog({
       .mutateAsync(
         first
           ? { itemId: first.itemId, mode, engine: engineId, options, ...(permissionMode ? { permissionMode } : {}), then: item.id }
-          : { itemId: item.id, mode, engine: engineId, options, ...(general ? { playbook } : {}), ...(sentPermission ? { permissionMode: sentPermission } : {}), ...(roleArg ? { role: roleArg } : {}), ...(allowBlocked ? { allowBlocked } : {}), ...(releaseBranch ? { releaseBranch } : {}), ...(task ? { message: task } : {}), ...(apart ? { apart } : {}) }
+          : { itemId: item.id, mode, engine: engineId, ...(byRoleOptions ? {} : { options }), ...(general ? { playbook } : {}), ...(sentPermission ? { permissionMode: sentPermission } : {}), ...(roleArg ? { role: roleArg } : {}), ...(allowBlocked ? { allowBlocked } : {}), ...(releaseBranch ? { releaseBranch } : {}), ...(task ? { message: task } : {}), ...(apart ? { apart } : {}) }
       )
       .then((result) => (result.ok ? launched(result) : failed({ message: result.message, failure: result })))
       .catch((err: unknown) => failed({ message: readableError(err) }))
@@ -434,7 +438,7 @@ function StartTicketDialog({
 
   // One click: once everything the choices rest on is known, start with them — unless something needs the person first.
   const quickTried = useRef(false);
-  const known = !!engines.data && !!settings.data && defaults.isSuccess && sessions.isSuccess && deliveries.isSuccess && threads.isSuccess && terminalWindowQuery.isSuccess && (!threadId || !!threadDetail) && !recommending && !devices.isLoading;
+  const known = !!engines.data && !!settings.data && defaults.isSuccess && sessions.isSuccess && deliveries.isSuccess && threads.isSuccess && terminalWindowQuery.isSuccess && (!threadId || !!threadDetail) && !recommending && !devices.isLoading && !roles.isLoading && !roleOptions.isLoading;
   useEffect(() => {
     if (!quick || quickTried.current || !known) return;
     quickTried.current = true;
@@ -551,6 +555,7 @@ function StartTicketDialog({
                 })}
               </div>
               <p className="meta-txt" data-testid="start-picks-hint">{t("codeLink.picksHint", { engine: engine?.title ?? "" })}</p>
+              {byRoleOptions && role && roleOptions.data && <p className="meta-txt" data-testid="start-role-options">{roleOptions.data.gone.length ? t("roles.optionsGone", { agent: engine?.title ?? "", values: roleOptions.data.gone.join(", ") }) : t("roles.startRoleOptions", { role: role.title })}</p>}
             </div>
           )}
 

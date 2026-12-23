@@ -26,6 +26,13 @@ export function pickFallbackName(t: Translate, pick: EnginePick): string | undef
   return choice ? pickChoiceName(t, pick, choice) : pick.fallback;
 }
 
+/** Saved values an agent no longer offers. As `agent.offered` judges it: a list that is empty, pending or failed says nothing. */
+export const goneValues = (picks: readonly EnginePick[], options: Record<string, unknown> | undefined): string[] =>
+  picks.flatMap((pick) => {
+    const value = options?.[pick.key];
+    return value && pick.choices.length && !pick.pending && !pick.failed && !pick.choices.some((c) => c.value === value) ? [String(value)] : [];
+  });
+
 /** A choice's label: the edition's choices carry stable values, so their words come from the interface, not the plugin. */
 export function pickChoiceName(t: Translate, pick: EnginePick, choice: { value: string; label?: string; searchesWeb?: boolean }): string {
   const known = pick.key === "region" ? REGION_LABELS[choice.value] : undefined;

@@ -265,7 +265,9 @@ CREATE TABLE plugin_code_link_runs (
 `
   },
   // The project's role a session works as, when its Start named one.
-  { version: 25, up: "ALTER TABLE plugin_code_link_sessions ADD COLUMN role TEXT" }
+  { version: 25, up: "ALTER TABLE plugin_code_link_sessions ADD COLUMN role TEXT" },
+  // The model the agent itself says it runs on.
+  { version: 26, up: "ALTER TABLE plugin_code_link_sessions ADD COLUMN model TEXT" }
 ];
 
 /** Durable code links travel with the project; running sessions belong to this machine. */
@@ -452,6 +454,8 @@ export interface SessionView {
   autoMerge: boolean;
   /** The project's role it works as (a role's id), when its Start went by one. */
   role: string | null;
+  /** The model its hooks say it runs on; null until one names it. */
+  model: string | null;
   device: string;
   startedAt: number;
   endedAt: number | null;
@@ -564,6 +568,7 @@ interface SessionRow {
   requested_by: string | null;
   auto_merge: number | null;
   role: string | null;
+  model: string | null;
   device: string;
   started_at: number;
   ended_at: number | null;
@@ -690,6 +695,7 @@ const toSession = (r: SessionRow): SessionView => ({
   requestedBy: r.requested_by ?? null,
   autoMerge: r.auto_merge === 1,
   role: r.role ?? null,
+  model: r.model ?? null,
   device: r.device,
   startedAt: r.started_at,
   endedAt: r.ended_at
@@ -776,6 +782,7 @@ export interface SessionPatch {
   autoMerge?: boolean;
   role?: string | null;
   endedAt?: number | null;
+  model?: string;
 }
 
 /** A pull request this machine saw open, or a branch it saw merged, for the activation funnel. */
@@ -1309,6 +1316,7 @@ export class CodeLinkStore {
       requestedBy: "requested_by",
       autoMerge: "auto_merge",
       role: "role",
+      model: "model",
       endedAt: "ended_at"
     };
     const sets: string[] = [];

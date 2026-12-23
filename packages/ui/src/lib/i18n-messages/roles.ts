@@ -39,6 +39,8 @@ export const roles = {
     startRoleEngines: "{{role}} names its agents: {{agents}}.",
     startRoleLimit: "{{role}} lets its agent go this far at most: {{limit}}. Pick another mode to set that aside for this start.",
     startRoleNoMode: "{{agent}} has no mode within the limit of {{role}} ({{limit}}). Pick another agent, or pick a mode yourself.",
+    startRoleOptions: "{{role}} sets these. Change one to set them aside for this start.",
+    optionsGone: "{{agent}} no longer offers {{values}}, so it runs with its own default instead.",
     sessionRole: "as {{role}}"
   },
   zh: {
@@ -81,6 +83,8 @@ export const roles = {
     startRoleEngines: "「{{role}}」指定了 Agent：{{agents}}。",
     startRoleLimit: "「{{role}}」最多允许它的 Agent 做到：{{limit}}。这一次想例外，就自己选一个模式。",
     startRoleNoMode: "{{agent}} 没有不超过「{{role}}」上限（{{limit}}）的模式。请换一个 Agent，或自己选一个模式。",
+    startRoleOptions: "由「{{role}}」设定。这一次想例外，就自己改一项。",
+    optionsGone: "{{agent}} 不再提供 {{values}}，改用它自己的默认设置。",
     sessionRole: "角色：{{role}}"
   }
 };

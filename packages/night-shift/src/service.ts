@@ -244,7 +244,9 @@ const STATES: TicketState[] = ["queued", "running", "limited", "needs-you", "del
 /** A ticket's own settings: the person's hand over a rule, field by field. */
 function configOf(item: Pick<Item, "id"> & Item, rules: readonly WorkRule[], manual: NodeConfig | undefined): Pick<ShiftTicket, "config" | "configFrom"> {
   const rule = ruleFor(rules, item);
-  const config: NodeConfig = { ...(rule ? ruleConfig(rule) : {}), ...manual };
+  const { options, ...ruled } = rule ? ruleConfig(rule) : {};
+  // Options belong to the agent they were picked for: another one named by hand does not take the rule's.
+  const config: NodeConfig = { ...ruled, ...(options && (!manual?.engine || manual.engine === ruled.engine) ? { options } : {}), ...manual };
   if (!Object.keys(config).length) return {};
   return { config, configFrom: manual && Object.keys(manual).length ? { kind: "manual" } : { kind: "rule", name: rule!.name } };
 }
@@ -427,7 +429,7 @@ export class NightShifts extends Service {
     const w = NIGHT_SHIFT_WORDS(this.locale());
     const moved = (t: ShiftTicket) => t.switches?.at(-1);
     const open = shift.status === "running" && !shift.halt;
-    const tickets = shift.tickets.map((t) => ({ ...t, canRetry: open && !this.cannotRetry(shift, t), note: this.note(t.why) ?? (t.limit?.noEngine ? w("noEngineWaits") : null) ?? this.note(moved(t) ? { kind: "switched", ...moved(t)! } : null) ?? (t.engineLost ? w("engineLost", { engine: t.engineLost }) : null) ?? (t.approval === "accepted" ? w("acceptedByModel") : null) }));
+    const tickets = shift.tickets.map((t) => ({ ...t, canRetry: open && !this.cannotRetry(shift, t), note: this.note(t.why) ?? (t.limit?.noEngine ? w("noEngineWaits") : null) ?? this.note(moved(t) ? { kind: "switched", ...moved(t)! } : null) ?? (t.engineLost ? w("engineLost", { engine: t.engineLost }) : null) ?? (t.optionsLost ? w("optionsLost", { engine: this.engineTitle(t.optionsLost.engine), values: t.optionsLost.values.join(", ") }) : null) ?? (t.approval === "accepted" ? w("acceptedByModel") : null) }));
     const steps = (shift.steps ?? []).map((step) => ({ ...step, note: this.note(step.why) }));
     return { ...shift, tickets, steps, found: shift.found ?? [], counts, awaitsYou: shift.tickets.filter((t) => awaitsPerson(t) || atGate(t)).length, costKnown: shift.tickets.every((t) => settingsFor(shift.settings, t).mode === "run") && unpriced === 0 };
   }
@@ -550,7 +552,7 @@ export class NightShifts extends Service {
       const item = this.home.items.get(projectId, from);
       if (item && !item.blocks.includes(to)) this.home.items.update(projectId, from, { blocks: [...item.blocks, to] }, "human");
     }
-    const { mode, engine, options, permissionMode } = this.runsAs(parsed);
+    const { mode, engine, options, permissionMode } = this.runsAs(projectId, parsed);
     const shift: NightShift = {
       id: randomUUID(),
       projectId,
@@ -734,12 +736,15 @@ export class NightShifts extends Service {
    * Where a run's agents work, and which: terminal panes, where the person can watch them and step in, unless
    * sessions are asked for; Start's last agent, unless the run names one or it cannot go where the run goes.
    */
-  private runsAs(parsed: z.output<typeof NightShiftInput>): { mode: ShiftMode; engine?: string; options?: Record<string, unknown>; permissionMode?: string } {
+  private runsAs(projectId: string, parsed: z.output<typeof NightShiftInput>): { mode: ShiftMode; engine?: string; options?: Record<string, unknown>; permissionMode?: string } {
     const mode = parsed.mode ?? "terminal";
     const remembered = parsed.engine ? null : this.home.codeLink.startDefaults();
     const kept = remembered?.engine && (mode !== "terminal" || this.home.agent.engineOf(remembered.engine)?.terminal?.mode !== "none") ? remembered : null;
     const engine = parsed.engine ?? kept?.engine;
-    const options = parsed.options ?? kept?.options;
+    // As at Start, what the project's role names for the agent goes before what this machine last used; Start applies it.
+    const roles = this.home.get("roles");
+    const byRole = !!engine && !!roles?.optionsFor(projectId, roles.orDefault(projectId, null, "implement").id, engine);
+    const options = parsed.options ?? (byRole ? undefined : kept?.options);
     const permissionMode = mode === "run" ? (parsed.permissionMode ?? kept?.permissionMode) : undefined;
     return { mode, ...(engine ? { engine } : {}), ...(options ? { options } : {}), ...(permissionMode ? { permissionMode } : {}) };
   }
@@ -747,7 +752,7 @@ export class NightShifts extends Service {
   /** A run in the words the person answers: which tickets, and everything that decides how they go. */
   private describe(projectId: string, parsed: z.output<typeof NightShiftInput>, tickets: ShiftTicket[]): { config: string[]; text: string } {
     const w = NIGHT_SHIFT_WORDS(this.locale());
-    const { mode, engine, permissionMode: permission } = this.runsAs(parsed);
+    const { mode, engine, permissionMode: permission } = this.runsAs(projectId, parsed);
     const config = [
       w(mode === "terminal" ? "whereTerminal" : "whereRun"),
       w("configAgent", { agent: engine ? this.engineTitle(engine) : w("configAgentDefault") }),
@@ -1081,11 +1086,11 @@ export class NightShifts extends Service {
       return shift;
     }
     if (action.kind === "switch") return this.switchEngine(shift, ticket, now);
-    const { how, engineLost } = await this.how(shift, ticket);
+    const { how, lost } = await this.how(shift, ticket);
     // Only a ticket with a conversation has anything to carry on from.
     const waited = ticket.waited && ticket.waited.at >= (ticket.retriedAt ?? 0) ? ticket.waited : null;
     const again = !ticket.threadId ? "" : waited ? `${waitedLine(waited.key)}\n\n` : ticket.retriedAt ? `${retryLine}\n\n` : "";
-    return this.launch(shift, ticket, action.kind === "start" ? { ...how, message: `${again}${reportLine(ticket.key)}\n${waitLine(ticket.key)}` } : how, engineLost ? { engineLost } : {});
+    return this.launch(shift, ticket, action.kind === "start" ? { ...how, message: `${again}${reportLine(ticket.key)}\n${waitLine(ticket.key)}` } : how, lost);
   }
 
   /**
@@ -1119,7 +1124,7 @@ export class NightShifts extends Service {
     const patch = (more: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...more } : t)) });
     try {
       const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, opts);
-      if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, branch: result.branch || ticket.branch, ...fields });
+      if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, branch: result.branch || ticket.branch, ...(result.gone?.length ? { optionsLost: { engine: result.engine, values: result.gone } } : {}), ...fields });
       // Something filed a dependency since the look: it waits like any other blocked ticket.
       if (result.gate === "blocked") return patch({ state: "queued", startedAt: null, nudgedAt: null });
       return failTicket(shift, ticket.itemId, { kind: "gate", text: result.message });
@@ -1128,14 +1133,15 @@ export class NightShifts extends Service {
     }
   }
 
-  /** How to start or go on with a ticket. An agent its config names that cannot run costs the node its config, not the ticket. */
-  private async how(shift: NightShift, ticket: ShiftTicket): Promise<{ how: Omit<TicketSettings, "autoMerge" | "whenLimited" | "approver">; engineLost: string | null }> {
+  /** How to start or go on with a ticket. An agent its config names that cannot run costs the node its config, not the ticket; an option that agent no longer offers, only that option. */
+  private async how(shift: NightShift, ticket: ShiftTicket): Promise<{ how: Omit<TicketSettings, "autoMerge" | "whenLimited" | "approver">; lost: Partial<ShiftTicket> }> {
     // An agent it moved to was picked as able just now, and falling back would be to the one that stopped.
     const wanted = ticket.switches?.length ? undefined : ticket.config?.engine;
     const ready = wanted ? await this.home.agent.engineViews().then((views) => !!views.find((e) => e.id === wanted)?.ok).catch(() => false) : true;
-    const config = ready ? ticket : { config: { ...ticket.config, engine: undefined, options: undefined, permissionMode: undefined } };
+    const named = ready && wanted && ticket.config?.options ? this.home.agent.offered(wanted, ticket.config.options) : null;
+    const config = ready ? (named ? { config: { ...ticket.config, options: named.options } } : ticket) : { config: { ...ticket.config, engine: undefined, options: undefined, permissionMode: undefined } };
     const { autoMerge: _autoMerge, whenLimited: _whenLimited, approver: _approver, ...how } = settingsFor(shift.settings, { ...config, ...(ticket.switches ? { switches: ticket.switches } : {}) });
-    return { how, engineLost: ready ? null : wanted! };
+    return { how, lost: !ready ? { engineLost: wanted! } : named?.gone.length ? { optionsLost: { engine: wanted!, values: named.gone } } : {} };
   }
 
   /**

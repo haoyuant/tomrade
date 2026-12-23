@@ -17,6 +17,14 @@ export const useRoleMode = (projectId: string, role: Pick<Role, "id" | "permissi
     enabled: enabled && !!role?.permission && !!engine && engine !== "other"
   });
 
+/** What a role has an engine run with, as it offers it now; null when the role names nothing for it. */
+export const useRoleOptions = (projectId: string, role: Pick<Role, "id" | "options" | "updatedAt"> | null | undefined, engine: string) =>
+  useQuery({
+    queryKey: [...keys.roles.list(projectId), "options", role?.id ?? "", role?.updatedAt ?? 0, engine],
+    queryFn: () => invoke("roles.options", projectId, role!.id, engine),
+    enabled: !!role && Object.keys(role.options).length > 0 && !!engine && engine !== "other"
+  });
+
 export const useSaveRole = (projectId: string) => {
   const qc = useQueryClient();
   return useMutation({ mutationFn: (input: RoleInput) => invoke("roles.save", projectId, input), onSettled: () => void qc.invalidateQueries({ queryKey: keys.roles.list(projectId) }) });

@@ -1667,6 +1667,30 @@ export class Agent extends Service implements AgentReader {
   }
 
   /**
+   * Stored options (a role's, a work rule's) as the engine takes them now: a value its picks no longer list is left out
+   * and named in `gone`, so the engine's own default stands in. While the list is not known, every value is kept.
+   */
+  offered(asked: string, options: Record<string, unknown>): { options: Record<string, unknown>; gone: string[] } {
+    const picks = this.engines.get(this.answering(asked))?.local?.picks?.() ?? [];
+    const isGone = ([key, value]: [string, unknown]) => {
+      const pick = picks.find((p) => p.key === key);
+      return !!pick?.choices.length && !pick.pending && !pick.failed && !pick.choices.some((c) => c.value === value);
+    };
+    const entries = Object.entries(options);
+    return { options: Object.fromEntries(entries.filter((e) => !isGone(e))), gone: entries.filter(isGone).map(([, value]) => String(value)) };
+  }
+
+  /** `setOptions` for stored ones: what the engine no longer offers is left to its default, and the thread says so. Returns what was left out. */
+  setStoredOptions(projectId: string, threadId: string, stored: Record<string, unknown>): string[] {
+    const thread = this.store.thread(projectId, threadId);
+    if (!thread) throw new Error(`unknown thread ${threadId}`);
+    const { options, gone } = this.offered(thread.engine, stored);
+    this.setOptions(projectId, threadId, options);
+    if (gone.length) this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("optionsGone", { title: this.engines.get(this.answering(thread.engine))?.title ?? thread.engine, values: gone.join(", ") }) }, null);
+    return gone;
+  }
+
+  /**
    * Closes the warm runtime the thread's engine keeps for it, so another process may take up the thread's session
    * (a CLI resuming it in a terminal) with no second process writing it. Refused while a run is in progress.
    */

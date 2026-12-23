@@ -40,8 +40,8 @@ async function machine(opts: { locale?: string; storage?: boolean } = {}) {
 it("gives every project an implementer that leaves the choices to Start, and a reviewer that changes nothing", async () => {
   const t = await machine();
   expect(t.roles.list(t.projectId)).toEqual([
-    { id: IMPLEMENTER, title: "Implementer", stage: "implement", engines: [], permission: null, instructions: "", needs: {}, builtin: true, changed: false, updatedAt: null },
-    { id: REVIEWER, title: "Reviewer", stage: "review", engines: [], permission: "read", instructions: "", needs: {}, builtin: true, changed: false, updatedAt: null }
+    { id: IMPLEMENTER, title: "Implementer", stage: "implement", engines: [], options: {}, permission: null, instructions: "", needs: {}, builtin: true, changed: false, updatedAt: null },
+    { id: REVIEWER, title: "Reviewer", stage: "review", engines: [], options: {}, permission: "read", instructions: "", needs: {}, builtin: true, changed: false, updatedAt: null }
   ]);
   expect(t.roles.get(t.projectId, "absent")).toBeNull();
   expect(t.roles.orDefault(t.projectId, "absent", "implement").id).toBe(IMPLEMENTER);
@@ -137,5 +137,27 @@ it("writes the project's roles into its folder, where its other machines read th
   expect(rows).toEqual([expect.objectContaining({ id: made.id, title: "Docs", instructions: "Plain words." })]);
   // nothing of a machine is in them
   expect(JSON.stringify(rows)).not.toContain(os.homedir());
+  await t.ctx.fiber.dispose();
+});
+
+it("keeps what each agent of a role runs with, for the agents it names alone", async () => {
+  const t = await machine();
+  const made = t.roles.save(t.projectId, { title: "Hard ones", engines: ["claude-code", "codex"], options: { "claude-code": { model: "opus", effort: "", odd: 3 }, gemini: { model: "pro" } } });
+  expect(made.options).toEqual({ "claude-code": { model: "opus" } });
+  expect(t.roles.optionsFor(t.projectId, made.id, "claude-code")).toEqual({ model: "opus" });
+  expect(t.roles.optionsFor(t.projectId, made.id, "codex")).toBeNull();
+  // a save that says nothing of them leaves them; an agent taken off the role takes its own along
+  expect(t.roles.save(t.projectId, { id: made.id, title: "Harder" }).options).toEqual({ "claude-code": { model: "opus" } });
+  expect(t.roles.save(t.projectId, { id: made.id, title: "Harder", engines: ["codex"] }).options).toEqual({});
+  await t.ctx.fiber.dispose();
+});
+
+it("reads a role stored before roles named options as it was", async () => {
+  const t = await machine();
+  t.ctx.db.for(t.projectId)
+    .prepare("INSERT INTO plugin_roles_roles (id, project_id, title, stage, engines_json, permission, instructions, needs_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run("old", t.projectId, "Old", "implement", '["codex","claude-code"]', "edits", "As ever.", "{}", 5);
+  expect(t.roles.get(t.projectId, "old")).toEqual({ id: "old", title: "Old", stage: "implement", engines: ["codex", "claude-code"], options: {}, permission: "edits", instructions: "As ever.", needs: {}, builtin: false, changed: false, updatedAt: 5 });
+  expect(t.roles.optionsFor(t.projectId, "old", "codex")).toBeNull();
   await t.ctx.fiber.dispose();
 });

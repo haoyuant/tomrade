@@ -15,6 +15,8 @@ export const RuleThen = z.object({
   skip: z.boolean().optional(),
   mode: z.enum(["terminal", "run"]).optional(),
   engine: z.string().min(1).optional(),
+  /** What `engine` runs with (model, effort…); nothing without one. */
+  options: z.record(z.string(), z.unknown()).optional(),
   permissionMode: z.string().min(1).optional(),
   autoMerge: z.boolean().optional(),
   /** Who accepts these tickets' deliveries when they have no pull request. */
@@ -47,6 +49,6 @@ export const ruleFor = (rules: readonly WorkRule[], item: Item): WorkRule | null
 export const keptFrom = (rules: readonly WorkRule[], item: Item): string[] => [...new Set(rules.filter((rule) => holds(rule.when, item)).flatMap((rule) => rule.then.notOn ?? []))];
 
 export function ruleConfig(rule: WorkRule): NodeConfig {
-  const { mode, engine, permissionMode, autoMerge, approver } = rule.then;
-  return { ...(mode ? { mode } : {}), ...(engine ? { engine } : {}), ...(permissionMode ? { permissionMode } : {}), ...(autoMerge !== undefined ? { autoMerge } : {}), ...(approver ? { approver } : {}) };
+  const { mode, engine, options, permissionMode, autoMerge, approver } = rule.then;
+  return { ...(mode ? { mode } : {}), ...(engine ? { engine, ...(options ? { options } : {}) } : {}), ...(permissionMode ? { permissionMode } : {}), ...(autoMerge !== undefined ? { autoMerge } : {}), ...(approver ? { approver } : {}) };
 }

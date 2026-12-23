@@ -93,7 +93,7 @@ export function TicketSessions({ projectId, itemId, variant = "pane" }: { projec
               {e.stops.length > 1 ? <FoldChevron open={unfolded} label={t("codeLink.timelineFold")} onToggle={() => setOpen(unfolded ? null : e.id)} /> : <FoldChevronSpace />}
               <div className="ticket-timeline-body">
                 <span className="meta-txt dense">
-                  {e.live && <span className="card-session-mark" aria-hidden="true" />} {[findEngine(engines.data, e.agent)?.title ?? e.agent, ...roleOf(e), when(e), route(e)].join(" · ")}
+                  {e.live && <span className="card-session-mark" aria-hidden="true" />} {[findEngine(engines.data, e.agent)?.title ?? e.agent, ...(e.model ? [e.model] : []), ...roleOf(e), when(e), route(e)].join(" · ")}
                 </span>
                 <span className="ticket-timeline-outcome">{e.outcome ?? t("codeLink.timelineNoOutcome")}</span>
                 {facts(e) && <span className="meta-txt dense">{facts(e)}</span>}

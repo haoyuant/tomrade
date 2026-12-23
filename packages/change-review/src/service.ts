@@ -585,6 +585,8 @@ export class ChangeReview extends Service {
     if (opts.askedBy !== "auto") this.release(projectId, itemId);
     const thread = agent.newThread(projectId, engine.id, item.boardId, { title: w("reviewTitle", { key: item.key }) });
     agent.setPermissionMode(projectId, thread.id, mode);
+    const options = role && this.home.get("roles")?.optionsFor(projectId, role.id, engine.id);
+    if (options) agent.setStoredOptions(projectId, thread.id, options);
     const review = this.store.addReview(projectId, {
       id: randomUUID(), itemId, delivery: links[0]!.delivery, engine: engine.id, role: role?.id ?? null, same: engine.id === choices.author,
       threadId: thread.id, heads, askedBy: opts.askedBy ?? "person", startedAt: Date.now()

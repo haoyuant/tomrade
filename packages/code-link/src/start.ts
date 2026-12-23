@@ -43,7 +43,7 @@ export interface StartOptions {
   role?: string;
   /** General tickets only: the delivery method; absent keeps the thread's, or the ticket's default. */
   playbook?: string;
-  /** Engine option overrides for the thread (model, effort…); given, they replace earlier overrides. */
+  /** Engine option overrides for the thread (model, effort…); given, they replace earlier overrides. Absent, the role's for the engine. */
   options?: Record<string, unknown>;
   /** Headless coding runs only: the permission mode the engine works under. */
   permissionMode?: string;
@@ -115,6 +115,8 @@ export type StartResult =
       engine: string;
       /** Headless mode: the thread waits on the person's answer to this, so nothing was sent — show it instead. */
       waitingOn?: string;
+      /** Options the role names that the engine no longer offers: it runs with its own default instead. */
+      gone?: string[];
       /** Conditions that do not prevent local work, but constrain what the agent may do. */
       warnings?: string[];
     };
@@ -333,7 +335,7 @@ export class Starter {
         agent.store.touchThread(projectId, thread.id, { surface });
         thread = agent.store.thread(projectId, thread.id)!;
       }
-      if (!asked && engineId !== "other" && thread.engine !== engineId && !agent.activeRuns().some((a) => a.thread.id === thread!.id)) agent.setEngine(projectId, thread.id, engineId);
+      if (!asked && engineId !== "other" && thread.engine !== engineId && !agent.activeRuns().some((a) => a.thread.id === thread!.id)) thread = agent.setEngine(projectId, thread.id, engineId);
     } else {
       branch = opts.apart ? apartBranch(plannedBranch, [...store.links(projectId, item.id).map((l) => l.branch), ...agent.store.threads(projectId, null).flatMap((t) => (t.itemId === item.id && t.branch ? [t.branch] : []))]) : plannedBranch;
       thread = agent.newThread(projectId, engineId === "other" ? undefined : engineId, board.id, { itemId: item.id, branch, title: `${item.key} ${item.title}`, surface });
@@ -342,9 +344,16 @@ export class Starter {
     // A thread made for this Start and then refused has no link to find it by: it goes, so a retry does not leave it behind.
     const discard = () => { if (fresh) agent.deleteThread(projectId, fresh); };
     let where: Awaited<ReturnType<typeof agent.workdir>> & { releasable?: boolean };
+    let gone: string[] = [];
     try {
       if (!asked && engineId !== "other" && !agent.activeRuns().some((a) => a.thread.id === thread!.id)) {
+        const roleOptions = role && ctx.get("roles")!.optionsFor(projectId, role.id, engineId);
         if (opts.options !== undefined) thread = agent.setOptions(projectId, thread.id, opts.options);
+        // A conversation that already has its own keeps them.
+        else if (roleOptions && (!continued || !thread.options)) {
+          gone = agent.setStoredOptions(projectId, thread.id, roleOptions);
+          thread = agent.store.thread(projectId, thread.id)!;
+        }
         if (opts.permissionMode && opts.mode === "run") agent.setPermissionMode(projectId, thread.id, opts.permissionMode);
         // A conversation the person has since given another mode keeps theirs.
         else if (roleMode && (!continued || !thread.permissionMode)) agent.setPermissionMode(projectId, thread.id, roleMode);
@@ -415,6 +424,9 @@ export class Starter {
       : firstPrompt({ item, repo, state, branch, blockers, bootstrap: bootstrapping, mcpUrl: ctx.get("mcp")?.urlFor(projectId) ?? null, decisions, subdir: repoSubfolder(board.repoPath, placement.checkout) ?? normalizeRepoPath(board.repoPath), completionPolicy, local, locale: ctx.settings.locale?.() ?? "en", claudeMdBy });
     const withWarnings = warnings.length ? `${basePrompt}\n\n${warnings.join("\n")}` : basePrompt;
     const briefed = role?.instructions ? `${withWarnings}\n\n${roleSection(role)}` : withWarnings;
+    // For the person: the agent has nothing to do about it.
+    if (gone.length) warnings.push(CODE_WORDS(ctx.settings.locale?.())("optionsGone", { title: agent.engineOf(engineId)?.title ?? engineId, values: gone.join(", ") }));
+    const lost = gone.length ? { gone } : {};
     const prompt = opts.message?.trim() ? `${briefed}\n\n${opts.message.trim()}` : briefed;
     // An in-app run hears the rules with every turn; a terminal agent only ever reads this file.
     const rules = agent.rules(projectId);
@@ -423,7 +435,7 @@ export class Starter {
     if (opts.mode === "run") {
       if (asked) {
         this.host.notify(projectId);
-        return { ok: true, continued, threadId: thread.id, sessionId: session.id, branch, worktree: where.worktree, cwd: where.cwd, mode: opts.mode, command: null, launched: false, waitingOn: asked.text, engine: engineId, ...(warnings.length ? { warnings } : {}) };
+        return { ok: true, continued, threadId: thread.id, sessionId: session.id, branch, worktree: where.worktree, cwd: where.cwd, mode: opts.mode, command: null, launched: false, waitingOn: asked.text, engine: engineId, ...lost, ...(warnings.length ? { warnings } : {}) };
       }
       // A claim sends nothing: the conversation goes on as it was, now on the ticket.
       const active = agent.activeRuns().find((a) => a.thread.id === thread!.id)?.run.id ?? null;
@@ -433,7 +445,7 @@ export class Starter {
       const runId = active ?? (opts.claim ? null : agent.send(projectId, thread.id, { kind: "text", text: prompt }, sourced(opts)).runId);
       store.patchSession(projectId, session.id, { state: runId ? "running" : "idle", lastEventAt: now });
       this.host.notify(projectId);
-      return { ok: true, continued, threadId: thread.id, sessionId: session.id, branch, worktree: where.worktree, cwd: where.cwd, mode: opts.mode, command: null, launched: !!runId, ...(runId ? { runId } : {}), engine: engineId, ...(warnings.length ? { warnings } : {}) };
+      return { ok: true, continued, threadId: thread.id, sessionId: session.id, branch, worktree: where.worktree, cwd: where.cwd, mode: opts.mode, command: null, launched: !!runId, ...(runId ? { runId } : {}), engine: engineId, ...lost, ...(warnings.length ? { warnings } : {}) };
     }
 
     const terminalWords = CODE_WORDS(ctx.settings.locale?.());
@@ -441,7 +453,7 @@ export class Starter {
     if (live?.herdrPane && (await this.continueInPane(live, engineId, withClaimFirst(agent, engineId, item.key, terminalPrompt)))) {
       store.patchSession(projectId, session.id, { state: "running", lastEventAt: now, activity: null });
       this.host.notify(projectId);
-      return { ok: true, continued, threadId: thread.id, sessionId: session.id, branch, worktree: where.worktree, cwd: where.cwd, mode: opts.mode, command: null, launched: true, pane: live.herdrPane, engine: engineId, ...(warnings.length ? { warnings } : {}) };
+      return { ok: true, continued, threadId: thread.id, sessionId: session.id, branch, worktree: where.worktree, cwd: where.cwd, mode: opts.mode, command: null, launched: true, pane: live.herdrPane, engine: engineId, ...lost, ...(warnings.length ? { warnings } : {}) };
     }
     const files = this.host.sessions.bind(session, `ai:${engineId}` as Author, this.host.sessionDir(session.id), withClaimFirst(agent, engineId, item.key, terminalPrompt));
     if (!files) return { ok: false, gate: "mcp", message: "the MCP server is not running — enable the mcp plugin" };
@@ -460,7 +472,7 @@ export class Starter {
     if (fallback) warnings.push(fallback);
     store.patchSession(projectId, session.id, { state: "running", lastEventAt: now, ...(launch.paneId ? { herdrPane: launch.paneId } : {}) });
     this.host.notify(projectId);
-    return { ok: true, continued, threadId: thread.id, sessionId: session.id, branch, worktree: where.worktree, cwd: where.cwd, mode: opts.mode, command, launched: launch.launched, pane: launch.paneId ?? null, engine: engineId, ...(warnings.length ? { warnings } : {}) };
+    return { ok: true, continued, threadId: thread.id, sessionId: session.id, branch, worktree: where.worktree, cwd: where.cwd, mode: opts.mode, command, launched: launch.launched, pane: launch.paneId ?? null, engine: engineId, ...lost, ...(warnings.length ? { warnings } : {}) };
   }
 
   /**

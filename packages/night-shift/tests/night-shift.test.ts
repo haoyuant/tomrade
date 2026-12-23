@@ -641,7 +641,7 @@ describe("nodes and work rules", () => {
     const item = t.make(title);
     return t.items.update(t.project.id, item.id, { labels: ["docs"] }, "human");
   };
-  const fakeEngine = (ok: boolean) => ({ id: "fake", title: "Fake", author: "ai:fake" as const, capabilities: ["code" as const], available: async () => ({ ok }), async turn() { return { stop: "end" as const }; } });
+  const fakeEngine = (ok: boolean) => ({ id: "fake", title: "Fake", author: "ai:fake" as const, capabilities: ["code" as const], local: { picks: () => [{ key: "model", title: "Model", choices: [{ value: "small" }, { value: "large" }] }] }, available: async () => ({ ok }), async turn() { return { stop: "end" as const }; } });
 
   it("keeps rules with the project, in order, and says which ticket falls under which", async () => {
     const t = await boot();
@@ -674,6 +674,57 @@ describe("nodes and work rules", () => {
       await t.s.tick();
       expect(t.code.starts.find((s) => s.itemId === ruled.id)!.opts).toMatchObject({ engine: "fake" });
       expect(t.code.starts.find((s) => s.itemId === plain.id)!.opts).toMatchObject({ engine: "default-engine" });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("runs a rule's agent on the rule's model, and another agent named by hand without it", async () => {
+    const t = await boot();
+    try {
+      t.ctx.agent.engine(fakeEngine(true));
+      t.ctx.agent.engine({ ...fakeEngine(true), id: "other" });
+      t.s.setRules(t.project.id, [{ ...docs, then: { engine: "fake", options: { model: "large" } } }]);
+      const ruled = labelled(t, "Ruled");
+      const manual = labelled(t, "Manual");
+      t.s.start(t.project.id, { itemIds: [ruled.id, manual.id], engine: "fake", options: { model: "small" }, mode: "run", concurrency: 2, nodes: { [manual.id]: { engine: "other" } } });
+      await t.s.tick();
+      expect(t.code.starts.find((s) => s.itemId === ruled.id)!.opts).toMatchObject({ engine: "fake", options: { model: "large" } });
+      const other = t.code.starts.find((s) => s.itemId === manual.id)!.opts;
+      expect(other.engine).toBe("other");
+      expect(other.options).toBeUndefined();
+      expect(t.s.current(t.project.id)!.tickets.map((x) => x.note)).toEqual([null, null]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("a rule's model that is no longer offered goes to the agent's default, not the run's, and the ticket says so", async () => {
+    const t = await boot();
+    try {
+      t.ctx.agent.engine(fakeEngine(true));
+      t.s.setRules(t.project.id, [{ ...docs, then: { engine: "fake", options: { model: "retired" } } }]);
+      const a = labelled(t, "A");
+      t.s.start(t.project.id, { itemIds: [a.id], engine: "fake", options: { model: "small" }, mode: "run" });
+      await t.s.tick();
+      expect(t.code.starts[0]!.opts).toMatchObject({ engine: "fake", options: {} });
+      expect(t.s.current(t.project.id)!.tickets[0]!.note).toBe("Fake no longer offers retired, so it runs with its own default");
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("reads rules stored before they named options as they were", async () => {
+    const t = await boot();
+    try {
+      t.ctx.agent.engine(fakeEngine(true));
+      t.ctx.db.for(t.project.id).prepare("INSERT INTO plugin_nightshift_rules (project_id, doc_json) VALUES (?, ?)").run(t.project.id, JSON.stringify([docs]));
+      expect(t.s.rules(t.project.id)).toEqual([docs]);
+      const a = labelled(t, "A");
+      // same agent as the run, and the rule says nothing of a model: the run's stands, as before
+      expect(t.s.start(t.project.id, { itemIds: [a.id], engine: "fake", options: { model: "small" }, mode: "run" }).tickets[0]!.config).toEqual({ engine: "fake", autoMerge: true });
+      await t.s.tick();
+      expect(t.code.starts[0]!.opts).toMatchObject({ engine: "fake", options: { model: "small" } });
     } finally {
       await t.ctx.fiber.dispose();
     }
