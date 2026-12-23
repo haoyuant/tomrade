@@ -876,6 +876,7 @@ it.skipIf(herdrUnsupported)("opens plain terminals in herdr without code link, k
   const opened: { spec: { onMessage(m: unknown): void; onClose(): void; initialState: unknown }; states: WindowState[]; posts: WindowPost[] }[] = [];
   const attached: string[] = [];
   let sessionsBroken = false;
+  const past: Session[] = [];
   const repo = fs.mkdtempSync(path.join(dir, "repo-"));
 
   class FakeSurfaces extends Service {
@@ -899,7 +900,7 @@ it.skipIf(herdrUnsupported)("opens plain terminals in herdr without code link, k
     cellsChanged = () => {};
     sessionsOf = () => {
       if (sessionsBroken) throw new Error("bad session row");
-      return [];
+      return past as never[];
     };
     links = () => [];
     repositoriesOf = () => [{ workstream: "Main", name: "tomrade", path: repo, defaultBranch: "main" }];
@@ -973,6 +974,29 @@ it.skipIf(herdrUnsupported)("opens plain terminals in herdr without code link, k
   fake.exit(listed(next.states, "t2")!.pane!);
   next.spec.onMessage({ type: "refresh" });
   await until(() => next.states.at(-1)!.terminals.length === 0);
+
+  // A conversation taken up again in a cell goes on there: the app is told before its agent starts.
+  const holds: [string, string, number][] = [];
+  class FakeAgent extends Service {
+    static provide = "agent";
+    constructor(ctx: Context) {
+      super(ctx, "agent");
+    }
+    codeEngines = () => [];
+    activeRuns = () => [];
+    activities = () => [];
+    engineOf = () => undefined;
+    store = { threads: () => [], thread: () => null };
+    hold = (projectId: string, threadId: string) => void holds.push([projectId, threadId, fake.of("tab.create").length + fake.of("workspace.create").length]);
+  }
+  await w.ctx.plugin(FakeAgent);
+  past.push(session({ id: "s9", state: "ended", mode: "headless", threadId: "th9", externalId: "cli-9", cwd: repo, endedAt: 2 }));
+  const launches = fake.of("tab.create").length + fake.of("workspace.create").length;
+  next.spec.onMessage({ type: "newTerminal", terminalId: "again", cwd: repo, resume: "s9" });
+  await until(() => !!listed(next.states, "again")?.pane);
+  expect(holds).toEqual([[w.project.id, "th9", launches]]);
+  next.spec.onMessage({ type: "closeTerminal", terminalId: "again" });
+  await until(() => !listed(next.states, "again"));
 
   // herdr gone: the window says so, nothing is kept.
   fake.stop();

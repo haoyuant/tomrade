@@ -166,7 +166,11 @@ it.skipIf(herdrUnsupported)("lets a built-in assistant's conversation claim a ti
     // to a CLI agent: not one that runs only inside Tomrade; a CLI starts afresh in the thread's folder with the recap
     expect(await codeLink.toCli(project.id, thread.id, "inside")).toEqual({ ok: false, message: "Inside runs only inside Tomrade, so a terminal cannot take this conversation up." });
     const recap = handedPrompt("Dedupe script", "");
-    const handed = await codeLink.toCli(project.id, thread.id, "fake-cli");
+    expect(agent.store.mayWake(project.id, thread.id)).toBe(true);
+    const handing = codeLink.toCli(project.id, thread.id, "fake-cli");
+    // nothing starts here while it moves
+    expect(() => agent.send(project.id, thread.id, { kind: "text", text: "woken" })).toThrow();
+    const handed = await handing;
     expect(handed).toMatchObject({ ok: true, launched: true });
     const sessionId = handed.ok ? handed.sessionId : "";
     expect(codeLink.store.session(project.id, sessionId)).toMatchObject({ mode: "terminal", threadId: thread.id, agent: "fake-cli", externalId: null, state: "running" });
@@ -177,6 +181,9 @@ it.skipIf(herdrUnsupported)("lets a built-in assistant's conversation claim a ti
     expect(prompt.startsWith(recap.split("\n")[0]!)).toBe(true);
     expect(prompt).toContain("User: write a dedupe script");
     expect(agent.store.messages(project.id, thread.id).at(-1)!.block).toMatchObject({ type: "note", text: expect.stringMatching(/^Handed to Fake CLI in a terminal cell \(pane w1:p\d+\), with what this conversation came to/) });
+    // its session ended in the terminal: a wake-up does not start the work again here
+    expect(await codeLink.stopSession(project.id, sessionId)).toBe(true);
+    expect(agent.store.mayWake(project.id, thread.id)).toBe(false);
   } finally {
     fake.close();
     await ctx.fiber.dispose();

@@ -26,8 +26,8 @@ type UpdatePhase =
 
 export interface UpdateStatus {
   version: string;
-  /** checkout: updates with git · local-build: packaged without a feed · location: a Mac copy outside Applications · unsupported: cannot replace itself. */
-  blocked: "checkout" | "local-build" | "location" | "unsupported" | null;
+  /** checkout: updates with git · local-build: packaged without a feed · location: a Mac copy outside Applications · apt: apt updates it · unsupported: cannot replace itself. */
+  blocked: "checkout" | "local-build" | "location" | "apt" | "unsupported" | null;
   phase: UpdatePhase;
   checkedAt: number | null;
   /** The feed in use; custom is TOMRADE_UPDATE_URL. */

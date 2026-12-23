@@ -229,6 +229,13 @@ export class Oplog extends Service {
     return (this.db(projectId).prepare("SELECT * FROM oplog WHERE entity = ? AND entity_id = ? ORDER BY at DESC, seq DESC LIMIT ?").all(entity, id, limit) as OplogRow[]).map(rowToEntry);
   }
 
+  /** The statuses an item was set to, and when, at or after `at`, oldest first (a create counts); one item, served by idx_oplog_item_status. */
+  statusesSince(projectId: string, itemId: string, at: number): { status: string; at: number }[] {
+    return this.db(projectId)
+      .prepare("SELECT json_extract(patch_json, '$.status') AS status, at FROM oplog WHERE entity = 'item' AND entity_id = ? AND at >= ? AND json_extract(patch_json, '$.status') IS NOT NULL ORDER BY at, seq")
+      .all(itemId, at) as { status: string; at: number }[];
+  }
+
   wasPurged(projectId: string, id: string): boolean {
     return wasPurged(this.db(projectId), id);
   }
