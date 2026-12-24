@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
 // @ts-expect-error a script, with no types of its own
-import { compareRuns, comparisonLines, environmentCause, readRun, report, summarize } from "../scripts/backlog-eval-report.mjs";
+import { compareRuns, comparisonLines, environmentCause, readRun, report, scrub, summarize } from "../scripts/backlog-eval-report.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-backlog-eval-"));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -29,7 +29,20 @@ it("tells what the environment stopped from what the agent got wrong", () => {
   expect(cause("402 Insufficient Balance")).toBe("balance");
   expect(cause("401 invalid api key")).toBe("sign-in");
   expect(cause("fetch failed")).toBe("service");
-  expect(cause("The agent process exited with code 1")).toBeNull();
+  expect(cause("You're out of extra usage · resets 3pm")).toBe("limit");
+  expect(cause("OAuth token has expired")).toBe("sign-in");
+  expect(cause("API Error: 529 overloaded")).toBe("service");
+  // A limit the app read off the agent's own signal, with no words to go by.
+  expect(environmentCause(stopped("claude-code", "move", 0, "", { error: null, limited: true }))).toBe("limit");
+  // Crashes, hanging tools and our own requests count against the engine.
+  for (const error of [
+    "The agent process exited with code 1",
+    "Codex exited with 1: Error: EACCES: permission denied, mkdir '/x'",
+    "Codex exited with 101: mcp server tomrade timed out after 10s",
+    "MCP error -32001: Request timed out",
+    "prompt is too long: 205,512 tokens > 200,000 maximum",
+    "API Error: 400 invalid credit card tool"
+  ]) expect(cause(error), error).toBeNull();
   // An answer that talks about limits is an answer.
   expect(environmentCause(row("codex", "move", 0, { pass: false, text: "usage limit" }))).toBeNull();
   expect(environmentCause(row("codex", "move", 0, { pass: false, status: "timeout" }))).toBeNull();
@@ -52,6 +65,8 @@ it("keeps the environment's failures out of the rates and in the report", () => 
   expect(text).toContain("| codex | 1/3 (33%) | 33% | limit 2 |");
   expect(text).toContain("0/1 (+1 not judged)");
   expect(text.split("## Not judged")[0]).not.toContain("usage limit reached");
+  const crashed = [stopped("codex", "move", 0, "Codex exited with 1: EACCES")];
+  expect(report(manifest(), summarize(crashed, ["codex"]), crashed)).toContain("- **codex** move#0.0 (error): ok — Codex exited with 1: EACCES");
 });
 
 it("has no rate for an engine nothing could be judged of", () => {
@@ -72,9 +87,18 @@ it("compares the cases asked in the same words, where both runs could be judged"
   expect(c.differs).toEqual([`loop and pi-builtin's model: "small" → "large"`, "repetitions: 1 → 2"]);
   const [loop, codex] = c.arms;
   expect(loop).toMatchObject({ arm: "loop", before: { passed: 1, runs: 2 }, after: { passed: 2, runs: 3 }, worse: [{ id: "move" }], better: [{ id: "count" }] });
+  expect(c.absent).toEqual([{ arm: "gone", side: "after", why: null }]);
   // A limit is no regression.
   expect(codex).toMatchObject({ arm: "codex", worse: [], better: [], notCompared: ["move", "count"] });
   expect(comparisonLines(c).join("\n")).toContain("move 1/1 → 1/2");
+});
+
+it("leaves keys, addresses, organizations and the home folder out of what it writes", () => {
+  const said = ["429 Rate limit reached in organization org-EXAMPLE12345", "401 invalid api key: sk-EXAMPLE1234567890", "403 permission denied for someone@example.com"];
+  const rows = said.map((error, rep) => stopped("codex", "move", rep, error));
+  const text = report(manifest({ skipped: { pi: `no ${os.homedir()}/x` } }), summarize(rows, ["codex"]), rows) + JSON.stringify(scrub({ rows, options: { apiKey: "plain-secret", inputTokens: 5 } }));
+  for (const secret of ["EXAMPLE1", "someone@", os.homedir(), "plain-secret"]) expect(text).not.toContain(secret);
+  expect(text).toContain('"inputTokens":5');
 });
 
 it("reads a run by its folder or its file, and refuses anything else", () => {

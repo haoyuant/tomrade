@@ -650,8 +650,7 @@ export function RunFoot({ block, run, byKey, onOpenIssue, onRevert, busy, hint }
     run.endedAt != null ? `${Math.round((run.endedAt - run.startedAt) / 1000)}s` : null,
     runTokensLabel(t, run),
     run.metrics?.readyMs != null ? `init ${Math.round(run.metrics.readyMs / 1000)}s` : null,
-    run.metrics?.firstTokenMs != null ? `first ${Math.round(run.metrics.firstTokenMs / 1000)}s` : null,
-    runVersionLabel(t, run)].filter(Boolean).join(" · ") : "";
+    run.metrics?.firstTokenMs != null ? `first ${Math.round(run.metrics.firstTokenMs / 1000)}s` : null].filter(Boolean).join(" · ") : "";
   return (
     <div className="run-wrap">
     <div className="run-foot">
@@ -678,7 +677,7 @@ export function RunFoot({ block, run, byKey, onOpenIssue, onRevert, busy, hint }
         ))}
       </details>
     )}
-    {meta && <div className="rf-meta run-metrics num">{meta}</div>}
+    {meta && <div className="rf-meta run-metrics num" title={run && runVersionLabel(t, run)}>{meta}</div>}
     {hint && !run?.reverted && <Hint id="hint.revert">{t("onboarding.revertHint")}</Hint>}
     </div>
   );
@@ -691,7 +690,7 @@ export function RunMetrics({ run }: { run: RunView | undefined }) {
   const usage = runTokensLabel(t, run);
   const timings = [run.metrics?.readyMs != null ? `init ${Math.round(run.metrics.readyMs / 1000)}s` : null,
     run.metrics?.firstTokenMs != null ? `first ${Math.round(run.metrics.firstTokenMs / 1000)}s` : null].filter(Boolean).join(" · ");
-  return <p className="meta-txt num" style={{ margin: "8px 0 0 22px" }}>{elapsed}{usage ? ` · ${usage}` : ""}{timings ? ` · ${timings}` : ""} · {runVersionLabel(t, run)}</p>;
+  return <p className="meta-txt num" style={{ margin: "8px 0 0 22px" }} title={runVersionLabel(t, run)}>{elapsed}{usage ? ` · ${usage}` : ""}{timings ? ` · ${timings}` : ""}</p>;
 }
 
 /**

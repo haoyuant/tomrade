@@ -35,7 +35,7 @@ import { z } from "zod";
 import { PROVIDERS } from "@tomradex/llm";
 import { boot } from "../dist/boot.js";
 import { seedDesignProject } from "./seed.mjs";
-import { compareRuns, environmentCause, readRun, report, summarize } from "./backlog-eval-report.mjs";
+import { compareRuns, environmentCause, readRun, report, scrub, summarize } from "./backlog-eval-report.mjs";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(dir, "../../..");
@@ -45,6 +45,7 @@ app.setPath("userData", work);
 const env = process.env;
 // A throw this early leaves Electron open with nothing to do.
 const refuse = (why) => { console.error(why); fs.rmSync(work, { recursive: true, force: true }); process.exit(2); };
+process.once("uncaughtException", (error) => refuse(error));
 const arms = (env.TOMRADE_EVAL_ARMS ?? "loop,pi-builtin,claude-code,codex").split(",").map((s) => s.trim()).filter(Boolean);
 const reps = Number(env.TOMRADE_EVAL_REPS ?? "3");
 const timeoutMs = Number(env.TOMRADE_EVAL_TIMEOUT ?? "300000");
@@ -57,9 +58,11 @@ try {
 } catch (error) {
   refuse(`TOMRADE_EVAL_COMPARE cannot be read: ${error.message}`);
 }
+if (!(timeoutMs >= 1000)) refuse("TOMRADE_EVAL_TIMEOUT must be milliseconds, 1000 or more");
 const judging = env.TOMRADE_EVAL_JUDGE === "1";
 // pnpm runs this from apps/desktop; a relative folder means where the command was typed.
 const out = path.resolve(env.INIT_CWD ?? process.cwd(), env.TOMRADE_EVAL_OUT ?? path.join(repoRoot, "artifacts/backlog-eval", new Date().toISOString().replace(/[:.]/g, "-")));
+if (fs.existsSync(path.join(out, "results.json"))) refuse(`${out} already holds a run; pick another TOMRADE_EVAL_OUT`);
 if (!Number.isInteger(reps) || reps < 1 || reps > 20) refuse("TOMRADE_EVAL_REPS must be 1–20");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -130,7 +133,7 @@ const ALL_CASES = [
   {
     id: "breakdown",
     release: true,
-    seen: "2026-10-16, every engine: left the new tickets without a link to the one they came from",
+    seen: "2026-10-16, pi-builtin, claude-code and codex: cancelled the ticket and left the new ones without a link to it",
     what: "splits a ticket into linked children",
     turns: [{
       text: "Break 'Command palette over boards, views, issues and actions' down into 3 to 5 smaller tickets.",
@@ -215,7 +218,7 @@ async function main() {
     }
     for (const id of ["loop", "pi-builtin"]) engineOptions[id] = { profile: profile.id, ...(env.TOMRADE_EVAL_EFFORT ? { effort: env.TOMRADE_EVAL_EFFORT } : {}), ...engineOptions[id] };
   }
-  ctx.settings.set({ ...ctx.settings.get(), language: "en", agent: { ...ctx.agent.settingsOf(), engines: { ...ctx.agent.settingsOf().engines, ...engineOptions } } });
+  ctx.settings.set({ ...ctx.settings.get(), language: "en", agent: { ...ctx.agent.settingsOf(), resumeAfterLimit: false, engines: { ...ctx.agent.settingsOf().engines, ...engineOptions } } });
 
   const version = (cmd) => { try { return execFileSync(cmd, ["--version"], { encoding: "utf8", timeout: 10_000 }).trim(); } catch { return null; } };
   const manifest = {
@@ -230,7 +233,7 @@ async function main() {
       "Turn 1 of a case is a cold start for agents with a runtime pool, later turns are warm.",
       "loop and pi-builtin share one model; Claude Code and Codex use the model their own sign-in gives.",
       "costUsd is what the engine reports; subscription engines report an estimate or nothing.",
-      "A turn stopped by a limit, an empty balance, a lost sign-in or a service that did not answer is not judged and lowers no rate.",
+      "A turn stopped by a limit, an empty balance, a lost sign-in or a service's own error is not judged and lowers no rate; one that ran past the limit per turn is.",
       "The judge is the same model as loop and pi-builtin, so it may favour them; read it beside the checks."
     ]
   };
@@ -242,14 +245,15 @@ async function main() {
     if (state.ok) ready.push(arm);
     else manifest.skipped[arm] = state.reason ?? state.need ?? "unavailable";
   }
-  console.log(`engines: ${ready.join(", ") || "none"}${Object.keys(manifest.skipped).length ? ` · skipped ${JSON.stringify(manifest.skipped)}` : ""}`);
+  console.log(`engines: ${ready.join(", ") || "none"}${Object.keys(manifest.skipped).length ? ` · skipped ${JSON.stringify(scrub(manifest.skipped))}` : ""}`);
+  if (!ready.length) throw new Error("No engine to run");
 
   const rows = [];
   fs.mkdirSync(out, { recursive: true });
   const flush = () => {
     const summary = summarize(rows, ready);
     const comparison = earlier && rows.length ? compareRuns(earlier, { manifest, rows }) : null;
-    fs.writeFileSync(path.join(out, "results.json"), JSON.stringify({ manifest, summary, ...(comparison ? { comparison } : {}), rows }, null, 2));
+    fs.writeFileSync(path.join(out, "results.json"), JSON.stringify(scrub({ manifest, summary, ...(comparison ? { comparison } : {}), rows }), null, 2));
     fs.writeFileSync(path.join(out, "report.md"), report(manifest, summary, rows, comparison));
   };
 
@@ -261,7 +265,9 @@ async function main() {
         await ctx.storage.ready;
         const pid = seeded.project.id;
         const items = () => ctx.items.list({ projectId: pid });
-        const run = { seeded: new Set(items().map((i) => i.id)) };
+        // A seeded ticket is known by its id from here on: an agent may retitle it, or give a new one the same start.
+        const atStart = items();
+        const run = { seeded: new Set(atStart.map((i) => i.id)) };
         const thread = ctx.agent.newThread(pid, arm);
         if (thread.engine !== arm) throw new Error(`asked for ${arm}, the thread got ${thread.engine}`);
         const transcript = [];
@@ -282,7 +288,10 @@ async function main() {
           const now = items();
           const created = now.filter((i) => !before.has(i.id));
           const changed = now.filter((i) => before.has(i.id) && before.get(i.id) !== i.version);
-          const byTitle = (prefix) => now.find((i) => i.title.startsWith(prefix));
+          const byTitle = (prefix) => {
+            const id = atStart.find((i) => i.title.startsWith(prefix))?.id;
+            return now.find((i) => i.id === id);
+          };
           const keyOf = (prefix) => byTitle(prefix)?.key ?? "\u0000";
           let checks;
           try {
@@ -296,6 +305,7 @@ async function main() {
           const row = {
             arm, caseId: c.id, rep, turn, runtime: view?.metrics?.runtime ?? (turn === 0 ? "cold" : "warm"),
             status: timedOut ? "timeout" : view?.status ?? "missing", stop: view?.stop ?? null, error: view?.error ?? null,
+            limited: !!ctx.agent.parked(pid, thread.id) || ctx.agent.store.pending(pid, thread.id)?.kind === "switch",
             pass: !timedOut && (view?.status === "done" || view?.status === "asked") && Object.values(checks).every(Boolean), checks,
             elapsedMs, firstTextMs: view?.metrics?.firstTokenMs ?? (firstText && view ? firstText.at - view.startedAt : null),
             toolCalls: view?.metrics?.toolCalls ?? traces.length, toolFailures: traces.filter((t) => !t.ok).length,
@@ -311,9 +321,10 @@ async function main() {
           };
           if (judging && text) row.judge = await judge(ctx, c, transcript).catch((e) => ({ score: null, reason: String(e) }));
           rows.push(row);
-          console.log(`${row.pass ? "PASS" : environmentCause(row) ? "SKIP" : "FAIL"} ${arm} ${c.id}#${rep}.${turn} ${(elapsedMs / 1000).toFixed(1)}s ${row.inputTokens ?? "?"}→${row.outputTokens ?? "?"} tok${row.judge?.score ? ` judge ${row.judge.score}` : ""} ${JSON.stringify(checks)}${row.error ? ` · ${row.error.slice(0, 160)}` : ""}`);
+          console.log(`${row.pass ? "PASS" : environmentCause(row) ? "SKIP" : "FAIL"} ${arm} ${c.id}#${rep}.${turn} ${(elapsedMs / 1000).toFixed(1)}s ${row.inputTokens ?? "?"}→${row.outputTokens ?? "?"} tok${row.judge?.score ? ` judge ${row.judge.score}` : ""} ${JSON.stringify(checks)}${row.error ? ` · ${scrub(row.error).slice(0, 160)}` : ""}`);
           flush();
-          if (row.status !== "done") break;
+          // Asked or done, the person's next line follows; a case is only passed once all of it was put.
+          if (row.status !== "done" && row.status !== "asked") break;
         }
       }
     }
@@ -333,6 +344,7 @@ async function judge(ctx, c, transcript) {
 }
 
 app.whenReady().then(async () => {
+  process.removeAllListeners("uncaughtException");
   let code = 0;
   try {
     await main();

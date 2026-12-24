@@ -7,18 +7,37 @@
  *   pnpm eval:compare <before> <after>    two results.json files, or their folders; runs no engine
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { looksOutOfBalance, looksRateLimited } from "@tomradex/agent";
-import { modelErrorKind } from "@tomradex/domain/model-errors";
+import { looksOutOfBalance, looksRateLimited, redactSecrets } from "@tomradex/agent";
 
-/** Why a turn could not be judged; null when it can: `limit`, `balance`, `sign-in`, `service`. */
+const SIGN_IN = /\bnot (?:logged|signed) in\b|\/login\b|\b(?:codex|claude) login\b|\b(?:log|sign) ?in again\b|\b(?:oauth )?(?:token|session|login)(?: has| is)? expired\b|\binvalid[ _-](?:x-)?api[ _-]?key\b|\bincorrect api key\b|\bauthentication_error\b|(?:^|\b(?:status|code|http|error)\b\W*)401\b/i;
+const SPENT = /\bout of (?:extra )?usage\b|\breached your (?:\w+ )?limit\b/i;
+const CRASHED = /\bexited with\b|已退出|\bMCP\b/i;
+const NO_SERVICE = /\boverloaded\b|\bat capacity\b|\bbad gateway\b|\bservice unavailable\b|(?:^|\b(?:status|code|http|error)\b\W*)5\d\d\b|\bfetch failed\b|\bECONN(?:REFUSED|RESET)\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bETIMEDOUT\b|\bsocket hang up\b|^connection error\b/i;
+
+/**
+ * Why a turn could not be judged; null when it can: `limit`, `balance`, `sign-in`, `service`. Narrow on purpose: an
+ * engine that crashes or a tool that hangs may be the very regression a run is there to find, so what is not plainly
+ * the environment's counts against the engine. `limited` is the app's own reading, for a limit told without words.
+ */
 export function environmentCause(row) {
-  if (row.status !== "error" || !row.error) return null;
-  if (looksOutOfBalance(row.error)) return "balance";
-  if (looksRateLimited(row.error)) return "limit";
-  if (/\bnot (?:logged|signed) in\b|\/login\b|\blog ?in again\b/i.test(row.error)) return "sign-in";
-  return { auth: "sign-in", quota: "balance", rate: "limit", server: "service", network: "service" }[modelErrorKind(row.error)] ?? null;
+  if (row.status !== "error") return null;
+  const said = row.error ?? "";
+  if (looksOutOfBalance(said)) return "balance";
+  if (row.limited || looksRateLimited(said) || SPENT.test(said)) return "limit";
+  if (SIGN_IN.test(said)) return "sign-in";
+  return !CRASHED.test(said) && NO_SERVICE.test(said) ? "service" : null;
+}
+
+const HOME = os.homedir();
+/** What a run leaves on disk or on screen names no account: keys, emails, organization ids and the home folder are taken out of every string. */
+export function scrub(value) {
+  if (typeof value === "string") return redactSecrets(value.replaceAll(HOME, "~")).replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>").replace(/\b(org|acct|user|proj)[-_][A-Za-z0-9]{6,}/g, "$1-…");
+  if (Array.isArray(value)) return value.map(scrub);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === "string" && /key|token|secret|password/i.test(k) && !/tokens$/i.test(k) ? "…" : scrub(v)]));
+  return value;
 }
 
 const numbers = (values) => values.filter((x) => typeof x === "number");
@@ -142,11 +161,15 @@ export function compareRuns(before, after) {
   const differs = [];
   const say = (what, x, y) => JSON.stringify(x ?? null) !== JSON.stringify(y ?? null) && differs.push(`${what}: ${JSON.stringify(x ?? null)} → ${JSON.stringify(y ?? null)}`);
   say("loop and pi-builtin's model", before.manifest.model?.model, after.manifest.model?.model);
+  say("their service", before.manifest.model?.baseURL ?? before.manifest.model?.provider, after.manifest.model?.baseURL ?? after.manifest.model?.provider);
   say("repetitions", before.manifest.reps, after.manifest.reps);
-  for (const { arm, models } of arms) if (models.before.length && models.after.length) say(`${arm}'s model`, models.before, models.after);
+  say("limit per turn", before.manifest.timeoutMs, after.manifest.timeoutMs);
+  for (const { arm } of arms) say(`${arm}'s options`, before.manifest.engineOptions?.[arm], after.manifest.engineOptions?.[arm]);
+  for (const { arm, models } of arms) if (models.before.length || models.after.length) say(`${arm}'s model`, models.before, models.after);
   for (const tool of ["claude", "codex"]) if (arms.some((a) => a.arm.startsWith(tool))) say(tool, before.manifest.versions?.[tool], after.manifest.versions?.[tool]);
   return {
     before: { startedAt: before.manifest.startedAt, app: appOf(before.manifest) }, after: { startedAt: after.manifest.startedAt, app: appOf(after.manifest) },
+    absent: [["before", before], ["after", after]].flatMap(([side, run]) => armsOf([...before.rows, ...after.rows]).filter((arm) => !armsOf(run.rows).includes(arm)).map((arm) => ({ arm, side, why: run.manifest.skipped?.[arm] ?? null }))),
     cases, leftOut: [...new Set([...is.keys(), ...was.keys()])].filter((id) => !cases.includes(id)), differs, arms
   };
 }
@@ -165,6 +188,7 @@ export function comparisonLines(c) {
         ...c.arms.map((a) => `| ${a.arm} | ${share(a.before)} | ${share(a.after)} | ${list(a.worse)} | ${list(a.better)} | ${a.notCompared.join(", ") || "–"} |`)]
       : ["No engine ran in both."]),
     "",
+    ...(c.absent.length ? [`Engines in only one run: ${c.absent.map((a) => `${a.arm} missing ${a.side}${a.why ? ` (${a.why})` : ""}`).join("; ")}`, ""] : []),
     ...(c.leftOut.length ? [`Not compared, only in one run or asked in other words: ${c.leftOut.join(", ")}`, ""] : []),
     ...(c.differs.length ? [`Also different between the runs: ${c.differs.join("; ")}`, ""] : []),
     "> A few repetitions say little: read the failed turns of a worse case before calling it a regression."
@@ -172,6 +196,7 @@ export function comparisonLines(c) {
 }
 
 export function report(manifest, summary, rows, comparison = null) {
+  [manifest, rows, comparison] = [manifest, rows, comparison].map(scrub);
   const s = (ms) => (ms === null ? "–" : `${(ms / 1000).toFixed(1)}s`);
   const n = (x, d = 0) => (x === null || x === undefined ? "–" : Number(x).toFixed(d));
   const arms = summary.map((a) => a.arm);
@@ -183,7 +208,7 @@ export function report(manifest, summary, rows, comparison = null) {
     "",
     `Tomrade ${appOf(manifest)}${manifest.app?.commit ? ` (commit ${manifest.app.commit.slice(0, 12)})` : ""} · cases ${manifest.set ?? "all"} · repetitions ${manifest.reps} · judge ${manifest.judging ? "on" : "off"}`,
     "",
-    `Model for loop / pi-builtin: ${manifest.model ? `${manifest.model.model} (${manifest.model.baseURL ?? manifest.model.provider})` : "–"} · reported by the engines: ${summary.map((a) => `${a.arm} ${a.models.join(", ") || "unknown"}`).join("; ") || "–"}`,
+    `Model for loop / pi-builtin: ${manifest.model ? `${manifest.model.model} (${manifest.model.baseURL ?? manifest.model.provider})` : "–"} · reported by the engines: ${summary.map((a) => `${a.arm} ${a.models.join(", ") || "not said"}`).join("; ") || "–"}`,
     ...(Object.keys(manifest.skipped).length ? ["", `Skipped: ${Object.entries(manifest.skipped).map(([a, r]) => `${a} (${r})`).join(", ")}`] : []),
     "",
     "| engine | cases passed | turns passed | not judged: environment | judge | cold p50 / p95 | warm p50 / p95 | first text p50 | time CV | input tok | output tok | cache read | tools / turn | cost | errors | timeouts | flaky |",
@@ -199,7 +224,7 @@ export function report(manifest, summary, rows, comparison = null) {
     "",
     "## Failed turns",
     "",
-    ...rows.filter((r) => !r.pass && !environmentCause(r)).map((r) => `- **${r.arm}** ${r.caseId}#${r.rep}.${r.turn} (${r.status}): ${Object.entries(r.checks).filter(([, v]) => !v).map(([k]) => k).join(", ") || r.error || "stopped"}${r.text ? ` — “${r.text.replace(/\s+/g, " ").slice(0, 200)}”` : ""}`),
+    ...rows.filter((r) => !r.pass && !environmentCause(r)).map((r) => `- **${r.arm}** ${r.caseId}#${r.rep}.${r.turn} (${r.status}): ${Object.entries(r.checks).filter(([, v]) => !v).map(([k]) => k).join(", ") || "stopped"}${r.error ? ` — ${r.error.replace(/\s+/g, " ").slice(0, 200)}` : ""}${r.text ? ` — “${r.text.replace(/\s+/g, " ").slice(0, 200)}”` : ""}`),
     "",
     ...(environment.length ? ["## Not judged", "", ...environment.map((r) => `- **${r.arm}** ${r.caseId}#${r.rep}.${r.turn}: ${environmentCause(r)} — ${r.error.replace(/\s+/g, " ").slice(0, 200)}`), ""] : []),
     ...manifest.notes.map((note) => `> ${note}`)
@@ -222,5 +247,10 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     console.error("usage: pnpm eval:compare <before> <after>");
     process.exit(2);
   }
-  console.log(comparisonLines(compareRuns(readRun(before), readRun(after))).join("\n"));
+  try {
+    console.log(comparisonLines(scrub(compareRuns(readRun(before), readRun(after)))).join("\n"));
+  } catch (error) {
+    console.error(error.message);
+    process.exit(2);
+  }
 }

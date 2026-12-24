@@ -3,6 +3,7 @@ import { Settings } from "@tomradex/settings";
 import { fresh, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Agent } from "@tomradex/agent";
+import { MIGRATIONS } from "../src/store.js";
 
 it("keeps the Tomrade that drove a run, and leaves one from before that unknown", async () => {
   const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: `/tmp/tomrade-run-version-${Date.now()}.json` }], [Agent, { appVersion: "0.35.0" }]] });
@@ -13,9 +14,11 @@ it("keeps the Tomrade that drove a run, and leaves one from before that unknown"
     const { runId } = ctx.agent.send(project.id, thread.id, { kind: "text", text: "hello" });
     await expect.poll(() => ctx.agent.store.run(project.id, runId)?.status).toBe("done");
     expect(ctx.agent.store.run(project.id, runId)).toMatchObject({ appVersion: "0.35.0" });
-    // As a run written by an earlier Tomrade is after the column was added.
-    ctx.db.for(project.id).prepare("UPDATE plugin_agent_runs SET app_version = NULL WHERE id = ?").run(runId);
-    expect(ctx.agent.store.run(project.id, runId)).toMatchObject({ appVersion: null });
+    // The file as an earlier Tomrade left it, brought up to this one.
+    const db = ctx.db.for(project.id);
+    db.exec("ALTER TABLE plugin_agent_runs DROP COLUMN app_version");
+    db.exec(String(MIGRATIONS.find((m) => m.version === 21)!.up));
+    expect(ctx.agent.store.run(project.id, runId)).toMatchObject({ status: "done", appVersion: null });
   } finally {
     await ctx.fiber.dispose();
   }

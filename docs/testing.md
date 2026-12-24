@@ -60,14 +60,13 @@ Without `NODE_USE_ENV_PROXY=1`, Node's own `fetch` ignores the proxy variables a
 `pnpm eval:backlog` puts the same conversations to each engine (the loop, the built-in pi, Claude Code, Codex) through the app's real turn path and checks what they left in a sample project. It spends real quota, so a person starts it, never CI or an agent on its own; the options are at the top of `apps/desktop/scripts/backlog-eval.mjs`. Run it after changing a prompt, a playbook or an engine, and before a release:
 
 ```sh
-pnpm build:backend
 TOMRADE_EVAL_PRESET=deepseek TOMRADE_EVAL_COMPARE=artifacts/backlog-eval/<earlier run> pnpm eval:release
 ```
 
-- `eval:release` runs the few cases marked `release`, three times each. Most stand for a failure seen in a real run, named in `seen`; when an agent fails in use, add a case with the words that led to it and a check of what it left, and never with a person's own project text.
-- The report in `artifacts/backlog-eval/<time>/report.md` names the commit under test, each engine's model and the repetitions. Turns stopped by a limit, an empty balance, a lost sign-in or a service that did not answer are listed as not judged and lower no rate.
-- `pnpm eval:compare <before> <after>` compares two runs already made and spends nothing. It takes only cases asked in the same words, and says when a model or an agent's version differs too.
-- A run in the app keeps the version that drove it (`app_version` in `plugin_agent_runs`, `dev` for a checkout), shown under the reply. Runs from before that say the version is unknown.
+- `eval:release` builds the backend, then runs the few cases marked `release`, three times each. Most stand for a failure seen in a real run, named in `seen`; when an agent fails in use, add a case with the words that led to it and a check of what it left, and never with a person's own project text.
+- The report in `artifacts/backlog-eval/<time>/report.md` names the commit under test, each engine's model and the repetitions. Turns stopped by a limit, an empty balance, a lost sign-in or a service's own error are listed as not judged and lower no rate; an engine that crashes or runs past the time limit has failed.
+- `pnpm eval:compare <before> <after>` compares two runs already made and spends nothing (it needs `pnpm build:backend` once). It takes only cases asked in the same words, and says when a model or an agent's version differs too.
+- A run in the app keeps the version that drove it (`app_version` in `plugin_agent_runs`, `dev` for a checkout), shown when the pointer rests on the line under the reply. Runs from before that say the version is unknown.
 
 ## Checks and probes that start herdr
 
