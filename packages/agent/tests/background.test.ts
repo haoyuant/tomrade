@@ -86,6 +86,28 @@ it("moves the coding under way to a child conversation under this one, which car
   } finally { await done(); }
 });
 
+it("rests the conversation the work left until its next run, with no turn to stop", async () => {
+  const { ctx, project, gates, done } = await setup();
+  try {
+    const parent = ctx.agent.newThread(project.id, "coder", null, { title: "Dedupe chat" });
+    const said = ctx.agent.send(project.id, parent.id, { kind: "text", text: "hello" });
+    await expect.poll(() => ctx.agent.store.run(project.id, said.runId)?.status).toBe("done");
+    expect(ctx.agent.store.mayWake(project.id, parent.id)).toBe(true);
+    const { threadId: childId, runId } = await ctx.agent.toBackground(project.id, parent.id);
+    expect(ctx.agent.store.mayWake(project.id, parent.id)).toBe(false);
+    await expect.poll(() => gates.has("child")).toBe(true);
+    gates.get("child")!();
+    await expect.poll(() => ctx.agent.store.run(project.id, runId)?.status).toBe("done");
+    // the child's own wake-ups are not held, and its ending does not wake the parent
+    expect(ctx.agent.store.mayWake(project.id, childId)).toBe(true);
+    expect(ctx.agent.store.mayWake(project.id, parent.id)).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const next = ctx.agent.send(project.id, parent.id, { kind: "text", text: "go on" });
+    await expect.poll(() => ctx.agent.store.run(project.id, next.runId)?.status).toBe("done");
+    expect(ctx.agent.store.mayWake(project.id, parent.id)).toBe(true);
+  } finally { await done(); }
+});
+
 it("says in the parent when the child stopped on an error or was stopped, each once", async () => {
   const { ctx, project, gates, done } = await setup();
   try {
