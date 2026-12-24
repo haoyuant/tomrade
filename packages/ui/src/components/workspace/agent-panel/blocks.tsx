@@ -27,7 +27,7 @@ import { keys } from "~/lib/queries/keys";
 import { openExternal, openPath } from "~/lib/shell";
 import { useRenderMarkdown } from "~/lib/markdownLater";
 import { useToast } from "~/lib/toast";
-import { duration, liveTokens, retryReason, runTokensLabel } from "./format";
+import { duration, liveTokens, retryReason, runTokensLabel, runVersionLabel } from "./format";
 import { decorate, KEY_RE, LINK_RE, localPath, ON_DISK, trimTrailing, withoutFileUrls } from "./links";
 import { useLive, type LiveStore } from "./liveStore";
 
@@ -650,7 +650,8 @@ export function RunFoot({ block, run, byKey, onOpenIssue, onRevert, busy, hint }
     run.endedAt != null ? `${Math.round((run.endedAt - run.startedAt) / 1000)}s` : null,
     runTokensLabel(t, run),
     run.metrics?.readyMs != null ? `init ${Math.round(run.metrics.readyMs / 1000)}s` : null,
-    run.metrics?.firstTokenMs != null ? `first ${Math.round(run.metrics.firstTokenMs / 1000)}s` : null].filter(Boolean).join(" · ") : "";
+    run.metrics?.firstTokenMs != null ? `first ${Math.round(run.metrics.firstTokenMs / 1000)}s` : null,
+    runVersionLabel(t, run)].filter(Boolean).join(" · ") : "";
   return (
     <div className="run-wrap">
     <div className="run-foot">
@@ -690,7 +691,7 @@ export function RunMetrics({ run }: { run: RunView | undefined }) {
   const usage = runTokensLabel(t, run);
   const timings = [run.metrics?.readyMs != null ? `init ${Math.round(run.metrics.readyMs / 1000)}s` : null,
     run.metrics?.firstTokenMs != null ? `first ${Math.round(run.metrics.firstTokenMs / 1000)}s` : null].filter(Boolean).join(" · ");
-  return <p className="meta-txt num" style={{ margin: "8px 0 0 22px" }}>{elapsed}{usage ? ` · ${usage}` : ""}{timings ? ` · ${timings}` : ""}</p>;
+  return <p className="meta-txt num" style={{ margin: "8px 0 0 22px" }}>{elapsed}{usage ? ` · ${usage}` : ""}{timings ? ` · ${timings}` : ""} · {runVersionLabel(t, run)}</p>;
 }
 
 /**

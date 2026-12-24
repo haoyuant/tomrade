@@ -238,6 +238,8 @@ export const AgentConfig = z.preprocess(
     mediaDir: z.string().optional(),
     /** Folder of user playbooks: one SKILL.md per subdirectory. */
     playbooksDir: z.string().optional(),
+    /** This Tomrade's version, kept with every run it drives. */
+    appVersion: z.string().optional(),
     /** The ceiling for a run on a ticket — hours, not minutes. A conversation without one reads `AgentSettings.maxRunMinutes`. */
     codeMaxWallMs: z.number().int().min(60_000).default(4 * 60 * 60 * 1000)
   })
@@ -466,7 +468,7 @@ export class Agent extends Service implements AgentReader {
 
   [Service.init]() {
     this.ctx.db.migrate("agent", MIGRATIONS, { tables: TABLES });
-    this.store = new AgentStore(this.ctx.db, (id) => this.answering(id), () => this.ctx.get("hub")?.deviceId ?? null);
+    this.store = new AgentStore(this.ctx.db, (id) => this.answering(id), () => this.ctx.get("hub")?.deviceId ?? null, this.config.appVersion ?? null);
     for (const playbook of loadPlaybookDir(fileURLToPath(new URL("../playbooks", import.meta.url)))) this.playbook(playbook);
     // A run left "running" by a killed process has no controller; settle it in
     // every project file that is open now and in each one opened later. One still driven here is not touched.

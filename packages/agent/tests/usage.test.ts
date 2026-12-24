@@ -4,6 +4,23 @@ import { fresh, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Agent } from "@tomradex/agent";
 
+it("keeps the Tomrade that drove a run, and leaves one from before that unknown", async () => {
+  const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: `/tmp/tomrade-run-version-${Date.now()}.json` }], [Agent, { appVersion: "0.35.0" }]] });
+  await settle();
+  try {
+    ctx.agent.engine({ id: "coder", title: "Coder", author: "ai:test", available: async () => ({ ok: true }), turn: async () => ({ stop: "end" }) });
+    const thread = ctx.agent.newThread(project.id, "coder");
+    const { runId } = ctx.agent.send(project.id, thread.id, { kind: "text", text: "hello" });
+    await expect.poll(() => ctx.agent.store.run(project.id, runId)?.status).toBe("done");
+    expect(ctx.agent.store.run(project.id, runId)).toMatchObject({ appVersion: "0.35.0" });
+    // As a run written by an earlier Tomrade is after the column was added.
+    ctx.db.for(project.id).prepare("UPDATE plugin_agent_runs SET app_version = NULL WHERE id = ?").run(runId);
+    expect(ctx.agent.store.run(project.id, runId)).toMatchObject({ appVersion: null });
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});
+
 it("adds up runs per engine for today and the week, and a ticket's spend as its Cost field", async () => {
   const { ctx, project, items, board } = await fresh({ plugins: [Tools, [Settings, { path: `/tmp/tomrade-usage-${Date.now()}.json` }], Agent] });
   await settle();

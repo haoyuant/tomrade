@@ -2230,6 +2230,7 @@ export const fr: PartialMessages = {
     confirmCount: "Confirmer ({{n}})",
     confirmNote: "Rien ne s’exécute avant votre confirmation — ou saisissez une réponse ci-dessous.",
     revertedPlain: "Annulé",
+    runVersionUnknown: "version de Tomrade inconnue",
     tokensSplit: "↑{{input}} (nouveaux {{uncached}} · lecture cache {{read}} · écriture cache {{write}}) ↓{{output}}",
     tokensNew: "↑{{input}} nouveaux ↓{{output}}",
     revertedKept: "Annulé · {{n}} conservés",

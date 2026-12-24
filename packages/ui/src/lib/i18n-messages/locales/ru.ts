@@ -2269,6 +2269,7 @@ export const ru: PartialMessages = {
     confirmCount: "Подтвердить ({{n}})",
     confirmNote: "Ничего не запустится, пока вы не подтвердите, — или напишите ответ ниже.",
     revertedPlain: "Отменено",
+    runVersionUnknown: "версия Tomrade неизвестна",
     tokensSplit: "↑{{input}} (новых {{uncached}} · чтение из кэша {{read}} · запись в кэш {{write}}) ↓{{output}}",
     tokensNew: "↑{{input}} новых ↓{{output}}",
     revertedKept: "Отменено · сохранено: {{n}}",

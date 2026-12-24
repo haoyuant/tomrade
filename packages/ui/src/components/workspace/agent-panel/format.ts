@@ -12,6 +12,9 @@ export const tokens = (n: number): string => {
 /** A finished run's tokens, split the same way Settings → Usage adds them up. */
 export const runTokensLabel = (t: Translate, run: RunView): string | null => (run.tokens ? tokensLabel(t, run.tokens) : null);
 
+/** The Tomrade a run was driven by; one from before that was kept says so rather than guess. */
+export const runVersionLabel = (t: Translate, run: RunView): string => (run.appVersion ? `Tomrade ${run.appVersion}` : t("agentPanel.runVersionUnknown"));
+
 /** Tokens while they still add up: in and out, as the working line shows them. */
 export const liveTokens = (k: { inputTokens: number; outputTokens: number }): string => `↑${tokens(k.inputTokens)} ↓${tokens(k.outputTokens)} tok`;
 

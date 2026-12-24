@@ -162,7 +162,9 @@ CREATE TABLE IF NOT EXISTS plugin_agent_briefs (
   // The machine a run is driven on: one another machine drives is never settled here.
   { version: 19, up: "ALTER TABLE plugin_agent_runs ADD COLUMN device TEXT" },
   // The engine the person chose to stay on when offered a move from it.
-  { version: 20, up: "ALTER TABLE plugin_agent_threads ADD COLUMN switch_declined TEXT" }
+  { version: 20, up: "ALTER TABLE plugin_agent_threads ADD COLUMN switch_declined TEXT" },
+  // The Tomrade a run was driven by; runs from before this stay without one.
+  { version: 21, up: "ALTER TABLE plugin_agent_runs ADD COLUMN app_version TEXT" }
 ];
 
 interface ThreadRow {
@@ -206,6 +208,7 @@ interface RunRow {
   ended_at: number | null;
   dismissed_at?: number | null;
   device?: string | null;
+  app_version?: string | null;
 }
 
 interface PendingRow {
@@ -267,6 +270,7 @@ const toRun = (r: RunRow, here: string | null = null): RunView => {
     keptOnRevert: r.kept,
     startedAt: r.started_at,
     endedAt: r.ended_at,
+    appVersion: r.app_version ?? null,
     ...(r.stop === INTERRUPTED ? { dismissedAt: r.dismissed_at ?? null } : {}),
     ...(r.status === "running" && elsewhere(r, here) ? { elsewhere: true } : {}),
     metrics
@@ -300,7 +304,9 @@ export class AgentStore {
     /** The engine that answers for a stored engine id — another engine may have taken it in. */
     private readonly engineOf: (id: string) => string = (id) => id,
     /** This machine's device id, stamped on each run it begins; null when there is no Hub. */
-    private readonly here: () => string | null = () => null
+    private readonly here: () => string | null = () => null,
+    /** The Tomrade running here, stamped on each run it begins; null when it was not told. */
+    private readonly appVersion: string | null = null
   ) {}
 
   private toThread = (r: ThreadRow): ThreadSummary => toThread(r, this.engineOf);
@@ -602,7 +608,7 @@ export class AgentStore {
   beginRun(projectId: string, threadId: string, engine: string): RunView {
     const id = randomUUID();
     const execution = this.thread(projectId, threadId)?.execution;
-    this.db(projectId).prepare("INSERT INTO plugin_agent_runs (id, thread_id, status, engine, started_at, execution_json, device) VALUES (?, ?, 'running', ?, ?, ?, ?)").run(id, threadId, engine, Date.now(), execution ? JSON.stringify(execution) : null, this.here());
+    this.db(projectId).prepare("INSERT INTO plugin_agent_runs (id, thread_id, status, engine, started_at, execution_json, device, app_version) VALUES (?, ?, 'running', ?, ?, ?, ?, ?)").run(id, threadId, engine, Date.now(), execution ? JSON.stringify(execution) : null, this.here(), this.appVersion);
     return this.run(projectId, id)!;
   }
 
