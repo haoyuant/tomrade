@@ -921,6 +921,11 @@ describe("a run an agent asks for", () => {
       await ask(t, [a.key]);
       const names = t.ctx.tools.list().map((tool) => tool.name).filter((name) => /night_shift/.test(name));
       expect(names.sort()).toEqual(["edit_night_shift", "night_shift_status", "plan_night_shift", "start_night_shift", "stop_night_shift"]);
+      // a dependency goes on the ticket that comes first, and keeps what it already blocks
+      const { description } = t.ctx.tools.get("edit_night_shift")!;
+      expect(description).toContain("update_item on B, with blocks set to everything B already blocks plus A");
+      // what Claude Code reads of a description
+      expect(description.length).toBeLessThan(2048);
       // asking again is only asking
       await ask(t, [a.key]);
       expect(t.s.current(t.project.id)).toBeNull();
@@ -2074,7 +2079,7 @@ describe("a ticket whose agent says another must land first", () => {
       expect(() => t.s.wait(t.project.id, a.key, a.key, "Itself.")).toThrow(/cannot wait on itself/);
       expect(() => t.s.wait(t.project.id, a.key, "TOM-9999", "Unknown.")).toThrow(/not on the backlog/);
       expect(() => t.s.wait(t.project.id, c.key, a.key, "Not started.")).toThrow(/is not at work in this run/);
-      expect(() => t.s.wait(t.project.id, done.key, a.key, "Outside.")).toThrow(/No auto run is working on/);
+      expect(() => t.s.wait(t.project.id, done.key, a.key, "Outside.")).toThrow(`say in your report that it waits on ${a.key}`);
       await t.s.tick();
       expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
     } finally {
