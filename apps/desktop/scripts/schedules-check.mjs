@@ -223,9 +223,8 @@ const run = async () => {
 
   // ── the wake-ups of every conversation ────────────────────────────────
   check("no wake-ups, no section", (await $(`!document.querySelector('[data-testid="wakeups"]')`)) === true);
-  const engine = ctx.agent.engines()[0].id;
-  const deploy = ctx.agent.newThread(project.id, engine, null, { title: "Deploy the site" });
-  const rested = ctx.agent.newThread(project.id, engine, null, { title: "Tidy the changelog" });
+  const deploy = ctx.agent.newThread(project.id, "loop", null, { title: "Deploy the site" });
+  const rested = ctx.agent.newThread(project.id, "loop", null, { title: "Tidy the changelog" });
   const wakes = ctx.schedules.wakeups;
   wakes.schedule(project.id, rested.id, null, { afterMinutes: 90 }, "Go through the last entries");
   const wake = wakes.schedule(project.id, deploy.id, null, { afterMinutes: 30 }, "Check that the deploy went out");
@@ -241,7 +240,8 @@ const run = async () => {
   check("Cancel ends it and takes its row away", wakes.get(project.id, wake.id).state === "cancelled" && (await $(`document.querySelectorAll('.wakeup-row').length`)) === 1);
   await press(`document.querySelector('.wakeup-row .wakeup-row-open')`);
   await sleep(900);
-  check("its name opens the conversation", /Tidy the changelog/.test(await $(`document.body.textContent`)));
+  const current = await $(`[...document.querySelectorAll('[data-key][aria-current="true"]')].map((n) => n.dataset.key)`);
+  check("its name opens the conversation", current.some((key) => key.includes(rested.id)), { current, rested: rested.id });
   await shot("templates-09-wakeup-open");
 
   // ── the tab closes like a file's ──────────────────────────────────────
