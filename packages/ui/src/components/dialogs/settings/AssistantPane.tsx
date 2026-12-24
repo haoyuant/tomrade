@@ -17,6 +17,7 @@ import { keys, usePlugins } from "~/lib/queries";
 import { useInstallProvider, useModelProviders, useProviderPlugins, useProviders } from "~/lib/setup";
 import { EngineTryRow } from "../EngineTryRow";
 import { GitNotice } from "~/components/setup/GitNotice";
+import { useCliUpdate } from "~/components/setup/CliUpdate";
 import { LocalCliSection } from "../LocalCliSection";
 import { RegistryAgents } from "./RegistryAgents";
 import { McpLinkSection } from "../McpLinkSection";
@@ -358,6 +359,7 @@ function EngineRow({
   const toggle = () => hasBody && setOpen((o) => !o);
   const status = engineStatus(engine);
   const failed = failedTry(engine);
+  const update = useCliUpdate(engine).data;
   return (
     <div className="eng-row" ref={row} data-engine={engine.id}>
       <div className={`eng-head${hasBody ? " eng-head-toggle" : ""}`} onClick={toggle}>
@@ -370,6 +372,7 @@ function EngineRow({
         </label>
         <span className={`meta-txt eng-state${status === "ready" || status === "other" ? "" : " is-warn"}${failed ? " is-warn" : ""}`} title={failed?.error ?? (engine.ok ? undefined : engine.reason)}>
           {engine.cli || failed ? engineStateLabel(engine, t, t("settingsDialog.engineUnavailable")) : engine.ok ? t("settingsDialog.engineReady") : (engine.reason ?? t("settingsDialog.engineUnavailable"))}
+          {update && <span data-testid={`cli-update-badge-${engine.id}`}> · {t("setup.updateBadge", { version: update.latest })}</span>}
         </span>
       </div>
       {/* Folded or not: a signed-in agent missing from chat and Start would otherwise look broken. */}

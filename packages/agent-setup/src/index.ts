@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import { Context, Service } from "cordis";
 import { z } from "zod";
-import type { Engine, EngineSetupProgress, EngineSetupStep, EngineSignIn } from "@tomradex/agent";
+import type { Engine, EngineSetupFailure, EngineSetupProgress, EngineSetupStep, EngineSignIn, LocalCliStatus } from "@tomradex/agent";
 import type {} from "@tomradex/ipc";
 import { archiveFolder, chosenCommand, localCli } from "@tomradex/engine-kit";
 import { installArgs, ManagedCopies, type ManagedOffer } from "./managed.js";
-import { machineSetupHost, paced, runCommand, runInstall, runSignIn, type SetupHost, type SetupRunResult } from "./run.js";
+import { bareLaunch, classifyFailure, installerLaunch, machineSetupHost, paced, runCommand, runInstall, runSignIn, type SetupHost, type SetupRunResult } from "./run.js";
+import { brewLatest, cliRunning, followsLatest, isNewer, keepPackage, updateInstaller, updateSource, versionIn, type CliUpdate, type UpdateSource } from "./updates.js";
 
 declare module "cordis" {
   interface Context {
@@ -22,6 +23,8 @@ declare module "@tomradex/ipc" {
     "agentSetup.state": (engineId: string) => EngineSetupProgress | null;
     /** What installing Tomrade's own copy of the agent would put in: its npm package, newest version and size; null when it is not npm-distributed. */
     "agentSetup.managed": (engineId: string) => ManagedOffer | null;
+    /** The newer version of the agent's CLI and how this copy gets it; null when it is current, not known, or updated by something else. */
+    "agentSetup.update": (engineId: string) => CliUpdate | null;
   }
   interface Broadcasts {
     /** Every move of a running setup step. */
@@ -35,6 +38,8 @@ export interface SetupStartOptions {
   method?: string;
   /** Install Tomrade's own copy into its folder rather than the person's global one. */
   managed?: boolean;
+  /** Bring the copy in use to its newest version, the way it was installed. */
+  update?: boolean;
 }
 
 export const AgentSetupConfig = z.object({
@@ -68,6 +73,8 @@ export class AgentSetup extends Service {
   /** Replaceable, so tests never spawn real installers. */
   host: SetupHost = machineSetupHost();
   readonly managed: ManagedCopies | null;
+  /** How an update reads the outside world; tests swap it. */
+  updates = { source: updateSource, followsLatest, brewLatest, running: cliRunning, keep: keepPackage, exec: runCommand };
 
   constructor(ctx: Context, config: AgentSetupConfig = AgentSetupConfig.parse({})) {
     super(ctx, "agentSetup");
@@ -84,6 +91,7 @@ export class AgentSetup extends Service {
       ctx.ipc.handle("agentSetup.cancel", (engineId) => ctx.agentSetup.cancel(engineId));
       ctx.ipc.handle("agentSetup.state", (engineId) => ctx.agentSetup.state(engineId));
       ctx.ipc.handle("agentSetup.managed", (engineId) => ctx.agentSetup.managedOffer(engineId));
+      ctx.ipc.handle("agentSetup.update", (engineId) => ctx.agentSetup.updateOf(engineId));
     });
   }
 
@@ -101,6 +109,41 @@ export class AgentSetup extends Service {
     if (!pkg || !npm || !this.managed) return null;
     const offer = await this.managed.offer(pkg, npm);
     return "failure" in offer ? null : offer;
+  }
+
+  /** The copy in use and the newest version it can have; null when either is not known. */
+  private async findUpdate(engine: Engine): Promise<{ pkg: string; cli: LocalCliStatus & { path: string }; current: string; latest: string; source: UpdateSource } | null> {
+    const pkg = await this.packageOf(engine);
+    const cli = (await engine.available()).cli;
+    const current = versionIn(cli?.version);
+    // A desktop app's own copy is updated with the app.
+    if (!pkg || !cli?.path || cli.state !== "ready" || cli.insideApp || !current) return null;
+    const source = this.updates.source(cli, pkg);
+    if (source.kind !== "managed" && source.kind !== "brew" && !this.updates.followsLatest(pkg)) return null;
+    const latest = versionIn((source.kind === "brew" ? await this.brewVersion(source.name, source.cask) : (await this.managedOffer(engine.id))?.version) ?? undefined);
+    return latest ? { pkg, cli: { ...cli, path: cli.path }, current, latest, source } : null;
+  }
+
+  private brewVersions = new Map<string, { at: number; version: Promise<string | null> }>();
+
+  /** Homebrew's version, asked again after a while; no answer is not kept. */
+  private brewVersion(name: string, cask: boolean): Promise<string | null> {
+    const key = `${cask} ${name}`;
+    const held = this.brewVersions.get(key);
+    if (held && Date.now() - held.at < 10 * 60_000) return held.version;
+    const version = this.updates.brewLatest(name, cask);
+    this.brewVersions.set(key, { at: Date.now(), version });
+    void version.then((answer) => answer === null && this.brewVersions.delete(key));
+    return version;
+  }
+
+  async updateOf(engineId: string): Promise<CliUpdate | null> {
+    const engine = this.ctx.agent.engineOf(engineId);
+    const found = engine && (await this.findUpdate(engine));
+    if (!found || !isNewer(found.latest, found.current)) return null;
+    const { pkg, cli, current, latest, source } = found;
+    const inUse = this.ctx.agent.activeRuns().some(({ run }) => run.engine === engineId) || (await this.updates.running(cli.name, pkg));
+    return { current, latest, source: source.kind, inUse, ...(source.kind === "manual" && source.command ? { command: source.command } : {}) };
   }
 
   private async settle(engineId: string, ok: boolean): Promise<void> {
@@ -138,6 +181,7 @@ export class AgentSetup extends Service {
       broadcast(progress);
     };
     const task = step === "sign-in" ? this.signIn(engine, report, abort.signal, options.method)
+      : options.update ? this.update(engine, report, abort.signal, options.registry)
       : options.managed ? this.installManaged(engine, report, abort.signal, options.registry)
       : this.install(engine, report, abort.signal, options.registry);
     task
@@ -177,6 +221,81 @@ export class AgentSetup extends Service {
     });
   }
 
+  /** The copy in use brought to its newest version by what installed it. One npm left broken is put back as it was. */
+  private async update(engine: Engine, report: (p: EngineSetupProgress) => void, signal: AbortSignal, registry?: string): Promise<void> {
+    const engineId = engine.id;
+    const fail = (failure: EngineSetupFailure) => report({ engineId, step: "install", phase: "failed", failure });
+    const found = await this.findUpdate(engine);
+    if (!found) return fail({ kind: "exit", message: `the newest version of ${engine.title} could not be looked up` });
+    const { pkg, cli, current, latest, source } = found;
+    // It moved on by itself since it was offered.
+    if (!isNewer(latest, current)) return report({ engineId, step: "install", phase: "done", version: current });
+    const installer = updateInstaller(source, pkg, latest, this.host.platform);
+    const check = engine.local?.checkCli;
+    if (!installer || !check) return fail({ kind: "unsupported", message: `Tomrade cannot tell how ${cli.path} was installed` });
+    // This very file, not whichever copy the lookup falls back to when it breaks.
+    const look = async () => {
+      const state = await check(cli.path);
+      const version = state.ok ? versionIn(state.version) : null;
+      return version ? { version } : { error: state.ok ? `${cli.name} does not say its version` : state.error };
+    };
+    // The update belongs where the copy lies, never in Tomrade's own npm prefix.
+    const { TOMRADE_NPM_PREFIX: _, ...env } = this.host.env;
+    const host: SetupHost = { ...this.host, env };
+    let kept: Awaited<ReturnType<typeof keepPackage>> | null = null;
+    if (source.kind === "npm") {
+      report({ engineId, step: "install", phase: "running", installer: "npm", startedAt: Date.now() });
+      try {
+        kept = await this.updates.keep(source.prefix, pkg, this.host.platform);
+      } catch (error) {
+        const { code, message } = error as NodeJS.ErrnoException;
+        return fail(classifyFailure({ code: null, output: "", error: { message, ...(code ? { code } : {}) } }));
+      }
+    }
+    let last: EngineSetupProgress | undefined;
+    try {
+      const end = await runInstall({
+        engineId,
+        installers: [installer],
+        host,
+        exec: this.updates.exec,
+        resolve: async (_installer, mirror) =>
+          source.kind === "npm" ? installerLaunch({ kind: "npm", package: `${pkg}@${latest}` }, host, mirror, source.prefix)
+          : source.kind === "brew" ? { launch: bareLaunch("brew", host.env), args: ["upgrade", source.cask ? "--cask" : "--formula", source.name] }
+          : { launch: await localCli(cli.name).launch(chosenCommand(this.ctx, engineId)), args: source.kind === "self" ? source.args : [] },
+        detect: async () => {
+          const now = await look();
+          if (!now.version) return { ready: false, path: cli.path, error: now.error };
+          return isNewer(now.version, current) ? { ready: true, version: now.version } : { ready: false, kind: "exit", error: `${cli.name} is still ${now.version}` };
+        },
+        // The end waits: a copy that broke is put back before the failure shows.
+        report: (progress) => (progress.phase === "failed" ? (last = progress) : report(progress)),
+        signal,
+        ...(registry ? { registry } : {})
+      }).catch((error: unknown): EngineSetupProgress => ({ engineId, step: "install", phase: "failed", failure: { kind: "exit", message: error instanceof Error ? error.message : String(error) } }));
+      if (end.phase === "failed") {
+        last ??= end;
+        if (kept && !(await look()).version) {
+          const why = last.failure?.message ?? "the update failed";
+          try {
+            await kept.restore();
+            const back = await look();
+            if (!back.version) last = { ...last, failure: { kind: "exit", message: `${why}; ${current} was put back but does not run: ${back.error}`, path: cli.path } };
+          } catch (error) {
+            // The only good copy left: it stays, and the failure says where.
+            last = { ...last, failure: { kind: "exit", message: `${why}; ${current} could not be put back (${(error as Error).message}). Its files are kept in ${kept.at}`, path: cli.path } };
+            kept = null;
+          }
+        }
+      }
+    } finally {
+      // Left over, it only takes room, and the next update clears it.
+      await kept?.drop().catch((error: unknown) => this.ctx.logger("agent-setup").warn(error));
+      await engine.available({ fresh: true }).catch((error: unknown) => this.ctx.logger("agent-setup").warn(error));
+    }
+    if (last) report(last);
+  }
+
   /**
    * Tomrade's own copy: the newest version into a folder of its own, checked to
    * run, then put on trial — first for this agent until a test message says
@@ -210,8 +329,8 @@ export class AgentSetup extends Service {
       ...(registry ? { registry } : {})
     });
     if (end.phase !== "done") return managed.discard(engineId, offer.version);
-    // The person's own copy ran and still brought them here: its test failed, so Tomrade's goes first from now on.
-    managed.begin(engineId, { ...state, version: offer.version, prefer: cli.state === "ready" && cli.source !== "managed" });
+    // The person's own copy ran and still brought them here: its test failed, so Tomrade's goes first from now on. A newer Tomrade copy goes where the one before it did.
+    managed.begin(engineId, { ...state, version: offer.version, prefer: cli.source === "managed" ? !!managed.stateOf(engineId)?.prefer : cli.state === "ready" });
   }
 
   private async signIn(engine: Engine, report: (p: EngineSetupProgress) => void, signal: AbortSignal, method?: string): Promise<void> {
@@ -272,3 +391,4 @@ export { applicableInstallers, classifyFailure, installerLaunch, machineSetupHos
 export { ArchiveError, archiveDir, listZip, unpackArchive, type ArchiveTarget } from "./archive.js";
 export { ManagedCopies, type ManagedConfig, type ManagedOffer, type ManagedState } from "./managed.js";
 export type { ArchiveResponse, InstallDeps, SetupHost, SetupRunResult, SignInDeps } from "./run.js";
+export { brewLatest, followsLatest, isNewer, keepPackage, runsCli, updateSource, versionIn, type CliUpdate, type UpdateSource } from "./updates.js";

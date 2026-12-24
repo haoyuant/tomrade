@@ -147,6 +147,10 @@ function arbitrate(rule: TableRule, table: string, row: Row, field: string, inpu
 function mergeRow(table: string, rule: TableRule, base: Row | undefined, ours: Row, theirs: Row, input: MergeInput, conflicts: ConflictNote[]): Row {
   const columns = [...new Set([...Object.keys(ours), ...Object.keys(theirs), ...Object.keys(base ?? {})])];
   const derived = new Set(rule.derived ?? []);
+  const equal = (a: Row, b: Row, skip?: Set<string>) => columns.every((c) => skip?.has(c) || same(a[c], b[c]));
+  // A side that changed nothing has no say, in the consequences either: whatever its clock reads, the other's row stands as it is.
+  if (base && equal(ours, base)) return theirs;
+  if (base && equal(theirs, base)) return ours;
   const out: Row = {};
   let winner: "ours" | "theirs" | null = null;
   for (const c of columns) {
@@ -171,12 +175,12 @@ function mergeRow(table: string, rule: TableRule, base: Row | undefined, ours: R
       }
     }
   }
-  // Consequences follow the newer side; a version moves past both so a stale write on either machine is refused.
+  // Consequences follow the newer side; a version moves past each side whose row this changes, so a stale write there is refused.
   const newer = ((ours.updated_at as number | undefined) ?? 0) >= ((theirs.updated_at as number | undefined) ?? 0) ? ours : theirs;
   for (const c of derived) {
     if (c === "version") {
-      const changed = !same(out, stripDerived(ours, derived)) && !same(out, stripDerived(theirs, derived));
-      out[c] = Math.max(Number(ours[c] ?? 0), Number(theirs[c] ?? 0)) + (changed ? 1 : 0);
+      const past = (side: Row) => Number(side[c] ?? 0) + (equal(out, side, derived) ? 0 : 1);
+      out[c] = Math.max(past(ours), past(theirs));
     } else if (c === "updated_at") {
       out[c] = Math.max(Number(ours[c] ?? 0), Number(theirs[c] ?? 0));
     } else {
@@ -185,8 +189,6 @@ function mergeRow(table: string, rule: TableRule, base: Row | undefined, ours: R
   }
   return out;
 }
-
-const stripDerived = (row: Row, derived: Set<string>): Row => Object.fromEntries(Object.entries(row).filter(([k]) => !derived.has(k)));
 
 /** Independently created artifact/submission/review IDs must survive concurrent edits. */
 function mergeEvidence(base: unknown, ours: unknown, theirs: unknown, input: MergeInput, conflicts: ConflictNote[]): string | null {
