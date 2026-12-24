@@ -1211,13 +1211,18 @@ export class NightShifts extends Service {
   private async merge(shift: NightShift, ticket: ShiftTicket, now: number): Promise<NightShift> {
     const patch = (fields: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...fields } : t)) });
     const refuse = (why: Why) => patch({ merge: "refused", mergeAt: null, why });
+    const wait = (late: Why) => (ticket.mergeWaits >= MERGE_WAITS ? refuse(late) : patch({ merge: "waiting", mergeAt: now + MERGE_WAIT_MS, mergeWaits: ticket.mergeWaits + 1 }));
     try {
       const checks = await this.home.codeLink.prChecks(shift.projectId, ticket.itemId);
       if (checks === "failed") return refuse({ kind: "checks-failed" });
       if (checks === "unknown") return refuse({ kind: "checks-unknown" });
-      if (checks === "pending") return ticket.mergeWaits >= MERGE_WAITS ? refuse({ kind: "checks-timeout" }) : patch({ merge: "waiting", mergeAt: now + MERGE_WAIT_MS, mergeWaits: ticket.mergeWaits + 1 });
-      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId);
+      if (checks === "pending") return wait({ kind: "checks-timeout" });
+      const review = await this.home.get("changeReview")?.mergeReview(shift.projectId, ticket.itemId);
+      if (review?.state === "stopped") return refuse({ kind: "merge-refused", text: review.why });
+      if (review?.state === "waiting") return wait({ kind: "merge-refused", text: review.why });
+      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, review?.state === "clear" ? { head: review.head } : {});
       if (merged.merged) return patch({ merge: "merged", mergeAt: null, why: null });
+      if (merged.cause === "moved") return wait({ kind: "merge-refused", text: merged.message });
       if (merged.cause === "conflict") return await this.resolveConflict(shift, ticket, merged.message, now);
       return refuse({ kind: "merge-refused", text: merged.message });
     } catch (err) {

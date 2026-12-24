@@ -36,7 +36,7 @@ import type { ChangedFile, ChangeFileOptions, ChangeReviewed, ChangesOptions, Ch
 import { fileInside, findEditor, openInEditor, type EditorOpened } from "./editor.js";
 import { Changes } from "./changes-read.js";
 import { WORKTREE_SECTION, Worktrees, type LeftBranch, type WorktreeOverview, type WorktreeRemoval, type WorktreeView } from "./worktrees.js";
-import { Landing, type MergeCause, type MergeCheckView, type MergeLocalResult, type OpenPrResult, type PrChecks } from "./landing.js";
+import { Landing, type MergeCause, type MergeCheckView, type MergeLocalResult, type MergeReviewer, type OpenPrResult, type PrChecks } from "./landing.js";
 import { Orientation } from "./orientation.js";
 import { SYNC_PROMPT, syncInstructions, syncPrompt, type SyncScope } from "./sync.js";
 import { serveTicketCli } from "./ticket-cli.js";
@@ -63,7 +63,7 @@ import { ghRow, probeGh, type GhStatus } from "./gh.js";
 import { tellDeviceSessions } from "./device-activity.js";
 
 export { AUTHOR, deliveryMerged, primaryOf, type ScanSummary, type UnlinkedBranch, type UnmergedBranch } from "./scan/absorb.js";
-export { compareUrl, MERGE_COMMAND, rollupChecks, type MergeCause, type MergeCheckView, type MergeLocalResult, type MergeResult, type OpenPrResult, type PrChecks } from "./landing.js";
+export { compareUrl, MERGE_COMMAND, rollupChecks, type MergeCause, type MergeCheckView, type MergeLocalResult, type MergeResult, type MergeReview, type MergeReviewer, type OpenPrResult, type PrChecks } from "./landing.js";
 export type { ConnectMode, ConnectResult } from "./connect-repo.js";
 export { MCP_AGENT } from "./connections.js";
 export { lastSaid } from "./herdr-bridge.js";
@@ -384,6 +384,9 @@ export type CodeLinkConfig = z.infer<typeof CodeLinkConfig>;
 const USAGE_COUNTS = 32;
 /** How many times a ticket's conflicts go back to its session by themselves before the person decides. */
 const AUTO_RESOLVES = 2;
+/** How often a merge that waits on an agent's review is tried again, and how long it may wait before the person decides. */
+const HELD_MERGE_MS = 30_000;
+const HELD_MERGE_MAX_MS = 90 * 60_000;
 /** The first look at finished worktrees after a start: once the app has settled, not while it opens. */
 const WORKTREE_START_MS = 2 * 60_000;
 
@@ -470,6 +473,9 @@ export class CodeLink extends Service implements CodeLinkReader {
   private autoResolved = new Map<string, number>();
   /** Merges the person asked for that did not happen, by ticket. */
   private mergeWaits = new Map<string, MergeNotice>();
+  /** Merges asked for up front that wait on an agent's review, by ticket. */
+  private readonly heldMerges = new Map<string, { projectId: string; since: number; looking?: boolean }>();
+  private mergeReviewer: MergeReviewer | null = null;
   private changesReader!: Changes;
   private worktreeCare!: Worktrees;
   /** The run an outside session is in, by session: its id, and the tickets it has begun on. */
@@ -523,6 +529,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     this.store = new CodeLinkStore(this.ctx.db, (step) => contract(this.home, "analytics")?.activate("code.link", step));
     for (const projectId of this.ctx.db.openIds()) this.store.repairLegacyDeliveries(projectId);
     this.ctx.on("db/opened", (projectId) => this.store.repairLegacyDeliveries(projectId));
+    this.ctx.on("db/opened", (projectId) => this.resumeHeldMerges(projectId));
     this.ctx.on("storage/imported", (projectId) => this.store.repairLegacyDeliveries(projectId));
     this.sessions = new Sessions(this.ctx, this.store, {
       onBoundary: (session, event, cwd) => this.cliBoundary(session, event, cwd),
@@ -959,11 +966,14 @@ export class CodeLink extends Service implements CodeLinkReader {
     // Worktrees left by tickets that finished before this start, or whose keeping time ran out since, go on these passes.
     const tidier = this.config.worktreeSweepMs > 0 ? setInterval(() => void this.worktreeCare.sweep(), this.config.worktreeSweepMs) : null;
     tidier?.unref?.();
+    const merger = setInterval(() => void this.retryHeldMerges(), HELD_MERGE_MS);
+    merger.unref?.();
     if (tidier) this.worktreeCare.soon(WORKTREE_START_MS);
     return () => {
       if (timer) clearInterval(timer);
       if (sweeper) clearInterval(sweeper);
       if (tidier) clearInterval(tidier);
+      clearInterval(merger);
       this.worktreeCare.dispose();
       if (this.autoConnectTimer) clearTimeout(this.autoConnectTimer);
     };
@@ -1910,9 +1920,10 @@ export class CodeLink extends Service implements CodeLinkReader {
     return this.landing.mergeLocal(projectId, itemId, opts);
   }
 
-  /** The person said to merge: land the delivery, and tell the conversation that asked for the work how it went. */
-  async merge(projectId: string, itemId: string): Promise<MergeLocalResult> {
-    const result = await this.landing.merge(projectId, itemId);
+  /** The person said to merge: land the delivery, and tell the conversation that asked for the work how it went. `head`: only that commit. */
+  async merge(projectId: string, itemId: string, opts: { head?: string } = {}): Promise<MergeLocalResult> {
+    const result = await this.landing.merge(projectId, itemId, opts);
+    if (result.cause === "moved") return result;
     const item = this.ctx.items.get(projectId, itemId);
     if (item) this.reportMerge(projectId, item, result.merged ? "merged" : "refused", result.message, result.cause);
     return result;
@@ -1921,23 +1932,95 @@ export class CodeLink extends Service implements CodeLinkReader {
   /**
    * The person said to merge: a card's button, a merge asked for up front, or merge_ticket. A conflict goes back to the
    * ticket's session by itself, and the merge follows its hand-over; what Tomrade cannot settle waits on the person.
+   * `head`: only that commit, and a branch that has moved past it is the caller's to look at again.
    */
-  async land(projectId: string, itemId: string): Promise<MergeLocalResult & { resolving?: boolean }> {
+  async land(projectId: string, itemId: string, opts: { head?: string } = {}): Promise<MergeLocalResult & { resolving?: boolean }> {
+    this.heldMerges.delete(itemId);
     this.dropMergeWait(projectId, itemId);
-    const result = await this.landing.merge(projectId, itemId);
+    const result = await this.landing.merge(projectId, itemId, opts);
     const item = this.ctx.items.get(projectId, itemId);
-    if (!item) return result;
+    if (!item || result.cause === "moved") return result;
     if (result.merged) {
       this.autoResolved.delete(itemId);
       this.reportMerge(projectId, item, "merged", result.message);
       return result;
     }
     if (result.cause === "conflict" && (await this.resolveByItself(projectId, item))) return { ...result, resolving: true };
-    this.reportMerge(projectId, item, "refused", result.message, result.cause);
-    const threadId = this.mergeThreadsOf(projectId, itemId)?.threadIds[0] ?? null;
-    this.mergeWaits.set(itemId, { key: itemId, projectId, itemId, threadId, text: this.words()("mergeWaits", { key: item.key, message: result.message.split("\n")[0]!.slice(0, 200) }) });
-    this.notify(projectId);
+    this.leaveMerge(projectId, item, result.message, result.cause);
     return result;
+  }
+
+  /** A merge Tomrade did not make: its cards say why, and it waits on the person. */
+  private leaveMerge(projectId: string, item: Item, message: string, cause?: MergeCause): void {
+    this.reportMerge(projectId, item, "refused", message, cause);
+    const threadId = this.mergeThreadsOf(projectId, item.id)?.threadIds[0] ?? null;
+    this.mergeWaits.set(item.id, { key: item.id, projectId, itemId: item.id, threadId, text: this.words()("mergeWaits", { key: item.key, message: message.split("\n")[0]!.slice(0, 200) }) });
+    this.notify(projectId);
+  }
+
+  /** Who a merge without a person asks about the agent's review first. The returned function takes it back. */
+  reviewMergesWith(reviewer: MergeReviewer): () => void {
+    this.mergeReviewer = reviewer;
+    for (const projectId of this.ctx.db.openIds()) this.resumeHeldMerges(projectId);
+    return () => {
+      if (this.mergeReviewer === reviewer) this.mergeReviewer = null;
+    };
+  }
+
+  /** The commit a merge of the ticket would take right now; null when it cannot be read. */
+  mergeTip(projectId: string, itemId: string): Promise<{ linkId: string; head: string } | null> {
+    return this.landing.mergeTip(projectId, itemId);
+  }
+
+  /** A merge asked for up front: at once where no review is due, else once the review of that very commit lets it. */
+  private async landReviewed(projectId: string, itemId: string): Promise<void> {
+    const held = this.heldMerges.get(itemId);
+    if (!held || held.looking) return;
+    held.looking = true;
+    try {
+      const review = this.mergeReviewer ? await this.mergeReviewer(projectId, itemId).catch((err: unknown) => ({ state: "waiting" as const, why: errorMessage(err) })) : null;
+      // The person merged it meanwhile, or it was handed over again.
+      if (this.heldMerges.get(itemId) !== held) return;
+      const item = this.ctx.items.get(projectId, itemId);
+      if (item?.status !== "verifying") return void this.heldMerges.delete(itemId);
+      if (review?.state === "waiting" && Date.now() - held.since < HELD_MERGE_MAX_MS) return;
+      if (review && review.state !== "clear") {
+        this.heldMerges.delete(itemId);
+        return this.leaveMerge(projectId, item, review.why, "refused");
+      }
+      const result = await this.land(projectId, itemId, review ? { head: review.head } : {});
+      if (result.cause === "moved") this.heldMerges.set(itemId, held);
+    } finally {
+      held.looking = false;
+    }
+  }
+
+  /** Each merge that waits on a review, tried again. */
+  async retryHeldMerges(): Promise<void> {
+    for (const [itemId, { projectId }] of [...this.heldMerges]) {
+      if (!this.ctx.db.has(projectId)) this.heldMerges.delete(itemId);
+      else await this.landReviewed(projectId, itemId).catch((err) => this.ctx.logger.warn(`auto-merge of ${itemId} failed: ${errorMessage(err)}`));
+    }
+  }
+
+  /** Merges that waited on a review when the app closed wait again; a card still on offer is one nobody has decided. */
+  private resumeHeldMerges(projectId: string): void {
+    const agent = this.ctx.get("agent");
+    if (!agent || !this.mergeReviewer) return;
+    for (const item of this.ctx.items.list({ projectId, status: "verifying" })) {
+      const talked = this.mergeThreadsOf(projectId, item.id);
+      if (this.heldMerges.has(item.id) || !talked || !this.mergeWanted(projectId, item.id, talked.delivery)) continue;
+      const card = agent.store.cards(projectId, talked.threadIds[0]!).find((c) => c.id === this.mergeCardId(item.id, talked.delivery));
+      if ((card?.data as MergeCard | undefined)?.state !== "offered") continue;
+      void this.mergeReviewer(projectId, item.id)
+        .then((review) => { if (review && !this.heldMerges.has(item.id)) this.heldMerges.set(item.id, { projectId, since: Date.now() }); })
+        .catch((err: unknown) => this.ctx.logger.warn(`auto-merge of ${item.key} not taken up again: ${errorMessage(err)}`));
+    }
+  }
+
+  /** The person said, when asking for the work, to merge it once in. */
+  private mergeWanted(projectId: string, itemId: string, delivery: number): boolean {
+    return this.store.sessions(projectId, { itemId, delivery }).some((s) => s.autoMerge);
   }
 
   /** Sends the conflict back to the ticket's session, merging once it hands over, unless it has been sent back enough. */
@@ -2073,9 +2156,10 @@ export class CodeLink extends Service implements CodeLinkReader {
     // Without a remote the branch is the delivery; with one, the pull request is — a bare pushed branch is not ready yet.
     if (!card.prUrl && this.store.repoState(projectId, link!.repoId)?.remote !== "none") return;
     this.placeMergeCard(projectId, item, talked, card, false);
-    // The person said, when asking for the work, to merge it once in: no question, the card reports the outcome.
-    const wanted = this.store.sessions(projectId, { itemId: item.id, delivery: talked.delivery }).some((s) => s.autoMerge);
-    if (wanted) void this.land(projectId, item.id).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`));
+    // No question where the person already said to merge: the card reports the outcome.
+    if (!this.mergeWanted(projectId, item.id, talked.delivery)) return;
+    this.heldMerges.set(item.id, { projectId, since: Date.now() });
+    void this.landReviewed(projectId, item.id).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`));
   }
 
   /** Every merge card on the delivery shows how the merge went; a conversation without one is not told. */
