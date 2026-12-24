@@ -544,3 +544,18 @@ it("waits while the conversation's own ticket is locked by a person", async () =
     await t.ctx.fiber.dispose();
   }
 });
+
+it("schedule_wakeup says to requeue a ticket instead, and fits what Claude Code reads", async () => {
+  const t = await boot();
+  try {
+    const { description } = t.ctx.tools.get("schedule_wakeup")!;
+    expect(description).toMatch(/only when something needs a look first/);
+    // the edge goes on the ticket that comes first, and keeps what it already blocks
+    expect(description).toMatch(/'start A once B is done', do not set one: update_item on B, with `blocks` set to everything B already blocks plus A/);
+    // an in-app ticket session is not refused those tools, so the description has to say it
+    expect(description).toMatch(/working on a ticket does not change other tickets or the run/);
+    expect(description.length).toBeLessThan(2048);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
