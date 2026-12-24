@@ -36,7 +36,7 @@ export function environmentCause(row) {
 
 const HOME = os.homedir();
 // Never a bare `key`: that is a ticket's.
-const SECRET_NAME = /api[_-]?key|token$|secret|password|authorization/i;
+const SECRET_NAME = /api[_-]?key|[_-]key$|(?:access|private)key$|token$|secret|password|authorization/i;
 /** What a run leaves on disk or on screen names no account: keys, emails, organization ids and the home folder are taken out of every string. */
 export function scrub(value) {
   if (typeof value === "string") return redactSecrets(value.replaceAll(HOME, "~")).replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>").replace(/\b(org|acct|user|proj)[-_](?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{6,}/g, "$1-…");
@@ -257,7 +257,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   try {
     console.log(comparisonLines(scrub(compareRuns(readRun(before), readRun(after)))).join("\n"));
   } catch (error) {
-    console.error(error.message);
+    console.error(scrub(error.message));
     process.exit(2);
   }
 }

@@ -106,6 +106,7 @@ it("leaves keys, addresses, organizations and the home folder out of what it wri
   expect(report(manifest(), summarize(silent, ["claude-code"]), silent)).toContain("- **claude-code** move#0.0: limit — no message");
   // What a turn did to the tickets stays readable.
   expect(scrub({ created: [{ key: "DSN-12", title: "user-facing user-settings" }] })).toEqual({ created: [{ key: "DSN-12", title: "user-facing user-settings" }] });
+  expect(scrub({ OPENROUTER_KEY: "a", accessKey: "b", key: "DSN-1" })).toEqual({ OPENROUTER_KEY: "…", accessKey: "…", key: "DSN-1" });
   const run = (command: string) => ({ manifest: manifest({ engineOptions: { codex: { command, env: { DEEPSEEK_API_KEY: "plain-secret" } } } }), rows: [row("codex", "move", 0)] });
   expect(compareRuns(scrub(run(`${os.homedir()}/bin/codex`)), run(`${os.homedir()}/bin/codex`)).differs).toEqual([]);
   expect(JSON.stringify(compareRuns(run("a"), run("b")).differs)).not.toContain("plain-secret");

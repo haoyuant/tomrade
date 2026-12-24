@@ -344,7 +344,15 @@ async function judge(ctx, c, transcript) {
 }
 
 app.whenReady().then(async () => {
-  const leave = (code) => { fs.rmSync(work, { recursive: true, force: true }); app.exit(code); };
+  // An agent still writing there must neither fail the run nor keep Electron open.
+  const leave = (code) => {
+    try {
+      fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      console.error(scrub(`The temporary folder ${work} stays behind: ${error.message}`));
+    }
+    app.exit(code);
+  };
   const failed = (error) => { console.error(scrub(error?.stack ?? String(error))); leave(1); };
   process.removeAllListeners("uncaughtException");
   process.on("uncaughtException", failed);
