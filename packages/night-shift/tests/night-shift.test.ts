@@ -2079,7 +2079,7 @@ describe("a ticket whose agent says another must land first", () => {
       expect(() => t.s.wait(t.project.id, a.key, a.key, "Itself.")).toThrow(/cannot wait on itself/);
       expect(() => t.s.wait(t.project.id, a.key, "TOM-9999", "Unknown.")).toThrow(/not on the backlog/);
       expect(() => t.s.wait(t.project.id, c.key, a.key, "Not started.")).toThrow(/is not at work in this run/);
-      expect(() => t.s.wait(t.project.id, done.key, a.key, "Outside.")).toThrow(`say in your report that it waits on ${a.key}`);
+      expect(() => t.s.wait(t.project.id, done.key, a.key, "Outside.")).toThrow(/do not change other tickets\. (?!.*update_item).*say in your report that TOM-\d+ waits on it/);
       await t.s.tick();
       expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
     } finally {
