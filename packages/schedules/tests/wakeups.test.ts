@@ -544,3 +544,17 @@ it("waits while the conversation's own ticket is locked by a person", async () =
     await t.ctx.fiber.dispose();
   }
 });
+
+it("schedule_wakeup says to requeue a ticket instead, and fits what Claude Code reads", async () => {
+  const t = await boot();
+  try {
+    const { description } = t.ctx.tools.get("schedule_wakeup")!;
+    expect(description).toMatch(/only when something needs a look first/);
+    expect(description).toMatch(/already known and is starting or restarting a ticket.*update_item, blocks.*edit_night_shift, add or retry/);
+    // those tools are refused to a ticket's own session
+    expect(description).toMatch(/own coding session may not change the backlog or the run/);
+    expect(description.length).toBeLessThan(2048);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
