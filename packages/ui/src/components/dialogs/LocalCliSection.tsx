@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { CliCheck, EngineView, LocalCliStatus } from "@tomradex/agent";
 import { Icon } from "~/components/icons";
+import { CliUpdateRow } from "~/components/setup/CliUpdate";
 import { SetupChain } from "~/components/setup/SetupChain";
 import { invoke } from "~/lib/api";
 import { useI18n } from "~/lib/i18n";
@@ -97,6 +98,8 @@ export function LocalCliSection({ engine, cli, command, onSaveCommand }: { engin
           </p>
         )}
       </div>
+
+      <CliUpdateRow engine={engine} />
 
       <div className="field">
         <label htmlFor={`cliPath-${engine.id}`}>{t("localCli.pathLabel")}</label>

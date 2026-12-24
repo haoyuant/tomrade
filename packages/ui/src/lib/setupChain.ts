@@ -27,6 +27,8 @@ export interface ChainStep {
   official?: boolean;
   /** The install step puts in Tomrade's own copy, in a folder of its own. */
   managed?: boolean;
+  /** The install step brings the copy in use to its newest version. */
+  update?: boolean;
   /** The backend's progress while the step runs or after it failed. */
   progress?: EngineSetupProgress;
   /** The test step's outcome. */
@@ -59,7 +61,8 @@ export const untestable = (engine: EngineView): boolean => !!engine.terminalOnly
 /** What the chain would run for this engine now, each step ticked or still ahead. */
 export function chainSteps(engine: EngineView, run: ChainRun | null): ChainStep[] {
   const managed = !!run?.managed;
-  const official = !managed && (!!run?.official || offersOfficial(engine, run?.tried ?? engine.tried));
+  const update = !!run?.update;
+  const official = !managed && !update && (!!run?.official || offersOfficial(engine, run?.tried ?? engine.tried));
   const stepState = (id: ChainStepId, satisfied: boolean): ChainStep => {
     // A step that ran keeps its outcome; one still running shows where it is; the rest tick off the engine's state.
     const past = run?.outcomes[id];
@@ -76,10 +79,10 @@ export function chainSteps(engine: EngineView, run: ChainRun | null): ChainStep[
     }
     return { id, state: satisfied ? "done" : "pending" };
   };
-  const install = stepState("install", !needsInstall(engine) && !official && !managed);
+  const install = stepState("install", !needsInstall(engine) && !official && !managed && !update);
   const signedIn = !needsInstall(engine) && !needsSignIn(engine) && !!engine.ok;
   return [
-    managed ? { ...install, managed } : official ? { ...install, official } : install,
+    update ? { ...install, update } : managed ? { ...install, managed } : official ? { ...install, official } : install,
     stepState("sign-in", signedIn),
     untestable(engine) ? stepState("terminal", signedIn) : stepState("test", !!engine.tried?.ok)
   ];
@@ -98,6 +101,8 @@ export interface ChainRun {
   official?: boolean;
   /** This run installs Tomrade's own copy. */
   managed?: boolean;
+  /** This run updates the copy in use. */
+  update?: boolean;
   /** Each finished step's outcome, kept for the list after the run. */
   outcomes: Partial<Record<ChainStepId, ChainStep>>;
 }
@@ -107,6 +112,16 @@ interface ChainOptions {
   method?: string;
   /** Install Tomrade's own copy rather than into the person's global folder. */
   managed?: boolean;
+  /** Bring the copy in use to its newest version; with `managed`, that copy is Tomrade's own. */
+  update?: boolean;
+}
+
+/** What a retry installs again: an update that went in is not run twice for a sign-in or test after it — but Tomrade's own copy that failed its test was taken back out. */
+export function kindOfRetry(run: ChainRun | null): Pick<ChainOptions, "managed" | "update"> {
+  if (!run) return {};
+  const { managed, update, outcomes } = run;
+  if (update && outcomes.install?.state === "done" && !(managed && outcomes.test?.state === "failed")) return {};
+  return { managed, update };
 }
 
 const POLL_MS = 400;
@@ -146,8 +161,8 @@ export function useSetupChain(engine: EngineView, projectId?: string | null) {
   latest.current = engine;
 
   /** One agentSetup step to its end, the UI following along. */
-  const drive = async (step: "install" | "sign-in", { registry, method, managed }: ChainOptions): Promise<EngineSetupProgress> => {
-    let progress = await invoke("agentSetup.start", engineId, step, step === "install" ? { ...(registry ? { registry } : {}), ...(managed ? { managed } : {}) } : method ? { method } : {});
+  const drive = async (step: "install" | "sign-in", { registry, method, managed, update }: ChainOptions): Promise<EngineSetupProgress> => {
+    let progress = await invoke("agentSetup.start", engineId, step, step === "install" ? { ...(registry ? { registry } : {}), ...(managed ? { managed } : update ? { update } : {}) } : method ? { method } : {});
     patch({ step, progress });
     while (progress.phase !== "done" && progress.phase !== "failed") {
       // A terminal sign-in is opened for the person once; the probe moves the step on by itself.
@@ -164,18 +179,18 @@ export function useSetupChain(engine: EngineView, projectId?: string | null) {
   };
 
   const start = async (options: ChainOptions) => {
-    const managed = options.managed;
+    const { managed, update } = options;
     if (state.current?.running) return;
     cancelled.current = false;
     terminalOpened.current = false;
     const view = latest.current;
-    const official = !managed && offersOfficial(view, state.current?.tried ?? view.tried);
-    state.current = { running: true, outcomes: {}, ...(official ? { official } : {}), ...(managed ? { managed } : {}) };
+    const official = !managed && !update && offersOfficial(view, state.current?.tried ?? view.tried);
+    state.current = { running: true, outcomes: {}, ...(official ? { official } : {}), ...(managed ? { managed } : {}), ...(update ? { update } : {}) };
     setRun(state.current);
     try {
       // The backend runs each step only as far as needed — one already satisfied comes back done at
       // once — so the chain never waits on a fresh look of every engine here.
-      const steps: ("install" | "sign-in")[] = needsInstall(view) || official || managed ? ["install", "sign-in"] : needsSignIn(view) || !view.ok ? ["sign-in"] : [];
+      const steps: ("install" | "sign-in")[] = needsInstall(view) || official || managed || update ? ["install", "sign-in"] : needsSignIn(view) || !view.ok || options.method ? ["sign-in"] : [];
       for (const step of steps) {
         const end = await drive(step, options);
         patch({ outcomes: { ...state.current?.outcomes, [step]: { id: step, state: end.phase === "done" ? "done" : "failed", progress: end } } });
@@ -215,12 +230,12 @@ export function useSetupChain(engine: EngineView, projectId?: string | null) {
   };
   /** Starts over, stopping a run that is still going first; `registry` goes to npm for this install only, `method` picks how to sign in. A retry keeps the copy the run was installing. */
   const retry = async (options: ChainOptions) => {
-    const managed = state.current?.managed;
+    const { managed, update } = kindOfRetry(state.current);
     if (state.current?.running) {
       cancel();
       await current.current;
     }
-    begin({ ...options, ...(managed ? { managed: true } : {}) });
+    begin({ ...options, ...(managed ? { managed: true } : {}), ...(update ? { update: true } : {}) });
   };
 
   const tried = run?.tried ?? engine.tried;
@@ -231,6 +246,7 @@ export function useSetupChain(engine: EngineView, projectId?: string | null) {
     managed: !run?.running && offersManaged(engine, tried),
     start: () => begin(),
     startManaged: () => begin({ managed: true }),
+    startUpdate: (managed: boolean) => begin({ update: true, managed }),
     retry: (registry?: string) => void retry({ registry }),
     signInWith: (method: string) => void retry({ method }),
     cancel,

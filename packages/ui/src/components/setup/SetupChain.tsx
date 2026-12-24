@@ -259,7 +259,7 @@ function StepDetail({ step, title, insideApp, terminalOnly, onRetry, onSignIn }:
 
 const STEP_LABELS: Record<ChainStep["id"], MessageKey> = { install: "setup.stepInstall", "sign-in": "setup.stepSignIn", test: "setup.stepTest", terminal: "setup.stepTerminal" };
 
-const stepLabel = (step: ChainStep): MessageKey => (step.managed ? "setup.stepInstallManaged" : step.official ? "setup.stepInstallOfficial" : STEP_LABELS[step.id]);
+const stepLabel = (step: ChainStep): MessageKey => (step.update ? "setup.stepUpdate" : step.managed ? "setup.stepInstallManaged" : step.official ? "setup.stepInstallOfficial" : STEP_LABELS[step.id]);
 
 /** The second way forward when the person's copy is missing or failed: Tomrade's own, with what it would download. */
 function ManagedButton({ engine, onClick }: { engine: EngineView; onClick: () => void }) {
@@ -313,6 +313,26 @@ function EditionPick({ engine, disabled }: { engine: EngineView; disabled: boole
   );
 }
 
+/** The steps a chain runs through, each with how it went or how it stands. */
+export function ChainSteps({ engine, chain }: { engine: EngineView; chain: ReturnType<typeof useSetupChain> }) {
+  const { t } = useI18n();
+  const icon = (step: ChainStep) =>
+    step.state === "done" ? <Icon name="i-check" size={12} /> : step.state === "failed" ? <Icon name="i-warn" size={12} /> : step.state === "pending" ? <span className="setup-step-dot" /> : <Icon name="i-sync" size={12} />;
+  return (
+    <ol className="setup-steps">
+      {chain.steps.map((step) => (
+        <li key={step.id} data-step={step.id} data-state={step.state}>
+          {icon(step)}
+          <div className="setup-step-body">
+            <span>{t(stepLabel(step), { title: engine.title })}</span>
+            <StepDetail step={step} title={engine.title} insideApp={engine.cli?.insideApp} terminalOnly={engine.terminalOnly} onRetry={chain.retry} onSignIn={chain.signInWith} />
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 /**
  * The one primary button that makes an agent ready, and the step list it runs
  * through: install → sign in → a test message, each ticked when already
@@ -323,7 +343,6 @@ export function SetupChain({ engine, onTroubleshoot }: { engine: EngineView; onT
   const { t } = useI18n();
   const projectId = useCurrentProject();
   const chain = useSetupChain(engine, projectId ?? null);
-  const steps = chain.steps;
   // One that runs only in a terminal is ready once found and signed in, unless its one answer failed.
   const ready = !chain.running && engine.ok && (engine.terminalOnly ? engine.tried?.ok !== false : !!engine.tried?.ok);
   const showList = chain.running || !!chain.run;
@@ -335,8 +354,6 @@ export function SetupChain({ engine, onTroubleshoot }: { engine: EngineView; onT
     if (!running && testFailed) setFailures((n) => n + 1);
   }, [running, testFailed]);
   const lastError = chain.run?.tried?.error ?? chain.run?.progress?.failure?.message ?? engine.tried?.error;
-  const icon = (step: ChainStep) =>
-    step.state === "done" ? <Icon name="i-check" size={12} /> : step.state === "failed" ? <Icon name="i-warn" size={12} /> : step.state === "pending" ? <span className="setup-step-dot" /> : <Icon name="i-sync" size={12} />;
   if (ready && !showList) return null;
   return (
     <div className="setup-chain" data-testid={`chain-${engine.id}`}>
@@ -360,17 +377,7 @@ export function SetupChain({ engine, onTroubleshoot }: { engine: EngineView; onT
         </span>
       )}
       {showList && (
-        <ol className="setup-steps">
-          {steps.map((step) => (
-            <li key={step.id} data-step={step.id} data-state={step.state}>
-              {icon(step)}
-              <div className="setup-step-body">
-                <span>{t(stepLabel(step), { title: engine.title })}</span>
-                <StepDetail step={step} title={engine.title} insideApp={engine.cli?.insideApp} terminalOnly={engine.terminalOnly} onRetry={chain.retry} onSignIn={chain.signInWith} />
-              </div>
-            </li>
-          ))}
-        </ol>
+        <ChainSteps engine={engine} chain={chain} />
       )}
       {engine.cli?.state === "ready" && !engine.cli.insideApp && engine.cli.name !== "npx" && engine.setup?.installers?.some((installer) => installer.kind === "npm") && (
         <span className="meta-txt" data-testid={`chain-copy-${engine.id}`} data-copy={engine.cli.source === "managed" ? "managed" : "own"}>
