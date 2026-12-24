@@ -40,6 +40,51 @@ const merge = (base: MergeState | null, ours: MergeState, theirs: MergeState, lo
   mergeStates({ base, ours, theirs, logs, rules: CORE_RULES });
 
 describe("three-way merge", () => {
+  it("takes a row changed on one side exactly as that side has it, version included", () => {
+    const base = state([item("a", 1)]);
+    // The second one's clock runs behind: its edit is stamped before the base's own.
+    for (const at of [200, 50]) {
+      const edited = state([item("a", 1, { title: "Renamed", updated_at: at, updated_by: "ai:mcp", version: 2 })]);
+      expect(merge(base, base, edited).merged.tables.items).toEqual(edited.tables.items);
+      expect(merge(base, edited, base).merged.tables.items).toEqual(edited.tables.items);
+    }
+  });
+
+  it("moves the version past both sides once, and settles: taking the merge in changes nothing more", () => {
+    const base = state([item("a", 1)]);
+    const ours = state([item("a", 1, { status: "doing", updated_at: 200, version: 2 })]);
+    const theirs = state([item("a", 1, { title: "Renamed", updated_at: 300, version: 4 })]);
+    const { merged } = merge(base, ours, theirs);
+    expect(merged.tables.items[0]).toMatchObject({ status: "doing", title: "Renamed", version: 5 });
+    expect(merge(theirs, theirs, merged).merged).toEqual(merged);
+    expect(merge(theirs, merged, theirs).merged).toEqual(merged);
+  });
+
+  it("leaves the version alone when one side already holds everything the merge would", () => {
+    const base = state([item("a", 1)]);
+    const less = state([item("a", 1, { status: "doing", updated_at: 200, version: 2 })]);
+    // The same row with its columns in another order.
+    const more = state([Object.fromEntries(Object.entries(item("a", 1, { status: "doing", title: "Renamed", updated_at: 300, version: 3 })).reverse())]);
+    expect(merge(base, less, more).merged.tables.items[0]).toMatchObject({ status: "doing", title: "Renamed", version: 3 });
+    expect(merge(base, more, less).merged.tables.items[0]).toMatchObject({ status: "doing", title: "Renamed", version: 3 });
+  });
+
+  it("moves the version past a side whose row the merge replaced, so a write that read it is refused", () => {
+    const base = state([item("a", 1)]);
+    const row = (patch: Record<string, unknown>) => state([item("a", 1, { updated_at: 200, ...patch })]);
+    const cases = [
+      { name: "the same field on both sides", loser: row({ title: "Mine", version: 2 }), winner: row({ title: "Theirs", version: 2 }) },
+      { name: "fewer edits under a higher version", loser: row({ status: "doing", version: 5 }), winner: row({ status: "doing", title: "Theirs", version: 3 }) },
+      { name: "an edit taken back", loser: row({ version: 3 }), winner: row({ title: "Theirs", version: 2 }) }
+    ];
+    const theirs = [op("m2", 9, 2000, "a", { title: "Theirs" })];
+    for (const { name, loser, winner } of cases) {
+      const above = Number(loser.tables.items[0].version) + 1;
+      expect(merge(base, loser, winner, { ours: [], theirs }).merged.tables.items[0], name).toMatchObject({ title: "Theirs", version: above });
+      expect(merge(base, winner, loser, { ours: theirs, theirs: [] }).merged.tables.items[0], name).toMatchObject({ title: "Theirs", version: above });
+    }
+  });
+
   it("refuses incompatible delivery histories instead of importing two active deliveries", () => {
     const delivery = (id: string, sequence: number) => ({ id, item_id: "a", sequence, state: "active" });
     const base = state([item("a", 1)]);
