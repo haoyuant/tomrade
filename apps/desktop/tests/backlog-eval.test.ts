@@ -34,12 +34,17 @@ it("tells what the environment stopped from what the agent got wrong", () => {
   expect(cause("API Error: 529 overloaded")).toBe("service");
   // A limit the app read off the agent's own signal, with no words to go by.
   expect(environmentCause(stopped("claude-code", "move", 0, "", { error: null, limited: true }))).toBe("limit");
+  for (const error of ["API Error: Connection error.", "Internal server error", "Connection refused", "stream disconnected before completion: error sending request for url"]) expect(cause(error), error).toBe("service");
+  expect(cause("Codex exited with 1: 401 Unauthorized")).toBe("sign-in");
   // Crashes, hanging tools and our own requests count against the engine.
   for (const error of [
     "The agent process exited with code 1",
     "Codex exited with 1: Error: EACCES: permission denied, mkdir '/x'",
     "Codex exited with 101: mcp server tomrade timed out after 10s",
     "MCP error -32001: Request timed out",
+    "MCP error 401",
+    "MCP session expired",
+    "Codex exited with 1: Connection refused",
     "prompt is too long: 205,512 tokens > 200,000 maximum",
     "API Error: 400 invalid credit card tool"
   ]) expect(cause(error), error).toBeNull();
@@ -96,6 +101,14 @@ it("compares the cases asked in the same words, where both runs could be judged"
 it("leaves keys, addresses, organizations and the home folder out of what it writes", () => {
   const said = ["429 Rate limit reached in organization org-EXAMPLE12345", "401 invalid api key: sk-EXAMPLE1234567890", "403 permission denied for someone@example.com"];
   const rows = said.map((error, rep) => stopped("codex", "move", rep, error));
+  // A limit told without words is reported all the same.
+  const silent = [stopped("claude-code", "move", 0, "", { error: null, limited: true })];
+  expect(report(manifest(), summarize(silent, ["claude-code"]), silent)).toContain("- **claude-code** move#0.0: limit — no message");
+  // What a turn did to the tickets stays readable.
+  expect(scrub({ created: [{ key: "DSN-12", title: "user-facing user-settings" }] })).toEqual({ created: [{ key: "DSN-12", title: "user-facing user-settings" }] });
+  const run = (command: string) => ({ manifest: manifest({ engineOptions: { codex: { command, env: { DEEPSEEK_API_KEY: "plain-secret" } } } }), rows: [row("codex", "move", 0)] });
+  expect(compareRuns(scrub(run(`${os.homedir()}/bin/codex`)), run(`${os.homedir()}/bin/codex`)).differs).toEqual([]);
+  expect(JSON.stringify(compareRuns(run("a"), run("b")).differs)).not.toContain("plain-secret");
   const text = report(manifest({ skipped: { pi: `no ${os.homedir()}/x` } }), summarize(rows, ["codex"]), rows) + JSON.stringify(scrub({ rows, options: { apiKey: "plain-secret", inputTokens: 5 } }));
   for (const secret of ["EXAMPLE1", "someone@", os.homedir(), "plain-secret"]) expect(text).not.toContain(secret);
   expect(text).toContain('"inputTokens":5');

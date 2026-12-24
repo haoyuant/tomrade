@@ -12,10 +12,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { looksOutOfBalance, looksRateLimited, redactSecrets } from "@tomradex/agent";
 
-const SIGN_IN = /\bnot (?:logged|signed) in\b|\/login\b|\b(?:codex|claude) login\b|\b(?:log|sign) ?in again\b|\b(?:oauth )?(?:token|session|login)(?: has| is)? expired\b|\binvalid[ _-](?:x-)?api[ _-]?key\b|\bincorrect api key\b|\bauthentication_error\b|(?:^|\b(?:status|code|http|error)\b\W*)401\b/i;
+const SIGN_IN = /\bnot (?:logged|signed) in\b|\/login\b|\b(?:codex|claude) login\b|\b(?:log|sign) ?in again\b|\b(?:oauth )?(?:token|session|login)(?: has| is)? expired\b|\binvalid[ _-](?:x-)?api[ _-]?key\b|\bincorrect api key\b|\bauthentication_error\b|\b401 unauthori[sz]ed\b|(?:^|\b(?:status|code|http|error)\b\W*)401\b/i;
 const SPENT = /\bout of (?:extra )?usage\b|\breached your (?:\w+ )?limit\b/i;
-const CRASHED = /\bexited with\b|已退出|\bMCP\b/i;
-const NO_SERVICE = /\boverloaded\b|\bat capacity\b|\bbad gateway\b|\bservice unavailable\b|(?:^|\b(?:status|code|http|error)\b\W*)5\d\d\b|\bfetch failed\b|\bECONN(?:REFUSED|RESET)\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bETIMEDOUT\b|\bsocket hang up\b|^connection error\b/i;
+const CRASHED = /\bexited with\b|已退出/i;
+// Tomrade serves the tools itself, so what they say is never the environment's.
+const OUR_TOOLS = /\bMCP\b/i;
+const NO_SERVICE = /\boverloaded\b|\bat capacity\b|\bbad gateway\b|\bservice unavailable\b|(?:^|\b(?:status|code|http|error)\b\W*)5\d\d\b|\bfetch failed\b|\bECONN(?:REFUSED|RESET)\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bETIMEDOUT\b|\bsocket hang up\b|^(?:api error:? *)?connection error\b|\binternal server error\b|\bconnection refused\b|\bstream disconnected before completion\b/i;
 
 /**
  * Why a turn could not be judged; null when it can: `limit`, `balance`, `sign-in`, `service`. Narrow on purpose: an
@@ -27,16 +29,19 @@ export function environmentCause(row) {
   const said = row.error ?? "";
   if (looksOutOfBalance(said)) return "balance";
   if (row.limited || looksRateLimited(said) || SPENT.test(said)) return "limit";
+  if (OUR_TOOLS.test(said)) return null;
   if (SIGN_IN.test(said)) return "sign-in";
   return !CRASHED.test(said) && NO_SERVICE.test(said) ? "service" : null;
 }
 
 const HOME = os.homedir();
+// Never a bare `key`: that is a ticket's.
+const SECRET_NAME = /api[_-]?key|token$|secret|password|authorization/i;
 /** What a run leaves on disk or on screen names no account: keys, emails, organization ids and the home folder are taken out of every string. */
 export function scrub(value) {
-  if (typeof value === "string") return redactSecrets(value.replaceAll(HOME, "~")).replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>").replace(/\b(org|acct|user|proj)[-_][A-Za-z0-9]{6,}/g, "$1-…");
+  if (typeof value === "string") return redactSecrets(value.replaceAll(HOME, "~")).replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>").replace(/\b(org|acct|user|proj)[-_](?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{6,}/g, "$1-…");
   if (Array.isArray(value)) return value.map(scrub);
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === "string" && /key|token|secret|password/i.test(k) && !/tokens$/i.test(k) ? "…" : scrub(v)]));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === "string" && SECRET_NAME.test(k) ? "…" : scrub(v)]));
   return value;
 }
 
@@ -141,6 +146,8 @@ const asked = (manifest) => new Map(manifest.cases.map((c) => [c.id, JSON.string
  * change of model is no change of Tomrade's.
  */
 export function compareRuns(before, after) {
+  // Both alike: an earlier run was cleaned when it was written.
+  [before, after] = [before, after].map(scrub);
   const [was, is] = [asked(before.manifest), asked(after.manifest)];
   const cases = [...is].filter(([id, turns]) => was.get(id) === turns).map(([id]) => id);
   const arms = armsOf(after.rows).filter((arm) => armsOf(before.rows).includes(arm)).map((arm) => {
@@ -226,7 +233,7 @@ export function report(manifest, summary, rows, comparison = null) {
     "",
     ...rows.filter((r) => !r.pass && !environmentCause(r)).map((r) => `- **${r.arm}** ${r.caseId}#${r.rep}.${r.turn} (${r.status}): ${Object.entries(r.checks).filter(([, v]) => !v).map(([k]) => k).join(", ") || "stopped"}${r.error ? ` — ${r.error.replace(/\s+/g, " ").slice(0, 200)}` : ""}${r.text ? ` — “${r.text.replace(/\s+/g, " ").slice(0, 200)}”` : ""}`),
     "",
-    ...(environment.length ? ["## Not judged", "", ...environment.map((r) => `- **${r.arm}** ${r.caseId}#${r.rep}.${r.turn}: ${environmentCause(r)} — ${r.error.replace(/\s+/g, " ").slice(0, 200)}`), ""] : []),
+    ...(environment.length ? ["## Not judged", "", ...environment.map((r) => `- **${r.arm}** ${r.caseId}#${r.rep}.${r.turn}: ${environmentCause(r)} — ${(r.error || "no message").replace(/\s+/g, " ").slice(0, 200)}`), ""] : []),
     ...manifest.notes.map((note) => `> ${note}`)
   ];
   return lines.join("\n") + "\n";

@@ -44,7 +44,7 @@ app.setPath("userData", work);
 
 const env = process.env;
 // A throw this early leaves Electron open with nothing to do.
-const refuse = (why) => { console.error(why); fs.rmSync(work, { recursive: true, force: true }); process.exit(2); };
+const refuse = (why) => { console.error(scrub(why?.stack ?? String(why))); fs.rmSync(work, { recursive: true, force: true }); process.exit(2); };
 process.once("uncaughtException", (error) => refuse(error));
 const arms = (env.TOMRADE_EVAL_ARMS ?? "loop,pi-builtin,claude-code,codex").split(",").map((s) => s.trim()).filter(Boolean);
 const reps = Number(env.TOMRADE_EVAL_REPS ?? "3");
@@ -344,15 +344,14 @@ async function judge(ctx, c, transcript) {
 }
 
 app.whenReady().then(async () => {
+  const leave = (code) => { fs.rmSync(work, { recursive: true, force: true }); app.exit(code); };
+  const failed = (error) => { console.error(scrub(error?.stack ?? String(error))); leave(1); };
   process.removeAllListeners("uncaughtException");
-  let code = 0;
+  process.on("uncaughtException", failed);
   try {
     await main();
+    leave(0);
   } catch (error) {
-    console.error(error);
-    code = 1;
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-    app.exit(code);
+    failed(error);
   }
 });
