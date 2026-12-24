@@ -2260,6 +2260,7 @@ export const ja: PartialMessages = {
     confirmCount: "確定({{n}})",
     confirmNote: "確定するまで何も実行されません — 下に返信を入力することもできます。",
     revertedPlain: "元に戻しました",
+    runVersionUnknown: "Tomrade のバージョン不明",
     tokensSplit: "↑{{input}}(新規 {{uncached}} · キャッシュ読み取り {{read}} · キャッシュ書き込み {{write}})↓{{output}}",
     tokensNew: "↑{{input}} 新規 ↓{{output}}",
     revertedKept: "元に戻しました · {{n}} 件は保持",

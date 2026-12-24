@@ -2230,6 +2230,7 @@ export const es: PartialMessages = {
     confirmCount: "Confirmar ({{n}})",
     confirmNote: "No se ejecuta nada hasta que confirmes, o escribe una respuesta abajo.",
     revertedPlain: "Revertido",
+    runVersionUnknown: "versión de Tomrade desconocida",
     tokensSplit: "↑{{input}} (nuevos {{uncached}} · lectura de caché {{read}} · escritura de caché {{write}}) ↓{{output}}",
     tokensNew: "↑{{input}} nuevos ↓{{output}}",
     revertedKept: "Revertido · se conservan {{n}}",

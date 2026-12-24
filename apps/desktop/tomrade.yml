@@ -322,6 +322,7 @@ plugins:
     config:
       playbooksDir: "${userData}/playbooks"
       mediaDir: "${userData}/agent-media"
+      appVersion: "${releaseVersion}"
   - id: im
     name: "@tomradex/im"
   # Coding agents a plugin describes rather than implements (SDK agent.localAgent):

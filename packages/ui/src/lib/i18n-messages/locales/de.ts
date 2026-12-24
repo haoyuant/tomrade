@@ -2230,6 +2230,7 @@ export const de: PartialMessages = {
     confirmCount: "Bestätigen ({{n}})",
     confirmNote: "Nichts läuft, bevor du bestätigst – oder unten eine Antwort schreibst.",
     revertedPlain: "Zurückgesetzt",
+    runVersionUnknown: "Tomrade-Version unbekannt",
     tokensSplit: "↑{{input}} (neu {{uncached}} · Cache gelesen {{read}} · Cache geschrieben {{write}}) ↓{{output}}",
     tokensNew: "↑{{input}} neu ↓{{output}}",
     revertedKept: "Zurückgesetzt · {{n}} behalten",

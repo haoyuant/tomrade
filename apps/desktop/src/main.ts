@@ -162,6 +162,8 @@ app.whenReady().then(async () => {
       vars: {
         appDir, userData, hubDir, pluginsRoot, pluginsDevRoot, logDir, appVersion: app.getVersion(), locale: app.getLocale(),
         instanceKind: app.isPackaged ? "packaged" : "dev",
+        // A checkout is always 0.1.0, which would name a release its runs never came from.
+        releaseVersion: app.isPackaged ? app.getVersion() : "dev",
         // A checkout fills only links nobody made: the agents linked to the installed app keep reaching it.
         linkAgents: app.isPackaged ? "true" : "missing",
         // Where the renderer's own pages are, for a built-in's window: the dev server, the packaged copy, or a checkout's build.

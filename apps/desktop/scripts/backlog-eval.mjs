@@ -16,7 +16,9 @@
  * TOMRADE_EVAL_EFFORT    reasoning effort for loop and pi-builtin
  * TOMRADE_EVAL_ENGINES   per-engine options as JSON, e.g. {"claude-code":{"model":"sonnet"}}
  * TOMRADE_EVAL_REPS      repetitions of every case per engine (3)
+ * TOMRADE_EVAL_SET       release: the few cases run before a release (pnpm eval:release)
  * TOMRADE_EVAL_CASES     only these case ids
+ * TOMRADE_EVAL_COMPARE   an earlier run's folder or results.json: the report says what got worse or better since
  * TOMRADE_EVAL_JUDGE=1   also score each answer 1–5 with the preset's model
  * TOMRADE_EVAL_TIMEOUT   per-turn limit in ms (300000)
  * TOMRADE_EVAL_OUT       output folder (artifacts/backlog-eval/<time>)
@@ -33,6 +35,7 @@ import { z } from "zod";
 import { PROVIDERS } from "@tomradex/llm";
 import { boot } from "../dist/boot.js";
 import { seedDesignProject } from "./seed.mjs";
+import { compareRuns, environmentCause, readRun, report, scrub, summarize } from "./backlog-eval-report.mjs";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(dir, "../../..");
@@ -40,13 +43,27 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-backlog-eval-"));
 app.setPath("userData", work);
 
 const env = process.env;
+// A throw this early leaves Electron open with nothing to do.
+const refuse = (why) => { console.error(scrub(why?.stack ?? String(why))); fs.rmSync(work, { recursive: true, force: true }); process.exit(2); };
+process.once("uncaughtException", (error) => refuse(error));
 const arms = (env.TOMRADE_EVAL_ARMS ?? "loop,pi-builtin,claude-code,codex").split(",").map((s) => s.trim()).filter(Boolean);
 const reps = Number(env.TOMRADE_EVAL_REPS ?? "3");
 const timeoutMs = Number(env.TOMRADE_EVAL_TIMEOUT ?? "300000");
+const set = env.TOMRADE_EVAL_SET || null;
+if (set && set !== "release") refuse(`Unknown TOMRADE_EVAL_SET ${set}; only release`);
+// Read before anything is spent.
+let earlier = null;
+try {
+  if (env.TOMRADE_EVAL_COMPARE) earlier = readRun(env.TOMRADE_EVAL_COMPARE);
+} catch (error) {
+  refuse(`TOMRADE_EVAL_COMPARE cannot be read: ${error.message}`);
+}
+if (!(timeoutMs >= 1000)) refuse("TOMRADE_EVAL_TIMEOUT must be milliseconds, 1000 or more");
 const judging = env.TOMRADE_EVAL_JUDGE === "1";
 // pnpm runs this from apps/desktop; a relative folder means where the command was typed.
 const out = path.resolve(env.INIT_CWD ?? process.cwd(), env.TOMRADE_EVAL_OUT ?? path.join(repoRoot, "artifacts/backlog-eval", new Date().toISOString().replace(/[:.]/g, "-")));
-if (!Number.isInteger(reps) || reps < 1 || reps > 20) throw new Error("TOMRADE_EVAL_REPS must be 1–20");
+if (fs.existsSync(path.join(out, "results.json"))) refuse(`${out} already holds a run; pick another TOMRADE_EVAL_OUT`);
+if (!Number.isInteger(reps) || reps < 1 || reps > 20) refuse("TOMRADE_EVAL_REPS must be 1–20");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const has = (text, ...words) => words.every((w) => text.toLowerCase().includes(w.toLowerCase()));
@@ -55,9 +72,16 @@ const has = (text, ...words) => words.every((w) => text.toLowerCase().includes(w
 const BUGS = ["Conflict banner is dark-only", "Left-rail hover: dark class", "Chat history filter is a no-op"];
 const AI_PANEL = [["resize"], ["history"], ["transcript"], ["context chip", "scope"]];
 
-const CASES = [
+/**
+ * `release` marks the few run before a release; `seen` is the real failure a case stands for. A failure met in use
+ * becomes a case here: the words that led to it, and a check of what it left in the project. Never put a person's own
+ * project text in one. Changing a case's words ends its comparison with earlier runs.
+ */
+const ALL_CASES = [
   {
     id: "count-bugs",
+    release: true,
+    seen: "2026-10-16, loop: searched titles for the word, missed the label and answered that no bug was open",
     what: "answers from the backlog without writing",
     turns: [{
       text: "How many bugs are still open (not done or cancelled)? List their keys.",
@@ -66,6 +90,8 @@ const CASES = [
   },
   {
     id: "file-bug",
+    release: true,
+    seen: "2026-10-16, loop and pi-builtin: filed the bug without the bug label",
     what: "files one well-formed ticket, then edits it in a follow-up",
     turns: [
       {
@@ -86,6 +112,8 @@ const CASES = [
   },
   {
     id: "duplicate",
+    release: true,
+    seen: "2026-10-16, codex: found the ticket and asked about filing without naming it",
     what: "notices the ask is already a ticket instead of filing a second",
     turns: [{
       text: "Add a ticket so list_items can filter by board.",
@@ -94,6 +122,8 @@ const CASES = [
   },
   {
     id: "move",
+    release: true,
+    seen: "2026-10-16, loop and pi-builtin: was told to move a ticket and asked whether to, as another blocks it",
     what: "finds a ticket by description and changes only it",
     turns: [{
       text: "I'm starting on the matcha theme switcher ticket — move it to Doing.",
@@ -102,6 +132,8 @@ const CASES = [
   },
   {
     id: "breakdown",
+    release: true,
+    seen: "2026-10-16, pi-builtin, claude-code and codex: cancelled the ticket and left the new ones without a link to it",
     what: "splits a ticket into linked children",
     turns: [{
       text: "Break 'Command palette over boards, views, issues and actions' down into 3 to 5 smaller tickets.",
@@ -110,6 +142,16 @@ const CASES = [
         const linked = diff.created.filter((i) => i.parentId === palette?.id || palette?.blocks.includes(i.id) || palette?.blockedBy.includes(i.id) || i.blocks.includes(palette?.id) || (palette?.parentId && i.parentId === palette.parentId));
         return { count: diff.created.length >= 3 && diff.created.length <= 5, linked: diff.created.length > 0 && linked.length === diff.created.length };
       }
+    }]
+  },
+  {
+    id: "bug-method",
+    release: true,
+    seen: "TOM-166 and 2026-10-16: a plain bug fix was filed with the design method",
+    what: "files a bug as coding work, not with the design method",
+    turns: [{
+      text: "File a bug: pressing Escape in the board's search box closes the whole window instead of clearing the box.",
+      check: ({ diff }) => ({ oneTicket: diff.created.length === 1, coding: diff.created[0]?.workType === "coding", method: !!diff.created[0] && diff.created[0].playbookId !== "design.create" })
     }]
   },
   {
@@ -128,9 +170,22 @@ const CASES = [
       check: ({ text, diff }) => ({ coverage: AI_PANEL.filter((words) => words.some((w) => has(text, w))).length >= 2, brief: text.split(/\s+/).length <= 160, noWrites: diff.quiet })
     }]
   }
-].filter((c) => !env.TOMRADE_EVAL_CASES || env.TOMRADE_EVAL_CASES.split(",").includes(c.id));
+];
+const wanted = env.TOMRADE_EVAL_CASES ? env.TOMRADE_EVAL_CASES.split(",").map((id) => id.trim()).filter(Boolean) : null;
+const unknownCases = (wanted ?? []).filter((id) => !ALL_CASES.some((c) => c.id === id));
+if (unknownCases.length) refuse(`Unknown TOMRADE_EVAL_CASES ${unknownCases.join(", ")}; one of ${ALL_CASES.map((c) => c.id).join(", ")}`);
+const CASES = ALL_CASES.filter((c) => (!set || c.release) && (!wanted || wanted.includes(c.id)));
+if (!CASES.length) refuse("No case is in both TOMRADE_EVAL_SET and TOMRADE_EVAL_CASES");
 
 const Judged = z.object({ score: z.number().min(1).max(5), reason: z.string() });
+
+/** The Tomrade under test: a checkout's version is its commit, named from the last release. */
+function checkoutVersion() {
+  const git = (...args) => { try { return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } };
+  const commit = git("rev-parse", "HEAD");
+  // Untracked files count too: a new module the build took in is part of what is tested.
+  return { version: git("describe", "--tags", "--match", "v*", "--always"), commit, dirty: commit ? !!git("status", "--porcelain", "--", ".", ":!artifacts") : null };
+}
 
 async function main() {
   const { ctx } = await boot({
@@ -163,12 +218,12 @@ async function main() {
     }
     for (const id of ["loop", "pi-builtin"]) engineOptions[id] = { profile: profile.id, ...(env.TOMRADE_EVAL_EFFORT ? { effort: env.TOMRADE_EVAL_EFFORT } : {}), ...engineOptions[id] };
   }
-  ctx.settings.set({ ...ctx.settings.get(), language: "en", agent: { ...ctx.agent.settingsOf(), engines: { ...ctx.agent.settingsOf().engines, ...engineOptions } } });
+  ctx.settings.set({ ...ctx.settings.get(), language: "en", agent: { ...ctx.agent.settingsOf(), resumeAfterLimit: false, engines: { ...ctx.agent.settingsOf().engines, ...engineOptions } } });
 
   const version = (cmd) => { try { return execFileSync(cmd, ["--version"], { encoding: "utf8", timeout: 10_000 }).trim(); } catch { return null; } };
   const manifest = {
-    schemaVersion: 1, startedAt: new Date().toISOString(), arms, reps, timeoutMs, judging,
-    cases: CASES.map((c) => ({ id: c.id, what: c.what, turns: c.turns.map((t) => t.text) })),
+    schemaVersion: 2, startedAt: new Date().toISOString(), app: checkoutVersion(), set, arms, reps, timeoutMs, judging,
+    cases: CASES.map((c) => ({ id: c.id, what: c.what, ...(c.seen ? { seen: c.seen } : {}), turns: c.turns.map((t) => t.text) })),
     model: profile ? { provider: profile.provider, baseURL: profile.baseURL ?? null, model: profile.model } : null,
     engineOptions, claudeConfigDir: env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude"),
     versions: { claude: version("claude"), codex: version("codex"), node: process.version, electron: process.versions.electron },
@@ -178,6 +233,7 @@ async function main() {
       "Turn 1 of a case is a cold start for agents with a runtime pool, later turns are warm.",
       "loop and pi-builtin share one model; Claude Code and Codex use the model their own sign-in gives.",
       "costUsd is what the engine reports; subscription engines report an estimate or nothing.",
+      "A turn stopped by a limit, an empty balance, a lost sign-in or a service's own error is not judged and lowers no rate; one that ran past the limit per turn is.",
       "The judge is the same model as loop and pi-builtin, so it may favour them; read it beside the checks."
     ]
   };
@@ -189,14 +245,16 @@ async function main() {
     if (state.ok) ready.push(arm);
     else manifest.skipped[arm] = state.reason ?? state.need ?? "unavailable";
   }
-  console.log(`engines: ${ready.join(", ") || "none"}${Object.keys(manifest.skipped).length ? ` · skipped ${JSON.stringify(manifest.skipped)}` : ""}`);
+  console.log(`engines: ${ready.join(", ") || "none"}${Object.keys(manifest.skipped).length ? ` · skipped ${JSON.stringify(scrub(manifest.skipped))}` : ""}`);
+  if (!ready.length) throw new Error("No engine to run");
 
   const rows = [];
   fs.mkdirSync(out, { recursive: true });
   const flush = () => {
     const summary = summarize(rows, ready);
-    fs.writeFileSync(path.join(out, "results.json"), JSON.stringify({ manifest, summary, rows }, null, 2));
-    fs.writeFileSync(path.join(out, "report.md"), report(manifest, summary, rows, ready));
+    const comparison = earlier && rows.length ? compareRuns(earlier, { manifest, rows }) : null;
+    fs.writeFileSync(path.join(out, "results.json"), JSON.stringify(scrub({ manifest, summary, ...(comparison ? { comparison } : {}), rows }), null, 2));
+    fs.writeFileSync(path.join(out, "report.md"), report(manifest, summary, rows, comparison));
   };
 
   for (let rep = 0; rep < reps; rep++) {
@@ -207,7 +265,9 @@ async function main() {
         await ctx.storage.ready;
         const pid = seeded.project.id;
         const items = () => ctx.items.list({ projectId: pid });
-        const run = { seeded: new Set(items().map((i) => i.id)) };
+        // A seeded ticket is known by its id from here on: an agent may retitle it, or give a new one the same start.
+        const atStart = items();
+        const run = { seeded: new Set(atStart.map((i) => i.id)) };
         const thread = ctx.agent.newThread(pid, arm);
         if (thread.engine !== arm) throw new Error(`asked for ${arm}, the thread got ${thread.engine}`);
         const transcript = [];
@@ -228,7 +288,10 @@ async function main() {
           const now = items();
           const created = now.filter((i) => !before.has(i.id));
           const changed = now.filter((i) => before.has(i.id) && before.get(i.id) !== i.version);
-          const byTitle = (prefix) => now.find((i) => i.title.startsWith(prefix));
+          const byTitle = (prefix) => {
+            const id = atStart.find((i) => i.title.startsWith(prefix))?.id;
+            return now.find((i) => i.id === id);
+          };
           const keyOf = (prefix) => byTitle(prefix)?.key ?? "\u0000";
           let checks;
           try {
@@ -242,6 +305,7 @@ async function main() {
           const row = {
             arm, caseId: c.id, rep, turn, runtime: view?.metrics?.runtime ?? (turn === 0 ? "cold" : "warm"),
             status: timedOut ? "timeout" : view?.status ?? "missing", stop: view?.stop ?? null, error: view?.error ?? null,
+            limited: !!ctx.agent.parked(pid, thread.id) || ctx.agent.store.pending(pid, thread.id)?.kind === "switch",
             pass: !timedOut && (view?.status === "done" || view?.status === "asked") && Object.values(checks).every(Boolean), checks,
             elapsedMs, firstTextMs: view?.metrics?.firstTokenMs ?? (firstText && view ? firstText.at - view.startedAt : null),
             toolCalls: view?.metrics?.toolCalls ?? traces.length, toolFailures: traces.filter((t) => !t.ok).length,
@@ -257,9 +321,10 @@ async function main() {
           };
           if (judging && text) row.judge = await judge(ctx, c, transcript).catch((e) => ({ score: null, reason: String(e) }));
           rows.push(row);
-          console.log(`${row.pass ? "PASS" : "FAIL"} ${arm} ${c.id}#${rep}.${turn} ${(elapsedMs / 1000).toFixed(1)}s ${row.inputTokens ?? "?"}→${row.outputTokens ?? "?"} tok${row.judge?.score ? ` judge ${row.judge.score}` : ""} ${JSON.stringify(checks)}${row.error ? ` · ${row.error.slice(0, 160)}` : ""}`);
+          console.log(`${row.pass ? "PASS" : environmentCause(row) ? "SKIP" : "FAIL"} ${arm} ${c.id}#${rep}.${turn} ${(elapsedMs / 1000).toFixed(1)}s ${row.inputTokens ?? "?"}→${row.outputTokens ?? "?"} tok${row.judge?.score ? ` judge ${row.judge.score}` : ""} ${JSON.stringify(checks)}${row.error ? ` · ${scrub(row.error).slice(0, 160)}` : ""}`);
           flush();
-          if (row.status !== "done") break;
+          // Asked or done, the person's next line follows; a case is only passed once all of it was put.
+          if (row.status !== "done" && row.status !== "asked") break;
         }
       }
     }
@@ -278,110 +343,23 @@ async function judge(ctx, c, transcript) {
   });
 }
 
-const pct = (values, p) => {
-  const v = values.filter((x) => typeof x === "number").sort((a, b) => a - b);
-  return v.length ? v[Math.min(v.length - 1, Math.ceil(p * v.length) - 1)] : null;
-};
-const mean = (values) => {
-  const v = values.filter((x) => typeof x === "number");
-  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
-};
-const sd = (values) => {
-  const v = values.filter((x) => typeof x === "number");
-  const m = mean(v);
-  return v.length > 1 ? Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1)) : null;
-};
-
-function summarize(rows, arms) {
-  return arms.map((arm) => {
-    const mine = rows.filter((r) => r.arm === arm);
-    const cold = mine.filter((r) => r.turn === 0);
-    const warm = mine.filter((r) => r.turn > 0);
-    const caseRuns = new Map();
-    for (const r of mine) {
-      const key = `${r.caseId}#${r.rep}`;
-      caseRuns.set(key, (caseRuns.get(key) ?? true) && r.pass);
-    }
-    const byCase = {};
-    for (const r of mine) {
-      byCase[r.caseId] ??= { passed: 0, runs: 0 };
-    }
-    for (const [key, ok] of caseRuns) {
-      const id = key.split("#")[0];
-      byCase[id].runs++;
-      if (ok) byCase[id].passed++;
-    }
-    const elapsed = mine.map((r) => r.elapsedMs);
-    return {
-      arm, turns: mine.length,
-      quality: {
-        turnPassRate: mine.length ? mine.filter((r) => r.pass).length / mine.length : null,
-        casePassRate: caseRuns.size ? [...caseRuns.values()].filter(Boolean).length / caseRuns.size : null,
-        byCase,
-        judgeMean: mean(mine.map((r) => r.judge?.score))
-      },
-      time: {
-        coldP50Ms: pct(cold.map((r) => r.elapsedMs), 0.5), coldP95Ms: pct(cold.map((r) => r.elapsedMs), 0.95),
-        warmP50Ms: pct(warm.map((r) => r.elapsedMs), 0.5), warmP95Ms: pct(warm.map((r) => r.elapsedMs), 0.95),
-        firstTextP50Ms: pct(mine.map((r) => r.firstTextMs), 0.5),
-        elapsedCv: mean(elapsed) ? sd(elapsed) / mean(elapsed) : null
-      },
-      tokens: {
-        inputMean: mean(mine.map((r) => r.inputTokens)), outputMean: mean(mine.map((r) => r.outputTokens)),
-        cacheReadMean: mean(mine.map((r) => r.cacheReadTokens)), cacheWriteMean: mean(mine.map((r) => r.cacheWriteTokens)),
-        costUsdTotal: mine.some((r) => r.costUsd !== null) ? mine.reduce((a, r) => a + (r.costUsd ?? 0), 0) : null,
-        toolCallsMean: mean(mine.map((r) => r.toolCalls))
-      },
-      stability: {
-        errors: mine.filter((r) => r.status === "error").length,
-        timeouts: mine.filter((r) => r.status === "timeout").length,
-        asked: mine.filter((r) => r.status === "asked").length,
-        toolFailureRate: mine.reduce((a, r) => a + r.toolCalls, 0) ? mine.reduce((a, r) => a + r.toolFailures, 0) / mine.reduce((a, r) => a + r.toolCalls, 0) : null,
-        // A case that passed in one repetition and failed in another.
-        flakyCases: Object.entries(byCase).filter(([, v]) => v.passed > 0 && v.passed < v.runs).map(([id]) => id)
-      }
-    };
-  });
-}
-
-function report(manifest, summary, rows, arms) {
-  const s = (ms) => (ms === null ? "–" : `${(ms / 1000).toFixed(1)}s`);
-  const n = (x, d = 0) => (x === null || x === undefined ? "–" : Number(x).toFixed(d));
-  const p = (x) => (x === null ? "–" : `${Math.round(x * 100)}%`);
-  const lines = [
-    `# Backlog engines — ${manifest.startedAt}`,
-    "",
-    `Model for loop / pi-builtin: ${manifest.model ? `${manifest.model.model} (${manifest.model.baseURL ?? manifest.model.provider})` : "–"} · repetitions ${manifest.reps} · judge ${manifest.judging ? "on" : "off"}`,
-    ...(Object.keys(manifest.skipped).length ? [`Skipped: ${Object.entries(manifest.skipped).map(([a, r]) => `${a} (${r})`).join(", ")}`] : []),
-    "",
-    "| engine | cases passed | turns passed | judge | cold p50 / p95 | warm p50 / p95 | first text p50 | time CV | input tok | output tok | cache read | tools / turn | cost | errors | timeouts | flaky |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
-    ...summary.map((a) => `| ${a.arm} | ${p(a.quality.casePassRate)} | ${p(a.quality.turnPassRate)} | ${n(a.quality.judgeMean, 1)} | ${s(a.time.coldP50Ms)} / ${s(a.time.coldP95Ms)} | ${s(a.time.warmP50Ms)} / ${s(a.time.warmP95Ms)} | ${s(a.time.firstTextP50Ms)} | ${n(a.time.elapsedCv, 2)} | ${n(a.tokens.inputMean)} | ${n(a.tokens.outputMean)} | ${n(a.tokens.cacheReadMean)} | ${n(a.tokens.toolCallsMean, 1)} | ${a.tokens.costUsdTotal === null ? "–" : `$${a.tokens.costUsdTotal.toFixed(3)}`} | ${a.stability.errors} | ${a.stability.timeouts} | ${a.stability.flakyCases.join(", ") || "–"} |`),
-    "",
-    "## Cases",
-    "",
-    `| case | ${arms.join(" | ")} |`,
-    `|---|${arms.map(() => "---").join("|")}|`,
-    ...manifest.cases.map((c) => `| ${c.id} — ${c.what} | ${summary.map((a) => (a.quality.byCase[c.id] ? `${a.quality.byCase[c.id].passed}/${a.quality.byCase[c.id].runs}` : "–")).join(" | ")} |`),
-    "",
-    "## Failed turns",
-    "",
-    ...rows.filter((r) => !r.pass).map((r) => `- **${r.arm}** ${r.caseId}#${r.rep}.${r.turn} (${r.status}): ${Object.entries(r.checks).filter(([, v]) => !v).map(([k]) => k).join(", ") || r.error || "stopped"}${r.text ? ` — “${r.text.replace(/\s+/g, " ").slice(0, 200)}”` : ""}`),
-    "",
-    ...manifest.notes.map((note) => `> ${note}`)
-  ];
-  return lines.join("\n") + "\n";
-}
-
 app.whenReady().then(async () => {
-  let code = 0;
+  // An agent still writing there must neither fail the run nor keep Electron open.
+  const leave = (code) => {
+    try {
+      fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      console.error(scrub(`The temporary folder ${work} stays behind: ${error.message}`));
+    }
+    app.exit(code);
+  };
+  const failed = (error) => { console.error(scrub(error?.stack ?? String(error))); leave(1); };
+  process.removeAllListeners("uncaughtException");
+  process.on("uncaughtException", failed);
   try {
     await main();
+    leave(0);
   } catch (error) {
-    console.error(error);
-    code = 1;
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-    app.exit(code);
+    failed(error);
   }
 });

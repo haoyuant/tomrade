@@ -55,6 +55,19 @@ NO_PROXY=localhost,127.0.0.1,::1 NODE_USE_ENV_PROXY=1 pnpm test
 
 Without `NODE_USE_ENV_PROXY=1`, Node's own `fetch` ignores the proxy variables and still reaches the network.
 
+## Evaluating the agents
+
+`pnpm eval:backlog` puts the same conversations to each engine (the loop, the built-in pi, Claude Code, Codex) through the app's real turn path and checks what they left in a sample project. It spends real quota, so a person starts it, never CI or an agent on its own; the options are at the top of `apps/desktop/scripts/backlog-eval.mjs`. Run it after changing a prompt, a playbook or an engine, and before a release:
+
+```sh
+TOMRADE_EVAL_PRESET=deepseek TOMRADE_EVAL_COMPARE=artifacts/backlog-eval/<earlier run> pnpm eval:release
+```
+
+- `eval:release` builds the backend, then runs the few cases marked `release`, three times each. Most stand for a failure seen in a real run, named in `seen`; when an agent fails in use, add a case with the words that led to it and a check of what it left, and never with a person's own project text.
+- The report in `artifacts/backlog-eval/<time>/report.md` names the commit under test, each engine's model and the repetitions. Turns stopped by a limit, an empty balance, a lost sign-in or a service's own error are listed as not judged and lower no rate; an engine that crashes or runs past the time limit has failed.
+- `pnpm eval:compare <before> <after>` compares two runs already made and spends nothing (it needs `pnpm build:backend` once). It takes only cases asked in the same words, and says when a model or an agent's version differs too.
+- A run in the app keeps the version that drove it (`app_version` in `plugin_agent_runs`, `dev` for a checkout), shown when the pointer rests on the line under the reply. Runs from before that say the version is unknown.
+
 ## Checks and probes that start herdr
 
 The Terminal window's sessions live on the person's own herdr server, and an agent working a ticket often runs inside one of its panes. Every pane exports `HERDR_SOCKET_PATH` (the person's socket), `HERDR_PANE_ID` and friends, and `HERDR_SOCKET_PATH` wins over `HERDR_SESSION`. So a check or a throwaway probe that sets only `HERDR_SESSION` still reaches the person's server from a pane, and its closing `herdr server stop` ends every session in the Terminal window. A check that starts herdr (`test:code-sessions` and `test:tomrade-command` do) drops `HERDR_SOCKET_PATH`, `HERDR_CLIENT_SOCKET_PATH`, `HERDR_PANE_ID`, `HERDR_TAB_ID`, `HERDR_WORKSPACE_ID` and `HERDR_ENV` from its environment first, takes a session name of its own per run, and stops a server only after `herdr status` names that session's socket. Never run a bare `herdr server stop`.

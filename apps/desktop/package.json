@@ -14,6 +14,7 @@
     "bundle:official": "node scripts/bundle-official-plugins.mjs",
     "test:ui": "electron scripts/ui-regression.mjs",
     "eval:backlog": "electron scripts/backlog-eval.mjs",
+    "eval:compare": "node scripts/backlog-eval-report.mjs",
     "test:onboarding": "electron scripts/onboarding-check.mjs",
     "test:plugins": "electron scripts/plugins-check.mjs",
     "test:app-icon": "electron scripts/app-icon-check.mjs",

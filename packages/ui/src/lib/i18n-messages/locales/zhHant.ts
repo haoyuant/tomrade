@@ -2312,6 +2312,7 @@ export const zhHant: PartialMessages = {
     confirmCount: "確認（{{n}}）",
     confirmNote: "在你確認之前不會執行任何操作——也可以直接在下方輸入回覆。",
     revertedPlain: "已復原",
+    runVersionUnknown: "Tomrade 版本未知",
     tokensSplit: "↑{{input}}（未快取 {{uncached}} · 快取讀取 {{read}} · 快取寫入 {{write}}）↓{{output}}",
     tokensNew: "↑{{input}} 未快取 ↓{{output}}",
     revertedKept: "已復原 · 保留了 {{n}} 項",

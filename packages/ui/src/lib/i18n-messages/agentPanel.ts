@@ -67,6 +67,7 @@ export const agentPanel = {
     confirmNote: "Nothing runs until you confirm — or type a reply below.",
 
     revertedPlain: "Reverted",
+    runVersionUnknown: "Tomrade version unknown",
     tokensSplit: "↑{{input}} (new {{uncached}} · cache read {{read}} · cache write {{write}}) ↓{{output}}",
     tokensNew: "↑{{input}} new ↓{{output}}",
     revertedKept: "Reverted · kept {{n}}",
@@ -336,6 +337,7 @@ export const agentPanel = {
     confirmNote: "在你确认之前不会执行任何操作——也可以直接在下方输入回复。",
 
     revertedPlain: "已撤销",
+    runVersionUnknown: "Tomrade 版本未知",
     tokensSplit: "↑{{input}}（未缓存 {{uncached}} · 缓存读取 {{read}} · 缓存写入 {{write}}）↓{{output}}",
     tokensNew: "↑{{input}} 未缓存 ↓{{output}}",
     revertedKept: "已撤销 · 保留了 {{n}} 项",

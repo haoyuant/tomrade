@@ -32,6 +32,12 @@ function sourceOf(name: string): string | null {
 }
 
 describe("the composition the app boots", () => {
+  it("tells the agent which Tomrade it is, a checkout never by the version it always carries", () => {
+    const { rows } = readConfig(path.join(DESKTOP, "tomrade.yml"));
+    expect(rows.find((row) => row.id === "agent")?.config).toMatchObject({ appVersion: "${releaseVersion}" });
+    expect(fs.readFileSync(path.join(DESKTOP, "src/main.ts"), "utf8")).toContain('releaseVersion: app.isPackaged ? app.getVersion() : "dev"');
+  });
+
   it("loads every module tomrade.yml declares", async () => {
     const { rows } = readConfig(path.join(DESKTOP, "tomrade.yml"));
     const problems: string[] = [];

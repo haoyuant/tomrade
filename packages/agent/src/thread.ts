@@ -143,6 +143,8 @@ export interface RunView {
   keptOnRevert: number;
   startedAt: number;
   endedAt: number | null;
+  /** The Tomrade that drove it, `dev` for a checkout; null for a run from before this was kept. */
+  appVersion?: string | null;
   /** A run the app's closing interrupted (`stop: "interrupted"`): when the person waved that away; null while it still waits on them. */
   dismissedAt?: number | null;
   /** Running on another machine, as its last sync said: this one shows it, never drives or settles it. */
