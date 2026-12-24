@@ -1,14 +1,12 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import os from "node:os";
-import { promisify } from "node:util";
 import { Context, Service } from "cordis";
 import { z } from "zod";
 import type {} from "@tomradex/agent";
 import { githubPull, type SessionView } from "@tomradex/code-link";
 import { errorMessage } from "@tomradex/contracts";
 import type {} from "@tomradex/db";
-import type {} from "@tomradex/github";
+import { GitHubReader, type GitHubReads } from "@tomradex/github";
 import type {} from "@tomradex/hub";
 import type {} from "@tomradex/items";
 import type {} from "@tomradex/repos";
@@ -16,8 +14,6 @@ import type { SettingsSection } from "@tomradex/settings";
 import { checksOf, ciEvent, commentEvents, inlineEvents, loginsOf, reviewEvents, standingOf, wakeText, type PrEvent, type Span } from "./rules.js";
 import { FeedbackStore, MIGRATIONS, TABLES, type EventState, type HeldEvent, type Notice, type NoticeKind, type Watch } from "./store.js";
 import { PR_FEEDBACK_WORDS } from "./words.js";
-
-const run = promisify(execFile);
 
 /** What a person sees waiting on them: Tomrade could not, or may not, hand feedback to the agent. */
 export interface PrNotice {
@@ -92,40 +88,7 @@ const UNREADABLE_AFTER = 3;
 /** GitHub's clock and the end of a run do not line up to the second. */
 const RUN_GRACE_MS = 30_000;
 
-export interface PullReader {
-  read<T>(route: string, pick: (raw: unknown) => T): Promise<T>;
-}
-
-/** Answers remembered: routes name commits, so without a bound a long run would hold every commit it ever looked at. */
-const MAX_HELD = 500;
-
-/** Remembers each answer's ETag, so what did not change costs no rate limit. `pick` keeps only what is used of a large answer. */
-class GitHubReader implements PullReader {
-  private readonly held = new Map<string, { etag: string; value: unknown }>();
-
-  constructor(private readonly ctx: Context) {}
-
-  async read<T>(route: string, pick: (raw: unknown) => T): Promise<T> {
-    const held = this.held.get(route);
-    if (await this.ctx.github.token()) {
-      try {
-        const answer = await this.ctx.github.api.conditional<unknown>(route, held?.etag ?? null);
-        if (!answer) return held!.value as T;
-        const value = pick(answer.body);
-        if (answer.etag) {
-          this.held.delete(route);
-          this.held.set(route, { etag: answer.etag, value });
-          if (this.held.size > MAX_HELD) this.held.delete(this.held.keys().next().value!);
-        }
-        return value;
-      } catch {
-        // Not readable with this account: gh may still have one that is.
-      }
-    }
-    const { stdout } = await run("gh", ["api", route.slice(1)], { cwd: os.homedir(), timeout: 30_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
-    return pick(JSON.parse(stdout));
-  }
-}
+export type PullReader = GitHubReads;
 
 interface PullFacts {
   open: boolean;
@@ -179,7 +142,7 @@ export class PrFeedback extends Service {
   ) {
     super(ctx, "prFeedback");
     this.home = ctx;
-    this.reader = new GitHubReader(ctx);
+    this.reader = new GitHubReader(() => ctx.github);
     this.store = new FeedbackStore((projectId) => ctx.db.for(projectId));
   }
 

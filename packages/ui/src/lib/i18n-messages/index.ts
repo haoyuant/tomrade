@@ -72,6 +72,7 @@ import { hubSetup } from "./hubSetup";
 import { hubPane } from "./hubPane";
 import { devices } from "./devices";
 import { roles } from "./roles";
+import { pickup } from "./pickup";
 import { restore } from "./restore";
 import { repositories } from "./repositories";
 import { workspaceContext } from "./workspaceContext";
@@ -131,6 +132,7 @@ export const en = {
   hubPane: hubPane.en,
   devices: devices.en,
   roles: roles.en,
+  pickup: pickup.en,
   restore: restore.en,
   repositories: repositories.en,
   projectsScreen: projectsScreen.en,
@@ -224,6 +226,7 @@ export const zh: typeof en = {
   hubPane: hubPane.zh,
   devices: devices.zh,
   roles: roles.zh,
+  pickup: pickup.zh,
   restore: restore.zh,
   repositories: repositories.zh,
   projectsScreen: projectsScreen.zh,

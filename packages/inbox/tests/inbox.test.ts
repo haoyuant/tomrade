@@ -452,3 +452,22 @@ describe("suggestions", () => {
     expect(out.replyError).toBe("offline");
   });
 });
+
+it("believes how a writer stands only from this machine's own pull, and for exactly what they wrote", async () => {
+  const t = await boot();
+  await t.inbox.setSource(t.p, "app", true);
+  const standing = (externalId: string) => t.inbox.get(t.p, entryId("app", externalId))!.standing;
+  t.feed.push(report("A", DAY, { standing: "trusted" }));
+  await t.inbox.refresh(t.p);
+  expect(standing("A")).toBe("trusted");
+  t.db.prepare("UPDATE plugin_inbox_entries SET body = 'something else' WHERE id = ?").run(entryId("app", "A"));
+  expect(standing("A")).toBeNull();
+  t.db.prepare("UPDATE plugin_inbox_entries SET body = 'It broke.', attachments_json = '[{}]' WHERE id = ?").run(entryId("app", "A"));
+  expect(standing("A")).toBeNull();
+  // Came with the project's files first; the pull then says who wrote it, if it is the same text.
+  t.feed.push(report("B", DAY));
+  await t.inbox.refresh(t.p);
+  t.feed.splice(0, 2, report("B", DAY, { standing: "bot" }));
+  await t.inbox.refresh(t.p);
+  expect(standing("B")).toBe("bot");
+});

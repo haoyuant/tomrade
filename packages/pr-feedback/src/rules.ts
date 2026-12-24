@@ -1,3 +1,5 @@
+import { isBot, isTrusted } from "@tomradex/github";
+
 /** What GitHub said, reduced to what deciding needs. Nothing here reads the network or the database. */
 
 export type FeedbackKind = "ci" | "comment" | "review" | "inline";
@@ -24,18 +26,13 @@ export interface Span {
   to: number;
 }
 
-const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-
-const isBot = (user: { login?: unknown; type?: unknown } | null | undefined): boolean =>
-  user?.type === "Bot" || (typeof user?.login === "string" && user.login.endsWith("[bot]"));
-
 /** Who may wake an agent is decided by this alone, never by what the text says. */
 export function standingOf(event: Pick<PrEvent, "actor" | "bot" | "association" | "at">, opts: { author: string | null; allowed: Set<string>; agentRan: Span[] }): Standing {
   if (event.bot) return "bot";
   const actor = event.actor?.toLowerCase() ?? "";
   const isAuthor = !!actor && actor === opts.author?.toLowerCase();
   if (isAuthor && opts.agentRan.some((span) => event.at >= span.from && event.at <= span.to)) return "agent";
-  if (isAuthor || opts.allowed.has(actor) || TRUSTED.has(event.association ?? "")) return "person";
+  if (isAuthor || opts.allowed.has(actor) || isTrusted(event.association)) return "person";
   return "stranger";
 }
 

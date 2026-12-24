@@ -315,7 +315,8 @@ const PURPOSES: Record<string, MessageKey> = {
   inbox: "usage.purposeInbox",
   playbook: "usage.purposePlaybook",
   "night-shift": "usage.purposeNightShift",
-  branch: "usage.purposeBranch"
+  branch: "usage.purposeBranch",
+  pickup: "usage.purposePickup"
 };
 
 /** A plugin's call reads `plugin:<publisher/name>:<label>`; the plugin's id has no colon. */

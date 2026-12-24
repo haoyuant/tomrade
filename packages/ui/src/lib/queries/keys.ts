@@ -147,6 +147,11 @@ export const keys = {
     /** Also the start of each ticket's: what a ticket follows moves with its project. */
     projectPrefs: (projectId: string) => ["changeReview", projectId, "prefs"] as const
   },
+  pickup: {
+    all: (projectId: string) => ["pickup", projectId] as const,
+    view: (projectId: string) => ["pickup", projectId, "view"] as const,
+    records: (projectId: string, ruleId: string) => ["pickup", projectId, "records", ruleId] as const
+  },
   roles: {
     list: (projectId: string) => ["roles", projectId] as const
   },
