@@ -97,6 +97,12 @@ export interface FilesReader {
   readVersion(projectId: string, ref: { fileId: string; versionId: string }): Promise<{ body: string; encoding: "utf8" | "base64"; truncated: boolean } | null>;
 }
 
+/** A project's inbox, `@tomradex/inbox`. */
+export interface InboxReader {
+  /** Whether the ticket's description carries text someone sent in from outside: a GitHub issue, feedback from the app. */
+  fromOutside(item: Item): boolean;
+}
+
 /** Where a ticket's code landed, as code-link records it. */
 export interface LandedLink {
   repoId: string;
@@ -182,6 +188,7 @@ export interface Contracts {
   doctor: DoctorChecks;
   files: FilesReader;
   hub: HubReader;
+  inbox: InboxReader;
   items: ItemsReader & ItemsWriter;
   machineSetup: MachineSetupReader;
   mcp: McpReader;

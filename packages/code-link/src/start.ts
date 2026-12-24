@@ -23,7 +23,7 @@ import type { CodeLinkStore, SessionMode, SessionView } from "./store.js";
 import { RESUME_ID_FILE, TerminalSettings, bareCommand, fillTemplate, optionFlags, shellQuote, terminalPath, terminalTemplate, withOptions, type TerminalPath } from "./terminal.js";
 import { CODE_WORDS } from "./words.js";
 import { githubHttps } from "@tomradex/github";
-import { errorMessage } from "@tomradex/contracts";
+import { contract, errorMessage } from "@tomradex/contracts";
 
 export type StartMode = "run" | "terminal";
 export type StartGate = "locked" | "workstream" | "checkout" | "remote" | "readiness" | "blocked" | "engine" | "mcp" | "workdir" | "pane" | "prompt";
@@ -411,9 +411,10 @@ export class Starter {
       !continued && state && !state.hasBrief
         ? store.sessions(projectId, { live: true }).filter((s) => s.repoId === repo.id).sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))[0]?.itemIds.map((id) => ctx.items.get(projectId, id)).find((i) => i && i.id !== item.id)?.key ?? null
         : null;
+    const outside = contract(ctx, "inbox")?.fromOutside(item) ?? false;
     const basePrompt = continued
-      ? continuePrompt(item, repo, live ?? store.sessions(projectId, { itemId: item.id })[0] ?? null, link, completionPolicy, local, ctx.settings.locale?.() ?? "en", state?.agentMerge ?? false)
-      : firstPrompt({ item, repo, state, branch, blockers, bootstrap: bootstrapping, mcpUrl: ctx.get("mcp")?.urlFor(projectId) ?? null, decisions, subdir: repoSubfolder(board.repoPath, placement.checkout) ?? normalizeRepoPath(board.repoPath), completionPolicy, local, locale: ctx.settings.locale?.() ?? "en", claudeMdBy });
+      ? continuePrompt(item, repo, live ?? store.sessions(projectId, { itemId: item.id })[0] ?? null, link, completionPolicy, local, ctx.settings.locale?.() ?? "en", state?.agentMerge ?? false, outside)
+      : firstPrompt({ item, repo, state, branch, blockers, bootstrap: bootstrapping, mcpUrl: ctx.get("mcp")?.urlFor(projectId) ?? null, decisions, subdir: repoSubfolder(board.repoPath, placement.checkout) ?? normalizeRepoPath(board.repoPath), completionPolicy, local, locale: ctx.settings.locale?.() ?? "en", claudeMdBy, outside });
     const withWarnings = warnings.length ? `${basePrompt}\n\n${warnings.join("\n")}` : basePrompt;
     const briefed = role?.instructions ? `${withWarnings}\n\n${roleSection(role)}` : withWarnings;
     const prompt = opts.message?.trim() ? `${briefed}\n\n${opts.message.trim()}` : briefed;
@@ -620,7 +621,7 @@ export class Starter {
     if (!session?.herdrPane || (await this.host.herdr.paneAlive(session.herdrPane)) !== true) return null;
     const link = store.links(projectId, item.id).find((l) => l.repoId === repo.id && l.branch === session.branch) ?? null;
     const local = !!checkout && !(await new GitFolder(this.host.git, checkout).remoteUrl());
-    const prompt = continuePrompt(item, repo, session, link, ctx.codeLink.completionPolicy(projectId, item), local, ctx.settings.locale?.() ?? "en", store.repoState(projectId, repo.id)?.agentMerge ?? false);
+    const prompt = continuePrompt(item, repo, session, link, ctx.codeLink.completionPolicy(projectId, item), local, ctx.settings.locale?.() ?? "en", store.repoState(projectId, repo.id)?.agentMerge ?? false, contract(ctx, "inbox")?.fromOutside(item) ?? false);
     const dir = this.host.sessionDir(session.id);
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, "prompt.md");

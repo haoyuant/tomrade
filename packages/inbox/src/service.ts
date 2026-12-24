@@ -11,7 +11,7 @@ import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/items";
 import type {} from "@tomradex/settings";
 import { INBOX_WORDS, type InboxWords } from "./words.js";
-import { bestEffort, errorMessage, localeOf } from "@tomradex/contracts";
+import { bestEffort, errorMessage, localeOf, type InboxReader } from "@tomradex/contracts";
 
 export const INBOX_KINDS = ["bug", "feedback", "idea"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
@@ -443,6 +443,9 @@ function rowToEntry(r: EntryRow): InboxEntry {
   };
 }
 
+/** A title is one line, whatever its source sent. */
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
 /**
  * A project's inbox. Feedback and bug reports arrive from the sources the
  * project switched on and wait here; a person triages each one — accepts it as
@@ -450,7 +453,7 @@ function rowToEntry(r: EntryRow): InboxEntry {
  * reach the backlog. Tickets that came from here carry Source and Kind fields
  * and a count of how many times the same thing came in.
  */
-export class Inbox extends Service {
+export class Inbox extends Service implements InboxReader {
   static provide = "inbox";
   static inject = ["db", "items", "fields", "boards", "views"];
   static Config = InboxConfig;
@@ -659,7 +662,7 @@ export class Inbox extends Service {
     db.transaction(() => {
       for (const e of inputs) {
         const id = entryId(sourceId, e.externalId);
-        const title = e.title.trim() || e.body?.trim().split("\n")[0]?.slice(0, 120) || e.externalId;
+        const title = oneLine(e.title) || e.body?.trim().split("\n")[0]?.slice(0, 120) || e.externalId;
         const r = insert.run(id, projectId, sourceId, e.externalId, e.url ?? null, isKind(e.kind) ? e.kind : "feedback", e.reporter ?? null, title, e.body ?? "", JSON.stringify(e.attachments ?? []), e.receivedAt, now);
         if (r.changes) fresh.push(id);
       }
@@ -735,7 +738,7 @@ export class Inbox extends Service {
     const item = this.home.items.create({
       projectId,
       boardId: opts.boardId ?? this.home.boards.defaultFor(projectId).id,
-      title: opts.title?.trim() || entry.title,
+      title: oneLine(opts.title ?? "") || oneLine(entry.title),
       body: this.ticketBody(entry),
       ...(opts.priority !== undefined ? { priority: opts.priority } : {}),
       fields,
@@ -1059,6 +1062,21 @@ export class Inbox extends Service {
       by
     );
     this.db(projectId).prepare("UPDATE plugin_inbox_projects SET view_id = ?, updated_at = ? WHERE project_id = ?").run(view.id, Date.now(), projectId);
+  }
+
+  /**
+   * The ticket an entry became, however it was edited since: nothing tells a person's sentences from the outsider's.
+   * Once the entry was reopened only the quoted line `ticketBody` wrote still says so. Feedback merged into a ticket
+   * leaves its description alone.
+   */
+  fromOutside(item: Item): boolean {
+    if (!this.has(item.projectId)) return false;
+    const db = this.db(item.projectId);
+    if (db.prepare("SELECT 1 FROM plugin_inbox_entries WHERE item_id = ? AND status = 'accepted'").get(item.id)) return true;
+    const quotes = (item.body ?? "").match(/^>.*$/gm)?.join("\n");
+    if (!quotes) return false;
+    const refs = db.prepare("SELECT external_id FROM plugin_inbox_entries WHERE project_id = ?").all(item.projectId) as Pick<EntryRow, "external_id">[];
+    return refs.some((r) => quotes.includes(` · [${r.external_id}](`) || quotes.includes(` · \`${r.external_id}\``));
   }
 
   private section(item: Item) {

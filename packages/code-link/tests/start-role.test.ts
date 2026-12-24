@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
 import type { Context } from "cordis";
-import { Agent, type Engine, type TurnInput } from "@tomradex/agent";
+import { Agent, OUTSIDE_TEXT, type Engine, type TurnInput } from "@tomradex/agent";
 import { CodeLink, type StartResult } from "@tomradex/code-link";
 import { Contributions } from "@tomradex/contributions";
 import GitHubAccount from "@tomradex/github";
@@ -123,6 +123,29 @@ it("starts as it always did when no role says anything", async () => {
   const bare = await machine({ roles: false });
   expect(await bare.codeLink.start(bare.projectId, bare.ticket("No plugin").id, { mode: "run", role: "anything" })).toMatchObject({ ok: true, engine: "alpha" });
   await bare.ctx.fiber.dispose();
+});
+
+it("tells the agent at start, at continue and in every turn that a ticket came from outside, and says nothing of a person's own", async () => {
+  const t = await machine();
+  const sent = t.ticket("Sent in");
+  t.ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id } as never);
+  const first = await t.started(await t.codeLink.start(t.projectId, sent.id, { mode: "run" }));
+  expect(first.text).toMatch(/^Implement [A-Z]+-\d+ — /);
+  expect(first.text).toContain(OUTSIDE_TEXT);
+  expect(first.turn.ticket?.outside).toBe(true);
+  await expect.poll(() => t.ctx.agent.activeRuns().length).toBe(0);
+  const again = await t.codeLink.start(t.projectId, sent.id, { mode: "run" });
+  expect(again).toMatchObject({ ok: true, continued: true });
+  await expect.poll(() => t.turns.length).toBe(2);
+  const input = t.turns[1]!.input;
+  expect(input.kind === "text" && input.text).toMatch(/^Continue [A-Z]+-\d+ — /);
+  expect(input.kind === "text" && input.text).toContain(OUTSIDE_TEXT);
+
+  const own = await t.started(await t.codeLink.start(t.projectId, t.ticket("Mine").id, { mode: "run" }));
+  expect(own.text).toContain('— "Mine"');
+  expect(own.text).not.toContain(OUTSIDE_TEXT);
+  expect(own.turn.ticket?.outside).toBe(false);
+  await t.ctx.fiber.dispose();
 });
 
 it("tries a role's agents in the role's order, holds the run within its limit, and tells its agent the role's instructions", async () => {

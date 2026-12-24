@@ -1,4 +1,4 @@
-import { attachmentsLine, waitsOnLine } from "@tomradex/agent";
+import { attachmentsLine, ticketName, ticketText, waitsOnLine } from "@tomradex/agent";
 import { languageName, type Item, type LanguageTag, type Repo } from "@tomradex/domain";
 import type { Decision } from "./decisions.js";
 import type { CodeLinkView, RepoStateView, SessionView } from "./store.js";
@@ -26,6 +26,8 @@ export interface FirstPromptInput {
   locale?: LanguageTag;
   /** The ticket of the same repository that was started first and so adds the CLAUDE.md; set when it is not this one. */
   claudeMdBy?: string | null;
+  /** The description carries text sent in from outside the project. */
+  outside?: boolean;
 }
 
 /**
@@ -57,15 +59,18 @@ export const mergeLine = (merge: boolean, local = false): string =>
  */
 const issueRefs = (body: string | null | undefined): string[] => [...new Set([...(body ?? "").matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)/g)].map((m) => `${m[1]}#${m[2]}`))];
 
-/** The convention for a ticket that answers GitHub issues, without the leading "- "; empty when it answers none. */
-export const issueLine = (body: string | null | undefined): string => {
-  const refs = issueRefs(body);
+/**
+ * The convention for a ticket that answers GitHub issues, without the leading "- "; empty when it answers none. Of an
+ * outsider's description only the first quoted line, the inbox's own, counts: the rest could name any repository.
+ */
+export const issueLine = (body: string | null | undefined, outside = false): string => {
+  const refs = issueRefs(outside ? /^>.*/m.exec(body ?? "")?.[0] : body);
   return refs.length
     ? `this ticket answers ${refs.join(", ")}: in commits and the pull request write "Refs ${refs[0]}", never Closes, Fixes or Resolves — the issue may need more tickets than this one, and Tomrade closes it once all of them ship`
     : "";
 };
 
-const conventions = (key: string, defaultBranch: string, completionPolicy: "merge" | "human" = "human", local = false, merge = false, body: string | null = null) =>
+const conventions = (key: string, defaultBranch: string, completionPolicy: "merge" | "human" = "human", local = false, merge = false, body: string | null = null, outside = false) =>
   [
     "Conventions:",
     `- this run owns exactly ${key}; implement only its stated outcome and acceptance criteria`,
@@ -73,7 +78,7 @@ const conventions = (key: string, defaultBranch: string, completionPolicy: "merg
     `- before the first edit, name the smallest expected change; before ${local ? "handing the branch over" : "pushing"}, inspect the full diff and remove work that is not required by this ticket`,
     "- if required work belongs to another ticket, report it with note_progress and leave it for a separate branch and session",
     `- every commit message names ${key}; never commit to ${defaultBranch}, stay on your branch`,
-    issueLine(body) && `- ${issueLine(body)}`,
+    issueLine(body, outside) && `- ${issueLine(body, outside)}`,
     local
       ? `- this repository has no remote: commit on your branch, do not push, do not add a remote, and open no pull request; after the full-diff scope review, call link_code with scopeChecked: true and no prUrl — that moves the ticket to Verifying${merge ? "" : `, and the human merges your branch into ${defaultBranch} here`}`
       : "- after the full-diff scope review, call link_code with the pull request URL and scopeChecked: true — that moves the ticket to Verifying",
@@ -91,12 +96,12 @@ export function firstPrompt(input: FirstPromptInput): string {
   const playbook = bootstrap ? "code.bootstrap" : "code.implement";
   const accepted = (input.decisions ?? []).filter((d) => d.status === "accepted");
   const parts = [
-    `${bootstrap ? "Bootstrap" : "Implement"} ${item.key} — "${item.title}".`,
+    `${bootstrap ? "Bootstrap" : "Implement"} ${ticketName({ ...item, outside: input.outside }, `${item.key} — "${item.title}"`)}.`,
     languageLine(input.locale),
     `Follow the playbook first: open_playbook("${playbook}").`,
     "",
     "Ticket:",
-    item.body?.trim() || "(no description yet — read the backlog around it, and ask before assuming)",
+    ticketText({ title: item.title, body: item.body?.trim(), outside: input.outside }, "(no description yet — read the backlog around it, and ask before assuming)"),
     attachmentsLine(item.body),
     "",
     `Repository: ${repo.name} (${input.local ? "local, no remote" : repo.remote}) · default branch ${repo.defaultBranch} · your branch ${branch}.`,
@@ -114,26 +119,26 @@ export function firstPrompt(input: FirstPromptInput): string {
       : "No decisions are on record yet: a cross-cutting choice (state management, routing, persistence, deployment shape) is asked about, then recorded with record_decision, never made silently.",
     mcpUrl && bootstrap ? `Tomrade's MCP endpoint for this project, for the repository's .mcp.json and .codex/config.toml: ${mcpUrl}` : "",
     "",
-    conventions(item.key, repo.defaultBranch, input.completionPolicy ?? (state?.autoDone ? "merge" : "human"), input.local, input.merge ?? state?.agentMerge ?? false, item.body)
+    conventions(item.key, repo.defaultBranch, input.completionPolicy ?? (state?.autoDone ? "merge" : "human"), input.local, input.merge ?? state?.agentMerge ?? false, item.body, input.outside)
   ];
   return parts.filter((p) => p !== "").join("\n");
 }
 
 /** Picking a thread back up: where it stopped, what the branch looks like now. */
-export function continuePrompt(item: Item, repo: Repo, session: SessionView | null, link: CodeLinkView | null, completionPolicy: "merge" | "human" = "human", local = false, locale: LanguageTag = "en", merge = false): string {
+export function continuePrompt(item: Item, repo: Repo, session: SessionView | null, link: CodeLinkView | null, completionPolicy: "merge" | "human" = "human", local = false, locale: LanguageTag = "en", merge = false, outside = false): string {
   const parts = [
-    `Continue ${item.key} — "${item.title}" on branch ${link?.branch ?? session?.branch ?? "(see the thread)"}.`,
+    `Continue ${ticketName({ ...item, outside }, `${item.key} — "${item.title}"`)} on branch ${link?.branch ?? session?.branch ?? "(see the thread)"}.`,
     languageLine(locale),
     "",
     "Ticket:",
-    item.body?.trim() || "(no description)",
+    ticketText({ title: item.title, body: item.body?.trim(), outside }, "(no description)"),
     attachmentsLine(item.body),
     "",
     session?.summary ? `Last note: ${session.summary}` : "",
     link ? `Branch: +${link.ahead} −${link.behind} against ${repo.defaultBranch}${link.prUrl ? ` · pull request ${link.prUrl} (${link.prState ?? "open"})` : local ? "" : " · no pull request yet"}.` : "",
     "Check the working tree and the tests, then carry on where you stopped. get_item has the ticket's latest state if you need it.",
     "",
-    conventions(item.key, repo.defaultBranch, completionPolicy, local, merge, item.body)
+    conventions(item.key, repo.defaultBranch, completionPolicy, local, merge, item.body, outside)
   ];
   return parts.filter((p) => p !== "").join("\n");
 }
