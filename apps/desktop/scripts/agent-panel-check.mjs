@@ -643,7 +643,7 @@ const run = async () => {
   await $(`(() => { const c = ${cardOf(filler(7).id)}; const r = c.getBoundingClientRect(); c.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 12, clientY: r.top + 12, button: 2 })); return true; })()`);
   await sleep(400);
   const menuRows = await $(`[...document.querySelectorAll('.menu.is-floating .menu-row')].map((r) => r.textContent)`);
-  check("right-clicking a card offers the same two", menuRows.join("|") === "Archive thread|Delete thread", menuRows);
+  check("right-clicking a card offers to open it, copy its title, and the same two", menuRows.join("|") === "Open|Copy title|Archive thread|Delete thread", menuRows);
   await $(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));true`);
   await sleep(300);
   const filler3 = filler(3);
