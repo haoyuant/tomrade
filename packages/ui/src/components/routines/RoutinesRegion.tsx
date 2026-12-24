@@ -1,11 +1,11 @@
 import { useState } from "react";
-import type { Schedule, Template } from "@tomradex/schedules";
+import type { Schedule, Template, UpcomingWakeup } from "@tomradex/schedules";
 import { Icon } from "~/components/icons";
 import { SectionHead, Spacer, Tag } from "~/components/ui/atoms";
 import { RoutineDialog, SuggestionsPane } from "~/components/dialogs/TemplatesDialog";
 import { agoLabel } from "~/lib/domain";
 import { useI18n } from "~/lib/i18n";
-import { cadenceLabel, nextLabel, useSchedules, useTemplateActions, useTemplateRuns, useTemplates } from "~/lib/templates";
+import { cadenceLabel, nextLabel, useSchedules, useTemplateActions, useTemplateRuns, useTemplates, useWakeups } from "~/lib/templates";
 import { errorSpec, useToast } from "~/lib/toast";
 
 /**
@@ -20,6 +20,7 @@ export function RoutinesRegion({ projectId, onOpenIssue, onOpenThread }: { proje
   /** The routine open in the dialog: an id, "new", or null. */
   const [opened, setOpened] = useState<string | null>(null);
   const all = templates.data ?? [];
+  const wakeups = useWakeups(projectId).data ?? [];
 
   return (
     <section className="board-region routines-region" data-testid="routines-region">
@@ -48,6 +49,16 @@ export function RoutinesRegion({ projectId, onOpenIssue, onOpenThread }: { proje
                 ))}
               </div>
             )}
+            {wakeups.length > 0 && (
+              <div className="routines-wakeups" data-testid="wakeups">
+                <SectionHead title={t("templates.wakeups")}>{t("templates.wakeupsLede")}</SectionHead>
+                <ul className="wakeup-list">
+                  {wakeups.map((w) => (
+                    <WakeupRow key={w.id} projectId={projectId} wakeup={w} onOpen={() => onOpenThread(w.threadId)} />
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="routines-suggestions" data-testid="templates-suggestions">
               <SuggestionsPane projectId={projectId} templates={all} onOpen={setOpened} />
             </div>
@@ -69,6 +80,39 @@ export function RoutinesRegion({ projectId, onOpenIssue, onOpenThread }: { proje
         }}
       />
     </section>
+  );
+}
+
+/** One pending wake-up: when or on what, whose conversation, what for. */
+function WakeupRow({ projectId, wakeup, onOpen }: { projectId: string; wakeup: UpcomingWakeup; onOpen: () => void }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const { cancelWakeup } = useTemplateActions(projectId);
+  const name = wakeup.conversation || t("templates.wakeupUntitled");
+  return (
+    <li className="panel wakeup-row" data-wakeup={wakeup.id}>
+      <Icon name="i-alarm" size={13} />
+      <div className="wakeup-row-main">
+        <div className="row wakeup-row-top">
+          <button type="button" className="wakeup-row-open cfg-name" aria-label={t("templates.wakeupOpen", { name })} onClick={onOpen}>
+            {name}
+          </button>
+          <span className="meta-txt num wakeup-row-when">{wakeup.trigger}</span>
+          {wakeup.rests && <Tag tone="faint">{t("templates.wakeupRests")}</Tag>}
+        </div>
+        <p className="meta-txt dense wakeup-row-note">{wakeup.note}</p>
+      </div>
+      <button
+        type="button"
+        className="btn btn-secondary btn-xs"
+        data-testid="wakeup-row-cancel"
+        aria-label={t("templates.wakeupCancel", { name })}
+        disabled={cancelWakeup.isPending}
+        onClick={() => cancelWakeup.mutate(wakeup.id, { onError: (err) => toast(errorSpec(err)) })}
+      >
+        {t("common.cancel")}
+      </button>
+    </li>
   );
 }
 

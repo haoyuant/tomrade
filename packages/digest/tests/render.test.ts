@@ -172,3 +172,34 @@ it("names the tickets ready to start last, in both languages, and never drops th
   expect(short.body.endsWith(["Ready to start", "- TOM-5 “Sign the export”", "- SITE-2 “New footer”"].join("\n"))).toBe(true);
   expect(renderDigest([project(facts.slice(0, 1))], UTC)!.body).not.toContain("Ready to start");
 });
+
+it("ends with what goes on by itself, which is never the reason for a message", () => {
+  const ahead = [
+    fact("ahead", null, null, { kind: "wakeup", conversation: "Deploy", text: "check it went out" }, { at: NOW + HOUR, new: false }),
+    fact("ahead", null, null, { kind: "wakeup", conversation: "", text: "look again" }, { at: NOW + 24 * HOUR, new: false }),
+    fact("ahead", null, null, { kind: "wakeup", conversation: "Release", text: "write the notes", key: "TOM-3", status: "done" }, { new: false }),
+    fact("ahead", "TOM-5", "Audit export", { kind: "queued", blockers: ["TOM-3", "TOM-4"] }, { new: false })
+  ];
+  expect(renderDigest([project(ahead)], UTC)).toBeNull();
+  const news = fact("moved", "TOM-6", "Shipped", { from: "verifying", to: "done" });
+  expect(renderDigest([project([...ahead, news])], UTC)!.body).toBe(
+    [
+      "Done",
+      "- TOM-6 “Shipped” is done.",
+      "",
+      "Goes on by itself",
+      "- “Deploy” goes on at 3:00 PM: check it went out",
+      "- A conversation goes on at Dec 10, 2:00 PM: look again",
+      "- “Release” goes on when TOM-3 reaches Done: write the notes",
+      "- TOM-5 “Audit export” starts by itself after TOM-3 and TOM-4."
+    ].join("\n")
+  );
+  const zh = renderDigest([project([...ahead, news])], { ...UTC, locale: "zh" })!.body;
+  expect(zh).toContain("接下来会自动继续");
+  expect(zh).toContain("「Release」会在 TOM-3 变为「已完成」时继续：write the notes");
+  // it gives way before anything that happened
+  const short = renderDigest([project([...ahead, news])], { ...UTC, maxChars: 60 })!;
+  expect(short.body).toContain("TOM-6");
+  expect(short.body).not.toContain("Goes on by itself");
+  expect(short.leftOut).toBe(4);
+});

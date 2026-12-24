@@ -262,3 +262,19 @@ describe("tickets a digest offers to start", () => {
     expect(startOffers([{ reading: elsewhere, look: look(t) }, { reading, look: look(t, { held: (item) => item.priority < 4 }) }]).map((o) => o.key)).toEqual([made[2]!.key, made[0]!.key]);
   });
 });
+
+it("what is ahead is never news, and takes only the room the rest leaves", async () => {
+  const t = await boot();
+  await t.told();
+  const facts = (section: string, n: number): DigestFact[] => Array.from({ length: n }, (_, i) => ({ id: `${section}:${i}`, section, data: { kind: "wakeup" } }));
+  let given = facts("ahead", 2);
+  await t.ctx.plugin(plugin(source("next", () => given)));
+  const only = await t.digest.read(t.p);
+  expect(only.facts).toMatchObject([{ section: "ahead", new: false }, { section: "ahead", new: false }]);
+  expect(hasNews(only)).toBe(false);
+  given = [...facts("ahead", 5), ...facts("inbox", 38)];
+  const full = await t.digest.read(t.p);
+  expect(full.facts.filter((f) => f.section === "inbox")).toHaveLength(38);
+  expect(full.facts.filter((f) => f.section === "ahead")).toHaveLength(2);
+  expect(full.more).toBe(3);
+});

@@ -3,7 +3,8 @@
  * of its own, a suggestion is added from it and run, a template of the person's
  * own (two tickets) is written, scheduled every three days and run, its card's
  * switch pauses and resumes the schedule, the palette offers it, a schedule
- * fires on its own, and a deleted template takes its schedules with it.
+ * fires on its own, and a deleted template takes its schedules with it. Pending
+ * wake-ups are listed there, open their conversation and are cancelled.
  *
  *   pnpm build:backend && pnpm dev:ui   then
  *   pnpm --filter @tomrade/desktop test:schedules
@@ -219,6 +220,29 @@ const run = async () => {
   await press(`document.querySelector('[data-template="${daily.id}"] [data-testid="routine-delete"]')`);
   await sleep(700);
   check("confirming deletes the routine and its schedules, and its card goes", !ctx.schedules.template(project.id, daily.id) && ctx.schedules.schedules(project.id, daily.id).length === 0 && (await $(`!document.querySelector('[data-template="${daily.id}"]')`)) === true);
+
+  // ── the wake-ups of every conversation ────────────────────────────────
+  check("no wake-ups, no section", (await $(`!document.querySelector('[data-testid="wakeups"]')`)) === true);
+  const engine = ctx.agent.engines()[0].id;
+  const deploy = ctx.agent.newThread(project.id, engine, null, { title: "Deploy the site" });
+  const rested = ctx.agent.newThread(project.id, engine, null, { title: "Tidy the changelog" });
+  const wakes = ctx.schedules.wakeups;
+  wakes.schedule(project.id, rested.id, null, { afterMinutes: 90 }, "Go through the last entries");
+  const wake = wakes.schedule(project.id, deploy.id, null, { afterMinutes: 30 }, "Check that the deploy went out");
+  ctx.agent.hold(project.id, rested.id);
+  await sleep(1200);
+  const rows = await $(`[...document.querySelectorAll('.wakeup-row')].map((r) => r.textContent)`);
+  check("they are listed soonest first, with what for", rows.length === 2 && /Deploy the site/.test(rows[0]) && /Check that the deploy went out/.test(rows[0]) && /Tidy the changelog/.test(rows[1]), rows);
+  check("one that rests says so, the other does not", /Waits until the conversation goes on/.test(rows[1]) && !/Waits until/.test(rows[0]), rows);
+  await $(`document.querySelector('[data-testid="wakeups"]')?.scrollIntoView();true`);
+  await shot("templates-08-wakeups");
+  await press(`document.querySelector('[data-wakeup="${wake.id}"] [data-testid="wakeup-row-cancel"]')`);
+  await sleep(900);
+  check("Cancel ends it and takes its row away", wakes.get(project.id, wake.id).state === "cancelled" && (await $(`document.querySelectorAll('.wakeup-row').length`)) === 1);
+  await press(`document.querySelector('.wakeup-row .wakeup-row-open')`);
+  await sleep(900);
+  check("its name opens the conversation", /Tidy the changelog/.test(await $(`document.body.textContent`)));
+  await shot("templates-09-wakeup-open");
 
   // ── the tab closes like a file's ──────────────────────────────────────
   await press(`document.querySelector('[data-tab="routines"] .tab-close')`);

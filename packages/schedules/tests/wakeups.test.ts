@@ -6,6 +6,7 @@ import { Settings } from "@tomradex/settings";
 import { fresh, settle } from "@tomradex/testkit";
 import { Tools, type ToolInvocation } from "@tomradex/tools";
 import { Agent } from "@tomradex/agent";
+import { Digest } from "@tomradex/digest";
 import { Schedules } from "@tomradex/schedules";
 
 // the latest 10:00 local: texts assert "10:30", and item/agent ticks read the real clock, which must stay inside T0+24h or wake-ups expire
@@ -555,6 +556,42 @@ it("schedule_wakeup says to requeue a ticket instead, and fits what Claude Code 
     // an in-app ticket session is not refused those tools, so the description has to say it
     expect(description).toMatch(/working on a ticket does not change other tickets or the run/);
     expect(description.length).toBeLessThan(2048);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("lists every conversation's pending wake-ups, soonest first, and a digest tells those that do not rest", async () => {
+  const t = await boot();
+  try {
+    await t.ctx.plugin(Digest, {});
+    const now = Date.now();
+    const board = t.ctx.boards.list(t.project.id)[0]!;
+    const item = t.ctx.items.create({ projectId: t.project.id, title: "B", boardId: board.id, by: "human" });
+    const [soon, stopped] = [t.ctx.agent.newThread(t.project.id, "echo", null, { title: "Deploy" }), t.ctx.agent.newThread(t.project.id, "echo", null, { title: "Stopped" })];
+    t.w.schedule(t.project.id, t.thread.id, null, { onItemStatus: { key: item.key, status: "done" } }, "after the merge", now);
+    t.w.schedule(t.project.id, stopped.id, null, { afterMinutes: 60 }, "later", now);
+    const first = t.w.schedule(t.project.id, soon.id, null, { afterMinutes: 30 }, "check\nthe deploy", now);
+    t.ctx.agent.hold(t.project.id, stopped.id);
+    expect(t.w.upcoming(t.project.id, now)).toMatchObject([
+      { threadId: soon.id, conversation: "Deploy", note: "check\nthe deploy", rests: false },
+      { threadId: stopped.id, rests: true },
+      { threadId: t.thread.id, trigger: `when ${item.key} reaches Done`, rests: false }
+    ]);
+    const ahead = (await t.ctx.digest.read(t.project.id, now)).facts.filter((f) => f.section === "ahead");
+    expect(ahead).toMatchObject([
+      { new: false, at: first.dueAt, data: { kind: "wakeup", conversation: "Deploy", text: "check the deploy" } },
+      { new: false, data: { kind: "wakeup", key: item.key, status: "done", text: "after the merge" } }
+    ]);
+    // one whose conversation is at work comes as soon as that turn ends: it does not rest
+    t.gate.hold = true;
+    t.ctx.agent.send(t.project.id, soon.id, { kind: "text", text: "go" });
+    await expect.poll(() => !!t.gate.release).toBe(true);
+    expect(t.w.upcoming(t.project.id, now)[0]).toMatchObject({ threadId: soon.id, rests: false });
+    t.gate.release!();
+    await settle();
+    t.w.cancel(t.project.id, null, first.id);
+    expect(t.w.upcoming(t.project.id, now).map((w) => w.threadId)).toEqual([stopped.id, t.thread.id]);
   } finally {
     await t.ctx.fiber.dispose();
   }

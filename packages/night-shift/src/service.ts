@@ -17,6 +17,7 @@ import type {} from "@tomradex/settings";
 import { contract, errorMessage, localeOf } from "@tomradex/contracts";
 import { defineTool, requireProjectId } from "@tomradex/tools";
 import { HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, judgeUser, leftToPerson, renderBrief, type BriefSpend, type Delivery, type HandoverFile, type SpendLine } from "./brief.js";
+import { aheadFacts } from "./digest.js";
 import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js";
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
@@ -322,6 +323,7 @@ export class NightShifts extends Service {
       });
     });
     this.home.inject(["tools"], (ctx) => this.registerTools(ctx));
+    this.home.inject(["digest"], (ctx) => void ctx.digest.source({ id: "nightShift", facts: (projectId) => aheadFacts(this.running(projectId)) }));
     // A run's own word on reviews holds for its tickets while it goes, and leaves everyone's settings as they were.
     this.home.inject(["changeReview"], (ctx) => {
       ctx.effect(() => ctx.changeReview.runPrefs((projectId, itemId) => {

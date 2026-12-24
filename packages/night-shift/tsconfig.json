@@ -19,6 +19,7 @@
     { "path": "../contributions" },
     { "path": "../db" },
     { "path": "../dispatch" },
+    { "path": "../digest" },
     { "path": "../domain" },
     { "path": "../ipc" },
     { "path": "../items" },
