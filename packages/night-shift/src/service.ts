@@ -1212,12 +1212,15 @@ export class NightShifts extends Service {
     const patch = (fields: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...fields } : t)) });
     const refuse = (why: Why) => patch({ merge: "refused", mergeAt: null, why });
     try {
-      const checks = await this.home.codeLink.prChecks(shift.projectId, ticket.itemId);
+      const { checks, head } = await this.home.codeLink.prStanding(shift.projectId, ticket.itemId);
+      const lookAgain = () => (ticket.mergeWaits >= MERGE_WAITS ? refuse({ kind: "checks-timeout" }) : patch({ merge: "waiting", mergeAt: now + MERGE_WAIT_MS, mergeWaits: ticket.mergeWaits + 1 }));
       if (checks === "failed") return refuse({ kind: "checks-failed" });
       if (checks === "unknown") return refuse({ kind: "checks-unknown" });
-      if (checks === "pending") return ticket.mergeWaits >= MERGE_WAITS ? refuse({ kind: "checks-timeout" }) : patch({ merge: "waiting", mergeAt: now + MERGE_WAIT_MS, mergeWaits: ticket.mergeWaits + 1 });
-      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId);
+      if (checks === "pending") return lookAgain();
+      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, { head });
       if (merged.merged) return patch({ merge: "merged", mergeAt: null, why: null });
+      // Commits pushed since have checks of their own to wait for.
+      if (merged.cause === "moved") return lookAgain();
       if (merged.cause === "conflict") return await this.resolveConflict(shift, ticket, merged.message, now);
       return refuse({ kind: "merge-refused", text: merged.message });
     } catch (err) {

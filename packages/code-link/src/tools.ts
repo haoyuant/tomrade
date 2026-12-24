@@ -70,6 +70,8 @@ export interface ToolHost {
   summary(projectId: string, itemId: string): CodeSummaryView;
   /** A repository with no remote: merge the ticket's branch into the default branch here. */
   mergeLocal(projectId: string, itemId: string, opts: { agent: boolean }): Promise<MergeLocalResult>;
+  /** A link with an open pull request was handed over, again perhaps: a merge on the person's word is for the commit it is at now. */
+  pullHandedOver(projectId: string, link: CodeLinkView): void;
   /** On the person's word: the ticket's pull request through gh, or its branch here without a remote; a conflict goes back to its session by itself. */
   land(projectId: string, itemId: string): Promise<MergeLocalResult & { resolving?: boolean }>;
   /** How tickets asked for in this conversation run, or that the person has to pick. */
@@ -265,6 +267,9 @@ export function registerTools(ctx: Context, host: ToolHost): void {
           }
         );
         host.dropSuggested(projectId, item.id, repoId, branch);
+        // Before the ticket moves: a merge asked for beforehand starts with that.
+        // Attaching a branch hands nothing over.
+        if (args.prUrl || args.scopeChecked) host.pullHandedOver(projectId, link);
         host.reevaluate(projectId, item.id, repoId);
         if (session && !args.prUrl) host.handOver(projectId, item.id, repoId);
         const after = ctx.items.get(projectId, item.id)!;
@@ -370,6 +375,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
           : result.resolving ? "the branch conflicted with the default branch, so the ticket's session is bringing it up to date by itself, and Tomrade merges once it hands over: say so in one line and end your turn"
           : result.cause === "conflict" ? "the branch still conflicts after its session was sent back: ask the user (ask_user) whether to send the session back again (resolve_merge) or to resolve it themselves, and wait for their answer"
           : result.cause === "dirty" ? "the person's checkout has uncommitted changes on the default branch: ask the user (ask_user) to commit or stash there and say when it is done, and wait; then merge_ticket again"
+          : result.cause === "moved" ? "the pull request is at another commit than the one handed over: tell the user which, ask them (ask_user) whether to merge that one, and wait; only on their yes, merge_ticket again"
           : result.cause === "no-pr" ? "there is no open pull request yet: the session pushes and opens one; once it has, merge_ticket again"
           : "Tomrade could not merge it, and the ticket now waits on the user: say why in one line, then ask the user (ask_user) what to do next — for example they merge it on GitHub themselves, or you try merge_ticket again once what the message names is fixed — and wait for their answer. Never end with only the error";
         return { key: item.key, ...result, ...(next ? { next } : {}) };

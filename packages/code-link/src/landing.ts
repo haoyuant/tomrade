@@ -20,10 +20,24 @@ export interface OpenPrResult {
 }
 
 /** Why a merge did not go through: what the person (or the agent) can do about it hangs on this. */
-export type MergeCause = "conflict" | "dirty" | "no-branch" | "no-pr" | "no-checkout" | "no-gh" | "refused" | "policy";
+export type MergeCause = "conflict" | "dirty" | "no-branch" | "no-pr" | "no-checkout" | "no-gh" | "moved" | "refused" | "policy";
 
 /** What a pull request's checks say: `none` when nothing runs on it, `unknown` when they could not be read. */
 export type PrChecks = "none" | "pending" | "passed" | "failed" | "unknown";
+
+/** The checks, and the commit they ran on; null where there is no pull request or it could not be read. */
+export interface PrStanding {
+  checks: PrChecks;
+  head: string | null;
+}
+
+/** Which commit a merge is for. */
+export interface MergeOptions {
+  /** The one whose checks were read; nothing newer is merged. */
+  head?: string | null;
+  /** Merge what the agent just handed over, as the person asked for beforehand: there is no earlier look to hold it to. */
+  handedOver?: boolean;
+}
 
 interface CheckRollup {
   status?: string | null;
@@ -225,33 +239,34 @@ export class Landing {
    * when the repository has no remote, else its open pull request through gh. Never past what
    * GitHub allows: a refused merge comes back as its message, for the person to settle.
    */
-  async merge(projectId: string, itemId: string): Promise<MergeResult> {
+  async merge(projectId: string, itemId: string, opts: MergeOptions = {}): Promise<MergeResult> {
     const item = this.ctx.items.get(projectId, itemId);
     if (!item) throw new Error(`unknown item ${itemId}`);
     const links = this.currentLinks(projectId, itemId).filter((l) => l.branch && !l.mergedSha && l.prState !== "merged");
     const link = primaryOf(links);
     const repo = link ? this.ctx.repos.get(projectId, link.repoId) : null;
     if (link && repo && this.store.repoState(projectId, repo.id)?.remote === "none") return this.mergeLocal(projectId, itemId);
-    return this.mergePr(projectId, itemId);
+    return this.mergePr(projectId, itemId, opts);
   }
 
   /** `gh pr merge` goes through on red or running checks where the branch is not protected, so whoever merges unattended asks here first. */
-  async prChecks(projectId: string, itemId: string): Promise<PrChecks> {
+  async prStanding(projectId: string, itemId: string): Promise<PrStanding> {
+    const only = (checks: PrChecks): PrStanding => ({ checks, head: null });
     const open = this.currentLinks(projectId, itemId).filter((l) => l.branch && !l.mergedSha && l.prState !== "merged");
     const link = primaryOf(open);
     const repo = link ? this.ctx.repos.get(projectId, link.repoId) : null;
-    if (link && repo && this.store.repoState(projectId, repo.id)?.remote === "none") return "none";
+    if (link && repo && this.store.repoState(projectId, repo.id)?.remote === "none") return only("none");
     const pr = open.find((l) => l.prUrl && l.prState === "open");
     const prRepo = pr ? this.ctx.repos.get(projectId, pr.repoId) : null;
-    if (!pr?.prUrl || !prRepo) return "unknown";
+    if (!pr?.prUrl || !prRepo) return only("unknown");
     const cwd = this.worktreeOf(projectId, itemId) ?? this.ctx.repos.checkout(prRepo.remote).checkout;
-    if (!cwd || !fs.existsSync(cwd) || !(await commandOk("gh"))) return "unknown";
+    if (!cwd || !fs.existsSync(cwd) || !(await commandOk("gh"))) return only("unknown");
     try {
       const env = await this.ctx.github.environment(this.git, cwd);
-      const view = JSON.parse(await exec("gh", ["pr", "view", pr.prUrl, "--json", "statusCheckRollup"], cwd, env)) as { statusCheckRollup?: CheckRollup[] };
-      return rollupChecks(view.statusCheckRollup ?? []);
+      const view = JSON.parse(await exec("gh", ["pr", "view", pr.prUrl, "--json", "statusCheckRollup,headRefOid"], cwd, env)) as { statusCheckRollup?: CheckRollup[]; headRefOid?: string };
+      return view.headRefOid ? { checks: rollupChecks(view.statusCheckRollup ?? []), head: view.headRefOid } : only("unknown");
     } catch {
-      return "unknown";
+      return only("unknown");
     }
   }
 
@@ -271,8 +286,42 @@ export class Landing {
     return { stat: stat.stdout.trim(), patch: patch.stdout.slice(0, maxBytes), lines };
   }
 
-  /** Merge the ticket's open pull request with gh, by the first method the repository allows: squash, then merge commit, then rebase. */
-  async mergePr(projectId: string, itemId: string): Promise<MergeResult> {
+  /** The pull request head a person's merge is for, by code link: the one handed over, or a newer one they were told of. A scan never moves it. */
+  private readonly offeredHeads = new Map<string, string>();
+  private readonly offering = new Map<string, Promise<void>>();
+
+  /** This link's pull request was just handed over: a merge the person asks for is for the commit it is at now. */
+  handedOver(projectId: string, link: CodeLinkView): void {
+    const repo = this.ctx.repos.get(projectId, link.repoId);
+    if (!link.prUrl || link.prState !== "open" || !repo) return;
+    // Until it is read, the commit of an earlier hand-over is not this one's.
+    this.offeredHeads.delete(link.id);
+    const url = link.prUrl;
+    const read = async () => {
+      const cwd = this.worktreeOf(projectId, link.itemId) ?? this.ctx.repos.checkout(repo.remote).checkout;
+      if (!cwd || !fs.existsSync(cwd) || !(await commandOk("gh"))) return;
+      const head = await this.headOf(url, cwd, await this.ctx.github.environment(this.git, cwd));
+      // A later hand-over has a read of its own.
+      if (this.offering.get(link.id) === settled) this.offeredHeads.set(link.id, head);
+    };
+    const settled: Promise<void> = bestEffort(read(), this.ctx.logger, `the commit of ${url}`).then(() => {
+      if (this.offering.get(link.id) === settled) this.offering.delete(link.id);
+    });
+    this.offering.set(link.id, settled);
+  }
+
+  private async headOf(url: string, cwd: string, env: Record<string, string>): Promise<string> {
+    const { headRefOid } = JSON.parse(await exec("gh", ["pr", "view", url, "--json", "headRefOid"], cwd, env)) as { headRefOid?: string };
+    if (!headRefOid) throw new Error("gh named no commit");
+    return headRefOid;
+  }
+
+  /**
+   * Merge the ticket's open pull request with gh, by the first method the repository allows: squash, then merge commit,
+   * then rebase. Always one named commit: the one asked for, else the pull request's head as long as it is the one
+   * handed over, or, where that is not known, the one last scanned. Without a commit to name, nothing is merged.
+   */
+  async mergePr(projectId: string, itemId: string, opts: MergeOptions = {}): Promise<MergeResult> {
     const w = this.words();
     const no = (message: string, cause: MergeCause): MergeResult => ({ merged: false, sha: null, message, cause });
     const item = this.ctx.items.get(projectId, itemId);
@@ -287,6 +336,27 @@ export class Landing {
     if (!cwd || !fs.existsSync(cwd)) return no(w("mergeNoCheckout", { repo: repo.name }), "no-checkout");
     if (!(await commandOk("gh"))) return no(w("mergeNoGh"), "no-gh");
     const env = await this.ctx.github.environment(this.git, cwd);
+    const url = link.prUrl;
+    const moved = (to: string) => {
+      // An auto run tells nobody: the person's own merge is still for what they were offered.
+      if (opts.head === undefined) this.offeredHeads.set(link.id, to);
+      return no(w("mergePrMoved", { pr: url, sha: to.slice(0, 7) }), "moved");
+    };
+    const unread = (error: string) => no(w("mergePrNoHead", { pr: url, error }), "refused");
+    let head: string;
+    if (opts.head !== undefined) {
+      if (!opts.head) return unread("-");
+      head = opts.head;
+    } else {
+      while (this.offering.has(link.id)) await this.offering.get(link.id);
+      try {
+        head = await this.headOf(url, cwd, env);
+      } catch (err) {
+        return unread(lastLine(errorMessage(err)));
+      }
+      const offered = this.offeredHeads.get(link.id) ?? link.headSha;
+      if (!opts.handedOver && offered && offered !== head) return moved(head);
+    }
     let method = "--squash";
     try {
       const allowed = JSON.parse(await exec("gh", ["repo", "view", "--json", "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed"], cwd, env)) as Record<string, boolean>;
@@ -295,12 +365,16 @@ export class Landing {
       // The repository's settings could not be read: squash is what the brief tells agents to use.
     }
     try {
-      await exec("gh", ["pr", "merge", link.prUrl, method], cwd, env);
+      await exec("gh", ["pr", "merge", link.prUrl, method, "--match-head-commit", head], cwd, env);
     } catch (err) {
       const error = lastLine(errorMessage(err)) || errorMessage(err);
+      // Read again rather than told from gh's words: a protected branch refuses newer commits before comparing them.
+      const now = await this.headOf(url, cwd, env).catch(() => head);
+      if (now !== head) return moved(now);
       // GitHub names a conflict as "not mergeable"; everything else (checks, protection, reviews) stays with the person.
       return no(w("mergePrRefused", { pr: link.prUrl, error }), /not mergeable|conflict/i.test(error) ? "conflict" : "refused");
     }
+    this.offeredHeads.delete(link.id);
     this.store.patchLink(projectId, link.id, { prState: "merged", lastSeenAt: Date.now() });
     this.reevaluate(projectId, itemId, repo.id);
     this.notify(projectId);
@@ -360,7 +434,9 @@ export class Landing {
     }
     if (url) {
       const number = Number(/\/pull\/(\d+)/.exec(url)?.[1]) || null;
-      this.store.patchLink(projectId, link.id, { prUrl: url, prNumber: number, prState: "open", lastSeenAt: Date.now() });
+      const pr = { prUrl: url, prNumber: number, prState: "open" as const, lastSeenAt: Date.now() };
+      this.store.patchLink(projectId, link.id, pr);
+      this.handedOver(projectId, { ...link, ...pr });
       this.reevaluate(projectId, itemId, repo.id);
       return { pushed: true, url, created, message: created ? `opened ${url}` : `pull request already open: ${url}` };
     }

@@ -21,12 +21,14 @@ import { Repos, normalizeRemote } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { disposeFresh, FakeHerdr, fakeProgram, fresh, settle, herdrUnsupported } from "@tomradex/testkit";
+import { disposeFresh, FakeGh, FakeHerdr, fakeProgram, fresh, settle, herdrUnsupported } from "@tomradex/testkit";
 import { Herdr, herdrInstall } from "@tomradex/herdr";
 import { Tools, defineTool } from "@tomradex/tools";
 import { z } from "zod";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-code-start-"));
+// Reporting a pull request reads it: never the real gh, on whose account that would be.
+vi.stubEnv("PATH", `${new FakeGh(path.join(root, "gh")).dir}${path.delimiter}${process.env.PATH}`);
 // The contexts first: Windows will not delete the database files they still hold.
 afterAll(async () => {
   await disposeFresh();
@@ -2694,8 +2696,10 @@ describe("starting tickets from a conversation", () => {
     await untilRunsSettle(agent);
     expect(codeLink.sessionsOf(project.id, c.id)[0]).toMatchObject({ autoMerge: true });
     const sessionC = codeLink.sessionsOf(project.id, c.id)[0]!;
+    const land = vi.spyOn(codeLink, "land");
     await sessionContext.run({ projectId: project.id, sessionId: sessionC.id }, () => ctx.tools.execute("link_code", { scopeChecked: true }, { by: "ai:chatty", projectId: project.id }));
     await expect.poll(() => ctx.items.get(project.id, c.id)!.status).toBe("done");
+    expect(land).toHaveBeenCalledWith(project.id, c.id, { handedOver: true });
     expect(agent.store.cards(project.id, thread.id).find((c2) => c2.id === `merge-${c.id}-1`)?.data).toMatchObject({ state: "merged" });
   });
 

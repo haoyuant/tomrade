@@ -53,8 +53,13 @@ class FakeCodeLink extends Service {
   deliveredInGit() {
     return this.inGit;
   }
-  async prChecks() {
-    return this.checks;
+  head = "sha-1";
+  /** The commit each merge was for. */
+  heads: (string | null | undefined)[] = [];
+  /** How many merges find the pull request moved on. */
+  moves = 0;
+  async prStanding() {
+    return { checks: this.checks, head: this.head };
   }
   async deliveryDiff() {
     return { stat: " a.ts | 2 +-", patch: "+code", lines: 2 };
@@ -65,7 +70,12 @@ class FakeCodeLink extends Service {
     (this.ctx as Context).items.update(projectId, itemId, { status: "doing" }, "human");
     return { itemId, ok: true, threadId: `th-${itemId}` };
   }
-  async merge(projectId: string, itemId: string) {
+  async merge(projectId: string, itemId: string, opts: { head?: string | null } = {}) {
+    this.heads.push(opts.head);
+    if (this.moves > 0) {
+      this.moves -= 1;
+      return { merged: false, sha: null, message: "new commits", cause: "moved" };
+    }
     if (this.conflicts > 0) {
       this.conflicts -= 1;
       return { merged: false, sha: null, message: "not mergeable", cause: "conflict" };
@@ -227,6 +237,47 @@ it("a chain with automatic merging: the merge waits for green checks, then the d
       await t.s.tick(Date.now() + 3 * 60_000);
       expect(t.code.starts.map((s) => s.itemId)).toEqual([a.id, b.id]);
     });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("merges the commit whose checks it read, and looks again when newer ones came in", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    t.s.start(t.project.id, { itemIds: [a.id], autoMerge: true });
+    await t.s.tick();
+    t.items.update(t.project.id, a.id, { status: "verifying" }, "human");
+    t.code.sessionsList[0]!.state = "idle";
+    t.code.checks = "passed";
+    t.code.moves = 1;
+    await t.s.tick();
+    expect(t.code.merges).toEqual([]);
+    expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ state: "delivered", merge: "waiting", mergeWaits: 1 });
+    t.code.head = "sha-2";
+    await t.s.tick(Date.now() + 3 * 60_000);
+    expect(t.code.merges).toEqual([a.id]);
+    expect(t.code.heads).toEqual(["sha-1", "sha-2"]);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("leaves the merge to the person when the pull request never stops moving", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    t.s.start(t.project.id, { itemIds: [a.id], autoMerge: true });
+    await t.s.tick();
+    t.items.update(t.project.id, a.id, { status: "verifying" }, "human");
+    t.code.sessionsList[0]!.state = "idle";
+    t.code.checks = "passed";
+    t.code.moves = 1000;
+    const ticket = () => t.s.list(t.project.id, 1)[0]!.tickets[0]!;
+    for (let i = 0; i < 60 && ticket().merge !== "refused"; i += 1) await t.s.tick(Date.now() + i * 3 * 60_000);
+    expect(ticket()).toMatchObject({ merge: "refused", mergeWaits: 45 });
+    expect(t.code.merges).toEqual([]);
   } finally {
     await t.ctx.fiber.dispose();
   }

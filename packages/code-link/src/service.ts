@@ -36,7 +36,7 @@ import type { ChangedFile, ChangeFileOptions, ChangeReviewed, ChangesOptions, Ch
 import { fileInside, findEditor, openInEditor, type EditorOpened } from "./editor.js";
 import { Changes } from "./changes-read.js";
 import { WORKTREE_SECTION, Worktrees, type LeftBranch, type WorktreeOverview, type WorktreeRemoval, type WorktreeView } from "./worktrees.js";
-import { Landing, type MergeCause, type MergeCheckView, type MergeLocalResult, type OpenPrResult, type PrChecks } from "./landing.js";
+import { Landing, type MergeCause, type MergeCheckView, type MergeLocalResult, type MergeOptions, type OpenPrResult, type PrChecks, type PrStanding } from "./landing.js";
 import { Orientation } from "./orientation.js";
 import { SYNC_PROMPT, syncInstructions, syncPrompt, type SyncScope } from "./sync.js";
 import { serveTicketCli } from "./ticket-cli.js";
@@ -63,7 +63,7 @@ import { ghRow, probeGh, type GhStatus } from "./gh.js";
 import { tellDeviceSessions } from "./device-activity.js";
 
 export { AUTHOR, deliveryMerged, primaryOf, type ScanSummary, type UnlinkedBranch, type UnmergedBranch } from "./scan/absorb.js";
-export { compareUrl, MERGE_COMMAND, rollupChecks, type MergeCause, type MergeCheckView, type MergeLocalResult, type MergeResult, type OpenPrResult, type PrChecks } from "./landing.js";
+export { compareUrl, MERGE_COMMAND, rollupChecks, type MergeCause, type MergeCheckView, type MergeLocalResult, type MergeResult, type OpenPrResult, type PrChecks, type PrStanding } from "./landing.js";
 export type { ConnectMode, ConnectResult } from "./connect-repo.js";
 export { MCP_AGENT } from "./connections.js";
 export { lastSaid } from "./herdr-bridge.js";
@@ -709,6 +709,7 @@ export class CodeLink extends Service implements CodeLinkReader {
         summary: (projectId, itemId) => this.summary(projectId, itemId),
         mergeLocal: (projectId, itemId, opts) => this.mergeLocal(projectId, itemId, opts),
         land: (projectId, itemId) => this.land(projectId, itemId),
+        pullHandedOver: (projectId, link) => this.landing.handedOver(projectId, link),
         startConfigFor: (projectId, threadId) => this.startConfigFor(projectId, threadId),
         startTickets: (projectId, request) => this.startTickets(projectId, request),
         resolveMerge: (projectId, itemId, requestedBy) => this.resolveMerge(projectId, itemId, requestedBy)
@@ -1911,10 +1912,11 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /** The person said to merge: land the delivery, and tell the conversation that asked for the work how it went. */
-  async merge(projectId: string, itemId: string): Promise<MergeLocalResult> {
-    const result = await this.landing.merge(projectId, itemId);
+  async merge(projectId: string, itemId: string, opts: Pick<MergeOptions, "head"> = {}): Promise<MergeLocalResult> {
+    const result = await this.landing.merge(projectId, itemId, opts);
     const item = this.ctx.items.get(projectId, itemId);
-    if (item) this.reportMerge(projectId, item, result.merged ? "merged" : "refused", result.message, result.cause);
+    // An auto run waits for the newer commit's checks: nothing for the person to do yet.
+    if (item && !(opts.head && result.cause === "moved")) this.reportMerge(projectId, item, result.merged ? "merged" : "refused", result.message, result.cause);
     return result;
   }
 
@@ -1922,9 +1924,9 @@ export class CodeLink extends Service implements CodeLinkReader {
    * The person said to merge: a card's button, a merge asked for up front, or merge_ticket. A conflict goes back to the
    * ticket's session by itself, and the merge follows its hand-over; what Tomrade cannot settle waits on the person.
    */
-  async land(projectId: string, itemId: string): Promise<MergeLocalResult & { resolving?: boolean }> {
+  async land(projectId: string, itemId: string, opts: Pick<MergeOptions, "handedOver"> = {}): Promise<MergeLocalResult & { resolving?: boolean }> {
     this.dropMergeWait(projectId, itemId);
-    const result = await this.landing.merge(projectId, itemId);
+    const result = await this.landing.merge(projectId, itemId, opts);
     const item = this.ctx.items.get(projectId, itemId);
     if (!item) return result;
     if (result.merged) {
@@ -1968,8 +1970,13 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /** What the ticket's pull request's checks say right now; read, not waited for. */
-  prChecks(projectId: string, itemId: string): Promise<PrChecks> {
-    return this.landing.prChecks(projectId, itemId);
+  async prChecks(projectId: string, itemId: string): Promise<PrChecks> {
+    return (await this.landing.prStanding(projectId, itemId)).checks;
+  }
+
+  /** The same with the commit they ran on, for whoever merges on them. */
+  prStanding(projectId: string, itemId: string): Promise<PrStanding> {
+    return this.landing.prStanding(projectId, itemId);
   }
 
   /** What the ticket's delivery changed, for a report on it. */
@@ -2075,7 +2082,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     this.placeMergeCard(projectId, item, talked, card, false);
     // The person said, when asking for the work, to merge it once in: no question, the card reports the outcome.
     const wanted = this.store.sessions(projectId, { itemId: item.id, delivery: talked.delivery }).some((s) => s.autoMerge);
-    if (wanted) void this.land(projectId, item.id).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`));
+    if (wanted) void this.land(projectId, item.id, { handedOver: true }).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`));
   }
 
   /** Every merge card on the delivery shows how the merge went; a conversation without one is not told. */

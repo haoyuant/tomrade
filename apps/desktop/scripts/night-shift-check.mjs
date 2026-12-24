@@ -66,7 +66,7 @@ const run = async () => {
     return { ok: true, threadId: null, branch: `work/${itemId}` };
   };
 
-  ctx.codeLink.prChecks = async () => "pending";
+  ctx.codeLink.prStanding = async () => ({ checks: "pending", head: null });
   // These tickets stand for coding work: a status set by hand has no branch behind it.
   ctx.codeLink.deliveredInGit = () => true;
 
