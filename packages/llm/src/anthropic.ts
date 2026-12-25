@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { inputMimes, type InputModality, type ChatEvent, type ChatModel, type ChatRequest, type Message, type StopReason } from "./model.js";
-import { LlmError, MediaRefused, NativeSearchRefused, mediaRefusal } from "./errors.js";
+import { LlmError, MediaRefused, NativeSearchRefused, brokenOff, mediaRefusal } from "./errors.js";
 import { fetchFailure, pause } from "./openai.js";
 import { errorMessage } from "@tomradex/contracts";
 
@@ -141,6 +141,7 @@ export class AnthropicModel implements ChatModel {
 
       const blocks = new Map<number, { block: Record<string, unknown>; json: string }>();
       let paused = false;
+      let ended = false;
       for await (const event of stream) {
         if (event.type === "message_start") {
           // Anthropic's input_tokens leaves out what the cache read and wrote; the other adapters' input counts all of it.
@@ -184,7 +185,13 @@ export class AnthropicModel implements ChatModel {
           yield { type: "usage", outputTokens: event.usage.output_tokens };
           paused = event.delta.stop_reason === "pause_turn";
           stop = stopOf(event.delta.stop_reason);
-        }
+          ended ||= !!event.delta.stop_reason;
+        } else if (event.type === "message_stop") ended = true;
+      }
+      if (!ended) {
+        // The SDK ends an aborted stream without a word.
+        signal?.throwIfAborted();
+        throw brokenOff();
       }
       if (!paused || round >= CONTINUATIONS) break;
       // Resumed by sending back what it wrote so far; the server sees its own unfinished search and goes on.

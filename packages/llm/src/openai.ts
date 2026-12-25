@@ -1,5 +1,5 @@
 import { inputMimes, systemText, type InputModality, type OutputModality, type MediaData, type ChatEvent, type ChatModel, type ChatRequest, type StopReason } from "./model.js";
-import { LlmError, MediaRefused, NativeMediaRefused, NativeSearchRefused, mediaRefusal } from "./errors.js";
+import { LlmError, MediaRefused, NativeMediaRefused, NativeSearchRefused, brokenOff, mediaRefusal } from "./errors.js";
 import { fitsResponses, readResponses, replaysSearches, responsesBody, searchesOnResponses } from "./responses.js";
 import { errorMessage } from "@tomradex/contracts";
 
@@ -78,6 +78,9 @@ export async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator
       if (line.startsWith("data:")) yield line.slice(5).trim();
     }
   }
+  // Some servers close right after the last line, without its newline.
+  const last = buffer.trim();
+  if (last.startsWith("data:")) yield last.slice(5).trim();
 }
 
 const parseArgs = (raw: string): unknown => {
@@ -89,12 +92,35 @@ const parseArgs = (raw: string): unknown => {
 };
 
 interface StreamChunk {
+  /** A failure once the reply is under way comes in the stream, under a 200; vLLM's older one is the chunk itself. */
+  error?: unknown;
+  object?: string;
   /** Cached input, by provider: OpenAI and OpenRouter `prompt_tokens_details.cached_tokens`, DeepSeek `prompt_cache_hit_tokens`, Kimi `cached_tokens`. */
   usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } | null; prompt_cache_hit_tokens?: number; cached_tokens?: number } | null;
   choices?: {
     finish_reason?: string | null;
+    error?: unknown;
     delta?: { content?: string | { type: string; text?: string; image_url?: { url: string } }[] | null; images?: { image_url: { url: string }; index?: number }[]; audio?: { data?: string; transcript?: string }; tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[] };
   }[];
+}
+
+/** Finish reasons that say the provider gave up: OpenRouter's, GLM's, and DeepSeek's, whose own name would read as the account being out of credit. */
+const GAVE_UP = new Map([
+  ["error", "the provider stopped mid-reply"],
+  ["network_error", "the provider stopped mid-reply (network_error)"],
+  ["insufficient_system_resource", "service unavailable, the provider ran out of capacity mid-reply"]
+]);
+
+/** What a chunk says went wrong, in the provider's words; null for one of a reply going well. */
+function streamFailure(chunk: StreamChunk): LlmError | null {
+  const choice = chunk.choices?.[0];
+  const error = chunk.error || choice?.error || (chunk.object === "error" ? chunk : null);
+  if (!error) {
+    const why = GAVE_UP.get(choice?.finish_reason ?? "");
+    return why ? new LlmError(`LLM request failed: ${why}`) : null;
+  }
+  const code = Number((error as { code?: unknown }).code);
+  return new LlmError(`LLM request failed${code >= 400 && code < 600 ? ` ${code}` : ""}: ${(typeof error === "string" ? error : JSON.stringify(error)).slice(0, 300)}`);
 }
 
 /** Any chat/completions endpoint: DeepSeek, OpenAI, Kimi, OpenRouter, Ollama, vLLM, LM Studio… */
@@ -255,14 +281,20 @@ export class OpenAiCompatible implements ChatModel {
       return { name: `image-${images.size}.${match[1].split("/")[1].replace("+xml", "")}`, mime: match[1], base64: match[2] };
     };
     let stop: StopReason = "end";
+    let ended = false;
     for await (const data of sseData(res.body)) {
-      if (data === "[DONE]") break;
+      if (data === "[DONE]") {
+        ended = true;
+        break;
+      }
       let chunk: StreamChunk;
       try {
         chunk = JSON.parse(data) as StreamChunk;
       } catch {
         continue;
       }
+      const failure = streamFailure(chunk);
+      if (failure) throw failure;
       if (chunk.usage) {
         const u = chunk.usage;
         const cached = u.prompt_cache_hit_tokens ?? u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens;
@@ -286,16 +318,18 @@ export class OpenAiCompatible implements ChatModel {
         if (tc.function?.arguments) slot.args += tc.function.arguments;
         calls.set(tc.index, slot);
       }
+      if (choice.finish_reason) ended = true;
       if (choice.finish_reason === "tool_calls") stop = "tool_use";
       else if (choice.finish_reason === "length") stop = "max_tokens";
       else if (choice.finish_reason === "content_filter") stop = "refusal";
     }
+    if (!ended) throw brokenOff();
     let n = 0;
     for (const [, call] of [...calls.entries()].sort(([a], [b]) => a - b)) {
       yield { type: "tool_call", id: call.id || `call_${n}`, name: call.name, args: parseArgs(call.args) };
       n += 1;
     }
-    if (n > 0) stop = "tool_use";
+    if (n > 0 && stop === "end") stop = "tool_use";
     if (audio.length) {
       const pcm = Buffer.concat(audio);
       const header = Buffer.alloc(44);

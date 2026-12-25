@@ -1,5 +1,5 @@
 import { inputMimes, systemText, type ChatEvent, type ChatModel, type ChatRequest, type InputModality, type Message, type StopReason } from "./model.js";
-import { LlmError, NativeSearchRefused } from "./errors.js";
+import { LlmError, NativeSearchRefused, brokenOff } from "./errors.js";
 import { fetchFailure, pause, sseData } from "./openai.js";
 
 export interface GeminiConfig {
@@ -119,8 +119,12 @@ async function* readInteraction(data: AsyncIterable<string>): AsyncGenerator<Cha
   };
   let stop: StopReason = "end";
   let calls = 0;
+  let ended = false;
   for await (const raw of data) {
-    if (raw === "[DONE]") break;
+    if (raw === "[DONE]") {
+      ended = true;
+      break;
+    }
     let event: StreamEvent;
     try {
       event = JSON.parse(raw) as StreamEvent;
@@ -172,6 +176,7 @@ async function* readInteraction(data: AsyncIterable<string>): AsyncGenerator<Cha
       calls += 1;
       yield { type: "tool_call", id: (step.id as string | undefined) ?? `call_${calls}`, name: (step.name as string | undefined) ?? "", args: step.arguments ?? {} };
     } else if (event.event_type === "interaction.completed") {
+      ended = true;
       const status = event.interaction?.status;
       const u = event.interaction?.usage;
       if (u) {
@@ -184,11 +189,12 @@ async function* readInteraction(data: AsyncIterable<string>): AsyncGenerator<Cha
         };
       }
       if (status === "incomplete" || status === "budget_exceeded") stop = "max_tokens";
-      else if (status === "failed") throw new LlmError("Gemini could not finish the reply (status failed)");
-    } else if (event.event_type === "error") {
+      else if (status === "failed" || status === "cancelled") throw new LlmError(`Gemini could not finish the reply (status ${status})`);
+    } else if (event.event_type === "error" || event.error) {
       throw new LlmError(`LLM request failed: ${event.error?.message ?? event.error?.code ?? "error event"}`);
     }
   }
+  if (!ended) throw brokenOff();
   const written = [...steps.entries()].sort(([a], [b]) => a - b).map(([, step]) => step);
   if (written.length) yield { type: "native", provider: PROVIDER, data: written };
   if (sources.size) yield { type: "text", delta: "\n\n" + [...sources].map(([url, title]) => `- [${title.replace(/[[\]]/g, "")}](${url})`).join("\n") };
