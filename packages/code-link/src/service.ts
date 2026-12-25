@@ -554,17 +554,14 @@ export class CodeLink extends Service implements CodeLinkReader {
       },
       // A pass already running still saw this session as active.
       onEnd: (session) => void this.rescan(session.projectId).catch((err) => this.ctx.logger.warn(`code scan after session ${session.id} ended failed: ${errorMessage(err)}`)),
-      onEnded: (session) => {
-        this.relay.ended(session);
-        void this.saveRecord(session);
-      }
+      onEnded: (session) => void this.saveRecord(session)
     });
     for (const projectId of this.ctx.db.openIds()) this.foldTwinClaims(projectId);
     this.ctx.on("db/opened", (projectId) => this.foldTwinClaims(projectId));
     tellDeviceSessions(this.ctx, (projectId) => this.store.sessions(projectId, { live: true }));
     this.herdr = new HerdrBridge({ ctx: this.ctx, store: this.store, sessions: this.sessions, words: () => this.words(), sessionDir: (id) => this.sessionDir(id) });
     this.panel = new SessionPanel(this.ctx, this.store);
-    this.relay = new Relay({ ctx: this.ctx, store: this.store, panel: this.panel, sessionDir: (id) => this.sessionDir(id), words: () => this.words(), say: (projectId, threadId, text) => this.sayToThread(projectId, threadId, text) });
+    this.relay = new Relay({ ctx: this.ctx, store: this.store, panel: this.panel, exited: (projectId, sessionId) => this.sessions.endIfExited(projectId, sessionId), fileOf: (projectId) => path.join(this.sessionDir("messages"), `${projectId}.json`), words: () => this.words(), say: (projectId, threadId, text) => this.sayToThread(projectId, threadId, text) });
     this.review = new Review({ ctx: this.ctx, store: this.store, read: (projectId, sessionId, before) => this.conversation(projectId, sessionId, before), recorded: (projectId, sessionId) => this.herdr.rawOutputThere(projectId, sessionId) });
     this.starter = new Starter({
       ctx: this.ctx,

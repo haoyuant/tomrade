@@ -1757,8 +1757,8 @@ export class Agent extends Service implements AgentReader {
         return { runId: receipt.run_id };
       }
     }
-    const record = (runId: string) => {
-      if (delivery) this.store.recordInput(projectId, delivery.requestId, threadId, fingerprint, runId, delivery.source);
+    const record = (runId: string, via?: "permission") => {
+      if (delivery) this.store.recordInput(projectId, delivery.requestId, threadId, fingerprint, runId, via ? { ...delivery.source, via } : delivery.source);
     };
     const thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error(`unknown thread ${threadId}`);
@@ -1776,7 +1776,7 @@ export class Agent extends Service implements AgentReader {
       const value = input.value;
       const msg = this.store.transaction(projectId, () => {
         const msg = this.store.appendMessage(projectId, threadId, "user", { type: "text", text: value }, active.run.id);
-        record(active.run.id);
+        record(active.run.id, "permission");
         return msg;
       });
       this.broadcast(threadId, { type: "message", message: msg });
@@ -1845,7 +1845,7 @@ export class Agent extends Service implements AgentReader {
   }
 
   /** A message for the running turn: held until the engine reaches a point where the model reads it. */
-  async steer(projectId: string, threadId: string, steerId: string, text: string, attachments?: MediaRef[]): Promise<boolean> {
+  async steer(projectId: string, threadId: string, steerId: string, text: string, attachments?: MediaRef[], from: "person" | "relay" = "person"): Promise<boolean> {
     const rc = this.activeByThread.get(threadId);
     if (!rc || rc.projectId !== projectId || !rc.engine.steering || rc.abort.signal.aborted || (!text.trim() && !attachments?.length)) return false;
     // before a forwarding engine starts taking steers it has not yet said whether it takes files either
@@ -1860,7 +1860,7 @@ export class Agent extends Service implements AgentReader {
       // an agent that queues them itself takes it once its turn is under way (steerTo)
       rc.held.push(steer);
     }
-    this.store.recordPersonInput(projectId, threadId, rc.run.id);
+    if (from === "person") this.store.recordPersonInput(projectId, threadId, rc.run.id);
     return true;
   }
 

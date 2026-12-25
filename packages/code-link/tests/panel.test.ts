@@ -223,21 +223,27 @@ describe("the panel's side of a terminal session", () => {
     expect(await panel.drop("p", "s1", ["/tmp/b.png"])).toBe(false);
   });
 
-  it.skipIf(herdrUnsupported)("reads what Claude Code's input box holds from a styled screen only, and pastes a prompt with its Enter", async () => {
+  it.skipIf(herdrUnsupported)("reads what Claude Code's input box holds from a styled screen of its own pane only; pastes and Enter go apart", async () => {
     const fake = new FakeHerdr();
     const pane = fake.createPane("/work");
-    const panel = await panelOn(fake, { s1: session({}), s2: session({ id: "s2", agent: "codex" }) });
+    pane.agent = "claude";
+    const panel = await panelOn(fake, { s1: session({ externalId: "c1" }), s2: session({ id: "s2", agent: "codex" }) });
     const rule = "─".repeat(40);
     pane.text = `${rule}\n❯ Try "fix it"\n${rule}`;
     // a herdr that answers in plain text cannot tell a placeholder from a draft
     expect(await panel.inputBox("p", "s1")).toBeNull();
     pane.styled = `${rule}\n❯ \x1b[2mTry "fix it"\x1b[0m\n${rule}`;
-    expect(await panel.inputBox("p", "s1")).toBe("empty");
+    expect(await panel.inputBox("p", "s1")).toBe("");
     expect(await panel.inputBox("p", "s2")).toBeNull();
+    pane.agent = null;
+    expect(await panel.inputBox("p", "s1")).toBeNull();
+    pane.agent = "claude";
     pane.styled = `${rule}\n❯ fix it\n${rule}`;
-    expect(await panel.inputBox("p", "s1")).toBe("draft");
-    expect(await panel.submit("p", "s1", "one\ntwo")).toBe(true);
-    expect(fake.of("pane.send_input").at(-1)).toMatchObject({ pane_id: pane.pane_id, text: "one\ntwo", keys: ["enter"] });
+    expect(await panel.inputBox("p", "s1")).toBe("fix it");
+    expect(await panel.paste("p", "s1", "one two")).toBe(true);
+    expect(fake.of("pane.send_input").at(-1)).toEqual({ pane_id: pane.pane_id, text: "one two" });
+    expect(await panel.enter("p", "s1")).toBe(true);
+    expect(fake.of("pane.send_input").at(-1)).toEqual({ pane_id: pane.pane_id, keys: ["enter"] });
     fake.exit(pane.pane_id);
     expect(await panel.inputBox("p", "s1")).toBeNull();
   });

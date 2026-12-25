@@ -5,6 +5,8 @@
 
 /** How many of a pane's last lines hold the prompt Allow or Deny would answer. */
 export const PROMPT_LINES = 30;
+/** Enough of a pane's screen for an input box holding a long text. */
+export const BOX_LINES = 80;
 
 // The box edges an agent draws its prompt in.
 const EDGE = /^[\s│┃║|]+|[\s│┃║|]+$/g;
@@ -159,7 +161,8 @@ function dimmed(line: string): { char: string; dim: boolean }[] {
   for (const [, sgr, other, char] of line.matchAll(/\x1b\[([\d;:]*)m|(\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.))|([\s\S])/gu)) {
     if (char !== undefined) out.push({ char, dim });
     else if (other === undefined) {
-      const codes = (sgr || "0").split(/[;:]/).map(Number);
+      // a colon form is a colour or an underline's kind, whole in itself
+      const codes = (sgr || "0").split(";").filter((code) => !code.includes(":")).map(Number);
       for (let i = 0; i < codes.length; i++) {
         // a colour's own numbers are not styles: 38;5;2 and 38;2;r;g;b
         if (codes[i] === 38 || codes[i] === 48 || codes[i] === 58) i += codes[i + 1] === 2 ? 4 : 2;
@@ -172,23 +175,23 @@ function dimmed(line: string): { char: string; dim: boolean }[] {
 }
 
 /**
- * Claude Code's input box at the bottom of a pane's styled screen: whether something is typed in it that was not sent.
- * Its placeholder and its suggestions are drawn dim, a draft is not. Null for anything else there — a menu, a prompt,
- * shell mode, another agent — so nothing is typed on a guess.
+ * What is typed and not sent in Claude Code's input box at the bottom of a pane's styled screen, "" when nothing is: its
+ * placeholder and its suggestions are drawn dim, a draft is not. Null for anything else there — a menu, a prompt, shell
+ * mode, another agent, or a shell below a box left behind, which starts at the edge where Claude Code's own lines do not.
  */
-export function inputBoxOnScreen(screen: string): "empty" | "draft" | null {
+export function inputBoxOnScreen(screen: string): string | null {
   const lines = screen.split("\n").map((l) => dimmed(l.replace(/\r$/, "")));
-  const plain = lines.map((l) => l.map((c) => c.char).join("").trim());
+  const raw = lines.map((l) => l.map((c) => c.char).join("").trimEnd());
+  const plain = raw.map((l) => l.trim());
   while (plain.length && !plain.at(-1)) plain.pop();
   let below = plain.length - 1;
   while (below >= 0 && !RULE_BELOW.test(plain[below]!)) below--;
-  if (below < 0 || plain.length - 1 - below > BELOW_BOX) return null;
+  if (below < 0 || plain.length - 1 - below > BELOW_BOX || raw.slice(below + 1).some((l) => /^\S/.test(l))) return null;
   let above = below - 1;
   while (above >= 0 && !RULE_ABOVE.test(plain[above]!)) above--;
   if (above < 0 || above === below - 1 || !/^❯(?:\s|$)/.test(plain[above + 1]!)) return null;
   const typed = lines.slice(above + 1, below).map((l, i) => (i ? l : l.slice(l.findIndex((c) => c.char === "❯") + 1)));
-  if (typed.some((l) => l.some((c) => !c.dim && c.char.trim()))) return "draft";
-  return typed.length === 1 ? "empty" : "draft";
+  return typed.map((l) => l.filter((c) => !c.dim).map((c) => c.char).join("").trim()).join("\n");
 }
 
 /** A line of a pane's screen that is furniture, not output: a rule, an empty input box, a shortcut hint. */

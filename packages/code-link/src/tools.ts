@@ -398,6 +398,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         if (!agent.store.personSpokeIn(projectId, inv.run.id)) throw new Error("message_ticket: nobody asked for this: only the user's own words are passed on, in the turn they said them");
         const result = await host.tell(projectId, item, args.message, { threadId: inv.run.threadId, title: thread?.title || null });
         if (result.state === "refused") return { key: item.key, state: "not delivered", why: result.why };
+        if (result.state === "unsure") return { key: item.key, state: "unsure", why: "It was typed into the ticket's terminal, but not seen to go in: ask the user to look there, and do not send it again." };
         return result.state === "delivered" ? { key: item.key, state: "delivered" } : { key: item.key, state: "waiting", why: RELAY_WAITS[result.on] };
       }
     })

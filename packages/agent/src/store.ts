@@ -356,9 +356,9 @@ export class AgentStore {
     this.recordInput(projectId, `person:${randomUUID()}`, threadId, "", runId, { kind: "person" });
   }
 
-  /** Whether the person wrote what started the run, or into it while it went. */
+  /** Whether the person wrote what started the run, or into it while it went; a permission pressed is no word of theirs. */
   personSpokeIn(projectId: string, runId: string): boolean {
-    return !!this.db(projectId).prepare("SELECT 1 FROM plugin_agent_inputs WHERE run_id = ? AND json_extract(source_json, '$.kind') = 'person' LIMIT 1").get(runId);
+    return !!this.db(projectId).prepare("SELECT 1 FROM plugin_agent_inputs WHERE run_id = ? AND json_extract(source_json, '$.kind') = 'person' AND json_extract(source_json, '$.via') IS NULL LIMIT 1").get(runId);
   }
 
   lastPersonInputAt(projectId: string, threadId: string): number | null {
