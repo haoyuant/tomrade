@@ -138,7 +138,11 @@ export class ToolInputError extends Error {
 }
 
 /** Names agents reach for that a tool spells differently. */
-const ALIASES: Record<string, string[]> = { query: ["search"], q: ["search"], text: ["search", "body"], itemId: ["id"], key: ["id"], ticket: ["id"], ticketId: ["id"], description: ["body"], content: ["body"], blockedBy: ["blocks"], parent: ["parentId"] };
+const ALIASES: Record<string, string[]> = { query: ["search"], q: ["search"], text: ["search", "body"], itemId: ["id"], key: ["id"], ticket: ["id"], ticketId: ["id"], description: ["body"], content: ["body"], parent: ["parentId"] };
+
+const BLOCKED_BY = "read only: get_item shows it as blockedBy. A dependency is recorded on the item that comes first, not on the one that waits: update_item there, with patch.blocks set to everything it already blocks plus the one that waits. A session working on a ticket leaves other tickets as they are: in an auto run it calls wait_for_ticket, otherwise it says so in its report";
+/** What a tool shows and takes under no name of its own; the nearest one, "blocks", points the other way. */
+const NOT_TAKEN: Record<string, string> = { blockedBy: BLOCKED_BY, blockers: BLOCKED_BY, blocked: BLOCKED_BY };
 
 function distance(a: string, b: string): number {
   const row = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -194,6 +198,7 @@ function tighten(schema: z.ZodType): z.ZodType {
         error: (issue: { code: string; keys?: string[] }) => {
           if (issue.code !== "unrecognized_keys" || !issue.keys) return def.error?.(issue);
           const hints = issue.keys.map((key) => {
+            if (Object.hasOwn(NOT_TAKEN, key)) return `"${key}" (${NOT_TAKEN[key]})`;
             const near = nearestParam(key, accepted);
             return near ? `"${key}" (did you mean "${near}"?)` : `"${key}"`;
           });

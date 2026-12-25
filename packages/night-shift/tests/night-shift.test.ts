@@ -1058,10 +1058,12 @@ describe("a run an agent asks for", () => {
       const names = t.ctx.tools.list().map((tool) => tool.name).filter((name) => /night_shift/.test(name));
       expect(names.sort()).toEqual(["edit_night_shift", "night_shift_status", "plan_night_shift", "start_night_shift", "stop_night_shift"]);
       // a dependency goes on the ticket that comes first, and keeps what it already blocks
-      const { description } = t.ctx.tools.get("edit_night_shift")!;
-      expect(description).toContain("update_item on B, with blocks set to everything B already blocks plus A");
+      const [start, edit] = ["start_night_shift", "edit_night_shift"].map((name) => t.ctx.tools.get(name)!.description);
+      expect(edit).toContain("update_item on B, with blocks set to everything B already blocks plus A");
+      expect(start).toContain("update_item on the ticket that comes first, with blocks set to everything it already blocks plus the one that waits");
+      expect(start).toContain("The order of keys alone holds no ticket back");
       // what Claude Code reads of a description
-      expect(description.length).toBeLessThan(2048);
+      for (const description of [start, edit]) expect(description.length).toBeLessThan(2048);
       // asking again is only asking
       await ask(t, [a.key]);
       expect(t.s.current(t.project.id)).toBeNull();
@@ -2208,16 +2210,23 @@ describe("a ticket whose agent says another must land first", () => {
   it("says so when there is nothing to wait for, and refuses a ticket that is not at work in the run", async () => {
     const t = await boot();
     try {
-      const { a, c } = await going(t);
+      const { a, b, c } = await going(t);
       const done = t.make("Done");
       t.items.update(t.project.id, done.id, { status: "done" }, "human");
       expect(t.s.wait(t.project.id, a.key, done.key, "It needs that.")).toMatchObject({ waiting: false, note: expect.stringMatching(/is done already/) });
       expect(() => t.s.wait(t.project.id, a.key, a.key, "Itself.")).toThrow(/cannot wait on itself/);
       expect(() => t.s.wait(t.project.id, a.key, "TOM-9999", "Unknown.")).toThrow(/not on the backlog/);
-      expect(() => t.s.wait(t.project.id, c.key, a.key, "Not started.")).toThrow(/is not at work in this run/);
+      expect(() => t.s.wait(t.project.id, c.key, a.key, "Not started.")).toThrow(/is not at work in this run: do not change other tickets\. Do what does not need TOM-\d+ .*say in your report that TOM-\d+ waits on it/);
       expect(() => t.s.wait(t.project.id, done.key, a.key, "Outside.")).toThrow(/do not change other tickets\. (?!.*update_item).*say in your report that TOM-\d+ waits on it/);
       await t.s.tick();
       expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
+      // delivered, it may land without anyone reading the report
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "ai:agent");
+      await t.s.tick();
+      expect(ticketOf(t, b.id)).toMatchObject({ state: "delivered" });
+      expect(() => t.s.wait(t.project.id, b.key, a.key, "Needs A.")).toThrow(/may be merged as it stands: if it must not land before TOM-\d+, say that first$/);
+      t.items.update(t.project.id, a.id, { status: "cancelled" }, "human");
+      expect(() => t.s.wait(t.project.id, a.key, c.key, "Needs C.")).toThrow(/was cancelled: end your turn now/);
     } finally {
       await t.ctx.fiber.dispose();
     }
@@ -2231,6 +2240,8 @@ describe("a ticket whose agent says another must land first", () => {
       expect(said).toMatchObject({ waiting: true, on: b.key });
       await t.s.tick();
       expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", waited: { key: b.key } });
+      // it went on instead of ending its turn, and asks again
+      expect(() => t.s.wait(t.project.id, a.key, b.key, "Still needs B.")).toThrow(/is back in the run's queue already: end your turn now and do nothing more on it\. If it needs TOM-\d+ as well, say so/);
     } finally {
       await t.ctx.fiber.dispose();
     }

@@ -55,7 +55,7 @@ export const patchSchema = z.object({
   status: itemStatusSchema.optional(),
   priority: prioritySchema.optional(),
   labels: z.array(z.string()).optional(),
-  blocks: z.array(z.string()).optional().describe("Ids or keys of the items this one blocks"),
+  blocks: z.array(z.string()).optional().describe("Ids or keys of every item this one blocks, the ones that wait for it. The list replaces the old one: keep those it already has"),
   parentId: z.string().nullable().optional().describe("The parent item's id or key, e.g. TOM-12; null for none"),
   rank: z.number().optional(),
   boardId: z.string().optional().describe("Move the item to this workstream (list_workstreams)"),
