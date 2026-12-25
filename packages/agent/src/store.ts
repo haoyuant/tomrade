@@ -356,6 +356,11 @@ export class AgentStore {
     this.recordInput(projectId, `person:${randomUUID()}`, threadId, "", runId, { kind: "person" });
   }
 
+  /** Whether the person wrote what started the run, or into it while it went; a permission pressed is no word of theirs. */
+  personSpokeIn(projectId: string, runId: string): boolean {
+    return !!this.db(projectId).prepare("SELECT 1 FROM plugin_agent_inputs WHERE run_id = ? AND json_extract(source_json, '$.kind') = 'person' AND json_extract(source_json, '$.via') IS NULL LIMIT 1").get(runId);
+  }
+
   lastPersonInputAt(projectId: string, threadId: string): number | null {
     const row = this.db(projectId).prepare("SELECT MAX(created_at) AS t FROM plugin_agent_inputs WHERE thread_id = ? AND json_extract(source_json, '$.kind') = 'person'").get(threadId) as { t: number | null };
     return row.t;

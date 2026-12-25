@@ -2,7 +2,7 @@ import type { Context } from "cordis";
 import type { EngineApproval } from "@tomradex/agent";
 import type { TerminalInput } from "@tomradex/contracts";
 import { droppedText, dropsFolder, readableDrops } from "./drop.js";
-import { arrowsTo, choiceOnScreen, PROMPT_LINES, promptOnScreen, tailLines, trustOnScreen } from "./prompt.js";
+import { arrowsTo, BOX_LINES, choiceOnScreen, inputBoxOnScreen, PROMPT_LINES, promptOnScreen, tailLines, trustOnScreen } from "./prompt.js";
 import type { CodeLinkStore, SessionView } from "./store.js";
 
 /** The most of a pane's screen one read of its tail takes. */
@@ -21,6 +21,11 @@ const CURSOR_LOOKS = 15;
 /** How many lines a card shows, and how long each may be. */
 const TAIL_SHOWN = 2;
 const TAIL_LINE_MAX = 200;
+
+/** The agent whose input box `inputBoxOnScreen` was read from; another's is never typed into unasked. */
+const BOXED_AGENT = "claude-code";
+/** What a terminal backend calls it in a pane. */
+const BOXED_IN_PANE = "claude";
 
 /** What the session lists show of a live terminal session without opening it: its pane's last lines, and whether its card can answer its prompt. */
 export interface SessionGlance {
@@ -112,6 +117,39 @@ export class SessionPanel {
     const terminals = this.terminals();
     if (!s?.herdrPane || !terminals?.sendInput || !text) return false;
     return terminals.sendInput(s.herdrPane, { text, keys: ["enter"] });
+  }
+
+  /** Whether the session runs an agent whose input box can be read, in a pane that can be typed into. */
+  hasInputBox(session: SessionView): boolean {
+    const terminals = this.terminals();
+    return !!session.herdrPane && session.agent === BOXED_AGENT && !!terminals?.sendInput && !!terminals.readStyled;
+  }
+
+  /** What is typed and not sent in the session's input box, "" when nothing is; null when its pane shows no such box, or runs another agent or conversation. */
+  async inputBox(projectId: string, sessionId: string): Promise<string | null> {
+    const s = this.live(projectId, sessionId);
+    const terminals = this.terminals();
+    if (!s?.herdrPane || !this.hasInputBox(s)) return null;
+    const pane = (await terminals!.panes().catch(() => []))?.find((p) => p.paneId === s.herdrPane);
+    if (pane?.agent !== BOXED_IN_PANE || (pane.agentSession && s.externalId && pane.agentSession !== s.externalId)) return null;
+    const screen = await terminals!.readStyled!(s.herdrPane, BOX_LINES).catch(() => null);
+    return screen ? inputBoxOnScreen(screen) : null;
+  }
+
+  /** Text pasted into the session's pane, without Enter. False when it is not known to have gone. */
+  async paste(projectId: string, sessionId: string, text: string): Promise<boolean> {
+    return this.input(projectId, sessionId, { text, paste: true });
+  }
+
+  /** Enter pressed in the session's pane. False when it is not known to have gone. */
+  async enter(projectId: string, sessionId: string): Promise<boolean> {
+    return this.input(projectId, sessionId, { keys: ["enter"] });
+  }
+
+  private async input(projectId: string, sessionId: string, input: TerminalInput): Promise<boolean> {
+    const s = this.live(projectId, sessionId);
+    const terminals = this.terminals();
+    return s?.herdrPane && terminals?.sendInput ? terminals.sendInput(s.herdrPane, input).catch(() => false) : false;
   }
 
   /** Files dropped on the session, as on its cell: their paths pasted into the pane, without Enter. False when they could not go. */

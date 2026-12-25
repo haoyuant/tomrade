@@ -144,6 +144,8 @@ export interface TerminalProvider {
   sendInput?(paneId: string, input: TerminalInput): Promise<boolean>;
   /** The last lines on a pane's screen, styling stripped; null when the pane is gone. */
   readTail(paneId: string, lines?: number): Promise<string | null>;
+  /** The same lines with their colours and dimming as ANSI; null when the pane is gone or its backend answers in plain text. Absent where it cannot. */
+  readStyled?(paneId: string, lines?: number): Promise<string | null>;
   /** Where a pane's view is in its scrollback: now, then on every change. */
   onScroll(paneId: string, listener: (scroll: TerminalScrollPosition) => void): () => void;
   scrollTo(paneId: string, offset: number): Promise<boolean>;

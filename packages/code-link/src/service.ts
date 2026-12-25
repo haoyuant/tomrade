@@ -54,6 +54,7 @@ import { CodeLinkStore, MIGRATIONS, TABLES, type CodeLinkView, type DeliveryView
 import { readSnapshot, saveSnapshot, snapshotFile } from "./snapshots.js";
 import { askLine, doingLine, permissionAsk, questionAsk } from "./ask.js";
 import { digestSource } from "./digest.js";
+import { Relay } from "./relay.js";
 import { Review, type ReviewCursor, type ReviewPage, type ReviewSaid, type ReviewTicket, type ReviewView, type SessionOutcome } from "./review.js";
 import { recordOf, resumeCommand } from "./titles.js";
 import { AUTO_TERMINAL, TerminalSettings, commandOk, exec, locatedCommand, terminalApps, terminalPath } from "./terminal.js";
@@ -503,6 +504,7 @@ export class CodeLink extends Service implements CodeLinkReader {
   private openScannedAt = 0;
   private herdr!: HerdrBridge;
   private panel!: SessionPanel;
+  private relay!: Relay;
   private handoff!: Handoff;
   private claims!: Claims;
   /** The engines' connection-file writers; Connect reads them when it runs, so load order does not matter. */
@@ -559,6 +561,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     tellDeviceSessions(this.ctx, (projectId) => this.store.sessions(projectId, { live: true }));
     this.herdr = new HerdrBridge({ ctx: this.ctx, store: this.store, sessions: this.sessions, words: () => this.words(), sessionDir: (id) => this.sessionDir(id) });
     this.panel = new SessionPanel(this.ctx, this.store);
+    this.relay = new Relay({ ctx: this.ctx, store: this.store, panel: this.panel, exited: (projectId, sessionId) => this.sessions.endIfExited(projectId, sessionId), fileOf: (projectId) => path.join(this.sessionDir("messages"), `${projectId}.json`), words: () => this.words(), say: (projectId, threadId, text) => this.sayToThread(projectId, threadId, text) });
     this.review = new Review({ ctx: this.ctx, store: this.store, read: (projectId, sessionId, before) => this.conversation(projectId, sessionId, before), recorded: (projectId, sessionId) => this.herdr.rawOutputThere(projectId, sessionId) });
     this.starter = new Starter({
       ctx: this.ctx,
@@ -725,7 +728,9 @@ export class CodeLink extends Service implements CodeLinkReader {
         pullHandedOver: (projectId, link) => this.landing.handedOver(projectId, link),
         startConfigFor: (projectId, threadId) => this.startConfigFor(projectId, threadId),
         startTickets: (projectId, request) => this.startTickets(projectId, request),
-        resolveMerge: (projectId, itemId, requestedBy) => this.resolveMerge(projectId, itemId, requestedBy)
+        resolveMerge: (projectId, itemId, requestedBy) => this.resolveMerge(projectId, itemId, requestedBy),
+        tell: (projectId, item, text, from) => this.relay.send(projectId, item, text, from),
+        untold: (projectId, itemId) => this.relay.pending(projectId, itemId)
       });
     });
     this.home.inject(["mcp"], (ctx) => {

@@ -5,6 +5,8 @@
 
 /** How many of a pane's last lines hold the prompt Allow or Deny would answer. */
 export const PROMPT_LINES = 30;
+/** Enough of a pane's screen for an input box holding a long text. */
+export const BOX_LINES = 80;
 
 // The box edges an agent draws its prompt in.
 const EDGE = /^[\s│┃║|]+|[\s│┃║|]+$/g;
@@ -144,6 +146,52 @@ export function choiceOnScreen(screen: string, choices: string[]): ChoicePrompt 
 export function arrowsTo(prompt: { selected: number }, target: number): string[] {
   const steps = target - prompt.selected;
   return Array.from({ length: Math.abs(steps) }, () => (steps > 0 ? "down" : "up"));
+}
+
+/** A rule Claude Code draws its input box between; the one above may carry the conversation's name. */
+const RULE_ABOVE = /^─{3,}.*─$/;
+const RULE_BELOW = /^─{10,}$/;
+/** How many lines Claude Code may draw under its input box: a status line, the mode, a hint. */
+const BELOW_BOX = 8;
+
+/** A line's characters, each with whether it is drawn dim, from the ANSI that paints it. */
+function dimmed(line: string): { char: string; dim: boolean }[] {
+  const out: { char: string; dim: boolean }[] = [];
+  let dim = false;
+  for (const [, sgr, other, char] of line.matchAll(/\x1b\[([\d;:]*)m|(\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.))|([\s\S])/gu)) {
+    if (char !== undefined) out.push({ char, dim });
+    else if (other === undefined) {
+      // a colon form is a colour or an underline's kind, whole in itself
+      const codes = (sgr || "0").split(";").filter((code) => !code.includes(":")).map(Number);
+      for (let i = 0; i < codes.length; i++) {
+        // a colour's own numbers are not styles: 38;5;2 and 38;2;r;g;b
+        if (codes[i] === 38 || codes[i] === 48 || codes[i] === 58) i += codes[i + 1] === 2 ? 4 : 2;
+        else if (codes[i] === 2) dim = true;
+        else if (codes[i] === 0 || codes[i] === 22) dim = false;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * What is typed and not sent in Claude Code's input box at the bottom of a pane's styled screen, "" when nothing is: its
+ * placeholder and its suggestions are drawn dim, a draft is not. Null for anything else there: a menu, a prompt, shell
+ * mode, another agent. Claude Code draws the box from the screen's edge and its own lines below it further in, so one
+ * drawn by a command quoted in a prompt, or left behind above a shell, is not taken for it.
+ */
+export function inputBoxOnScreen(screen: string): string | null {
+  const lines = screen.split("\n").map((l) => dimmed(l.replace(/\r$/, "")));
+  const plain = lines.map((l) => l.map((c) => c.char).join("").trimEnd());
+  while (plain.length && !plain.at(-1)) plain.pop();
+  let below = plain.length - 1;
+  while (below >= 0 && !RULE_BELOW.test(plain[below]!)) below--;
+  if (below < 0 || plain.length - 1 - below > BELOW_BOX || plain.slice(below + 1).some((l) => /^ ?\S/.test(l))) return null;
+  let above = below - 1;
+  while (above >= 0 && !RULE_ABOVE.test(plain[above]!)) above--;
+  if (above < 0 || above === below - 1 || !/^❯(?:\s|$)/.test(plain[above + 1]!)) return null;
+  const typed = lines.slice(above + 1, below).map((l, i) => (i ? l : l.slice(l.findIndex((c) => c.char === "❯") + 1)));
+  return typed.map((l) => l.filter((c) => !c.dim).map((c) => c.char).join("").trim()).join("\n");
 }
 
 /** A line of a pane's screen that is furniture, not output: a rule, an empty input box, a shortcut hint. */

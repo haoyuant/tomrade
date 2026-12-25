@@ -360,6 +360,17 @@ export class PtyHost extends Service implements TerminalProvider {
     }
   }
 
+  /** The same lines with their styling as ANSI; null when the pane is gone, or from a host started by an earlier version, which answers in plain text. */
+  async readStyled(paneId: string, lines = 20): Promise<string | null> {
+    try {
+      const { text, format } = await this.call<{ text: string; format?: string }>("pane.read", { pane_id: paneId, lines, format: "ansi" });
+      return format === "ansi" ? text : null;
+    } catch (err) {
+      if (!(err instanceof PtyHostError)) throw err;
+      return null;
+    }
+  }
+
   onScroll(paneId: string, listener: (scroll: TerminalScrollPosition) => void): () => void {
     let last = "";
     let stopped = false;

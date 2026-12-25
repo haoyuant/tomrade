@@ -250,6 +250,7 @@ export class Host {
         return {};
       }
       case "pane.read":
+        if (params.format === "ansi") return { text: this.pane(params).tail(Number(params.lines) || 20, true), format: "ansi" };
         return { text: this.pane(params).tail(Number(params.lines) || 20) };
       case "pane.scroll":
         this.pane(params).scrollTo(Number(params.offset_from_bottom) || 0);

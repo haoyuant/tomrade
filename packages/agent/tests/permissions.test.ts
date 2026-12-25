@@ -23,6 +23,9 @@ it("queues live permissions, rejects stale responses, resumes the same run and c
     expect(ctx.agent.store.run(project.id, runId)?.status).toBe("running");
     expect(() => ctx.agent.send(project.id, thread.id, { kind: "answer", questionId: "stale", value: "Allow once" })).toThrow();
     expect(ctx.agent.send(project.id, thread.id, { kind: "answer", questionId: question.id, value: "Deny" })).toEqual({ runId });
+    // a button pressed: the person was here, and said nothing the run may act on as their words
+    expect(ctx.agent.lastPersonInputAt(project.id, thread.id)).toBeGreaterThan(0);
+    expect(ctx.agent.store.personSpokeIn(project.id, runId)).toBe(false);
     await expect.poll(() => ctx.agent.thread(project.id, thread.id).pending?.question.text).toBe("Run command?");
     expect(() => ctx.agent.send(project.id, thread.id, { kind: "answer", questionId: question.id, value: "Allow once" })).toThrow();
     ctx.agent.cancel(runId);

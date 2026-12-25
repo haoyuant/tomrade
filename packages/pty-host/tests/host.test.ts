@@ -246,6 +246,9 @@ describe("the host", () => {
     const pty = FakePty.last!;
     pty.print("one\r\ntwo\r\nthree\r\n");
     await vi.waitFor(async () => expect(await hostCall(pipe, "pane.read", { pane_id, lines: 2 })).toEqual({ text: "two\nthree" }));
+    pty.print("\x1b[2mfaint\x1b[0m four");
+    await vi.waitFor(async () => expect(await hostCall(pipe, "pane.read", { pane_id, lines: 1, format: "ansi" })).toEqual({ text: "\x1b[0;2mfaint\x1b[0m four", format: "ansi" }));
+    expect(await hostCall(pipe, "pane.read", { pane_id, lines: 1 })).toEqual({ text: "faint four" });
     await hostCall(pipe, "pane.send_input", { pane_id, text: "go on", enter: true });
     await vi.waitFor(() => expect(pty.written).toBe("go on\r"));
   });
