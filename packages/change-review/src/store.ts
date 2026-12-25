@@ -77,6 +77,14 @@ CREATE TABLE IF NOT EXISTS plugin_changereview_project_prefs (
   updated_at     INTEGER NOT NULL
 );
 `
+  },
+  // Whether the reviewer said what it came to, findings or none (NULL from before it was asked to), and whether the app closed under it.
+  {
+    version: 7,
+    up: `
+ALTER TABLE plugin_changereview_reviews ADD COLUMN reported INTEGER;
+ALTER TABLE plugin_changereview_reviews ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0;
+`
   }
 ];
 
@@ -129,13 +137,17 @@ export interface AgentReview {
   /** The engine that wrote the change reviewed it: no other one was ready. */
   same: boolean;
   threadId: string;
-  /** For each code link it read, the tip it read and the tip Tomrade had last seen then. */
-  heads: Record<string, { head: string | null; seen: string | null }>;
+  /** For each code link it read, the tip it read and the tip Tomrade had last seen then. `shown`: it was shown that tip. `strayed`: the branch was elsewhere at one of its reads, so it speaks for no one commit. */
+  heads: Record<string, { head: string | null; seen: string | null; shown?: true; strayed?: true }>;
   /** `person`: someone asked for it. `auto`: the ticket was delivered and reviews start by themselves. */
   askedBy: "person" | "auto";
   state: AgentReviewState;
   /** How many findings it left; null until it is over. */
   findings: number | null;
+  /** The reviewer said what it came to, findings or that there are none: over without it, a review vouches for nothing. Null from before it was asked to. */
+  reported: boolean | null;
+  /** It failed because the app closed under it. */
+  interrupted: boolean;
   error: string | null;
   /** When its findings went to the session working the ticket by themselves; null when they wait on the person. */
   handedAt: number | null;
@@ -216,6 +228,8 @@ interface ReviewRow {
   asked_by: string;
   state: string;
   findings: number | null;
+  reported: number | null;
+  interrupted: number;
   error: string | null;
   handed_at: number | null;
   held: number;
@@ -235,6 +249,8 @@ const toReview = (r: ReviewRow): AgentReview => ({
   askedBy: r.asked_by as AgentReview["askedBy"],
   state: r.state as AgentReviewState,
   findings: r.findings,
+  reported: r.reported === null ? null : r.reported === 1,
+  interrupted: r.interrupted === 1,
   error: r.error,
   handedAt: r.handed_at,
   held: r.held === 1,
@@ -310,15 +326,18 @@ export class ReviewStore {
 
   addReview(projectId: string, review: Pick<AgentReview, "id" | "itemId" | "delivery" | "engine" | "role" | "same" | "threadId" | "heads" | "askedBy" | "startedAt">): AgentReview {
     this.db(projectId)
-      .prepare("INSERT INTO plugin_changereview_reviews (id, project_id, item_id, delivery, engine, role, same, thread_id, heads, asked_by, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .prepare("INSERT INTO plugin_changereview_reviews (id, project_id, item_id, delivery, engine, role, same, thread_id, heads, asked_by, started_at, reported) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)")
       .run(review.id, projectId, review.itemId, review.delivery, review.engine, review.role, review.same ? 1 : 0, review.threadId, JSON.stringify(review.heads), review.askedBy, review.startedAt);
     return this.review(projectId, review.id)!;
   }
 
-  patchReview(projectId: string, id: string, patch: Partial<Pick<AgentReview, "state" | "findings" | "error" | "handedAt" | "held" | "endedAt">>): void {
+  patchReview(projectId: string, id: string, patch: Partial<Pick<AgentReview, "state" | "heads" | "findings" | "reported" | "interrupted" | "error" | "handedAt" | "held" | "endedAt">>): void {
     const cols: [string, unknown][] = [];
     if (patch.state !== undefined) cols.push(["state", patch.state]);
     if (patch.findings !== undefined) cols.push(["findings", patch.findings]);
+    if (patch.reported !== undefined) cols.push(["reported", patch.reported === null ? null : patch.reported ? 1 : 0]);
+    if (patch.interrupted !== undefined) cols.push(["interrupted", patch.interrupted ? 1 : 0]);
+    if (patch.heads !== undefined) cols.push(["heads", JSON.stringify(patch.heads)]);
     if (patch.error !== undefined) cols.push(["error", patch.error]);
     if (patch.handedAt !== undefined) cols.push(["handed_at", patch.handedAt]);
     if (patch.held !== undefined) cols.push(["held", patch.held ? 1 : 0]);

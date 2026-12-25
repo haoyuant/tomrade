@@ -79,10 +79,12 @@ export type Why =
   | { kind: "asked" | "error" | "outage" | "gate" | "merge-refused" | "merge-conflict" | "blocked"; text: string }
   | { kind: "found"; fromKey: string; text: string }
   | { kind: "switched"; from: string; to: string; cause: LimitCause }
+  | { kind: "review-errors"; n: number }
+  | { kind: "review-unfinished"; text: string }
   | { kind: "no-engine"; engine: string }
   | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
   | { kind: "waits-on"; key: string; text: string }
-  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" };
+  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" };
 
 export interface ShiftTicket {
   itemId: string;
@@ -100,6 +102,10 @@ export interface ShiftTicket {
   merge: "none" | "waiting" | "merged" | "refused";
   mergeAt: number | null;
   mergeWaits: number;
+  /** The commit those looks were for, and the looks at its review: at work on it, and behind another ticket's. A newer commit starts them all over. */
+  mergeHead?: string;
+  reviewWaits?: number;
+  reviewQueued?: number;
   /** Its agent has been sent back once to resolve a conflict with the default branch. */
   conflictRetried: boolean;
   config?: NodeConfig;
@@ -246,6 +252,10 @@ export const MAX_OUTAGES = 10;
 /** Two minutes between looks at a pull request's checks, for an hour and a half. */
 export const MERGE_WAIT_MS = 2 * 60_000;
 export const MERGE_WAITS = 45;
+/** Reviews go one at a time, so a run's deliveries queue: eight hours behind the others' before the merge is the person's. */
+export const REVIEW_QUEUE_WAITS = 240;
+/** A commit just seen is looked at again this soon: GitHub lists its checks within moments of a push. */
+export const LISTED_WAIT_MS = 60_000;
 export const START_GRACE_MS = 60_000;
 export const NEVER_STARTED_MS = 5 * 60_000;
 /** A terminal agent this long without a word holds a place the next ticket could use; it may yet speak up and count again. */

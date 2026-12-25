@@ -287,7 +287,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
       input: z.object({
         keys: z.array(z.string().min(1)).min(1).max(20).describe("Ticket keys, e.g. [\"TOM-42\", \"TOM-43\"]"),
         confirm: z.boolean().optional().describe("Ask first: the card shows a Start button instead of starting now — for a ticket you just filed from the user's request"),
-        autoMerge: z.boolean().optional().describe("Only when the user said to merge once done: Tomrade merges each delivery by itself instead of asking in the conversation"),
+        autoMerge: z.boolean().optional().describe("Only when the user said to merge once done: Tomrade merges each delivery by itself once its pull request's checks pass, instead of asking in the conversation; checks that fail leave the merge to the user"),
         task: z
           .string()
           .max(500)

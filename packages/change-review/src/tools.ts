@@ -1,6 +1,6 @@
 import type { Context } from "cordis";
 import { z } from "zod";
-import type {} from "@tomradex/code-link";
+import type { ChangesView } from "@tomradex/code-link";
 import type {} from "@tomradex/items";
 import { defineTool, requireProjectId } from "@tomradex/tools";
 import type {} from "./service.js";
@@ -33,8 +33,14 @@ export function registerReviewTools(ctx: Context): void {
         const projectId = requireProjectId("read_review_changes", args.projectId, inv);
         const item = ticket(ctx, projectId, args.key);
         const opts = { linkId: args.linkId, ...(args.runId ? { scope: { kind: "run" as const, id: args.runId } } : {}) };
-        if (!args.path) return ctx.codeLink.changes(projectId, item.id, opts);
+        const noted = (view: ChangesView | null, shown = !!view?.files.length) => {
+          if (view && inv.run && !args.runId) ctx.changeReview.noteRead(projectId, item.id, inv.run.threadId, view.linkId, view.head, shown);
+          return view;
+        };
+        if (!args.path) return noted(await ctx.codeLink.changes(projectId, item.id, opts));
         const file = await ctx.codeLink.changeFile(projectId, item.id, { ...opts, path: args.path, full: true });
+        // A file's lines come without their commit; only a review Tomrade started is held to one.
+        if (inv.run && !args.runId && ctx.changeReview.reads(projectId, inv.run.threadId)) noted(await ctx.codeLink.changes(projectId, item.id, opts), !!file);
         // A picture's bytes are for a person's eyes.
         return file?.image ? { ...file, image: undefined } : file;
       }
@@ -50,7 +56,7 @@ export function registerReviewTools(ctx: Context): void {
       // person before each report, and a review nobody watches never ends.
       readOnly: true,
       description:
-        "Put the findings of a code review the person asked for on the lines of the ticket's diff, where they read them beside their own comments. Each names its code link, file, side and lines as read_review_changes numbered them, quotes those lines, and says what is wrong. They are shown as yours and reach nobody until the person sends them. One finding without a place refuses them all. This changes no code; report only what you found.",
+        "Put the findings of a code review the person asked for on the lines of the ticket's diff, where they read them beside their own comments. Each names its code link, file, side and lines as read_review_changes numbered them, quotes those lines, and says what is wrong. They are shown as yours and reach nobody until the person sends them. One finding without a place refuses them all. A review Tomrade started ends with this call even when nothing is wrong, with an empty list. This changes no code; report only what you found.",
       input: z.object({
         key: z.string().min(1).describe("Ticket key, e.g. TOM-42"),
         findings: z
@@ -66,8 +72,8 @@ export function registerReviewTools(ctx: Context): void {
               severity: z.enum(["info", "warning", "error"]).describe("error: wrong as it stands; warning: likely to go wrong; info: worth knowing")
             })
           )
-          .min(1)
-          .max(100),
+          .max(100)
+          .describe("Empty only in a review Tomrade started, once the change was read and nothing is wrong with it"),
         projectId: z.string().optional()
       }),
       execute: (args, inv) => {

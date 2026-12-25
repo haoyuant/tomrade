@@ -32,6 +32,7 @@ export interface HandoffHost {
   notify(projectId: string): void;
   /** A line of Tomrade's into the thread, on screen at once. */
   say(projectId: string, threadId: string, text: string): void;
+  wantsMerge(projectId: string, itemId: string): boolean;
 }
 
 /** What the CLI is told first when it takes a free conversation up in a terminal; a ticket's gets Start's continue brief. */
@@ -165,6 +166,7 @@ export class Handoff {
     agent.releaseRuntime(projectId, threadId);
     const before = this.host.store.sessions(projectId, { threadId });
     const headless = before.find((s) => s.mode === "headless" && live(s));
+    const wish = current.itemId ? this.wishOf(projectId, current.itemId, headless ?? [...before].sort((a, b) => b.startedAt - a.startedAt)[0]) : {};
     const recover = () => {
       // Only sessions created by this transfer are ours to retire.
       for (const s of this.host.store.sessions(projectId, { threadId })) {
@@ -177,7 +179,7 @@ export class Handoff {
     try {
       if (current.itemId) {
         for (const s of before.filter((s) => s.mode === "headless" && live(s))) this.host.sessions.end(projectId, s.id, "ended", true, "the conversation went to a terminal");
-        result = await this.host.starter.start(projectId, current.itemId, { mode: "terminal", threadId, engine: engine.id });
+        result = await this.host.starter.start(projectId, current.itemId, { mode: "terminal", threadId, engine: engine.id, ...wish });
       } else {
         const where = await agent.workdir(projectId, threadId, { create: true });
         if (where.problem) return { ok: false, message: where.problem };
@@ -231,7 +233,7 @@ export class Handoff {
     if (thread.itemId && board?.repoId) {
       const headless = this.host.store.sessions(projectId, { live: true }).filter((s) => s.threadId === threadId && s.mode === "headless");
       for (const s of headless) this.host.sessions.end(projectId, s.id, "ended", true, "the conversation went to a terminal");
-      result = await this.host.starter.start(projectId, thread.itemId, { mode: "terminal", threadId, engine: engine.id, message: prompt });
+      result = await this.host.starter.start(projectId, thread.itemId, { mode: "terminal", threadId, engine: engine.id, message: prompt, ...this.wishOf(projectId, thread.itemId, headless[0]) });
       if (!result.ok && headless[0]) this.ensureHeadlessSession(projectId, thread, headless[0], agent.answering(thread.engine));
     } else {
       if (agent.answering(thread.engine) !== engine.id) agent.setEngine(projectId, threadId, engine.id);
@@ -271,6 +273,11 @@ export class Handoff {
     return { ok: true, sessionId: session.id, pane: null, launched: false };
   }
 
+  /** A move is not a start: who asked for the work goes with the conversation, and the ticket merges once done if it was going to. */
+  private wishOf(projectId: string, itemId: string, from: SessionView | undefined): { requestedBy?: string; autoMerge?: true } {
+    return { ...(from?.requestedBy ? { requestedBy: from.requestedBy } : {}), ...(this.host.wantsMerge(projectId, itemId) ? { autoMerge: true as const } : {}) };
+  }
+
   /** A ticket's headless session again, idle, so the runs that follow are tracked on the ticket as before — while it is open. */
   private ensureHeadlessSession(projectId: string, thread: ThreadSummary, from: SessionView, engineId: string): void {
     const item = thread.itemId ? this.host.ctx.items.get(projectId, thread.itemId) : null;
@@ -279,7 +286,7 @@ export class Handoff {
     if (store.sessions(projectId, { live: true }).some((s) => s.threadId === thread.id && s.mode === "headless" && s.state !== "lost")) return;
     const session = store.createSession(projectId, {
       repoId: from.repoId, delivery: from.delivery, branch: from.branch, itemIds: from.itemIds.length ? from.itemIds : [item.id],
-      mode: "headless", agent: engineId, threadId: thread.id, device: this.host.ctx.hub.deviceId, externalId: from.externalId
+      mode: "headless", agent: engineId, threadId: thread.id, device: this.host.ctx.hub.deviceId, externalId: from.externalId, ...this.wishOf(projectId, item.id, from)
     });
     store.patchSession(projectId, session.id, { state: "idle", activity: null, lastEventAt: Date.now() });
   }

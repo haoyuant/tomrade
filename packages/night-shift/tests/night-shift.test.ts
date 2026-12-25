@@ -62,6 +62,8 @@ class FakeCodeLink extends Service {
   moves = 0;
   /** Reads of the pull request that fail before one gets through. */
   unreads = 0;
+  /** The commit has no check listed yet, though it may get one. */
+  early = false;
   /** Runs while a start or a read is under way, as a press of Stop does. */
   meanwhile: (() => void) | null = null;
   async prStanding() {
@@ -70,7 +72,7 @@ class FakeCodeLink extends Service {
       this.unreads -= 1;
       return { checks: "unknown", head: null, unread: true };
     }
-    return { checks: this.checks, head: this.head };
+    return { checks: this.checks, head: this.head, ...(this.early ? { early: true } : {}) };
   }
   async deliveryDiff() {
     return { stat: " a.ts | 2 +-", patch: "+code", lines: 2 };
@@ -390,6 +392,28 @@ it("leaves the merge to the person when the pull request never stops moving", as
     for (let i = 0; i < 60 && ticket().merge !== "refused"; i += 1) await t.s.tick(Date.now() + i * 3 * 60_000);
     expect(ticket()).toMatchObject({ merge: "refused", mergeWaits: 45 });
     expect(t.code.merges).toEqual([]);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("looks again at a commit that has no checks yet, and merges once it counts as having none", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    t.s.start(t.project.id, { itemIds: [a.id], autoMerge: true });
+    await t.s.tick();
+    t.items.update(t.project.id, a.id, { status: "verifying" }, "human");
+    t.code.sessionsList[0]!.state = "idle";
+    t.code.checks = "none";
+    t.code.early = true;
+    const at = Date.now();
+    await t.s.tick(at);
+    expect(t.code.merges).toEqual([]);
+    expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ merge: "waiting", mergeAt: at + 60_000 });
+    t.code.early = false;
+    await t.s.tick(at + 61_000);
+    expect(t.code.merges).toEqual([a.id]);
   } finally {
     await t.ctx.fiber.dispose();
   }
@@ -2216,8 +2240,17 @@ describe("a ticket whose agent says another must land first", () => {
 class FakeChangeReview extends Service {
   static provide = "changeReview";
   sources = new Set<(projectId: string, itemId: string) => Partial<{ autoReview: boolean; autoHandBack: boolean }> | null>();
+  /** What its reviews say of a commit, and the commits it was asked about. */
+  stands: Record<string, unknown> = { state: "off" };
+  asked: (string | null)[] = [];
+  meanwhile: (() => void) | null = null;
   constructor(ctx: Context) {
     super(ctx, "changeReview");
+  }
+  async standing(_projectId: string, _itemId: string, head: string | null) {
+    this.asked.push(head);
+    this.meanwhile?.();
+    return this.stands;
   }
   runPrefs(source: (projectId: string, itemId: string) => Partial<{ autoReview: boolean; autoHandBack: boolean }> | null) {
     this.sources.add(source);
@@ -2250,6 +2283,127 @@ describe("its own word on agent reviews", () => {
       await t.s.tick();
       expect(t.s.current(t.project.id)).toBeNull();
       expect(t.reviews.says(t.project.id, a.id)).toBeNull();
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  const delivered = async () => {
+    const t = await bootWithReviews();
+    const code = t.ctx.codeLink as unknown as FakeCodeLink;
+    const a = t.make("A");
+    const run = t.s.start(t.project.id, { itemIds: [a.id], autoMerge: true, autoReview: true });
+    await t.s.tick();
+    t.items.update(t.project.id, a.id, { status: "verifying" }, "human");
+    code.sessionsList[0]!.state = "idle";
+    return { ...t, code, a, run, ticket: () => t.s.list(t.project.id, 1)[0]!.tickets[0]! };
+  };
+
+  it("merges a delivery only once the review of the commit it merges is over", async () => {
+    const t = await delivered();
+    try {
+      t.reviews.stands = { state: "waiting" };
+      await t.s.tick();
+      expect(t.code.merges).toEqual([]);
+      expect(t.ticket()).toMatchObject({ state: "delivered", merge: "waiting", mergeWaits: 0, reviewWaits: 1 });
+      t.reviews.stands = { state: "clear", head: "sha-1" };
+      await t.s.tick(Date.now() + 3 * 60_000);
+      expect(t.code.merges).toEqual([t.a.id]);
+      expect(t.reviews.asked).toEqual(["sha-1", "sha-1"]);
+      expect(t.code.heads).toEqual(["sha-1"]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it.each([
+    [{ state: "errors", errors: 2 }, "Not merged: the agent review left errors open (2)"],
+    [{ state: "unfinished", why: "it ended without a report" }, "Not merged: no agent review stands behind its latest commit (it ended without a report)"]
+  ])("leaves the merge to the person on %o", async (stands, note) => {
+    const t = await delivered();
+    try {
+      t.reviews.stands = stands;
+      await t.s.tick();
+      expect(t.code.merges).toEqual([]);
+      expect(t.ticket()).toMatchObject({ state: "delivered", merge: "refused", note });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("does not wait for a review for ever", async () => {
+    const t = await delivered();
+    try {
+      t.reviews.stands = { state: "waiting" };
+      for (let i = 0; i < 60 && t.ticket().merge !== "refused"; i += 1) await t.s.tick(Date.now() + i * 3 * 60_000);
+      expect(t.ticket()).toMatchObject({ merge: "refused", why: { kind: "review-timeout" } });
+      expect(t.code.merges).toEqual([]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("counts neither the wait behind other tickets' reviews nor looks at an older commit against it", async () => {
+    const t = await delivered();
+    try {
+      let at = Date.now();
+      const looks = async (times: number) => { for (let i = 0; i < times; i += 1) await t.s.tick((at += 3 * 60_000)); };
+      t.reviews.stands = { state: "waiting", queued: true };
+      await looks(60);
+      expect(t.ticket()).toMatchObject({ merge: "waiting", reviewWaits: 0, reviewQueued: 60 });
+      t.reviews.stands = { state: "waiting" };
+      await looks(40);
+      t.code.head = "sha-2";
+      await looks(40);
+      expect(t.ticket()).toMatchObject({ merge: "waiting", mergeHead: "sha-2", reviewWaits: 40, reviewQueued: 0 });
+      t.reviews.stands = { state: "clear", head: "sha-2" };
+      await looks(1);
+      expect(t.code.heads).toEqual(["sha-2"]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("waits anew for the review after a conflict, though no pull request names the commit", async () => {
+    const t = await delivered();
+    try {
+      t.code.head = null as never;
+      t.code.checks = "none";
+      let at = Date.now();
+      const looks = async (times: number) => { for (let i = 0; i < times; i += 1) await t.s.tick((at += 3 * 60_000)); };
+      t.reviews.stands = { state: "waiting" };
+      await looks(30);
+      expect(t.ticket()).toMatchObject({ merge: "waiting", reviewWaits: 30 });
+      t.code.conflicts = 1;
+      t.reviews.stands = { state: "clear", head: "tip" };
+      await looks(1);
+      expect(t.code.resolves).toHaveLength(1);
+      expect(t.ticket()).toMatchObject({ reviewWaits: 0, reviewQueued: 0 });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("names the reviewed commit where there is no pull request to name one", async () => {
+    const t = await delivered();
+    try {
+      t.code.head = null as never;
+      t.code.checks = "none";
+      t.reviews.stands = { state: "clear", head: "tip" };
+      await t.s.tick();
+      expect(t.code.heads).toEqual(["tip"]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("a Stop pressed while its reviews are asked holds", async () => {
+    const t = await delivered();
+    try {
+      t.reviews.stands = { state: "clear" };
+      t.reviews.meanwhile = () => void t.s.stop(t.project.id, t.run.id);
+      await t.s.tick();
+      expect(t.code.merges).toEqual([]);
     } finally {
       await t.ctx.fiber.dispose();
     }

@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
 import type { Context } from "cordis";
 import { Agent, type Engine, type TurnIO, type TurnInput } from "@tomradex/agent";
 import { ChangeReview, MAX_ROUNDS, type ReviewDraft } from "@tomradex/change-review";
@@ -37,7 +37,8 @@ interface Told {
 type Script = (input: TurnInput, io: TurnIO) => void | Promise<void>;
 
 let n = 0;
-async function machine(opts: { engines?: string[]; prefs?: { autoReview?: boolean; autoHandBack?: boolean }; status?: "doing" | "verifying"; roles?: false } = {}) {
+afterEach(() => void vi.restoreAllMocks());
+async function machine(opts: { engines?: string[]; prefs?: { autoReview?: boolean; autoHandBack?: boolean }; status?: "doing" | "verifying"; roles?: false; nothingShown?: boolean } = {}) {
   const hubDir = path.join(root, `hub-${n++}`);
   fs.mkdirSync(hubDir, { recursive: true });
   fs.writeFileSync(path.join(hubDir, "settings.json"), JSON.stringify({ language: "en", ...(opts.prefs ? { changeReview: opts.prefs } : {}) }));
@@ -97,7 +98,8 @@ async function machine(opts: { engines?: string[]; prefs?: { autoReview?: boolea
   const link = ctx.codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: "al-1/ticket" }, { source: "mcp", headSha: "c1" });
   // What git would say the branch's tip is; a test moves it.
   const tip = { sha: "c1" as string | null };
-  (ctx.codeLink as unknown as { changes: unknown }).changes = async () => (tip.sha ? { head: tip.sha } : null);
+  (ctx.codeLink as unknown as { changes: unknown }).changes = async () => (tip.sha ? { linkId: link.id, head: tip.sha, files: opts.nothingShown ? [] : [{ path: "src/a.ts" }] } : null);
+  (ctx.codeLink as unknown as { changeFile: unknown }).changeFile = async (_p: string, _i: string, o: { path: string }) => (o.path === "src/a.ts" ? { path: o.path } : null);
   const moveTo = (sha: string) => {
     tip.sha = sha;
     ctx.codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: link.branch }, { source: "mcp", headSha: sha });
@@ -585,3 +587,229 @@ it("reviews as before where the project has no roles plugin", async () => {
   await t.ctx.fiber.dispose();
 });
 
+/** The reviewing engine reads the change and says what it came to: findings of one severity, none, or nothing at all. */
+const reports = (t: Awaited<ReturnType<typeof machine>>, id: string, severities: ("info" | "warning" | "error")[] | null) =>
+  t.scripts.set(id, async (input, io) => {
+    if (input.input.kind !== "text" || !input.input.text.startsWith("<review-request") || !severities) return;
+    await io.tools.execute("read_review_changes", { key: t.item.key });
+    await io.tools.execute("submit_review_findings", { key: t.item.key, findings: severities.map((severity, i) => ({ ...t.draft({ line: i + 1, endLine: i + 1 }), severity })) });
+  });
+
+it("takes an empty list for a clean review, and says when a review ended without any", async () => {
+  const t = await machine();
+  t.working("writer");
+  reports(t, "checker", null);
+  const silent = await t.s.review(t.projectId, t.item.id);
+  await t.over(silent.id);
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ id: silent.id, state: "done", findings: 0, reported: false });
+  expect(t.told.at(-1)!.text).toContain("call submit_review_findings once with an empty findings list");
+
+  reports(t, "checker", []);
+  const clean = await t.s.review(t.projectId, t.item.id);
+  await t.over(clean.id);
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ id: clean.id, state: "done", findings: 0, reported: true });
+
+  reports(t, "checker", ["info"]);
+  const found = await t.s.review(t.projectId, t.item.id);
+  await t.over(found.id);
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ id: found.id, findings: 1, reported: true });
+
+  // outside a review Tomrade started, nothing to report is nothing to say
+  await expect(t.ctx.tools.execute("submit_review_findings", { key: t.item.key, findings: [] }, { by: "ai:reviewer", projectId: t.projectId })).rejects.toThrow("no findings given");
+  await t.ctx.fiber.dispose();
+});
+
+it("keeps a review from before this was asked as it was: neither reported nor not", async () => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true } });
+  const thread = t.ctx.agent.newThread(t.projectId, "checker", null, { title: "Review" });
+  t.dbFor(t.projectId)
+    .prepare("INSERT INTO plugin_changereview_reviews (id, project_id, item_id, delivery, engine, same, thread_id, heads, asked_by, state, findings, started_at) VALUES ('old', ?, ?, ?, 'checker', 0, ?, ?, 'auto', 'done', 0, 1)")
+    .run(t.projectId, t.item.id, t.link.delivery, thread.id, JSON.stringify({ [t.link.id]: { head: "c1", seen: "c1" } }));
+  expect(t.s.reviews(t.projectId, t.item.id)[0]!.reported).toBeNull();
+  // shown as it always was, but nothing merges by itself on it
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "unfinished", why: "it ended without a report" });
+  await t.ctx.fiber.dispose();
+});
+
+it("lets a merge nobody watches go only on a review of that very commit that said what it came to", async () => {
+  const t = await machine({ status: "verifying" });
+  const standing = (head: string | null = t.tip.sha) => t.s.standing(t.projectId, t.item.id, head);
+  t.working("writer");
+  expect(await standing()).toEqual({ state: "off" });
+
+  t.setPrefs({ autoReview: true });
+  expect(await standing()).toEqual({ state: "waiting" });
+  let release = () => {};
+  t.scripts.set("checker", () => new Promise<void>((resolve) => (release = resolve)));
+  await t.s.look(t.projectId);
+  await until(() => t.told.length === 1);
+  expect(await standing()).toEqual({ state: "waiting" });
+  release();
+  await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
+  expect(await standing()).toEqual({ state: "unfinished", why: "it ended without a report" });
+
+  const reviewed = async (severities: ("info" | "warning" | "error")[]) => {
+    reports(t, "checker", severities);
+    await t.s.look(t.projectId);
+    await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
+  };
+  t.moveTo("c2");
+  expect(await standing()).toEqual({ state: "waiting" });
+  await reviewed([]);
+  expect(await standing()).toMatchObject({ state: "clear" });
+  // where there is no pull request, the branch's tip here is what would merge
+  expect(await standing(null)).toEqual({ state: "clear", head: "c2" });
+  // the pull request is at a commit this machine does not have
+  expect(await standing("elsewhere")).toEqual({ state: "unfinished", why: "the commit to merge is not the one here, so it was not read" });
+
+  // a second look at the same commit that breaks off takes nothing from the first
+  reports(t, "checker", null);
+  await t.over((await t.s.review(t.projectId, t.item.id)).id);
+  expect(await standing()).toMatchObject({ state: "clear" });
+
+  t.moveTo("c3");
+  await reviewed(["warning", "error", "error"]);
+  expect(await standing()).toEqual({ state: "errors", errors: 2 });
+  for (const comment of t.s.comments(t.projectId, t.item.id)) if (comment.finding?.severity === "error") t.s.edit(t.projectId, comment.id, { state: "resolved" });
+  expect(await standing()).toMatchObject({ state: "clear" });
+
+  // what an older commit's review found is for the newer one's to say
+  t.moveTo("c4");
+  await reviewed(["error"]);
+  t.moveTo("c5");
+  await reviewed(["warning"]);
+  expect(await standing()).toMatchObject({ state: "clear" });
+  await t.ctx.fiber.dispose();
+});
+
+it("holds such a merge while findings go to the ticket's agent and it works on them", async () => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true, autoHandBack: true } });
+  t.working("writer");
+  reports(t, "checker", ["warning"]);
+  let release = () => {};
+  t.scripts.set("writer", () => new Promise<void>((resolve) => (release = resolve)));
+  const seen: string[] = [];
+  t.ctx.on("changeReview/changed", () => void t.s.standing(t.projectId, t.item.id, "c1").then((standing) => seen.push(standing.state)));
+  await t.s.look(t.projectId);
+  await until(() => t.told.some((told) => told.engine === "writer"));
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "waiting" });
+  await settle();
+  expect(new Set(seen)).toEqual(new Set(["waiting"]));
+  release();
+  await until(() => !t.ctx.agent.activeRuns().length);
+  // it changed nothing: the review of that commit stands
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toMatchObject({ state: "clear" });
+  await t.ctx.fiber.dispose();
+});
+
+it("stops waiting for a review that goes on failing to start, and lets the next ticket have its own", async () => {
+  const t = await machine({ engines: ["blunt"], status: "verifying", prefs: { autoReview: true } });
+  const clock = Date.now;
+  let ahead = 0;
+  const later = (minutes: number) => (ahead += minutes * 60_000);
+  vi.spyOn(Date, "now").mockImplementation(() => clock() + ahead);
+  const standing = () => t.s.standing(t.projectId, t.item.id, "c1");
+  // a burst of looks is one moment's trouble, however many
+  for (let i = 0; i < 3; i += 1) await t.s.look(t.projectId);
+  expect(await standing()).toEqual({ state: "waiting" });
+  // long ago is no reason either, and neither are two moments far apart
+  later(30);
+  expect(await standing()).toEqual({ state: "waiting" });
+  await t.s.look(t.projectId);
+  expect(await standing()).toEqual({ state: "waiting" });
+  later(6);
+  await t.s.look(t.projectId);
+  later(6);
+  await t.s.look(t.projectId);
+  expect(await standing()).toEqual({ state: "unfinished", why: "No coding agent here can review: Blunt: it has no read-only mode" });
+  // it went on for ten minutes, but that was half an hour ago
+  later(30);
+  expect(await standing()).toEqual({ state: "waiting" });
+  // a newer commit is tried anew
+  t.moveTo("c2");
+  expect(await t.s.standing(t.projectId, t.item.id, "c2")).toEqual({ state: "waiting" });
+
+  const second = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Second", status: "verifying", workType: "coding", by: "human" });
+  t.ctx.codeLink.store.upsertLink(t.projectId, { itemId: second.id, repoId: t.repo.id, branch: "al-2/second" }, { source: "mcp", headSha: "c2" });
+  const asked: string[] = [];
+  const review = t.s.review.bind(t.s);
+  t.s.review = (projectId, itemId, opts) => (asked.push(itemId), review(projectId, itemId, opts));
+  await t.s.look(t.projectId);
+  expect(asked.sort()).toEqual([t.item.id, second.id].sort());
+  await t.ctx.fiber.dispose();
+});
+
+it("reviews a commit again when the app closed under its review and a merge waits on it", async () => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true } });
+  const thread = t.ctx.agent.newThread(t.projectId, "checker", null, { title: "Review" });
+  t.dbFor(t.projectId)
+    .prepare("INSERT INTO plugin_changereview_reviews (id, project_id, item_id, delivery, engine, same, thread_id, heads, asked_by, started_at) VALUES ('left', ?, ?, ?, 'checker', 0, ?, ?, 'auto', 1)")
+    .run(t.projectId, t.item.id, t.link.delivery, thread.id, JSON.stringify({ [t.link.id]: { head: "c1", seen: "c1" } }));
+  t.ctx.emit("db/opened", t.projectId);
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ state: "failed", interrupted: true });
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "waiting" });
+  reports(t, "writer", []);
+  await t.s.look(t.projectId);
+  const [again] = t.s.reviews(t.projectId, t.item.id);
+  expect(again!.id).not.toBe("left");
+  await t.over(again!.id);
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toMatchObject({ state: "clear" });
+  await t.ctx.fiber.dispose();
+});
+
+it("does not let a review speak for a commit when its branch was elsewhere at one of its reads", async () => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true } });
+  const read = (input: TurnInput, io: TurnIO) => (input.input.kind === "text" && input.input.text.startsWith("<review-request") ? io.tools.execute("read_review_changes", { key: t.item.key }) : null);
+  t.scripts.set("writer", async (input, io) => {
+    t.tip.sha = "harmless";
+    await read(input, io);
+    t.tip.sha = "c1";
+    await io.tools.execute("submit_review_findings", { key: t.item.key, findings: [] });
+  });
+  await t.s.look(t.projectId);
+  await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ reported: true, heads: { [t.link.id]: { head: "c1", strayed: true } } });
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "waiting" });
+
+  // read again, where it stands still
+  t.scripts.set("writer", async (input, io) => {
+    await read(input, io);
+    await io.tools.execute("submit_review_findings", { key: t.item.key, findings: [] });
+  });
+  await t.s.look(t.projectId);
+  expect(t.s.reviews(t.projectId, t.item.id)).toHaveLength(2);
+  await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "clear", head: "c1" });
+  await t.ctx.fiber.dispose();
+});
+
+it("says a review waits behind another ticket's", async () => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true } });
+  const second = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Second", status: "verifying", workType: "coding", by: "human" });
+  t.ctx.codeLink.store.upsertLink(t.projectId, { itemId: second.id, repoId: t.repo.id, branch: "al-2/second" }, { source: "mcp", headSha: "c1" });
+  let release = () => {};
+  t.scripts.set("writer", () => new Promise<void>((resolve) => (release = resolve)));
+  const first = await t.s.review(t.projectId, t.item.id);
+  await until(() => t.told.length === 1);
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "waiting" });
+  expect(await t.s.standing(t.projectId, second.id, "c1")).toEqual({ state: "waiting", queued: true });
+  release();
+  await t.over(first.id);
+  await t.ctx.fiber.dispose();
+});
+
+it.each([
+  ["read nothing", {}, null],
+  ["asked for a file the change does not have", {}, { path: "no/such.ts" }],
+  ["was shown an empty change", { nothingShown: true }, {}]
+])("takes no word of a review that %s", async (_what, opts, read) => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true }, ...opts });
+  t.scripts.set("writer", async (_input, io) => {
+    if (read) await io.tools.execute("read_review_changes", { key: t.item.key, ...read });
+    await io.tools.execute("submit_review_findings", { key: t.item.key, findings: [] });
+  });
+  await t.s.look(t.projectId);
+  await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "unfinished", why: "it reported without reading the change" });
+  await t.ctx.fiber.dispose();
+});

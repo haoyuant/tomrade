@@ -20,7 +20,7 @@ export interface OpenPrResult {
 }
 
 /** Why a merge did not go through: what the person (or the agent) can do about it hangs on this. */
-export type MergeCause = "conflict" | "dirty" | "no-branch" | "no-pr" | "no-checkout" | "no-gh" | "moved" | "refused" | "policy";
+export type MergeCause = "conflict" | "dirty" | "no-branch" | "no-pr" | "no-checkout" | "no-gh" | "moved" | "refused" | "policy" | "checks";
 
 /** What a pull request's checks say: `none` when nothing runs on it, `unknown` when they could not be read. */
 export type PrChecks = "none" | "pending" | "passed" | "failed" | "unknown";
@@ -31,6 +31,8 @@ export interface PrStanding {
   head: string | null;
   /** GitHub could not be asked just now: worth another look, where any other `unknown` is an answer. */
   unread?: true;
+  /** Nothing is red or running, on a commit first seen only just now: GitHub may not have listed all its checks, or any, yet. */
+  early?: true;
 }
 
 /** Which commit a merge is for. */
@@ -103,6 +105,8 @@ export interface LandingDeps {
   reevaluate: (projectId: string, itemId: string, repoId: string) => void;
   scan: (projectId: string) => Promise<ScanSummary>;
   worktreeOf: (projectId: string, itemId: string) => string | null;
+  /** How long after a commit is first seen its list of checks counts as whole. */
+  listedMs: number;
 }
 
 /** Getting a ticket's branch in: whether agents may merge, a local merge without a remote, and a pull request. */
@@ -116,6 +120,9 @@ export class Landing {
   private readonly reevaluate: LandingDeps["reevaluate"];
   private readonly scan: LandingDeps["scan"];
   private readonly worktreeOf: LandingDeps["worktreeOf"];
+  private readonly listedMs: number;
+  /** Since when each pull request is seen at its commit, by code link. */
+  private readonly firstSeen = new Map<string, { head: string; at: number }>();
 
   constructor(deps: LandingDeps) {
     this.ctx = deps.ctx;
@@ -127,6 +134,7 @@ export class Landing {
     this.reevaluate = deps.reevaluate;
     this.scan = deps.scan;
     this.worktreeOf = deps.worktreeOf;
+    this.listedMs = deps.listedMs;
   }
 
   private currentLinks(projectId: string, itemId: string): CodeLinkView[] {
@@ -177,7 +185,7 @@ export class Landing {
    * with a clean tree, or not checked out at all (a temporary worktree). A
    * conflict is aborted. `agent`: asked by an agent, which needs agent merging on.
    */
-  async mergeLocal(projectId: string, itemId: string, opts: { agent?: boolean } = {}): Promise<MergeLocalResult> {
+  async mergeLocal(projectId: string, itemId: string, opts: { agent?: boolean; head?: string | null } = {}): Promise<MergeLocalResult> {
     const w = this.words();
     const no = (message: string, cause: MergeCause): MergeLocalResult => ({ merged: false, sha: null, message, cause });
     const item = this.ctx.items.get(projectId, itemId);
@@ -195,6 +203,11 @@ export class Landing {
     if (await new GitFolder(this.git, checkout).remoteUrl()) return no(w("mergeHasRemote", { repo: repo.name }), "no-pr");
     if (opts.agent && !this.store.repoState(projectId, repo.id)?.agentMerge) return no(w("mergeAgentOff", { repo: repo.name }), "policy");
 
+    if (opts.head) {
+      const tip = (await this.git(["rev-parse", "--verify", "--quiet", `refs/heads/${link.branch}`], { cwd: checkout, ok: true })).stdout.trim();
+      if (tip !== opts.head) return no(w("mergePrMoved", { pr: link.branch, sha: tip.slice(0, 7) }), "moved");
+    }
+    const from = opts.head ?? link.branch;
     const list = await this.git(["worktree", "list", "--porcelain"], { cwd: checkout, ok: true });
     const holder = list.stdout.split("\n\n").map((block) => ({ path: /^worktree (.+)$/m.exec(block)?.[1], branch: /^branch (.+)$/m.exec(block)?.[1] })).find((b) => b.branch === `refs/heads/${base}`)?.path;
     let cwd = holder;
@@ -214,11 +227,11 @@ export class Landing {
     try {
       const head = async () => (await this.git(["rev-parse", "HEAD"], { cwd: cwd! })).stdout.trim();
       let message: string;
-      if ((await this.git(["merge-base", "--is-ancestor", link.branch, "HEAD"], { cwd, ok: true })).code === 0) {
+      if ((await this.git(["merge-base", "--is-ancestor", from, "HEAD"], { cwd, ok: true })).code === 0) {
         message = w("mergeAlready", { branch: link.branch, base });
       } else {
         // The subject leads with the key, so the commit also reads as this ticket's on any later scan.
-        const merged = await this.git(["merge", "--no-ff", "-m", `${item.key}: ${item.title}`, "-m", `Merge branch '${link.branch}'`, link.branch], { cwd, ok: true });
+        const merged = await this.git(["merge", "--no-ff", "-m", `${item.key}: ${item.title}`, "-m", `Merge branch '${link.branch}'`, from], { cwd, ok: true });
         if (merged.code !== 0) {
           const conflicted = (await this.git(["diff", "--name-only", "--diff-filter=U"], { cwd, ok: true })).stdout.trim().split("\n").filter(Boolean);
           await this.git(["merge", "--abort"], { cwd, ok: true });
@@ -250,7 +263,7 @@ export class Landing {
     const links = this.currentLinks(projectId, itemId).filter((l) => l.branch && !l.mergedSha && l.prState !== "merged");
     const link = primaryOf(links);
     const repo = link ? this.ctx.repos.get(projectId, link.repoId) : null;
-    if (link && repo && this.store.repoState(projectId, repo.id)?.remote === "none") return this.mergeLocal(projectId, itemId);
+    if (link && repo && this.store.repoState(projectId, repo.id)?.remote === "none") return this.mergeLocal(projectId, itemId, { head: opts.head });
     return this.mergePr(projectId, itemId, opts);
   }
 
@@ -269,10 +282,22 @@ export class Landing {
     try {
       const env = await this.ctx.github.environment(this.git, cwd);
       const view = JSON.parse(await exec("gh", ["pr", "view", pr.prUrl, "--json", "statusCheckRollup,headRefOid"], cwd, env)) as { statusCheckRollup?: CheckRollup[]; headRefOid?: string };
-      return view.headRefOid ? { checks: rollupChecks(view.statusCheckRollup ?? []), head: view.headRefOid } : only("unknown");
+      const head = view.headRefOid;
+      if (!head) return only("unknown");
+      const checks = rollupChecks(view.statusCheckRollup ?? []);
+      const early = this.early(pr.id, head);
+      return { checks, head, ...(early && (checks === "none" || checks === "passed") ? { early } : {}) };
     } catch (err) {
       return { ...only("unknown"), ...(DEFINITE.test(errorMessage(err)) ? {} : { unread: true }) };
     }
+  }
+
+  private early(linkId: string, head: string): boolean {
+    const now = Date.now();
+    const seen = this.firstSeen.get(linkId);
+    const at = seen?.head === head ? seen.at : now;
+    this.firstSeen.set(linkId, { head, at });
+    return now - at < this.listedMs;
   }
 
   /** What the ticket's delivery changed, read from git; null when git no longer has it to show. `patch` stops at `maxBytes`. */

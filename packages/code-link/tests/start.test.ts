@@ -2744,6 +2744,13 @@ describe("starting tickets from a conversation", () => {
     expect(codeLink.mergeNotices()).toEqual([]);
   });
 
+  it("merges a branch without a remote only at the commit it is asked for", { timeout: 30_000 }, async () => {
+    const { codeLink, project, a } = await deliveredAndClashing(false);
+    expect(await codeLink.merge(project.id, a.id, { head: "0".repeat(40) })).toMatchObject({ merged: false, cause: "moved" });
+    const tip = (await codeLink.changes(project.id, a.id))!.head;
+    expect(await codeLink.merge(project.id, a.id, { head: tip })).toMatchObject({ merged: false, cause: "conflict" });
+  });
+
   it("leaves a conflict its session could not settle to the person, waiting on them, after sending it back twice", { timeout: 30_000 }, async () => {
     const { codeLink, ctx, agent, project, a, thread } = await deliveredAndClashing(false);
     expect(await codeLink.land(project.id, a.id)).toMatchObject({ resolving: true });
@@ -2860,7 +2867,9 @@ describe("starting tickets from a conversation", () => {
     await ctx.plugin(Herdr, { reconnectMs: 30, socket: fake.socket, bin: fake.bin });
     await settle();
     const item = ticket("Hand off to a cell");
-    const started = await codeLink.start(project.id, item.id, { mode: "run" });
+    // who asked, and that it merges once done, go wherever the conversation goes
+    const asked = { requestedBy: agent.newThread(project.id, "fake").id, autoMerge: true };
+    const started = await codeLink.start(project.id, item.id, { mode: "run", ...asked });
     expect(started).toMatchObject({ ok: true, mode: "run" });
     const threadId = started.ok ? started.threadId! : "";
     await until(() => agent.store.run(project.id, started.ok ? started.runId! : "")?.status === "done");
@@ -2883,7 +2892,7 @@ describe("starting tickets from a conversation", () => {
     const sessions = codeLink.sessionsOf(project.id, item.id);
     expect(sessions.find((s) => s.mode === "headless")).toMatchObject({ state: "ended" });
     const terminal = sessions.find((s) => s.mode === "terminal")!;
-    expect(terminal).toMatchObject({ state: "running", threadId, externalId: "fake-session-1", herdrPane: "w1:p1", itemIds: [item.id] });
+    expect(terminal).toMatchObject({ state: "running", threadId, externalId: "fake-session-1", herdrPane: "w1:p1", itemIds: [item.id], ...asked });
     expect(fake.of("workspace.create")).toEqual([{ cwd: started.ok ? started.cwd : "", label: project.name, focus: false }]);
     expect(fs.readFileSync(path.join(codeLink.sessionDir(terminal.id), "run.command"), "utf8")).toContain("--resume fake-session-1");
     expect(agent.store.thread(project.id, threadId)).toMatchObject({ surface: "code" });
@@ -2906,6 +2915,7 @@ describe("starting tickets from a conversation", () => {
     codeLink.sessions.event(project.id, terminal.id, { hook_event_name: "SessionStart", session_id: "fake-session-1", cwd: started.ok ? started.cwd : "" });
     codeLink.sessions.event(project.id, terminal.id, { hook_event_name: "SessionEnd" });
     expect(await codeLink.backToPanel(project.id, threadId)).toMatchObject({ ok: true, sessionId: terminal.id });
+    expect(codeLink.sessionsOf(project.id, item.id).find((s) => s.mode === "headless" && s.state !== "ended")).toMatchObject(asked);
     expect(agent.store.thread(project.id, threadId)).toMatchObject({ surface: "assistant" });
     const idle = codeLink.sessionsOf(project.id, item.id).find((s) => s.mode === "headless" && s.state === "idle");
     expect(idle).toMatchObject({ threadId, branch: terminal.branch, repoId: repo!.id, delivery: terminal.delivery, externalId: "fake-session-1" });
@@ -2915,6 +2925,17 @@ describe("starting tickets from a conversation", () => {
     expect(turns.at(-1)).toMatchObject({ threadId, cwd: started.ok ? started.cwd : "" });
     // the run was tracked on the ticket's session, as before the hand-off
     expect(codeLink.store.session(project.id, idle!.id)).toMatchObject({ state: "idle", externalId: "fake-session-1" });
+    // handed to a CLI agent it merges once done too; started again elsewhere without that, coming back does not bring it back
+    const handed = await codeLink.toCli(project.id, threadId, "fake-code");
+    expect(handed).toMatchObject({ ok: true });
+    const cell = codeLink.store.session(project.id, handed.ok ? handed.sessionId : "")!;
+    expect(cell).toMatchObject({ mode: "terminal", ...asked });
+    const later = codeLink.store.createSession(project.id, { repoId: repo!.id, delivery: cell.delivery, branch: cell.branch, itemIds: [item.id], mode: "headless", agent: "fake", threadId: null, device: ctx.hub.deviceId });
+    codeLink.store.patchSession(project.id, later.id, { state: "ended" });
+    fs.writeFileSync(path.join(codeLink.sessionDir(cell.id), "exited"), "");
+    ctx.bail("agent/before-send", agent.store.thread(project.id, threadId)!);
+    expect(await codeLink.backToPanel(project.id, threadId)).toMatchObject({ ok: true });
+    expect(codeLink.sessionsOf(project.id, item.id).find((s) => s.mode === "headless" && s.state === "idle")).toMatchObject({ requestedBy: asked.requestedBy, autoMerge: false });
     fake.close();
   });
 });

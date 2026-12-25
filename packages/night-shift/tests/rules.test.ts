@@ -317,6 +317,7 @@ describe("an outage", () => {
     const at = (now: number) => advance(shiftOf([back]), world({ A: { status: "doing", session: session("running") } }), now).shift.tickets[0]!.outages;
     expect([at(T0 + 60_000), at(T0 + OUTAGE_WAIT_MAX_MS + 1)]).toEqual([4, 4]);
     expect(requeued(back, T0).outages).toBeUndefined();
+    expect(requeued({ ...back, reviewWaits: 45, reviewQueued: 9 }, T0)).toMatchObject({ reviewWaits: 0, reviewQueued: 0 });
   });
 
   it("met by the run that a lifted limit took up again is waited out too", () => {

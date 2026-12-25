@@ -1,7 +1,7 @@
 import type { MessageKey } from "~/lib/i18n";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {} from "@tomradex/code-link";
-import type { ConnectAgent, ConnectMode, LeftBranch, MergeCheckView, RepoPolicyPatch, StartBatchRequest, StartOptions, WorktreeGroup, WorktreeHold, WorktreeRemoval, WorktreeView } from "@tomradex/code-link";
+import type { ConnectAgent, ConnectMode, LeftBranch, MergeCheckView, PrChecks, RepoPolicyPatch, StartBatchRequest, StartOptions, WorktreeGroup, WorktreeHold, WorktreeRemoval, WorktreeView } from "@tomradex/code-link";
 import { invoke } from "./api";
 import { invalidateWorkspace, keys } from "./queries";
 import { reportAction } from "./analytics";
@@ -302,6 +302,20 @@ export function useMergeTicket(projectId: string) {
       void qc.invalidateQueries({ queryKey: keys.codeLink.all(projectId) });
       invalidateWorkspace(qc, projectId);
     }
+  });
+}
+
+/** Green, no checks, or no pull request: a red run may be run again, and an answer that could not be read may come. */
+export const prChecksSettled = (checks: PrChecks | null | undefined): boolean => checks === "passed" || checks === "none" || checks === null;
+
+/** How the checks on a delivered ticket's pull request stand: asked anew when its card's state changes, and each minute until they are settled. */
+export function usePrChecks(projectId: string, itemId: string, card: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.codeLink.prChecks(projectId, itemId, card),
+    queryFn: () => invoke("codeLink.prChecks", projectId, itemId),
+    enabled,
+    staleTime: 30_000,
+    refetchInterval: (query) => (prChecksSettled(query.state.data) ? false : 60_000)
   });
 }
 
