@@ -35,6 +35,20 @@ export interface Wakeup {
   outcome: string | null;
 }
 
+/** A pending wake-up as a list of the project's shows it. */
+export interface UpcomingWakeup {
+  id: string;
+  threadId: string;
+  /** The conversation's title; empty when it has none. */
+  conversation: string;
+  /** When, or on what, in the person's language. */
+  trigger: string;
+  on: WakeupTrigger;
+  note: string;
+  /** It waits until the conversation goes on. */
+  rests: boolean;
+}
+
 interface Row {
   id: string;
   project_id: string;
@@ -182,6 +196,17 @@ export class Wakeups {
     return [...pending, ...done].map(view);
   }
 
+  /** The project's pending wake-ups, soonest first, those that wait for a ticket last. One whose conversation is closed is not coming. */
+  upcoming(projectId: string, now = Date.now()): UpcomingWakeup[] {
+    if (!this.ctx.db.has(projectId)) return [];
+    const rows = this.db(projectId).prepare("SELECT * FROM plugin_schedules_wakeups WHERE project_id = ? AND state = 'pending' ORDER BY due_at IS NULL, due_at, created_at").all(projectId) as Row[];
+    return rows.map(view).flatMap((w) => {
+      const thread = this.ctx.agent.store.thread(projectId, w.threadId);
+      if (!thread || this.closed(projectId, thread)) return [];
+      return [{ id: w.id, threadId: w.threadId, conversation: thread.title, trigger: describe(w.trigger, this.locale(), now), on: w.trigger, note: w.note, rests: !this.busy(projectId, thread) && this.rests(projectId, thread) }];
+    });
+  }
+
   hasPending(projectId: string, threadId: string): boolean {
     if (!this.ctx.db.has(projectId)) return false;
     return !!this.db(projectId).prepare("SELECT 1 FROM plugin_schedules_wakeups WHERE thread_id = ? AND state = 'pending' LIMIT 1").get(threadId);
@@ -235,12 +260,25 @@ export class Wakeups {
    * has run in it since.
    */
   private held(projectId: string, thread: ThreadSummary): boolean {
+    return this.busy(projectId, thread) || this.rests(projectId, thread);
+  }
+
+  private busy(projectId: string, thread: ThreadSummary): boolean {
     const { agent } = this.ctx;
-    return agent.activeRuns().some((a) => a.thread.id === thread.id)
-      || !!agent.store.pending(projectId, thread.id)
+    return agent.activeRuns().some((a) => a.thread.id === thread.id) || !!agent.store.runningElsewhere(projectId, thread.id);
+  }
+
+  /** The agent refuses a turn here: archived, or its ticket is done. */
+  private closed(projectId: string, thread: ThreadSummary): boolean {
+    return thread.archived || (!!thread.itemId && !thread.execution && this.ctx.items.get(projectId, thread.itemId)?.status === "done");
+  }
+
+  /** Time alone does not end it: the person, or a new run, has to. */
+  private rests(projectId: string, thread: ThreadSummary): boolean {
+    const { agent } = this.ctx;
+    return !!agent.store.pending(projectId, thread.id)
       || !!(thread.itemId && this.ctx.items.get(projectId, thread.itemId)?.humanLocked)
       || !agent.store.mayWake(projectId, thread.id)
-      || !!agent.store.runningElsewhere(projectId, thread.id)
       || !!this.ctx.bail("agent/before-send", thread);
   }
 

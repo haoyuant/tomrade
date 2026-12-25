@@ -243,6 +243,7 @@ export const keys = {
     all: (projectId: string) => ["schedules", projectId] as const,
     templates: (projectId: string) => ["schedules", projectId, "templates"] as const,
     list: (projectId: string) => ["schedules", projectId, "list"] as const,
+    wakeups: (projectId: string) => ["schedules", projectId, "wakeups"] as const,
     runs: (projectId: string, templateId: string) => ["schedules", projectId, "runs", templateId] as const,
     suggestions: (locale: string) => ["schedules", "suggestions", locale] as const
   },

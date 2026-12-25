@@ -24,6 +24,12 @@ export function useSchedules(projectId: string) {
   return useQuery({ queryKey: keys.schedules.list(projectId), queryFn: () => invoke("schedules.list", projectId), retry: false });
 }
 
+/** Read again now and then: whether one rests follows its conversation, which says nothing here when it changes. */
+export function useWakeups(projectId: string) {
+  useLive(projectId);
+  return useQuery({ queryKey: keys.schedules.wakeups(projectId), queryFn: () => invoke("schedules.wakeups", projectId), retry: false, refetchInterval: 30_000 });
+}
+
 export const useTemplateRuns = (projectId: string, templateId: string | null) =>
   useQuery({ queryKey: keys.schedules.runs(projectId, templateId ?? ""), queryFn: () => invoke("schedules.runs", projectId, templateId!, 5), enabled: !!templateId });
 
@@ -58,6 +64,7 @@ export function useTemplateActions(projectId: string) {
     }),
     schedule: useMutation({ mutationFn: (input: ScheduleInput) => invoke("schedules.create", projectId, input), onSuccess: done }),
     reschedule: useMutation({ mutationFn: ({ id, input }: { id: string; input: ScheduleInput }) => invoke("schedules.update", projectId, id, input), onSuccess: done }),
+    cancelWakeup: useMutation({ mutationFn: (id: string) => invoke("schedules.cancelWakeup", projectId, id), onSettled: done }),
     unschedule: useMutation({ mutationFn: (id: string) => invoke("schedules.remove", projectId, id), onSuccess: done })
   };
 }

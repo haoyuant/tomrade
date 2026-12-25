@@ -5,7 +5,7 @@ import type {} from "@tomradex/items";
 import type {} from "@tomradex/oplog";
 import { defineTool, requireProjectId } from "@tomradex/tools";
 import { backlogSource, staleFacts } from "./backlog.js";
-import { capped, type DigestFact, type DigestPosition, type DigestReading, type DigestSince, type DigestSource } from "./facts.js";
+import { AHEAD, chosen, type DigestFact, type DigestPosition, type DigestReading, type DigestSince, type DigestSource } from "./facts.js";
 
 declare module "cordis" {
   interface Context {
@@ -77,7 +77,7 @@ export class Digest extends Service {
           name: "read_digest",
           title: "What changed",
           description: [
-            "What changed in the project since the person was last told, gathered without a model: each ticket that moved (once, with where it started and where it ended up), the tickets agents filed, the tickets a closed blocker freed, the ones nothing has happened on for days, and what other plugins report: merges and green pull requests, failed sessions, what waits on the person, the inbox.",
+            "What changed in the project since the person was last told, gathered without a model: each ticket that moved (once, with where it started and where it ended up), the tickets agents filed, the tickets a closed blocker freed, the ones nothing has happened on for days, and what other plugins report: merges and green pull requests, failed sessions, what waits on the person, the inbox, and, in section `ahead`, what will go on by itself: pending wake-ups and tickets an auto run holds behind another. What another conversation's wake-up is for is not given: the Routines screen lists it for the person.",
             "Call it once when the person asks what is up, what happened or where things stand, instead of listing tickets and sessions yourself.",
             "`new` marks what was not told before; a fact that is not new still stands. `more` counts facts left out for length.",
             "Reading it counts as telling the person: the next reading, by you or by anything else, starts from here, so pass on everything that is new. Pass peek: true when you read for yourself and will not tell them."
@@ -95,7 +95,10 @@ export class Digest extends Service {
               asOf: iso(reading.asOf),
               new: reading.facts.filter((f) => f.new).length,
               more: reading.more,
-              facts: reading.facts.map(({ id: _id, itemId: _itemId, at, ...fact }) => ({ ...fact, ...(at ? { at: iso(at) } : {}) }))
+              facts: reading.facts.map(({ id: _id, itemId: _itemId, threadId, at, ...fact }) => {
+                const { conversation: _conversation, text: _text, ...plain } = fact.data;
+                return { ...fact, ...(threadId && threadId !== inv.run?.threadId ? { data: plain } : {}), ...(at ? { at: iso(at) } : {}) };
+              })
             };
           }
         })
@@ -130,7 +133,7 @@ export class Digest extends Service {
     }
     const all = [...given.flat(), ...staleFacts(this.home.items.listAll(projectId), lastSeen, now, this.config.staleDays)];
     const seen = new Set(told?.seen ?? []);
-    const facts = capped(all).map((f) => ({ ...f, new: !seen.has(f.id) }));
+    const facts = chosen(all).map((f) => ({ ...f, new: f.section !== AHEAD && !seen.has(f.id) }));
     return { projectId, asOf: now, since, facts, more: all.length - facts.length, position: { seq, seen: facts.map((f) => f.id) } };
   }
 

@@ -17,6 +17,7 @@ import type {} from "@tomradex/settings";
 import { contract, errorMessage, localeOf } from "@tomradex/contracts";
 import { defineTool, requireProjectId } from "@tomradex/tools";
 import { HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, judgeUser, leftToPerson, renderBrief, type BriefSpend, type Delivery, type HandoverFile, type SpendLine } from "./brief.js";
+import { aheadFacts } from "./digest.js";
 import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js";
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
@@ -322,6 +323,10 @@ export class NightShifts extends Service {
       });
     });
     this.home.inject(["tools"], (ctx) => this.registerTools(ctx));
+    this.home.inject(["digest"], (ctx) => void ctx.digest.source({ id: "nightShift", facts: (projectId) => {
+      const shift = this.running(projectId);
+      return aheadFacts(shift, (itemId) => this.openBlockers(shift!, this.home.items.get(projectId, itemId)));
+    } }));
     // A run's own word on reviews holds for its tickets while it goes, and leaves everyone's settings as they were.
     this.home.inject(["changeReview"], (ctx) => {
       ctx.effect(() => ctx.changeReview.runPrefs((projectId, itemId) => {
@@ -912,17 +917,21 @@ export class NightShifts extends Service {
     }, delay);
   }
 
+  private openBlockers(shift: NightShift, item: Item | null): TicketFacts["blockers"] {
+    return (item?.blockedBy ?? []).flatMap((id) => {
+      const upstream = this.home.items.get(shift.projectId, id);
+      if (!upstream || upstream.status === "done" || upstream.status === "cancelled") return [];
+      const elsewhere = (upstream.status === "doing" || upstream.status === "verifying") && !shift.tickets.some((t) => t.itemId === id);
+      return [{ itemId: id, key: upstream.key, ...(elsewhere ? { elsewhere } : {}) }];
+    });
+  }
+
   private factsOf(shift: NightShift, now: number): (itemId: string) => TicketFacts {
     const { projectId } = shift;
     const cache = new Map<string, TicketFacts>();
     const read = (ticket: ShiftTicket): TicketFacts => {
       const item = this.home.items.get(projectId, ticket.itemId);
-      const blockers = (item?.blockedBy ?? []).flatMap((id) => {
-        const upstream = this.home.items.get(projectId, id);
-        if (!upstream || upstream.status === "done" || upstream.status === "cancelled") return [];
-        const elsewhere = (upstream.status === "doing" || upstream.status === "verifying") && !shift.tickets.some((t) => t.itemId === id);
-        return [{ itemId: id, key: upstream.key, ...(elsewhere ? { elsewhere } : {}) }];
-      });
+      const blockers = this.openBlockers(shift, item);
       const parked = ticket.threadId ? this.home.agent.parked(projectId, ticket.threadId) : null;
       const interrupted = !!ticket.threadId && !!this.home.agent.store.interruptedRun(projectId, ticket.threadId);
       // A limit past its time has lifted, whether or not its timer has said so yet.
