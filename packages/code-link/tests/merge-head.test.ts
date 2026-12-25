@@ -213,7 +213,7 @@ describe.skipIf(process.platform === "win32")("merging a pull request", () => {
     gh.answer("pr view", { stderr: "HTTP 502" } as never);
     expect(await t.codeLink.land(t.projectId, t.itemId)).toMatchObject({ merged: false, cause: "refused" });
     expect(await t.codeLink.prStanding(t.projectId, t.itemId)).toEqual({ checks: "unknown", head: null, unread: true });
-    gh.answer("pr view", { stderr: "To get started with GitHub CLI, please run:  gh auth login" } as never);
+    gh.answer("pr view", { stderr: "HTTP 401: Bad credentials (https://api.github.com/graphql)" } as never);
     expect(await t.codeLink.prStanding(t.projectId, t.itemId)).toEqual({ checks: "unknown", head: null });
     gh.answer("pr view", { stderr: "HTTP 502" } as never);
     expect(await t.codeLink.merge(t.projectId, t.itemId, { head: null })).toMatchObject({ merged: false, cause: "refused" });

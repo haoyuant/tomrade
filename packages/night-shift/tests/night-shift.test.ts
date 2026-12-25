@@ -188,18 +188,37 @@ it("looks again at a pull request that could not be read, and refuses at once on
   }
 });
 
-it("a remote that cannot be reached at Start is an outage: the ticket is tried again, as a first start", async () => {
+it("an outage met while starting is waited out: the ticket is tried again, as a first start", async () => {
   const t = await boot();
   try {
     const a = t.make("A");
     t.s.start(t.project.id, { itemIds: [a.id] });
-    t.code.refuse = { gate: "remote", message: "origin is unreachable from this checkout (ssh: connect to host github.com port 22: Operation timed out)" };
+    t.code.refuse = { gate: "engine", message: "TypeError: fetch failed" };
     await t.s.tick();
     expect(t.s.current(t.project.id)).toMatchObject({ failStreak: 0, tickets: [{ state: "limited", why: { kind: "outage" } }] });
     t.code.refuse = null;
     await t.s.tick(Date.now() + 3 * 60_000);
     expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ state: "running", threadId: `th-${a.id}` });
     expect(t.code.starts[1]!.opts.message).toContain("report_finding");
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("a limit that has just lifted still holds its ticket until the conversation goes on", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    t.s.start(t.project.id, { itemIds: [a.id], mode: "run" });
+    await t.s.tick();
+    const until = Date.now() + 60_000;
+    vi.spyOn(t.ctx.agent, "parked").mockReturnValue({ threadId: `th-${a.id}`, runId: null, until, known: true, resume: true, attempt: 1 });
+    t.code.sessionsList[0]!.state = "idle";
+    await t.s.tick(until + 10_000);
+    expect(t.s.current(t.project.id)).toMatchObject({ status: "running", tickets: [{ state: "limited" }] });
+    t.code.sessionsList[0]!.state = "running";
+    await t.s.tick(until + 10_000);
+    expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ state: "running" });
   } finally {
     await t.ctx.fiber.dispose();
   }

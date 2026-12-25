@@ -36,7 +36,7 @@ export function remoteFailureDetail(stderr: string): string | null {
 export function classifyRemoteFailure(stderr: string): RemoteFailure {
   if (BROKEN_HELPER.test(stderr)) return "helper";
   if (/Authentication failed|could not read Username|Permission denied \(publickey\)|repository(?:\s+'[^']*'|\s+"[^"]*")?\s+not found|\b403\b|The requested URL returned error: 40[13]|Invalid username or token/i.test(stderr)) return "credentials";
-  if (/Could not resolve host|Connection timed out|Failed to connect|Connection refused|Network is unreachable/i.test(stderr)) return "network";
+  if (/Could not resolve host|(?:Connection|Operation) timed out|Connection (?:closed|reset)|No route to host|Failed to connect|Connection refused|Network is unreachable/i.test(stderr)) return "network";
   if (/unable to access/i.test(stderr)) return "network";
   return "unknown";
 }

@@ -28,7 +28,7 @@ export function cannotRetry(ticket: Pick<ShiftTicket, "state">): "going" | "sett
 
 /** A stopped ticket as it waits again: its conversation, branch, config and the agent it moved to stay, what the run counted against it does not. */
 export function requeued(ticket: ShiftTicket, now: number): ShiftTicket {
-  const { limit: _limit, approval: _approval, judged: _judged, judgement: _judgement, ...rest } = ticket;
+  const { limit: _limit, approval: _approval, judged: _judged, judgement: _judgement, outages: _outages, ...rest } = ticket;
   return { ...rest, state: "queued", why: null, startedAt: null, nudgedAt: null, resumes: 0, limitedUntil: null, merge: "none", mergeAt: null, mergeWaits: 0, conflictRetried: false, retriedAt: now };
 }
 

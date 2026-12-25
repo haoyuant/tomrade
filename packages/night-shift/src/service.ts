@@ -928,10 +928,10 @@ export class NightShifts extends Service {
       const interrupted = !!ticket.threadId && !!this.home.agent.store.interruptedRun(projectId, ticket.threadId);
       // A limit past its time has lifted, whether or not its timer has said so yet.
       const session = this.sessionFacts(shift, ticket);
-      // Its limit lifted while the app was closed: the thread goes on by itself a moment after opening.
-      const reopened = session?.state === "lost" && !!parked?.resume;
+      // The thread goes on by itself a moment after its limit lifts, or after the app opens again: until it does, it is still held.
+      const held = !!parked && (parked.until > now || (parked.resume && session?.state !== "running"));
       const handover = item?.status === "verifying" && !this.home.codeLink.deliveredInGit(projectId, ticket.itemId) ? { submission: awaiting(item)?.id ?? null } : null;
-      return { status: item?.status ?? null, blockers, session, parkedUntil: parked && (parked.until > now || reopened) ? parked.until : null, interrupted, outOfBalance: session?.state === "error" && looksOutOfBalance(session.summary), outage: session?.state === "error" && looksLikeOutage(session.summary), ...(handover ? { handover } : {}) };
+      return { status: item?.status ?? null, blockers, session, parkedUntil: held ? parked!.until : null, interrupted, outOfBalance: session?.state === "error" && looksOutOfBalance(session.summary), outage: session?.state === "error" && looksLikeOutage(session.summary), ...(handover ? { handover } : {}) };
     };
     return (itemId) => {
       const known = cache.get(itemId);
@@ -1134,18 +1134,18 @@ export class NightShifts extends Service {
 
   private async launch(shift: NightShift, ticket: ShiftTicket, opts: StartOptions, now: number, fields: Partial<ShiftTicket> = {}): Promise<NightShift> {
     const patch = (more: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...more } : t)) });
+    const refused = (text: string): NightShift => {
+      const down = looksLikeOutage(text) ? outage(ticket, text, now) : null;
+      return down?.state === "limited" ? patch(down) : failTicket(shift, ticket.itemId, { kind: "gate", text });
+    };
     try {
       const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, opts);
       if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, branch: result.branch || ticket.branch, ...fields });
       // Something filed a dependency since the look: it waits like any other blocked ticket.
       if (result.gate === "blocked") return patch({ state: "queued", startedAt: null, nudgedAt: null });
-      if (result.gate === "remote" && looksLikeOutage(result.message)) {
-        const down = outage(ticket, result.message, now);
-        if (down.state === "limited") return patch(down);
-      }
-      return failTicket(shift, ticket.itemId, { kind: "gate", text: result.message });
+      return refused(result.message);
     } catch (err) {
-      return failTicket(shift, ticket.itemId, { kind: "gate", text: errorMessage(err) });
+      return refused(errorMessage(err));
     }
   }
 
@@ -1256,9 +1256,9 @@ export class NightShifts extends Service {
     const patch = (fields: Partial<ShiftTicket>): ShiftTicket[] => shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...fields } : t));
     const unresolved = (): NightShift => ({ ...shift, failStreak: shift.failStreak + 1, tickets: patch({ state: "needs-you", merge: "refused", mergeAt: null, conflictRetried: true, why: { kind: "conflict-unresolved" } }) });
     if (ticket.conflictRetried) return unresolved();
+    const { how } = await this.how(shift, ticket);
     // A shift past its limits spends nothing more on it.
     if (shift.halt || this.stopped(shift)) return { ...shift, tickets: patch({ merge: "refused", mergeAt: null, why: { kind: "merge-conflict", text: message } }) };
-    const { how } = await this.how(shift, ticket);
     const entry = await this.home.codeLink.resolveMerge(shift.projectId, ticket.itemId, null, how).catch(() => null);
     if (!entry?.ok) return unresolved();
     return { ...shift, tickets: patch({ state: "running", why: null, merge: "none", mergeAt: null, mergeWaits: 0, conflictRetried: true, nudgedAt: now, threadId: entry.threadId ?? ticket.threadId }) };

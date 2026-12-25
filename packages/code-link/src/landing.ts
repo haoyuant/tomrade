@@ -42,7 +42,7 @@ export interface MergeOptions {
 }
 
 /** What gh says when asking again would get the same answer: no sign-in, no access, no such pull request. */
-const DEFINITE = /auth login|\b40[134]\b|not accessible|could not resolve to an? /i;
+const DEFINITE = /auth login|HTTP 40[134]\b|not accessible|could not resolve to an? /i;
 
 interface CheckRollup {
   status?: string | null;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_OUTAGES, MAX_RESUMES, MERGE_WAIT_MS, OUTAGE_WAIT_MAX_MS, OUTAGE_WAIT_MS, OVERTIME_MS, STALL_MS, START_GRACE_MS, advance, failTicket, outOfEngines, settingsFor, stepsBetween, takeOverLine, triedEngines, type NightShift, type SessionFacts, type ShiftSettings, type ShiftTicket, type TicketFacts } from "../src/rules.js";
+import { requeued } from "../src/edit.js";
 
 const T0 = 1_000_000;
 const ticket = (key: string, over: Partial<ShiftTicket> = {}): ShiftTicket => ({ itemId: key, key, title: key, state: "queued", why: null, threadId: null, branch: null, startedAt: null, nudgedAt: null, resumes: 0, limitedUntil: null, merge: "none", mergeAt: null, mergeWaits: 0, conflictRetried: false, ...over });
@@ -297,6 +298,24 @@ describe("an outage", () => {
     const reopened = { status: "doing" as const, session: session("lost") };
     expect(advance(shiftOf([limited]), world({ A: reopened }), T0).shift.tickets[0]).toMatchObject({ state: "limited" });
     expect(advance(shiftOf([limited]), world({ A: reopened }), T0 + 60_000).actions).toEqual([{ kind: "continue", itemId: "A" }]);
+  });
+
+  it("holds through a terminal agent's word that it is idle, and ends when it works or asks", () => {
+    const limited = started("A", { state: "limited", limit: { cause: "outage" }, limitedUntil: T0 + 60_000, why: { kind: "outage", text: "down" }, outages: 1 });
+    const state = (s: SessionFacts) => advance(shiftOf([limited], { mode: "terminal" }), world({ A: { status: "doing", session: { ...s, headless: false } } }), T0).shift.tickets[0]!.state;
+    expect([session("waiting"), session("idle"), session("running"), session("waiting", { asks: true })].map(state)).toEqual(["limited", "limited", "running", "needs-you"]);
+  });
+
+  it("is counted afresh after a long stretch of work, and when the person puts the ticket back", () => {
+    const back = started("A", { outages: 4 });
+    const at = (now: number) => advance(shiftOf([back]), world({ A: { status: "doing", session: session("running") } }), now).shift.tickets[0]!.outages;
+    expect([at(T0 + 60_000), at(T0 + OUTAGE_WAIT_MAX_MS + 1)]).toEqual([4, undefined]);
+    expect(requeued(back, T0).outages).toBeUndefined();
+  });
+
+  it("met by the run that a lifted limit took up again is waited out too", () => {
+    const limited = started("A", { state: "limited", limit: { cause: "limit" }, limitedUntil: T0 });
+    expect(advance(shiftOf([limited]), world({ A: down }), T0 + 60_000).shift.tickets[0]).toMatchObject({ limit: { cause: "outage" }, outages: 1 });
   });
 
   it("gives way to a usage limit met later", () => {

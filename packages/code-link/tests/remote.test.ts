@@ -36,6 +36,8 @@ describe("remote reachability", () => {
 
   it("keeps unknown errors separate and explains private repository visibility", () => {
     expect(classifyRemoteFailure("fatal: the remote end hung up unexpectedly")).toBe("unknown");
+    for (const line of ["ssh: connect to host github.com port 22: Operation timed out", "Connection closed by 140.82.113.3 port 22", "kex_exchange_identification: read: Connection reset by peer"])
+      expect(classifyRemoteFailure(`${line}\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.`)).toBe("network");
     expect(remoteFailureMessage("remote: Repository not found.")).toContain("private repository");
   });
 
