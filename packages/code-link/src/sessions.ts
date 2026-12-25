@@ -7,7 +7,7 @@ import type { Context } from "cordis";
 import type {} from "@tomradex/mcp";
 import type {} from "@tomradex/tools";
 import type { Author } from "@tomradex/domain";
-import { looksRateLimited, resetTime, type CliHookAnswer } from "@tomradex/agent";
+import { looksRateLimited, resetTime, type CliHookAnswer, type CliHookEvent } from "@tomradex/agent";
 import { parseBranch } from "./keys.js";
 import { promptTitle } from "@tomradex/engine-kit";
 import { recordOf } from "./titles.js";
@@ -75,6 +75,8 @@ interface HookPayload {
   transcript_path?: string;
   /** UserPromptSubmit: what the person said. */
   prompt?: string;
+  /** The subagent the hook ran in; the session's own agent sends none. */
+  agent_id?: string;
   /** What the agent itself calls the conversation, for agents that know a title before a transcript exists. */
   title?: string;
 }
@@ -128,6 +130,8 @@ export interface SessionsOptions {
   onEnded?(session: SessionView): void;
   /** The session just turned to the person for something — an approval, an answer — and says what. */
   onWaiting?(session: SessionView, ask: SessionAsk): void;
+  /** Words waiting for the session, for the answer to the hook it just posted; `notice` is for the person at its terminal. */
+  onAnswer?(session: SessionView, event: CliHookEvent): { text: string; notice: string } | null;
   /** The person spoke to the session for the first time, and said this. */
   onFirstPrompt?(session: SessionView, prompt: string): void;
   /** The agent stopped on a usage limit, lifting at `until` when it said; returns what the session's summary should say. */
@@ -585,7 +589,16 @@ export class Sessions {
     } catch (error) {
       this.ctx.logger("code-link").warn(`agent/cli-hook: ${errorMessage(error)}`);
     }
-    return hookReply(name, answerable ? mergeAnswers(own, answer) : own);
+    if (!answerable) return hookReply(name, own);
+    const merged = mergeAnswers(own, answer);
+    // A subagent's hook answers the subagent, and an answer that stops or continues the agent already carries its own word.
+    const word = merged.deny || merged.continue || p.agent_id ? null : this.options.onAnswer?.(session, event);
+    if (!word) return hookReply(name, merged);
+    const notice = session.agent === "claude-code" ? { notice: word.notice } : {};
+    if (event !== "stop") return hookReply(name, { ...merged, ...notice, context: [merged.context, word.text].filter(Boolean).join("\n\n") });
+    // It goes on instead of stopping.
+    this.touch(projectId, sessionId, { state: "running", activity: null });
+    return hookReply(name, { ...merged, ...notice, continue: word.text });
   }
 
   /** What a hook says about the session, recorded; and what Tomrade itself answers the agent. */

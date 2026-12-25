@@ -2608,6 +2608,36 @@ describe("starting tickets from a conversation", () => {
     };
   }
 
+  it("passes the person's words on to a ticket's session from a conversation, and nobody else's", { timeout: 30_000 }, async () => {
+    const folder = localRepo();
+    const world = await machine(null);
+    const { codeLink, ctx, agent, project, board, ticket } = world;
+    const { repo } = await ctx.repos.addFromFolder(project.id, folder);
+    world.boards.update(project.id, board.id, { repoId: repo.id });
+    const a = ticket("First thing");
+    const outcomes: unknown[] = [];
+    agent.engine(chatty("chatty", (text, io) => io.tools.execute(text.startsWith("start") ? "start_ticket" : "message_ticket", text.startsWith("start") ? { keys: [a.key] } : { key: a.key, ...(text === "list" ? {} : { message: text }) }), outcomes));
+    expect(ctx.tools.served("run").map((t) => t.name)).toContain("message_ticket");
+    expect(ctx.tools.served().map((t) => t.name)).not.toContain("message_ticket");
+
+    const thread = agent.newThread(project.id, "chatty", null, { title: "Buttons" });
+    const say = async (text: string, person = true) => {
+      const { runId } = agent.send(project.id, thread.id, { kind: "text", text }, person ? { requestId: `person:${text}`, source: { kind: "person" } } : undefined);
+      await expect.poll(() => agent.store.run(project.id, runId)?.status).toBe("done");
+      await untilRunsSettle(agent);
+      return outcomes.at(-1);
+    };
+    expect(await say("nobody there")).toMatchObject({ key: a.key, state: "not delivered", why: expect.stringContaining("start the ticket") });
+    await say("start it");
+    const session = codeLink.store.sessions(project.id, { itemId: a.id })[0]!;
+    expect(await say("the button says Save", false)).toMatch(/nobody asked for this/);
+    expect(await say("the button says Save")).toEqual({ key: a.key, state: "delivered" });
+    const said = agent.store.messages(project.id, session.threadId!).filter((m) => m.role === "user").map((m) => (m.block as { text: string }).text);
+    expect(said.at(-1)).toContain('from the conversation "Buttons"');
+    expect(said.filter((t) => t.includes("the button says Save"))).toHaveLength(1);
+    expect(await say("list")).toEqual({ key: a.key, waiting: [] });
+  });
+
   it("starts every ticket named with the conversation's own engine, offers each delivery's merge there under the ask policy, and merges on the person's word", { timeout: 30_000 }, async () => {
     const folder = localRepo();
     const world = await machine(null);

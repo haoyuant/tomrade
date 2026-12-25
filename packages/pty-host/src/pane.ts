@@ -3,7 +3,7 @@ import type { IBufferCell, Terminal as HeadlessTerminal } from "@xterm/headless"
 import type { TerminalFrame, TerminalMode, TerminalMouse, TerminalScroll } from "@tomradex/contracts";
 import type { DetectionInput } from "./detection.js";
 import { clampSize, type PaneInfo } from "./protocol.js";
-import { diffFrame, fullFrame, RowCache, type Screen } from "./render.js";
+import { diffFrame, fullFrame, renderRow, RowCache, type Screen } from "./render.js";
 
 const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
 
@@ -219,15 +219,15 @@ export class Pane {
     this.oscProgress = "";
   }
 
-  /** The last lines with something on them, styling stripped. */
-  tail(lines: number): string {
+  /** The last lines with something on them, styling stripped unless `styled`. */
+  tail(lines: number, styled = false): string {
     const buffer = this.term.buffer.active;
     const row = (y: number) => buffer.getLine(y)?.translateToString(true) ?? "";
     // From the end up, so a full scrollback is not read whole for a few lines.
     let last = buffer.length - 1;
     while (last >= 0 && !row(last)) last--;
     const text: string[] = [];
-    for (let y = Math.max(0, last - Math.max(1, lines) + 1); y <= last; y++) text.push(row(y));
+    for (let y = Math.max(0, last - Math.max(1, lines) + 1); y <= last; y++) text.push(styled ? renderRow(buffer.getLine(y), this.term.cols, this.cell).text : row(y));
     return text.join("\n");
   }
 

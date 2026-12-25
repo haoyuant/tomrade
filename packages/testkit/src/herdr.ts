@@ -15,6 +15,8 @@ export interface FakePane {
   agent_status: string;
   /** What `pane.read` returns. */
   text: string;
+  /** What it returns when asked for ANSI; unset, it answers in plain text as an older herdr would. */
+  styled?: string;
   /** What runs in the foreground, for `pane.process_info`; the shell when unset. */
   foreground?: { cmdline: string; cwd: string };
   /** The agent's own session, as herdr's detection reports it. */
@@ -257,7 +259,7 @@ export class FakeHerdr {
         return paneOf(params.pane_id) ? { result: { type: "ok" } } : notFound(params.pane_id);
       case "pane.read": {
         const pane = paneOf(params.pane_id);
-        return pane ? { result: { type: "pane_read", read: { pane_id: pane.pane_id, workspace_id: pane.workspace_id, tab_id: pane.tab_id, source: params.source ?? "recent", format: "text", text: pane.text, revision: 0, truncated: false } } } : notFound(params.pane_id);
+        return pane ? { result: { type: "pane_read", read: { pane_id: pane.pane_id, workspace_id: pane.workspace_id, tab_id: pane.tab_id, source: params.source ?? "recent", ...(params.format === "ansi" && pane.styled !== undefined ? { format: "ansi", text: pane.styled } : { format: "text", text: pane.text }), revision: 0, truncated: false } } } : notFound(params.pane_id);
       }
       case "agent.get": {
         const pane = paneOf(params.target);

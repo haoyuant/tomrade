@@ -714,6 +714,17 @@ export class Herdr extends Service implements TerminalProvider {
     }
   }
 
+  /** The same lines with their styling as ANSI; null when the pane is gone, or from a herdr that answers in plain text. */
+  async readStyled(paneId: string, lines = 20): Promise<string | null> {
+    try {
+      const { read } = await this.call<{ read: { text?: string; format?: string } }>("pane.read", { pane_id: paneId, source: "recent", lines, format: "ansi", strip_ansi: false });
+      return read.format === "ansi" ? (read.text ?? "") : null;
+    } catch (err) {
+      if (!(err instanceof HerdrError)) throw err;
+      return null;
+    }
+  }
+
   /**
    * Where a pane's view is in its scrollback: now, then on every change (output, scrolls, resizes, typing that snaps
    * it back to the bottom). Lives until the returned function is called or herdr ends the subscription; a terminal

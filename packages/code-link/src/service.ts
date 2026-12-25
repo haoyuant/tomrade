@@ -54,6 +54,7 @@ import { CodeLinkStore, MIGRATIONS, TABLES, type CodeLinkView, type DeliveryView
 import { readSnapshot, saveSnapshot, snapshotFile } from "./snapshots.js";
 import { askLine, doingLine, permissionAsk, questionAsk } from "./ask.js";
 import { digestSource } from "./digest.js";
+import { Relay } from "./relay.js";
 import { Review, type ReviewCursor, type ReviewPage, type ReviewSaid, type ReviewTicket, type ReviewView, type SessionOutcome } from "./review.js";
 import { recordOf, resumeCommand } from "./titles.js";
 import { AUTO_TERMINAL, TerminalSettings, commandOk, exec, locatedCommand, terminalApps, terminalPath } from "./terminal.js";
@@ -503,6 +504,7 @@ export class CodeLink extends Service implements CodeLinkReader {
   private openScannedAt = 0;
   private herdr!: HerdrBridge;
   private panel!: SessionPanel;
+  private relay!: Relay;
   private handoff!: Handoff;
   private claims!: Claims;
   /** The engines' connection-file writers; Connect reads them when it runs, so load order does not matter. */
@@ -538,7 +540,11 @@ export class CodeLink extends Service implements CodeLinkReader {
     this.sessions = new Sessions(this.ctx, this.store, {
       onBoundary: (session, event, cwd) => this.cliBoundary(session, event, cwd),
       dirOf: (id) => this.sessionDir(id),
-      onChange: (projectId, change) => this.notify(projectId, change),
+      onChange: (projectId, change) => {
+        this.notify(projectId, change);
+        if (change === "moved") this.relay.sweep(projectId);
+      },
+      onAnswer: (session, event) => this.relay.take(session, event),
       prefixOf: (projectId) => this.prefixOf(projectId),
       onMoment: (session, moment) => this.noteMoment(session, moment),
       onWaiting: (session, ask) => this.herdr.waiting(session, askLine(ask, this.words())),
@@ -552,13 +558,17 @@ export class CodeLink extends Service implements CodeLinkReader {
       },
       // A pass already running still saw this session as active.
       onEnd: (session) => void this.rescan(session.projectId).catch((err) => this.ctx.logger.warn(`code scan after session ${session.id} ended failed: ${errorMessage(err)}`)),
-      onEnded: (session) => void this.saveRecord(session)
+      onEnded: (session) => {
+        this.relay.ended(session);
+        void this.saveRecord(session);
+      }
     });
     for (const projectId of this.ctx.db.openIds()) this.foldTwinClaims(projectId);
     this.ctx.on("db/opened", (projectId) => this.foldTwinClaims(projectId));
     tellDeviceSessions(this.ctx, (projectId) => this.store.sessions(projectId, { live: true }));
     this.herdr = new HerdrBridge({ ctx: this.ctx, store: this.store, sessions: this.sessions, words: () => this.words(), sessionDir: (id) => this.sessionDir(id) });
     this.panel = new SessionPanel(this.ctx, this.store);
+    this.relay = new Relay({ ctx: this.ctx, store: this.store, panel: this.panel, sessionDir: (id) => this.sessionDir(id), words: () => this.words(), say: (projectId, threadId, text) => this.sayToThread(projectId, threadId, text) });
     this.review = new Review({ ctx: this.ctx, store: this.store, read: (projectId, sessionId, before) => this.conversation(projectId, sessionId, before), recorded: (projectId, sessionId) => this.herdr.rawOutputThere(projectId, sessionId) });
     this.starter = new Starter({
       ctx: this.ctx,
@@ -725,7 +735,9 @@ export class CodeLink extends Service implements CodeLinkReader {
         pullHandedOver: (projectId, link) => this.landing.handedOver(projectId, link),
         startConfigFor: (projectId, threadId) => this.startConfigFor(projectId, threadId),
         startTickets: (projectId, request) => this.startTickets(projectId, request),
-        resolveMerge: (projectId, itemId, requestedBy) => this.resolveMerge(projectId, itemId, requestedBy)
+        resolveMerge: (projectId, itemId, requestedBy) => this.resolveMerge(projectId, itemId, requestedBy),
+        tell: (projectId, item, text, from) => this.relay.send(projectId, item, text, from),
+        untold: (projectId, itemId) => this.relay.pending(projectId, itemId)
       });
     });
     this.home.inject(["mcp"], (ctx) => {

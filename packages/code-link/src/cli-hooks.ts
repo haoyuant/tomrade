@@ -42,13 +42,23 @@ export function cliHookCall(event: CliHookEvent, raw: Record<string, unknown>, w
   };
 }
 
+/** What Tomrade itself adds to an answer: `notice` is shown to the person in the terminal, not to the agent. Only for an agent that reads it. */
+export interface HookAnswer extends CliHookAnswer {
+  notice?: string;
+}
+
 /**
  * An answer in Claude Code's hook output, which Claude Code, WorkBuddy, Pi's
  * session extension and DeepSeek Harness's bridge all read. The event-scoped
  * fields name their event, or Claude Code and dsh pass them over; context also
  * stays at the top, where Pi's extension reads it.
  */
-export function hookReply(hookEventName: string, answer: CliHookAnswer): Record<string, unknown> {
+export function hookReply(hookEventName: string, answer: HookAnswer): Record<string, unknown> {
+  const reply = replyBody(hookEventName, answer);
+  return answer.notice && Object.keys(reply).length ? { ...reply, systemMessage: answer.notice } : reply;
+}
+
+function replyBody(hookEventName: string, answer: CliHookAnswer): Record<string, unknown> {
   const event = cliHookEvent(hookEventName);
   if (answer.deny && event === "pre-tool") return { hookSpecificOutput: { hookEventName, permissionDecision: "deny", permissionDecisionReason: answer.deny } };
   if (answer.continue && event === "stop") return { decision: "block", reason: answer.continue };

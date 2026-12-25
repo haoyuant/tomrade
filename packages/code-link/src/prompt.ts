@@ -146,6 +146,51 @@ export function arrowsTo(prompt: { selected: number }, target: number): string[]
   return Array.from({ length: Math.abs(steps) }, () => (steps > 0 ? "down" : "up"));
 }
 
+/** A rule Claude Code draws its input box between; the one above may carry the conversation's name. */
+const RULE_ABOVE = /^─{3,}.*─$/;
+const RULE_BELOW = /^─{10,}$/;
+/** How many lines Claude Code may draw under its input box: a status line, the mode, a hint. */
+const BELOW_BOX = 8;
+
+/** A line's characters, each with whether it is drawn dim, from the ANSI that paints it. */
+function dimmed(line: string): { char: string; dim: boolean }[] {
+  const out: { char: string; dim: boolean }[] = [];
+  let dim = false;
+  for (const [, sgr, other, char] of line.matchAll(/\x1b\[([\d;:]*)m|(\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.))|([\s\S])/gu)) {
+    if (char !== undefined) out.push({ char, dim });
+    else if (other === undefined) {
+      const codes = (sgr || "0").split(/[;:]/).map(Number);
+      for (let i = 0; i < codes.length; i++) {
+        // a colour's own numbers are not styles: 38;5;2 and 38;2;r;g;b
+        if (codes[i] === 38 || codes[i] === 48 || codes[i] === 58) i += codes[i + 1] === 2 ? 4 : 2;
+        else if (codes[i] === 2) dim = true;
+        else if (codes[i] === 0 || codes[i] === 22) dim = false;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Claude Code's input box at the bottom of a pane's styled screen: whether something is typed in it that was not sent.
+ * Its placeholder and its suggestions are drawn dim, a draft is not. Null for anything else there — a menu, a prompt,
+ * shell mode, another agent — so nothing is typed on a guess.
+ */
+export function inputBoxOnScreen(screen: string): "empty" | "draft" | null {
+  const lines = screen.split("\n").map((l) => dimmed(l.replace(/\r$/, "")));
+  const plain = lines.map((l) => l.map((c) => c.char).join("").trim());
+  while (plain.length && !plain.at(-1)) plain.pop();
+  let below = plain.length - 1;
+  while (below >= 0 && !RULE_BELOW.test(plain[below]!)) below--;
+  if (below < 0 || plain.length - 1 - below > BELOW_BOX) return null;
+  let above = below - 1;
+  while (above >= 0 && !RULE_ABOVE.test(plain[above]!)) above--;
+  if (above < 0 || above === below - 1 || !/^❯(?:\s|$)/.test(plain[above + 1]!)) return null;
+  const typed = lines.slice(above + 1, below).map((l, i) => (i ? l : l.slice(l.findIndex((c) => c.char === "❯") + 1)));
+  if (typed.some((l) => l.some((c) => !c.dim && c.char.trim()))) return "draft";
+  return typed.length === 1 ? "empty" : "draft";
+}
+
 /** A line of a pane's screen that is furniture, not output: a rule, an empty input box, a shortcut hint. */
 const FURNITURE = /^[>❯$%#│|?]+$|^\? for shortcuts|^esc to interrupt|^\d+ tokens?\b|^ctrl\+/i;
 
