@@ -48,7 +48,7 @@ export function withPromptTools(model: ChatModel): ChatModel {
         }
       } catch (err) {
         // The words it had before it broke off, short of a call it was writing.
-        const said = events.map((event) => (event.type === "text" ? event.delta : "")).join("").split("```tool_call")[0]!.trim();
+        const said = events.map((event) => (event.type === "text" ? event.delta : "")).join("").split(/```tool_call|```t(?:o(?:o(?:l(?:_(?:c(?:a(?:l)?)?)?)?)?)?)?$/)[0]!.trim();
         if (said) yield { type: "text", delta: said };
         throw err;
       }

@@ -84,7 +84,7 @@ interface ResponseEvent {
     error?: { message?: string } | null;
   };
   message?: string;
-  error?: { message?: string } | null;
+  error?: { message?: string } | string | null;
 }
 
 /**
@@ -129,7 +129,7 @@ export async function* readResponses(data: AsyncIterable<string>, keep = false):
       else if (reason === "content_filter") stop = "refusal";
       else if (event.type === "response.incomplete") throw new LlmError(`LLM request failed: the provider stopped mid-reply (${reason ?? "incomplete"})`);
     } else if (event.type === "response.failed" || event.type === "response.error" || event.type === "error" || event.error) {
-      throw new LlmError(`LLM request failed: ${event.response?.error?.message ?? event.error?.message ?? event.message ?? event.type}`);
+      throw new LlmError(`LLM request failed: ${event.response?.error?.message ?? (typeof event.error === "string" ? event.error : event.error?.message) ?? event.message ?? event.type}`);
     }
   }
   if (!ended) throw brokenOff();

@@ -159,7 +159,10 @@ describe("chat/completions endings", () => {
 
   it.each([
     ["a JSON body in place of a stream", '{\n  "error": {"message": "Your account is on hold"}\n}'],
-    ["llama.cpp's error line", lines([delta({ content: "Half an" })]) + 'error: {"code":500,"message":"Your account is on hold"}\n\n']
+    ["llama.cpp's error line", lines([delta({ content: "Half an" })]) + 'error: {"code":500,"message":"Your account is on hold"}\n\n'],
+    ["a JSON body after a comment", ': PROCESSING\n\n{"error":{"message":"Your account is on hold"}}'],
+    ["vLLM's error as the whole body", '{"object":"error","message":"Your account is on hold"}'],
+    ["an error line in plain words", lines([delta({ content: "Half an" })]) + "error: Your account is on hold\n\ndata: [DONE]\n\n"]
   ])("reads an error from %s", async (_how, body) => {
     serve(body);
     expect((await drain(chat, ask)).error?.message).toMatch(/Your account is on hold/);
@@ -170,10 +173,25 @@ describe("chat/completions endings", () => {
     expect(await probe(chat)).toMatchObject({ ok: false, kind: "quota" });
   });
 
+  it("does not take [DONE] for the end of a call that had only begun", async () => {
+    const begun = delta({ tool_calls: [{ index: 0, id: "c1", function: { name: "sync", arguments: "" } }] });
+    serve(lines([delta({ content: "Half an" }), begun, "[DONE]"]));
+    expect((await drain(chat, ask)).error?.message).toMatch(/before the reply was finished/);
+    serve(lines([chatCall, "[DONE]"]));
+    expect(await collect(chat.chat(ask))).toMatchObject({ toolCalls: [{ args: { path: "a" } }], stop: "tool_use" });
+    serve(lines([begun, delta({}, "tool_calls")]));
+    expect(await collect(chat.chat(ask))).toMatchObject({ toolCalls: [{ name: "sync", args: {} }], stop: "tool_use" });
+  });
+
   it.each([null, "", {}, { message: "", code: null }])("goes on past an error field that says nothing: %j", async (error) => {
     serve(lines([{ ...delta({ content: "ok" }, "stop"), error }]));
     expect(await collect(chat.chat(ask))).toMatchObject({ text: "ok", stop: "end" });
   });
+});
+
+it.each([1, 2])("keeps an error that is only a string", async (n) => {
+  serve('{"error":"out of memory"}');
+  expect((await drain(adapters[n]!.make(), adapters[n]!.request)).error?.message).toBe("LLM request failed: out of memory");
 });
 
 it("does not take a reply the Responses API calls incomplete for a finished one", async () => {
@@ -204,10 +222,14 @@ it("says a stopped Claude reply was stopped, not broken off", async () => {
   expect(error?.name).toBe("AbortError");
 });
 
-it("shows the words a model without native tools had before it broke off, not the call it was writing", async () => {
+it.each([
+  ["the call", "Adding it.\n```tool_", 'call\n{"name":"create_item","args":{}}\n```', "Adding it."],
+  ["its first line", "Adding it.\n```to", "ol_c", "Adding it."],
+  ["nothing of a code block", "Run:\n```\nls\n", "```", "Run:\n```\nls\n```"]
+])("shows the words a model without native tools had before it broke off, without %s", async (_what, one, two, said) => {
   const model = withPromptTools({ capabilities: { ...chat.capabilities, tools: false }, chat: (request, signal) => chat.chat(request, signal) });
-  serve(lines([delta({ content: "Adding it.\n```tool_" }), delta({ content: 'call\n{"name":"create_item","args":{}}\n```' })]));
+  serve(lines([delta({ content: one }), delta({ content: two })]));
   const { events, error } = await drain(model, { ...ask, tools: [{ name: "create_item", description: "", inputSchema: {} }] });
-  expect(events).toEqual([{ type: "text", delta: "Adding it." }]);
+  expect(events).toEqual([{ type: "text", delta: said }]);
   expect(error?.message).toMatch(/before the reply was finished/);
 });

@@ -77,13 +77,18 @@ export async function* unbroken<T>(stream: AsyncIterable<T>, signal?: AbortSigna
   }
 }
 
+const parsed = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
 /** A body that is no event stream but one JSON document saying what went wrong; null for anything else. */
 function errorBody(text: string): string | null {
-  try {
-    return (JSON.parse(text) as { error?: unknown } | null)?.error ? text : null;
-  } catch {
-    return null;
-  }
+  const body = parsed(text) as { error?: unknown; object?: unknown } | null | undefined;
+  return body?.error || body?.object === "error" ? text : null;
 }
 
 /** The data of a server-sent stream, and an error sent in place of one: an `error:` line (llama.cpp), or a plain JSON body under a 200. */
@@ -98,8 +103,8 @@ export async function* sseData(body: ReadableStream<Uint8Array>, signal?: AbortS
       streamed = true;
       return line.slice(5).trim();
     }
-    if (line.startsWith("error:")) return `{"error":${line.slice(6)}}`;
-    if (!streamed && plain.length < 20_000) plain += `${raw}\n`;
+    if (line.startsWith("error:")) return JSON.stringify({ error: parsed(line.slice(6)) ?? line.slice(6).trim() });
+    if (!streamed && !line.startsWith(":") && plain.length < 20_000) plain += `${raw}\n`;
     return null;
   };
   for await (const chunk of unbroken(body as unknown as AsyncIterable<Uint8Array>, signal)) {
@@ -315,6 +320,7 @@ export class OpenAiCompatible implements ChatModel {
     };
     let stop: StopReason = "end";
     let ended = false;
+    let reasoned = false;
     for await (const data of sseData(res.body, signal)) {
       if (data === "[DONE]") {
         ended = true;
@@ -351,12 +357,13 @@ export class OpenAiCompatible implements ChatModel {
         if (tc.function?.arguments) slot.args += tc.function.arguments;
         calls.set(tc.index, slot);
       }
-      if (choice.finish_reason) ended = true;
+      if (choice.finish_reason) ended = reasoned = true;
       if (choice.finish_reason === "tool_calls") stop = "tool_use";
       else if (choice.finish_reason === "length") stop = "max_tokens";
       else if (choice.finish_reason === "content_filter") stop = "refusal";
     }
-    if (!ended) throw brokenOff();
+    // A gateway may write [DONE] over a reply that died: a call whose arguments never came was not whole.
+    if (!ended || (!reasoned && [...calls.values()].some((call) => !call.args))) throw brokenOff();
     let n = 0;
     for (const [, call] of [...calls.entries()].sort(([a], [b]) => a - b)) {
       yield { type: "tool_call", id: call.id || `call_${n}`, name: call.name, args: parseArgs(call.args) };

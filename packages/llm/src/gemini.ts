@@ -102,7 +102,7 @@ interface StreamEvent {
     status?: string;
     usage?: { total_input_tokens?: number; total_output_tokens?: number; total_thought_tokens?: number; total_cached_tokens?: number };
   };
-  error?: { code?: string; message?: string };
+  error?: { code?: string; message?: string } | string;
 }
 
 /**
@@ -191,7 +191,7 @@ async function* readInteraction(data: AsyncIterable<string>): AsyncGenerator<Cha
       if (status === "incomplete" || status === "budget_exceeded") stop = "max_tokens";
       else if (status === "failed" || status === "cancelled") throw new LlmError(`Gemini could not finish the reply (status ${status})`);
     } else if (event.event_type === "error" || event.error) {
-      throw new LlmError(`LLM request failed: ${event.error?.message ?? event.error?.code ?? "error event"}`);
+      throw new LlmError(`LLM request failed: ${typeof event.error === "string" ? event.error : (event.error?.message ?? event.error?.code ?? "error event")}`);
     }
   }
   if (!ended) throw brokenOff();
