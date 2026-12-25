@@ -17,6 +17,7 @@ import type {} from "@tomradex/settings";
 import { contract, errorMessage, localeOf } from "@tomradex/contracts";
 import { defineTool, requireProjectId } from "@tomradex/tools";
 import { HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, judgeUser, leftToPerson, renderBrief, type BriefSpend, type Delivery, type HandoverFile, type SpendLine } from "./brief.js";
+import { aheadFacts } from "./digest.js";
 import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js";
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
@@ -322,6 +323,10 @@ export class NightShifts extends Service {
       });
     });
     this.home.inject(["tools"], (ctx) => this.registerTools(ctx));
+    this.home.inject(["digest"], (ctx) => void ctx.digest.source({ id: "nightShift", facts: (projectId) => {
+      const shift = this.running(projectId);
+      return aheadFacts(shift, (itemId) => this.openBlockers(shift!, this.home.items.get(projectId, itemId)));
+    } }));
     // A run's own word on reviews holds for its tickets while it goes, and leaves everyone's settings as they were.
     this.home.inject(["changeReview"], (ctx) => {
       ctx.effect(() => ctx.changeReview.runPrefs((projectId, itemId) => {
@@ -635,7 +640,7 @@ export class NightShifts extends Service {
   wait(projectId: string, fromKey: string, onKey: string, text: string): { waiting: boolean; on: string; note: string } {
     const shift = this.running(projectId);
     const from = shift?.tickets.find((t) => t.key === fromKey.toUpperCase());
-    if (!shift || !from) throw new Error(`No auto run is working on ${fromKey}: record the dependency with update_item instead`);
+    if (!shift || !from) throw new Error(`No auto run is working on ${fromKey}: do not change other tickets. Do what does not need ${onKey} and, if it is still open, say in your report that ${fromKey} waits on it and why`);
     if (from.state !== "running") throw new Error(`${from.key} is not at work in this run`);
     const upstream = this.home.items.getByKey(projectId, onKey.toUpperCase());
     if (!upstream) throw new Error(`${onKey} is not on the backlog: file it with report_finding first, and pass the key it returns`);
@@ -913,17 +918,21 @@ export class NightShifts extends Service {
     }, delay);
   }
 
+  private openBlockers(shift: NightShift, item: Item | null): TicketFacts["blockers"] {
+    return (item?.blockedBy ?? []).flatMap((id) => {
+      const upstream = this.home.items.get(shift.projectId, id);
+      if (!upstream || upstream.status === "done" || upstream.status === "cancelled") return [];
+      const elsewhere = (upstream.status === "doing" || upstream.status === "verifying") && !shift.tickets.some((t) => t.itemId === id);
+      return [{ itemId: id, key: upstream.key, ...(elsewhere ? { elsewhere } : {}) }];
+    });
+  }
+
   private factsOf(shift: NightShift, now: number): (itemId: string) => TicketFacts {
     const { projectId } = shift;
     const cache = new Map<string, TicketFacts>();
     const read = (ticket: ShiftTicket): TicketFacts => {
       const item = this.home.items.get(projectId, ticket.itemId);
-      const blockers = (item?.blockedBy ?? []).flatMap((id) => {
-        const upstream = this.home.items.get(projectId, id);
-        if (!upstream || upstream.status === "done" || upstream.status === "cancelled") return [];
-        const elsewhere = (upstream.status === "doing" || upstream.status === "verifying") && !shift.tickets.some((t) => t.itemId === id);
-        return [{ itemId: id, key: upstream.key, ...(elsewhere ? { elsewhere } : {}) }];
-      });
+      const blockers = this.openBlockers(shift, item);
       const parked = ticket.threadId ? this.home.agent.parked(projectId, ticket.threadId) : null;
       const interrupted = !!ticket.threadId && !!this.home.agent.store.interruptedRun(projectId, ticket.threadId);
       // A limit past its time has lifted, whether or not its timer has said so yet.
@@ -1340,7 +1349,7 @@ export class NightShifts extends Service {
         kit: "night-shift",
         title: "Change the auto run's plan",
         description:
-          "Changes the plan of the auto run going now: tickets join it or leave it, one that stopped goes back in its queue, and the run goes on with the rest. This is how a changed goal reaches a run. Stop it and ask for a new one only when an edit would serve worse: hardly a ticket of the plan stays, or the run's own settings (where it runs, the agent, the limits, merging) must change, which an edit cannot do. Add with a ticket every open ticket it waits on that an agent can do, as for start_night_shift. The person is asked first and you cannot answer for them; where nobody can be asked, tickets can only leave, and only on the user's word. A ticket not begun leaves quietly; one at work leaves only with stop, which ends its agent and keeps its branch; one already settled stays as the run's record. retry puts a ticket of the run that stopped short of a delivery (failed, taken off, or waiting on the person with no question open) back in the queue: it keeps its branch and its conversation, waits while anything it depends on is open, and goes on by itself after that. Use it when what should happen later is already known, such as \"restart A once B is done\": record that A waits on B on the backlog (update_item, blocks), add B in the same call unless it is in the run or already at work, and retry A. Nothing then has to remember to come back.",
+          "Changes the plan of the auto run going now: tickets join it or leave it, one that stopped goes back in its queue, and the run goes on with the rest. This is how a changed goal reaches a run. Stop it and ask for a new one only when an edit would serve worse: hardly a ticket of the plan stays, or the run's own settings (where it runs, the agent, the limits, merging) must change, which an edit cannot do. Add with a ticket every open ticket it waits on that an agent can do, as for start_night_shift. The person is asked first and you cannot answer for them; where nobody can be asked, tickets can only leave, and only on the user's word. A ticket not begun leaves quietly; one at work leaves only with stop, which ends its agent and keeps its branch; one already settled stays as the run's record. retry puts a ticket of the run that stopped short of a delivery (failed, taken off, or waiting on the person with no question open) back in the queue: it keeps its branch and its conversation, waits while anything it depends on is open, and goes on by itself after that. Use it when what should happen later is already known, such as \"restart A once B is done\": update_item on B, with blocks set to everything B already blocks plus A (the list is replaced); then, in one edit_night_shift call, retry A and add B unless it is in the run or already at work. Nothing then has to remember to come back.",
         input: z.object({
           add: z.array(z.string().min(1)).max(50).optional().describe('Keys of tickets to join the run, e.g. ["TOM-44"]'),
           remove: z.array(z.string().min(1)).max(50).optional().describe("Keys of tickets to take off the plan"),

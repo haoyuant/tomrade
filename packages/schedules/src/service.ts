@@ -16,7 +16,8 @@ import { Cadence, localDate, nextRun } from "./cadence.js";
 import { suggestions, type Suggestion } from "./suggestions.js";
 import { TemplateInput, fillTemplate } from "./template.js";
 import { SCHEDULE_WORDS } from "./words.js";
-import { Wakeups } from "./wakeups.js";
+import { digestSource } from "./digest.js";
+import { Wakeups, type UpcomingWakeup } from "./wakeups.js";
 import { errorMessage, localeOf } from "@tomradex/contracts";
 
 export interface Template extends z.output<typeof TemplateInput> {
@@ -83,6 +84,8 @@ declare module "@tomradex/ipc" {
     "schedules.update": (projectId: string, id: string, input: ScheduleInput) => Schedule;
     "schedules.remove": (projectId: string, id: string) => void;
     "schedules.runs": (projectId: string, templateId: string, limit?: number) => TemplateRun[];
+    /** Every conversation's pending wake-ups, soonest first. */
+    "schedules.wakeups": (projectId: string) => UpcomingWakeup[];
     "schedules.cancelWakeup": (projectId: string, id: string) => void;
     "schedules.suggestions": () => Suggestion[];
     "schedules.addSuggestion": (projectId: string, suggestionId: string, withSchedule: boolean) => { template: Template; schedule: Schedule | null };
@@ -263,6 +266,7 @@ export class Schedules extends Service {
       ctx.ipc.handle("schedules.update", (projectId, id, input) => s().updateSchedule(projectId, id, input));
       ctx.ipc.handle("schedules.remove", (projectId, id) => s().removeSchedule(projectId, id));
       ctx.ipc.handle("schedules.runs", (projectId, templateId, limit) => s().runs(projectId, templateId, limit));
+      ctx.ipc.handle("schedules.wakeups", (projectId) => s().wakeups.upcoming(projectId));
       ctx.ipc.handle("schedules.cancelWakeup", (projectId, id) => s().wakeups.cancel(projectId, null, id));
       ctx.ipc.handle("schedules.suggestions", () => s().suggestions());
       ctx.ipc.handle("schedules.addSuggestion", (projectId, suggestionId, withSchedule) => s().addSuggestion(projectId, suggestionId, withSchedule));
@@ -272,6 +276,7 @@ export class Schedules extends Service {
       this.registerTools(ctx);
       this.wakeups.registerTools(ctx);
     });
+    this.home.inject(["digest"], (ctx) => void ctx.digest.source(digestSource((projectId, now) => this.wakeups.upcoming(projectId, now))));
     // A conversation a routine's run opened says so in the thread list.
     this.home.agent.threadOrigins((projectId, threads) => {
       if (!this.home.db.has(projectId)) return [];

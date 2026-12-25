@@ -1,12 +1,12 @@
-import type { DigestReading, Fact } from "./facts.js";
+import { AHEAD, type DigestReading, type Fact } from "./facts.js";
 import { DIGEST_WORDS, type DigestWords } from "./words.js";
 
 /** A digest as a person reads it on a phone: plain text, no markup. */
 export interface DigestMessage {
-  /** Says when the facts were read, and how many lines follow. */
+  /** Says when the facts were read, and how many things it tells. */
   title: string;
   body: string;
-  /** Lines the message holds. */
+  /** Lines the message holds of what happened or needs the person. */
   count: number;
   /** Lines and facts that did not fit. */
   leftOut: number;
@@ -30,10 +30,10 @@ export interface RenderOptions {
 }
 
 /** Most urgent first: the order they are read in, and the reverse of the order lines are dropped in. */
-const SECTIONS = ["needsYou", "failed", "done", "unblocked", "stale", "other"] as const;
+const SECTIONS = ["needsYou", "failed", "done", "unblocked", "stale", "other", "ahead"] as const;
 type Section = (typeof SECTIONS)[number];
-const TITLE: Record<Section, "sectionNeedsYou" | "sectionFailed" | "sectionDone" | "sectionUnblocked" | "sectionStale" | "sectionOther"> = {
-  needsYou: "sectionNeedsYou", failed: "sectionFailed", done: "sectionDone", unblocked: "sectionUnblocked", stale: "sectionStale", other: "sectionOther"
+const TITLE: Record<Section, "sectionNeedsYou" | "sectionFailed" | "sectionDone" | "sectionUnblocked" | "sectionStale" | "sectionOther" | "sectionAhead"> = {
+  needsYou: "sectionNeedsYou", failed: "sectionFailed", done: "sectionDone", unblocked: "sectionUnblocked", stale: "sectionStale", other: "sectionOther", ahead: "sectionAhead"
 };
 const STATUSES = ["backlog", "todo", "doing", "verifying", "done", "cancelled"] as const;
 /** What fits one chat message everywhere Tomrade sends to. */
@@ -44,7 +44,7 @@ const keysOf = (value: unknown): string[] => (Array.isArray(value) ? value.filte
 
 /**
  * Facts as fixed sentences, with no model. News only, plus whatever still needs the person, so that list is whole
- * every time; null when nothing is news. What it reads of each section's `data`:
+ * every time, and what is ahead; null when nothing is news. What it reads of each section's `data`:
  *
  *   needs-you  kind (question | permission | waiting | stuck | suspect | review), who, text; `at` is since when
  *   failed     state (error | lost), summary
@@ -55,6 +55,7 @@ const keysOf = (value: unknown): string[] => (Array.isArray(value) ? value.filte
  *   stale      status, idleDays
  *   created    nothing
  *   inbox      count
+ *   ahead      kind (wakeup | queued); a wake-up: conversation, text, and `at` or key and status; queued: blockers
  *
  * A fact of any other section is named by its ticket and its `text`.
  */
@@ -64,10 +65,9 @@ export function renderDigest(projects: RenderProject[], opts: RenderOptions = {}
   const asOf = Math.max(...projects.map((p) => p.reading.asOf));
   const when = whenIn(w, opts, asOf);
   const groups = projects
-    .map((p) => ({ name: p.name, sections: sectionsOf(p, w, when) }))
+    .map((p) => ({ name: p.name, sections: sectionsOf(p, w, when, asOf) }))
     .filter((g) => SECTIONS.some((s) => g.sections[s].length));
-  const lines = () => groups.reduce((n, g) => n + SECTIONS.reduce((m, s) => m + g.sections[s].length, 0), 0);
-  if (!lines()) return null;
+  if (!groups.some((g) => SECTIONS.some((s) => s !== "ahead" && g.sections[s].length))) return null;
   let leftOut = projects.reduce((n, p) => n + p.reading.more, 0);
   // Never dropped for length: other lines give way to it.
   const ready = opts.ready?.length ? [[w("sectionReady"), ...opts.ready.map((t) => `- ${w("ticket", { key: t.key, title: t.title })}`)].join("\n")] : [];
@@ -88,7 +88,8 @@ export function renderDigest(projects: RenderProject[], opts: RenderOptions = {}
       leftOut += 1;
     }
   }
-  const count = lines();
+  // what is ahead has not happened: it is not one of the things told
+  const count = groups.reduce((n, g) => n + SECTIONS.reduce((m, s) => m + (s === "ahead" ? 0 : g.sections[s].length), 0), 0);
   return { title: `${w("title", { time: when.time(asOf) })} · ${count === 1 ? w("countOne") : w("count", { n: count })}`, body: body(), count, leftOut };
 }
 
@@ -96,21 +97,25 @@ interface When {
   time(at: number): string;
   /** A moment as "since …" reads: the time today, "yesterday", else the date. */
   since(at: number): string;
+  /** A moment to come: the time today, else the date with it. */
+  due(at: number): string;
 }
 
 function whenIn(w: DigestWords, opts: RenderOptions, asOf: number): When {
   const zone = opts.timeZone ? { timeZone: opts.timeZone } : {};
   const clock = new Intl.DateTimeFormat(w.locale, { hour: "numeric", minute: "2-digit", ...zone });
   const date = new Intl.DateTimeFormat(w.locale, { month: "short", day: "numeric", ...zone });
+  const dated = new Intl.DateTimeFormat(w.locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...zone });
   const day = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", ...zone });
   return {
     time: (at) => clock.format(at),
-    since: (at) => (day.format(at) === day.format(asOf) ? clock.format(at) : day.format(at) === day.format(asOf - 86_400_000) ? w("yesterday") : date.format(at))
+    since: (at) => (day.format(at) === day.format(asOf) ? clock.format(at) : day.format(at) === day.format(asOf - 86_400_000) ? w("yesterday") : date.format(at)),
+    due: (at) => (day.format(at) === day.format(asOf) ? clock.format(at) : dated.format(at))
   };
 }
 
-function sectionsOf(project: RenderProject, w: DigestWords, when: When): Record<Section, string[]> {
-  const told = project.reading.facts.filter((f) => f.new || f.section === "needs-you");
+function sectionsOf(project: RenderProject, w: DigestWords, when: When, asOf: number): Record<Section, string[]> {
+  const told = project.reading.facts.filter((f) => f.new || f.section === "needs-you" || f.section === AHEAD);
   const of = (section: string) => told.filter((f) => f.section === section);
   const list = new Intl.ListFormat(w.locale, { style: "long", type: "conjunction" });
   const ticket = (f: Fact) => (f.key ? w("ticket", { key: f.key, title: f.title ?? "" }) : null);
@@ -179,12 +184,22 @@ function sectionsOf(project: RenderProject, w: DigestWords, when: When): Record<
 
   for (const fact of of("created")) other.push({ fact, line: says(fact, w("created")) });
   for (const fact of of("inbox")) other.push({ fact, line: w("inbox", { count: Number(fact.data.count) || 0 }) });
-  const known = new Set(["needs-you", "failed", "moved", "checks", "merged", "unblocked", "stale", "created", "inbox"]);
+  const ahead = of(AHEAD).flatMap((fact) => {
+    if (fact.data.kind === "queued") return [says(fact, w("queued", { keys: list.format(keysOf(fact.data.blockers)) }))];
+    if (fact.data.kind !== "wakeup") return [];
+    const title = text(fact.data.conversation);
+    const conversation = title ? w("conversation", { title }) : w("aConversation");
+    const said = text(fact.data.text);
+    if (fact.at && fact.at <= asOf) return [w("wakeupDue", { conversation, text: said })];
+    return [fact.at ? w("wakeupAt", { conversation, time: when.due(fact.at), text: said }) : w("wakeupOn", { conversation, key: text(fact.data.key), status: status(fact.data.status), text: said })];
+  });
+
+  const known = new Set(["needs-you", "failed", "moved", "checks", "merged", "unblocked", "stale", "created", "inbox", AHEAD]);
   for (const fact of told.filter((f) => !known.has(f.section))) {
     const about = ticket(fact);
     const said = text(fact.data.text);
     if (about || said) other.push({ fact, line: about && said ? w("about", { ticket: about, text: said }) : (about ?? said) });
   }
 
-  return { needsYou: placed(needsYou), failed: placed(failed), done: placed(done), unblocked: placed(unblocked), stale: placed(stale), other: placed(other) };
+  return { needsYou: placed(needsYou), failed: placed(failed), done: placed(done), unblocked: placed(unblocked), stale: placed(stale), other: placed(other), ahead };
 }

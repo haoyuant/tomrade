@@ -91,6 +91,8 @@ facts come from sources, registered by the packages that own them. A person
 may ask for one every few hours, on the hour, in place of a notice per event;
 what needs them now is never held back for it. A digest sent to a chat offers
 Start on the tickets that just became ready; nothing starts without that press.
+It ends with what goes on by itself: the **Wake-ups** to come and the tickets an
+auto run holds behind another. That is never news, so it never causes a digest.
 _Avoid_: Workcheck, roundup, summary
 
 **Quiet hours**:

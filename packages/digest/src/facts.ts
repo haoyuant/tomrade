@@ -8,14 +8,16 @@ export interface DigestFact {
   itemId?: string;
   key?: string;
   title?: string;
-  /** When it happened. */
+  /** When it happened; of what is ahead, when it is due. */
   at?: number;
   data: Record<string, unknown>;
+  /** The conversation `data` quotes in `conversation` and `text`: `read_digest` leaves those out for any other, which may be a group's. */
+  threadId?: string;
 }
 
 /** A fact as a reading returns it. */
 export interface Fact extends DigestFact {
-  /** Not told yet at the position the reading started from. */
+  /** Not told yet at the position the reading started from; what is ahead is never news. */
   new: boolean;
 }
 
@@ -55,12 +57,21 @@ export interface DigestReading {
 
 export const MAX_FACTS = 40;
 
+/** The section of what will happen by itself: told with a digest, never the reason for one. */
+export const AHEAD = "ahead";
+
 export const hasNews = (reading: DigestReading): boolean => reading.facts.some((f) => f.new);
 
 export const clip = (text: string | null | undefined, max: number): string => {
   const t = (text ?? "").replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
+
+/** What is ahead takes only the room the rest leaves. */
+export function chosen(facts: DigestFact[], max = MAX_FACTS): DigestFact[] {
+  const happened = capped(facts.filter((f) => f.section !== AHEAD), max);
+  return [...happened, ...facts.filter((f) => f.section === AHEAD).slice(0, max - happened.length)];
+}
 
 /** Round-robin over the sections, so a busy one cannot push the others out of the cap; the facts keep their order. */
 export function capped<T extends { section: string }>(facts: T[], max = MAX_FACTS): T[] {

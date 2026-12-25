@@ -80,7 +80,13 @@ export const templates = {
     lastRun: "last run {{when}}",
     lastFailed: "last run failed {{when}}",
     moreSchedules: "+{{n}} more",
-    open: "Open {{name}}"
+    open: "Open {{name}}",
+    wakeups: "Wake-ups",
+    wakeupsLede: "Conversations the assistant will come back to by itself, once each.",
+    wakeupRests: "Waits until the conversation goes on",
+    wakeupUntitled: "Untitled conversation",
+    wakeupOpen: "Open the conversation “{{name}}”",
+    wakeupCancel: "Cancel the wake-up of “{{name}}”"
   },
   zh: {
     label: "例行事务",
@@ -163,6 +169,12 @@ export const templates = {
     lastRun: "上次运行 {{when}}",
     lastFailed: "上次运行失败 {{when}}",
     moreSchedules: "另有 {{n}} 个",
-    open: "打开 {{name}}"
+    open: "打开 {{name}}",
+    wakeups: "唤醒",
+    wakeupsLede: "助手会自己回来继续的对话，每个只触发一次。",
+    wakeupRests: "等对话重新开始后才会触发",
+    wakeupUntitled: "未命名的对话",
+    wakeupOpen: "打开对话「{{name}}」",
+    wakeupCancel: "取消「{{name}}」的唤醒"
   }
 };
