@@ -145,8 +145,26 @@ describe("taking over a repository", () => {
     expect(request.mock.calls.every(([method]) => method === "GET")).toBe(true);
     expect(draft.entries).toMatchObject([{ id: "issue:o/app#4", title: "Login fails", sources: [{ kind: "issue", url: "https://github.com/o/app/issues/4" }] }]);
 
+    const marked: string[] = [];
+    ctx.provide("inbox", { list: () => [], markOutside: (item: { title: string }) => marked.push(item.title) } as never);
     takeover.apply(project.id, draft.id, [draft.entries[0]!.id]);
+    expect(marked).toEqual(["Login fails"]);
     expect((await takeover.scan(project.id, { sessions: false, model: null })).entries).toEqual([]);
+  });
+
+  it("marks no ticket made of the person's own branch or session as text from outside, one that closes an issue included", async () => {
+    const { ctx, takeover, project, checkout, items } = await machine();
+    branches(checkout, ["gh-4-login"]);
+    ctx.agent.engine(engineWith(recorder(checkout, "/records/s1.jsonl")));
+    const marked: string[] = [];
+    ctx.provide("inbox", { list: () => [], markOutside: (item: { title: string }) => marked.push(item.title) } as never);
+    const draft = await takeover.scan(project.id, { sessions: true, model: null });
+    const held = draft.entries.find((e) => e.branch === "gh-4-login")!;
+    held.sources.push({ kind: "issue", label: "Issue", repoName: "app", ref: "o/app#4", url: "https://github.com/o/app/issues/4", detail: "" });
+    expect(draft.entries.map((e) => e.sources[0]!.kind).sort()).toEqual(["branch", "session"]);
+    takeover.apply(project.id, draft.id, draft.entries.map((e) => e.id));
+    expect(items.list({ projectId: project.id })).toHaveLength(2);
+    expect(marked).toEqual([]);
   });
 
   it("keeps a stack's order: a branch built on another depends on it, in the draft and on the tickets", async () => {
@@ -271,7 +289,9 @@ describe("the draft", () => {
 
   it("says where a ticket came from in its body, with the issue's link", () => {
     const entry: TakeoverEntry = { id: "x", title: "T", summary: "What is left", sources: [{ kind: "issue", label: "Issue", repoName: "app", ref: "o/app#1", url: "https://x/1", detail: "" }], dependsOn: [], similar: null, covered: false, repoId: null, branch: null };
-    expect(ticketBody(entry, w)).toBe("What is left\n\n## Where this came from\n\n- Issue [o/app#1](https://x/1) (app)");
+    expect(ticketBody(entry, w)).toBe("> Issue · [o/app#1](https://x/1) (app)\n\nWhat is left");
+    const branched: TakeoverEntry = { ...entry, sources: [{ kind: "branch", label: "Branch", repoName: "app", ref: "fix/1", url: null, detail: "" }, ...entry.sources] };
+    expect(ticketBody(branched, w)).toBe("What is left\n\n## Where this came from\n\n- Branch `fix/1` (app)\n- Issue [o/app#1](https://x/1) (app)");
   });
 
   it("takes the model's words, its dependencies and its verdict on sessions, and only those", async () => {

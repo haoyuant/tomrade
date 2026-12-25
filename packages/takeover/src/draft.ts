@@ -208,8 +208,16 @@ export async function markCovered(llm: LlmService, entries: TakeoverEntry[], exi
   });
 }
 
-/** A ticket's body: what is known, then every source, so the ticket can be traced back. */
+/** An entry an open issue made by itself: its title and summary are the reporter's words. A branch's entry only names the issue it closes. */
+export const fromIssue = (entry: TakeoverEntry): boolean => entry.sources[0]?.kind === "issue";
+
+/**
+ * A ticket's body: what is known, then every source, so the ticket can be traced back. An issue's comes first and quoted,
+ * as the inbox writes it: above whatever its reporter wrote, it is the one line of the body that is Tomrade's.
+ */
 export function ticketBody(entry: TakeoverEntry, w: TakeoverWords): string {
-  const source = (s: TakeoverSource) => `- ${s.label} ${s.url ? `[${s.ref}](${s.url})` : `\`${s.ref}\``} (${s.repoName})${s.detail ? `: ${s.detail}` : ""}`;
+  const where = (s: TakeoverSource) => `${s.url ? `[${s.ref}](${s.url})` : `\`${s.ref}\``} (${s.repoName})${s.detail ? `: ${s.detail}` : ""}`;
+  const source = (s: TakeoverSource) => `- ${s.label} ${where(s)}`;
+  if (fromIssue(entry)) return [`> ${entry.sources[0]!.label} · ${where(entry.sources[0]!)}`, entry.summary, entry.sources.slice(1).map(source).join("\n")].filter(Boolean).join("\n\n");
   return [entry.summary, `## ${w("sourcesHeading")}`, entry.sources.map(source).join("\n")].filter(Boolean).join("\n\n");
 }

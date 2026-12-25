@@ -1452,6 +1452,22 @@ describe("what an agent finds along the way", () => {
     }
   });
 
+  it("counts what was found on an outsider's ticket as an outsider's text too, and only that", async () => {
+    const t = await scene();
+    try {
+      const outside = new Set<string>();
+      t.f.ctx.provide("inbox", { fromOutside: (item: { id: string }) => outside.has(item.id), markOutside: (item: { id: string }) => outside.add(item.id) } as never);
+      const idOf = (key: string) => t.f.items.getByKey(t.f.project.id, key)!.id;
+      const own = await t.s.report(t.f.project.id, t.a.key, finding);
+      expect(outside.has(idOf(own.key))).toBe(false);
+      outside.add(t.a.id);
+      const told = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another problem entirely" });
+      expect(outside.has(idOf(told.key))).toBe(true);
+    } finally {
+      await t.f.ctx.fiber.dispose();
+    }
+  });
+
   it("files it and leaves it when the model says later, keeps the reason, and starts nothing", async () => {
     const t = await scene();
     try {

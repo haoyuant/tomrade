@@ -103,6 +103,11 @@ export interface InboxReader {
   fromOutside(item: Item): boolean;
 }
 
+export interface InboxWriter {
+  /** Records that a ticket made elsewhere than in the inbox carries such text; it stays so however the ticket is edited. */
+  markOutside(item: Item): void;
+}
+
 /** Where a ticket's code landed, as code-link records it. */
 export interface LandedLink {
   repoId: string;
@@ -188,7 +193,7 @@ export interface Contracts {
   doctor: DoctorChecks;
   files: FilesReader;
   hub: HubReader;
-  inbox: InboxReader;
+  inbox: InboxReader & InboxWriter;
   items: ItemsReader & ItemsWriter;
   machineSetup: MachineSetupReader;
   mcp: McpReader;

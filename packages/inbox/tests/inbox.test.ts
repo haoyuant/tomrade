@@ -123,6 +123,24 @@ describe("triage", () => {
     expect(t.inbox.fromOutside({ ...own, body: "> see [acme/app#12](https://x.test)" })).toBe(false);
   });
 
+  it("counts a ticket marked as an outsider's, and the ones a takeover made of a GitHub issue before it marked them", async () => {
+    const t = await boot();
+    const boardId = t.ctx.boards.defaultFor(t.p).id;
+    const ticket = (body: string) => t.ctx.items.create({ projectId: t.p, boardId, title: "T", body, by: "human" });
+    const marked = ticket("Anything.");
+    expect(t.inbox.fromOutside(marked)).toBe(false);
+    t.inbox.markOutside(marked);
+    t.inbox.markOutside(marked);
+    expect(t.inbox.fromOutside({ ...marked, body: "Rewritten." })).toBe(true);
+    expect(t.inbox.fromOutside(ticket("Another."))).toBe(false);
+
+    const issue = "Issue [o/app#4](https://github.com/o/app/issues/4) (app): opened by ann";
+    expect(t.inbox.fromOutside(ticket(`It times out\n\n## Where this came from\n\n- ${issue}`))).toBe(true);
+    expect(t.inbox.fromOutside(ticket(`It times out\n\n## 来源\n\n- ${issue}`))).toBe(true);
+    expect(t.inbox.fromOutside(ticket(`Half done\n\n## Where this came from\n\n- Branch \`fix/4\` (app)\n- ${issue}`))).toBe(false);
+    expect(t.inbox.fromOutside(ticket("See Issue [o/app#4](https://github.com/o/app/issues/4) (app)"))).toBe(false);
+  });
+
   it("accepts an entry as a ticket that says where it came from, with Source and Kind fields and a view of such tickets", async () => {
     const t = await boot();
     t.feed.push(report("R-AAAAAA", Date.UTC(2026, 9, 14), { url: "https://example.com/r/1" }));

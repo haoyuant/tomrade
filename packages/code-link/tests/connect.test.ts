@@ -1152,6 +1152,8 @@ describe("the tomrade command, for an agent whose MCP connection is missing", ()
     expect((await command(ctx, { op: "list", search: "README", cwd: checkout })).text).toContain(`${key}  backlog  Write the README`);
     expect((await command(ctx, { op: "show", key: key.toLowerCase(), cwd: checkout })).text).toContain("For new contributors.");
     expect(await command(ctx, { op: "show", key: `${key}0`, cwd: checkout })).toMatchObject({ ok: false });
+    ctx.provide("inbox", { fromOutside: () => true } as never);
+    expect((await command(ctx, { op: "show", key, cwd: checkout })).text).toMatch(/came from outside the project[^]+For new contributors\./);
     // The kind of work is filed as asked.
     for (const workType of ["coding", "general"] as const) {
       const filed = await command(ctx, { op: "create", title: `Filed as ${workType}`, workType, cwd: checkout });

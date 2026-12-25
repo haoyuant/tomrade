@@ -11,7 +11,7 @@ import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/items";
 import type {} from "@tomradex/settings";
 import { INBOX_WORDS, type InboxWords } from "./words.js";
-import { bestEffort, errorMessage, localeOf, type InboxReader } from "@tomradex/contracts";
+import { bestEffort, errorMessage, localeOf, type InboxReader, type InboxWriter } from "@tomradex/contracts";
 
 export const INBOX_KINDS = ["bug", "feedback", "idea"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
@@ -339,6 +339,15 @@ CREATE TABLE IF NOT EXISTS plugin_inbox_standings (
   of         TEXT NOT NULL
 );
 `
+  },
+  {
+    version: 7,
+    up: `
+CREATE TABLE IF NOT EXISTS plugin_inbox_outside (
+  item_id    TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL
+);
+`
   }
 ];
 
@@ -351,6 +360,8 @@ export const TABLES = {
   // Feedback nobody has triaged yet, such as the sample's own exercise, is no one's work.
   plugin_inbox_entries: { project: "project_id", export: { order: "id" }, untouched: "status = 'new' AND triaged_at IS NULL AND reply IS NULL" },
   plugin_inbox_projects: { project: "project_id", export: { order: "project_id" } },
+  // Tickets that carry an outsider's text without having been an entry.
+  plugin_inbox_outside: { project: "project_id", export: { order: "item_id" } },
   plugin_inbox_pulls: { project: "project_id", export: false },
   // Who may be trusted is what this machine heard from the source: a shared project's files could claim anything.
   plugin_inbox_standings: { project: "project_id", export: false },
@@ -473,6 +484,12 @@ function rowToEntry(r: EntryRow): InboxEntry {
   };
 }
 
+/**
+ * The line a takeover's ticket names its GitHub issue in: quoted on top, or, in the ones made before that, first under
+ * the heading of its sources. A branch's ticket names the issue it closes further down, and its words are the person's.
+ */
+const TAKEN_OVER_ISSUE = /^(?:> Issue · |## .+\n\n- Issue )\[[\w.-]+\/[\w.-]+#\d+\]\(https?:\/\/[^)\s]+\/issues\/\d+\) \(/m;
+
 /** A title is one line, whatever its source sent. */
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
@@ -483,7 +500,7 @@ const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
  * reach the backlog. Tickets that came from here carry Source and Kind fields
  * and a count of how many times the same thing came in.
  */
-export class Inbox extends Service implements InboxReader {
+export class Inbox extends Service implements InboxReader, InboxWriter {
   static provide = "inbox";
   static inject = ["db", "items", "fields", "boards", "views"];
   static Config = InboxConfig;
@@ -1099,8 +1116,12 @@ export class Inbox extends Service implements InboxReader {
     this.db(projectId).prepare("UPDATE plugin_inbox_projects SET view_id = ?, updated_at = ? WHERE project_id = ?").run(view.id, Date.now(), projectId);
   }
 
+  markOutside(item: Item): void {
+    this.db(item.projectId).prepare("INSERT OR IGNORE INTO plugin_inbox_outside (item_id, project_id) VALUES (?, ?)").run(item.id, item.projectId);
+  }
+
   /**
-   * The ticket an entry became, however it was edited since: nothing tells a person's sentences from the outsider's.
+   * One marked as such, or the ticket an entry became, however it was edited since: nothing tells a person's sentences from the outsider's.
    * Once the entry was reopened only the quoted line `ticketBody` wrote still says so. Feedback merged into a ticket
    * leaves its description alone.
    */
@@ -1108,6 +1129,7 @@ export class Inbox extends Service implements InboxReader {
     if (!this.has(item.projectId)) return false;
     const db = this.db(item.projectId);
     if (db.prepare("SELECT 1 FROM plugin_inbox_entries WHERE item_id = ? AND status = 'accepted'").get(item.id)) return true;
+    if (db.prepare("SELECT 1 FROM plugin_inbox_outside WHERE item_id = ?").get(item.id) || TAKEN_OVER_ISSUE.test(item.body ?? "")) return true;
     const quotes = (item.body ?? "").match(/^>.*$/gm)?.join("\n");
     if (!quotes) return false;
     const refs = db.prepare("SELECT external_id FROM plugin_inbox_entries WHERE project_id = ?").all(item.projectId) as Pick<EntryRow, "external_id">[];

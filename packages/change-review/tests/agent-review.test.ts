@@ -547,6 +547,7 @@ it("reviews as the project's role: its agents in its order, its instructions aft
   expect(choices).toMatchObject({ pick: "writer", role: security.id });
   expect(choices.roles.map((role) => role.title)).toEqual(["Reviewer", "Security review"]);
 
+  t.ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === t.item.id } as never);
   const review = await t.s.review(t.projectId, t.item.id, { role: security.id });
   expect(review).toMatchObject({ engine: "writer", same: true, role: security.id, roleTitle: "Security review" });
   await t.over(review.id);
@@ -554,6 +555,7 @@ it("reviews as the project's role: its agents in its order, its instructions aft
   expect(asked).toMatchObject({ engine: "writer", mode: "plan" });
   expect(asked.text).toContain("</review-request>\n\n<role name=\"Security review\">");
   expect(asked.text).toContain("Look for injection first.");
+  expect(asked.text).toContain("<ticket-description>");
 
   // a role of the other stage is no reviewer: the built-in one stands in
   const builder = t.ctx.roles.save(t.projectId, { title: "Builder", engines: ["writer"] });

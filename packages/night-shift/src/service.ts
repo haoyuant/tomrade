@@ -605,6 +605,9 @@ export class NightShifts extends Service {
     if (!found) throw new Error(`${from.key} is no longer on the backlog: file it with create_item instead`);
     const workType = input.workType ?? "coding";
     const item = this.home.items.create({ projectId, boardId: found.boardId, parentId: found.parentId, title: input.title, body: `${input.body.trim()}\n\n${w("foundBody", { key: from.key })}`, status: "backlog", workType, by: "ai:night-shift" });
+    // What an agent says it found may be what an outsider's ticket told it to say.
+    const inbox = contract(this.home, "inbox");
+    if (inbox?.fromOutside(found)) inbox.markOutside(item);
     const later = (why: string) => {
       arrive({ finding: { itemId: item.id, key: item.key, title: item.title, fromKey: from.key, why, duplicate: false } });
       return { outcome: "later" as const, key: item.key, why };
