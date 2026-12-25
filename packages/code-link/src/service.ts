@@ -1983,10 +1983,11 @@ export class CodeLink extends Service implements CodeLinkReader {
     const read = busy() ? null : await this.landing.prStanding(projectId, itemId);
     if (this.asked.get(itemId) !== turn) return;
     const item = this.ctx.db.has(projectId) ? this.ctx.items.get(projectId, itemId) : null;
-    if (item?.status !== "verifying" || !this.wantsMerge(projectId, itemId)) {
+    const links = item ? this.currentLinks(projectId, itemId).filter((l) => l.branch) : [];
+    const landed = links.length > 0 && links.every((l) => !!l.mergedSha || l.prState === "merged");
+    if (item?.status !== "verifying" || landed || !this.wantsMerge(projectId, itemId)) {
       this.asked.delete(itemId);
       if (!item) return;
-      const landed = this.currentLinks(projectId, itemId).some((l) => !!l.mergedSha || l.prState === "merged");
       this.reportMerge(projectId, item, landed ? "merged" : "offered", landed ? this.words()("merged") : undefined);
       return;
     }
@@ -2023,9 +2024,10 @@ export class CodeLink extends Service implements CodeLinkReader {
     return !!newest?.autoMerge && newest.device === this.ctx.hub.deviceId;
   }
 
-  private atWork(projectId: string, itemId: string): boolean {
+  /** Whether an agent is at the ticket now, or stopped mid-work on a permission. The conversation of an ended session can go on, and the session stays ended. */
+  atWork(projectId: string, itemId: string): boolean {
     if (this.ctx.get("agent")?.activeRuns().some(({ thread }) => thread.projectId === projectId && thread.itemId === itemId)) return true;
-    return this.store.sessions(projectId, { itemId, live: true }).some((s) => s.state === "running");
+    return this.store.sessions(projectId, { itemId, live: true }).some((s) => s.state === "running" || (s.state === "waiting" && s.ask?.kind === "permission"));
   }
 
   /** Merges that waited on their checks when the app closed go on waiting; another machine's stay with it. */
@@ -2211,6 +2213,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const delivery = this.store.activeDelivery(projectId, itemId);
     const sessions = delivery ? this.store.sessions(projectId, { itemId, delivery: delivery.sequence }).sort((a, b) => b.startedAt - a.startedAt) : [];
     const last = sessions.find((s) => s.mode === "headless") ?? sessions[0] ?? null;
+    const wished = this.wantsMerge(projectId, itemId);
     const local = this.store.repoState(projectId, repo.id)?.remote === "none";
     const task = local
       ? `${link.branch} no longer merges into ${repo.defaultBranch}: merge ${repo.defaultBranch} into your branch, resolve every conflict, run the tests, commit, then call link_code with scopeChecked: true again.`
@@ -2220,7 +2223,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const talked = this.mergeThreadsOf(projectId, itemId);
     const resolving = talked && this.mergeCard(projectId, item, "resolving");
     if (talked && resolving) this.placeMergeCard(projectId, item, talked, resolving, true);
-    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(last?.autoMerge || opts.autoMerge ? { autoMerge: true } : {}), ...how });
+    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how });
     if (!entry!.ok) {
       const refused = talked && this.mergeCard(projectId, item, "refused", entry!.message ?? `${item.key} could not be started`, "refused");
       if (talked && refused) this.placeMergeCard(projectId, item, talked, refused, true);

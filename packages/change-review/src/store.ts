@@ -137,8 +137,8 @@ export interface AgentReview {
   /** The engine that wrote the change reviewed it: no other one was ready. */
   same: boolean;
   threadId: string;
-  /** For each code link it read, the tip it read and the tip Tomrade had last seen then. `strayed`: the branch was elsewhere at one of its reads, so it speaks for no one commit. */
-  heads: Record<string, { head: string | null; seen: string | null; strayed?: true }>;
+  /** For each code link it read, the tip it read and the tip Tomrade had last seen then. `shown`: it was shown that tip. `strayed`: the branch was elsewhere at one of its reads, so it speaks for no one commit. */
+  heads: Record<string, { head: string | null; seen: string | null; shown?: true; strayed?: true }>;
   /** `person`: someone asked for it. `auto`: the ticket was delivered and reviews start by themselves. */
   askedBy: "person" | "auto";
   state: AgentReviewState;

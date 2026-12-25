@@ -97,7 +97,7 @@ async function machine(opts: { engines?: string[]; prefs?: { autoReview?: boolea
   const link = ctx.codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: "al-1/ticket" }, { source: "mcp", headSha: "c1" });
   // What git would say the branch's tip is; a test moves it.
   const tip = { sha: "c1" as string | null };
-  (ctx.codeLink as unknown as { changes: unknown }).changes = async () => (tip.sha ? { head: tip.sha } : null);
+  (ctx.codeLink as unknown as { changes: unknown }).changes = async () => (tip.sha ? { linkId: link.id, head: tip.sha } : null);
   const moveTo = (sha: string) => {
     tip.sha = sha;
     ctx.codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: link.branch }, { source: "mcp", headSha: sha });
@@ -589,6 +589,7 @@ it("reviews as before where the project has no roles plugin", async () => {
 const reports = (t: Awaited<ReturnType<typeof machine>>, id: string, severities: ("info" | "warning" | "error")[] | null) =>
   t.scripts.set(id, async (input, io) => {
     if (input.input.kind !== "text" || !input.input.text.startsWith("<review-request") || !severities) return;
+    await io.tools.execute("read_review_changes", { key: t.item.key });
     await io.tools.execute("submit_review_findings", { key: t.item.key, findings: severities.map((severity, i) => ({ ...t.draft({ line: i + 1, endLine: i + 1 }), severity })) });
   });
 
@@ -706,6 +707,8 @@ it("stops waiting for a review that goes on failing to start, and lets the next 
   for (let i = 0; i < 3; i += 1) await t.s.look(t.projectId);
   expect(await standing()).toEqual({ state: "waiting" });
   await new Promise((resolve) => setTimeout(resolve, 160));
+  // long ago is no reason either: it is tried again first
+  expect(await standing()).toEqual({ state: "waiting" });
   await t.s.look(t.projectId);
   expect(await standing()).toEqual({ state: "unfinished", why: "No coding agent here can review: Blunt: it has no read-only mode" });
   // a newer commit is tried anew
@@ -743,7 +746,6 @@ it("reviews a commit again when the app closed under its review and a merge wait
 it("does not let a review speak for a commit when its branch was elsewhere at one of its reads", async () => {
   const t = await machine({ status: "verifying", prefs: { autoReview: true } });
   const read = (input: TurnInput, io: TurnIO) => (input.input.kind === "text" && input.input.text.startsWith("<review-request") ? io.tools.execute("read_review_changes", { key: t.item.key }) : null);
-  (t.ctx.codeLink as unknown as { changes: unknown }).changes = async () => ({ linkId: t.link.id, head: t.tip.sha });
   t.scripts.set("writer", async (input, io) => {
     t.tip.sha = "harmless";
     await read(input, io);
@@ -779,5 +781,14 @@ it("says a review waits behind another ticket's", async () => {
   expect(await t.s.standing(t.projectId, second.id, "c1")).toEqual({ state: "waiting", queued: true });
   release();
   await t.over(first.id);
+  await t.ctx.fiber.dispose();
+});
+
+it("takes no word of a review that was never shown the change", async () => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true } });
+  t.scripts.set("writer", async (_input, io) => void (await io.tools.execute("submit_review_findings", { key: t.item.key, findings: [] })));
+  await t.s.look(t.projectId);
+  await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "unfinished", why: "it reported without reading the change" });
   await t.ctx.fiber.dispose();
 });

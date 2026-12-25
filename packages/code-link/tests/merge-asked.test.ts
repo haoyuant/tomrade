@@ -67,7 +67,9 @@ async function working(opts: { autoMerge?: boolean; lookMs?: number; device?: st
   const status = (to: "doing" | "verifying" | "done") => void bag.items.update(projectId, item.id, { status: to }, "human");
   const card = () => agent.store.cards(projectId, thread.id).find((c) => c.schema === "merge")?.data as MergeCard | undefined;
   /** The ticket started once more, in a session of its own. */
+  let started = Date.now();
   const again = (over: { autoMerge: boolean; state: "ended" | "running" }) => {
+    vi.spyOn(Date, "now").mockReturnValueOnce((started += 1_000));
     const { id } = codeLink.store.createSession(projectId, { repoId: repo.id, delivery: link.delivery, branch: link.branch, itemIds: [item.id], mode: "headless", agent: "chatty", threadId: null, requestedBy: thread.id, autoMerge: over.autoMerge, device: hub.deviceId });
     codeLink.store.patchSession(projectId, id, { state: over.state });
     return id;
@@ -125,6 +127,37 @@ describe.skipIf(process.platform === "win32")("a merge asked for beforehand", ()
     expect(merged()).toEqual([]);
     t.codeLink.store.patchSession(t.projectId, session, { state: "ended" });
     await expect.poll(() => t.card()?.state).toBe("merged");
+  });
+
+  it("holds while a terminal agent back at work asks for a permission, not while one only waits for a word", async () => {
+    const t = await working();
+    const session = t.again({ autoMerge: true, state: "running" });
+    t.codeLink.store.patchSession(t.projectId, session, { state: "waiting", ask: { kind: "permission", tool: "Bash", action: "run", detail: "git push" } });
+    expect(t.codeLink.atWork(t.projectId, t.itemId)).toBe(true);
+    t.codeLink.store.patchSession(t.projectId, session, { ask: { kind: "question", tool: null, action: null, detail: "Anything else?" } });
+    expect(t.codeLink.atWork(t.projectId, t.itemId)).toBe(false);
+  });
+
+  it("says it is merged when the person merged it on GitHub meanwhile", async () => {
+    const t = await working();
+    pr(RUNNING);
+    t.deliver();
+    await expect.poll(() => t.card()?.state).toBe("waiting");
+    t.codeLink.store.patchLink(t.projectId, t.codeLink.links(t.projectId, t.itemId)[0]!.id, { prState: "merged" });
+    await expect.poll(() => t.card()?.state).toBe("merged");
+    expect(t.codeLink.mergeNotices()).toEqual([]);
+    expect(merged()).toEqual([]);
+  });
+
+  it("does not come back with a conflict once a later start took the wish away", async () => {
+    const t = await working();
+    t.again({ autoMerge: false, state: "ended" });
+    const start = vi.spyOn(t.codeLink, "startTickets").mockResolvedValue([{ itemId: t.itemId, key: t.key, title: "", ok: true }]);
+    await t.codeLink.resolveMerge(t.projectId, t.itemId, null);
+    expect(start.mock.calls[0]![1]).not.toHaveProperty("autoMerge");
+    t.again({ autoMerge: true, state: "ended" });
+    await t.codeLink.resolveMerge(t.projectId, t.itemId, null);
+    expect(start.mock.calls[1]![1]).toMatchObject({ autoMerge: true });
   });
 
   it("says what is missing where the checks cannot be asked for at all", async () => {

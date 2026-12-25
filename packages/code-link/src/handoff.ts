@@ -47,6 +47,8 @@ export const handedPrompt = (title: string, recap: string): string =>
   ].join("\n");
 
 const OPEN = new Set(["backlog", "todo", "doing", "verifying"]);
+/** Who asked for the work, and whether to merge it once done: the same conversation keeps both wherever it goes on. */
+const wishOf = (from: SessionView | undefined) => ({ ...(from?.requestedBy ? { requestedBy: from.requestedBy } : {}), ...(from?.autoMerge ? { autoMerge: true } : {}) });
 const live = (s: SessionView): boolean => s.state !== "ended" && s.state !== "lost";
 
 /**
@@ -177,7 +179,7 @@ export class Handoff {
     try {
       if (current.itemId) {
         for (const s of before.filter((s) => s.mode === "headless" && live(s))) this.host.sessions.end(projectId, s.id, "ended", true, "the conversation went to a terminal");
-        result = await this.host.starter.start(projectId, current.itemId, { mode: "terminal", threadId, engine: engine.id });
+        result = await this.host.starter.start(projectId, current.itemId, { mode: "terminal", threadId, engine: engine.id, ...wishOf(headless ?? before.sort((a, b) => b.startedAt - a.startedAt)[0]) });
       } else {
         const where = await agent.workdir(projectId, threadId, { create: true });
         if (where.problem) return { ok: false, message: where.problem };
@@ -231,7 +233,7 @@ export class Handoff {
     if (thread.itemId && board?.repoId) {
       const headless = this.host.store.sessions(projectId, { live: true }).filter((s) => s.threadId === threadId && s.mode === "headless");
       for (const s of headless) this.host.sessions.end(projectId, s.id, "ended", true, "the conversation went to a terminal");
-      result = await this.host.starter.start(projectId, thread.itemId, { mode: "terminal", threadId, engine: engine.id, message: prompt });
+      result = await this.host.starter.start(projectId, thread.itemId, { mode: "terminal", threadId, engine: engine.id, message: prompt, ...wishOf(headless[0]) });
       if (!result.ok && headless[0]) this.ensureHeadlessSession(projectId, thread, headless[0], agent.answering(thread.engine));
     } else {
       if (agent.answering(thread.engine) !== engine.id) agent.setEngine(projectId, threadId, engine.id);
@@ -279,7 +281,7 @@ export class Handoff {
     if (store.sessions(projectId, { live: true }).some((s) => s.threadId === thread.id && s.mode === "headless" && s.state !== "lost")) return;
     const session = store.createSession(projectId, {
       repoId: from.repoId, delivery: from.delivery, branch: from.branch, itemIds: from.itemIds.length ? from.itemIds : [item.id],
-      mode: "headless", agent: engineId, threadId: thread.id, device: this.host.ctx.hub.deviceId, externalId: from.externalId
+      mode: "headless", agent: engineId, threadId: thread.id, device: this.host.ctx.hub.deviceId, externalId: from.externalId, ...wishOf(from)
     });
     store.patchSession(projectId, session.id, { state: "idle", activity: null, lastEventAt: Date.now() });
   }
