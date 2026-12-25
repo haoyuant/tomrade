@@ -116,13 +116,14 @@ describe("an outage", () => {
       "error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
       "Selected model is at capacity. Please try a different model.",
       "The operation was aborted due to timeout",
+      "origin is unreachable on the network (ssh: connect to host github.com port 22: Operation timed out)",
       "fatal: unable to access 'https://github.com/a/b/': Failed to connect to github.com port 443: Couldn't connect to server",
       "ssh: connect to host github.com port 22: Operation timed out"
     ]) expect(looksLikeOutage(text), text).toBe(true);
   });
 
   it("is not a refusal, a limit, an empty account or trouble with the work", () => {
-    for (const text of [null, "", "API Error: 401 authentication_error: connection closed", "HTTP 403 Forbidden", "429 too many requests, connection reset", "Credit balance is too low", "tests failed: 512 of 900", "MCP error -32000: Connection closed", "connect ECONNREFUSED 127.0.0.1:5432", "Unable to connect to API: Self-signed certificate detected", "invalid_request — prompt is too long", "The engine stopped without an error message."])
+    for (const text of [null, "", "API Error: 401 authentication_error: connection closed", "HTTP 403 Forbidden", "429 too many requests, connection reset", "Credit balance is too low", "tests failed: 512 of 900", "MCP error -32000: Connection closed", "connect ECONNREFUSED 127.0.0.1:5432", "Failed to connect to the docker API at unix:///var/run/docker.sock", "Unable to connect to API: Self-signed certificate detected", "invalid_request — prompt is too long", "The engine stopped without an error message."])
       expect(looksLikeOutage(text), String(text)).toBe(false);
   });
 });

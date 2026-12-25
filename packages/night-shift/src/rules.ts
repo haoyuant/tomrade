@@ -119,7 +119,7 @@ export interface ShiftTicket {
   waitRefused?: { key: string; reason: WaitRefused; text: string };
   /** What stopped it, while it is limited. `noEngine`: no other agent could take it, so it waits this one out. An outage is no agent's limit: another would meet it too. */
   limit?: { cause: LimitCause | "outage"; noEngine?: boolean };
-  /** Outages it met with no long stretch of work between them. */
+  /** Times the network or the provider failed it, since it was last put in the queue. */
   outages?: number;
   /** Oldest first; the last `to` is the agent it goes on with. */
   switches?: EngineSwitch[];
@@ -276,8 +276,8 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, s
     const down = !s || s.state === "error" || s.state === "lost";
     // Only the run would have tried it again, and a stopped one does not.
     if (down && stopped) return { ...t, state: "failed", why: { kind: "error", text: t.why?.kind === "outage" ? t.why.text : "" }, limitedUntil: null };
-    // A terminal agent says it is idle after the failure too; only work or a question ends the wait.
-    if (!stopped && (down || s.state === "idle" || (s.state === "waiting" && !s.asks))) return t;
+    // A terminal agent says it is idle after the failure too; only work or a question ends its wait.
+    if (!stopped && (down || (!s.headless && (s.state === "idle" || (s.state === "waiting" && !s.asks))))) return t;
   }
   // The limit has lifted, and a terminal agent waits for a word from Tomrade to go on.
   if (t.state === "limited" && (!s || (s.state === "error" && !f.outage))) return t;
@@ -300,9 +300,7 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, s
   // A background session rests idle once its run ended; a terminal one only went quiet.
   if (s.headless && s.state === "idle" && now - since > START_GRACE_MS) return { ...t, state: "needs-you", why: { kind: "stopped" } };
   if (s.state === "idle" && now - Math.max(s.lastEventAt ?? 0, since) > STALL_MS) return { ...t, state: "needs-you", why: { kind: "stalled" } };
-  const { outages, ...rest } = t;
-  const steady = s.state === "running" && now - since > OUTAGE_WAIT_MAX_MS;
-  return { ...rest, ...(outages && !steady ? { outages } : {}), state: "running", why: null, ...(s.summary ? { said: s.summary } : {}) };
+  return { ...t, state: "running", why: null, ...(s.summary ? { said: s.summary } : {}) };
 }
 
 /** A conflict its agent could not get past is the person's, however the agent stopped. */

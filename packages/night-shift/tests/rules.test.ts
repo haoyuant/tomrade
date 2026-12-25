@@ -306,10 +306,10 @@ describe("an outage", () => {
     expect([session("waiting"), session("idle"), session("running"), session("waiting", { asks: true })].map(state)).toEqual(["limited", "limited", "running", "needs-you"]);
   });
 
-  it("is counted afresh after a long stretch of work, and when the person puts the ticket back", () => {
+  it("keeps its count through work in between, so the tries end, until the person puts the ticket back", () => {
     const back = started("A", { outages: 4 });
     const at = (now: number) => advance(shiftOf([back]), world({ A: { status: "doing", session: session("running") } }), now).shift.tickets[0]!.outages;
-    expect([at(T0 + 60_000), at(T0 + OUTAGE_WAIT_MAX_MS + 1)]).toEqual([4, undefined]);
+    expect([at(T0 + 60_000), at(T0 + OUTAGE_WAIT_MAX_MS + 1)]).toEqual([4, 4]);
     expect(requeued(back, T0).outages).toBeUndefined();
   });
 
