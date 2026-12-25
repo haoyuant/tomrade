@@ -1411,15 +1411,16 @@ describe("changing a run while it goes", () => {
 });
 
 describe("what an agent finds along the way", () => {
-  const scene = async (maxInserts = 3) => {
+  const scene = async (maxInserts = 3, beside: string[] = []) => {
     const { f, llm } = await bootWithReport();
     const code = f.ctx.codeLink as unknown as FakeCodeLink;
     const boardId = f.ctx.boards.list(f.project.id)[0]!.id;
     const make = (title: string) => f.items.create({ projectId: f.project.id, boardId, title, status: "todo", workType: "coding", by: "human" });
     const a = make("Build the export");
-    const shift = f.ctx.nightShift.start(f.project.id, { itemIds: [a.id], maxInserts, concurrency: 2 });
+    const others = beside.map(make);
+    const shift = f.ctx.nightShift.start(f.project.id, { itemIds: [a.id, ...others.map((o) => o.id)], maxInserts, concurrency: 2 });
     await f.ctx.nightShift.tick();
-    return { f, llm, code, a, shift, s: f.ctx.nightShift, make };
+    return { f, llm, code, a, others, shift, s: f.ctx.nightShift, make };
   };
   const finding = { title: "Saving crashes on empty names", body: "src/save.ts throws" };
 
@@ -1463,6 +1464,24 @@ describe("what an agent finds along the way", () => {
       outside.add(t.a.id);
       const told = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another problem entirely" });
       expect(outside.has(idOf(told.key))).toBe(true);
+      expect(t.f.items.getByKey(t.f.project.id, told.key)!.body).toBe(`> Found by the agent working on ${t.a.key} during an auto run.\n\n${finding.body}`);
+    } finally {
+      await t.f.ctx.fiber.dispose();
+    }
+  });
+
+  it("does not take an agent's word for the ticket it works on: an outsider's one the run has started is enough", async () => {
+    const t = await scene(3, ["Theirs", "Waits its turn"]);
+    try {
+      const [theirs, waiting] = t.others;
+      const marked: string[] = [];
+      let outside = waiting!.id;
+      t.f.ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === outside, markOutside: (item: { key: string }) => marked.push(item.key) } as never);
+      await t.s.report(t.f.project.id, t.a.key, finding);
+      expect(marked).toEqual([]);
+      outside = theirs!.id;
+      const told = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another problem entirely" });
+      expect(marked).toEqual([told.key]);
     } finally {
       await t.f.ctx.fiber.dispose();
     }

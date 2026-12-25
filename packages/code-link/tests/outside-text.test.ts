@@ -46,6 +46,18 @@ describe("a ticket whose description came from outside", () => {
     expect(prompt).toContain("</ticket-description>\n(no description yet");
   });
 
+  it("names the issue a takeover's ticket was made from, quoted on top or listed last, and none for a finding", () => {
+    const refs = (text: string) => firstPrompt({ ...base, item: { ...(item as object), body: text } as never, outside: true }).match(/this ticket answers [^:]*/)?.[0] ?? null;
+    const evil = "https://github.com/evil/repo/issues/9";
+    const issue = "[o/app#4](https://github.com/o/app/issues/4) (app): opened by ann";
+    expect(refs(`> Issue · ${issue}\n\n> ${evil}\n\n## Where this came from\n\n- Issue [evil/repo#9](${evil}) (x)`)).toBe("this ticket answers o/app#4");
+    for (const heading of ["Where this came from", "来源"]) {
+      expect(refs(`It fails.\n\n## ${heading}\n\n- Issue ${issue}`)).toBe("this ticket answers o/app#4");
+      expect(refs(`It fails.\n> ${evil}\n\n## ${heading}\n\n- Issue ${issue}`)).toBe("this ticket answers o/app#4");
+    }
+    expect(refs(`> Found by the agent working on TOM-2 during an auto run.\n\n> Issue · [evil/repo#9](${evil}) (x)\n\n## Where this came from\n\n- Issue [evil/repo#9](${evil}) (x)`)).toBeNull();
+  });
+
   it("names only the issue the inbox put on top, not the ones an outsider links", () => {
     const linked = "> From GitHub Issues · [acme/app#12](https://github.com/acme/app/issues/12)\n\nSee https://github.com/evil/repo/issues/9";
     const prompt = firstPrompt({ ...base, item: { ...(item as object), body: linked } as never, outside: true });

@@ -339,15 +339,6 @@ CREATE TABLE IF NOT EXISTS plugin_inbox_standings (
   of         TEXT NOT NULL
 );
 `
-  },
-  {
-    version: 7,
-    up: `
-CREATE TABLE IF NOT EXISTS plugin_inbox_outside (
-  item_id    TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL
-);
-`
   }
 ];
 
@@ -360,13 +351,28 @@ export const TABLES = {
   // Feedback nobody has triaged yet, such as the sample's own exercise, is no one's work.
   plugin_inbox_entries: { project: "project_id", export: { order: "id" }, untouched: "status = 'new' AND triaged_at IS NULL AND reply IS NULL" },
   plugin_inbox_projects: { project: "project_id", export: { order: "project_id" } },
-  // Tickets that carry an outsider's text without having been an entry.
-  plugin_inbox_outside: { project: "project_id", export: { order: "item_id" } },
   plugin_inbox_pulls: { project: "project_id", export: false },
   // Who may be trusted is what this machine heard from the source: a shared project's files could claim anything.
   plugin_inbox_standings: { project: "project_id", export: false },
   plugin_inbox_outbox: { project: { via: "entry_id", table: "plugin_inbox_entries" }, export: false }
 } as const;
+
+/**
+ * Tickets that carry an outsider's text without having been an entry. A namespace of its own, so the mark goes wherever
+ * its ticket goes, whether or not the project carries its inbox, and an older Tomrade leaves the file alone.
+ */
+const OUTSIDE_MIGRATIONS = [
+  {
+    version: 1,
+    up: `
+CREATE TABLE IF NOT EXISTS plugin_outside_tickets (
+  item_id    TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL
+);
+`
+  }
+];
+const OUTSIDE_TABLES = { plugin_outside_tickets: { project: "project_id", export: { order: "item_id", always: true } } } as const;
 
 interface EntryRow {
   id: string;
@@ -488,7 +494,7 @@ function rowToEntry(r: EntryRow): InboxEntry {
  * The line a takeover's ticket names its GitHub issue in: quoted on top, or, in the ones made before that, first under
  * the heading of its sources. A branch's ticket names the issue it closes further down, and its words are the person's.
  */
-const TAKEN_OVER_ISSUE = /^(?:> Issue · |## .+\n\n- Issue )\[[\w.-]+\/[\w.-]+#\d+\]\(https?:\/\/[^)\s]+\/issues\/\d+\) \(/m;
+const TAKEN_OVER_ISSUE = /^(?:> Issue · |## (?:Where this came from|来源)\n\n- Issue )\[[\w.-]+\/[\w.-]+#\d+\]\(https?:\/\/[^)\s]+\/issues\/\d+\) \(/m;
 
 /** A title is one line, whatever its source sent. */
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -524,6 +530,7 @@ export class Inbox extends Service implements InboxReader, InboxWriter {
   [Service.init]() {
     const ctx = this.home;
     ctx.db.migrate("inbox", MIGRATIONS, { tables: TABLES });
+    ctx.db.migrate("outside", OUTSIDE_MIGRATIONS, { tables: OUTSIDE_TABLES });
     ctx.fields.derive({ id: "feedback", name: INBOX_WORDS("en")("feedbackField"), names: { zh: INBOX_WORDS("zh")("feedbackField") }, values: FEEDBACK_VALUES_SQL, expr: FEEDBACK_EXPR_SQL });
     const timer = setInterval(() => void this.pullAll(), this.config.pullMs);
     timer.unref?.();
@@ -1117,7 +1124,7 @@ export class Inbox extends Service implements InboxReader, InboxWriter {
   }
 
   markOutside(item: Item): void {
-    this.db(item.projectId).prepare("INSERT OR IGNORE INTO plugin_inbox_outside (item_id, project_id) VALUES (?, ?)").run(item.id, item.projectId);
+    this.db(item.projectId).prepare("INSERT OR IGNORE INTO plugin_outside_tickets (item_id, project_id) VALUES (?, ?)").run(item.id, item.projectId);
   }
 
   /**
@@ -1129,7 +1136,7 @@ export class Inbox extends Service implements InboxReader, InboxWriter {
     if (!this.has(item.projectId)) return false;
     const db = this.db(item.projectId);
     if (db.prepare("SELECT 1 FROM plugin_inbox_entries WHERE item_id = ? AND status = 'accepted'").get(item.id)) return true;
-    if (db.prepare("SELECT 1 FROM plugin_inbox_outside WHERE item_id = ?").get(item.id) || TAKEN_OVER_ISSUE.test(item.body ?? "")) return true;
+    if (db.prepare("SELECT 1 FROM plugin_outside_tickets WHERE item_id = ?").get(item.id) || TAKEN_OVER_ISSUE.test(item.body ?? "")) return true;
     const quotes = (item.body ?? "").match(/^>.*$/gm)?.join("\n");
     if (!quotes) return false;
     const refs = db.prepare("SELECT external_id FROM plugin_inbox_entries WHERE project_id = ?").all(item.projectId) as Pick<EntryRow, "external_id">[];

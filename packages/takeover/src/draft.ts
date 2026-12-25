@@ -129,6 +129,9 @@ function withoutCycles(entries: TakeoverEntry[]): void {
   }
 }
 
+/** An entry an open issue made by itself: its title and summary are the reporter's words. A branch's entry only names the issue it closes. */
+export const fromIssue = (entry: TakeoverEntry): boolean => entry.sources[0]?.kind === "issue";
+
 const organizeSchema = z.object({
   entries: z.array(
     z.object({
@@ -161,16 +164,23 @@ export function entryForModel(entry: TakeoverEntry, label: string, facts: Facts)
   return [`ENTRY ${label}: ${entry.title}`, ...entry.sources.map((s) => `  ${s.kind} ${s.kind === "session" ? "" : s.ref}: ${s.detail}`), entry.summary ? `  ${entry.summary}` : "", ...excerpts.map((e) => `  conversation's end:\n${e}`)].filter(Boolean).join("\n");
 }
 
-/** One worker call: better titles, what is left, sessions that finished, and dependencies git cannot see. Returns how many sessions it dropped. */
+/**
+ * Better titles, what is left, sessions that finished, and dependencies git cannot see. Returns how many sessions it
+ * dropped. Issues go in a call of their own, so that no reporter's text can word an entry of the person's.
+ */
 export async function organize(llm: LlmService, entries: TakeoverEntry[], facts: Facts, locale: LanguageTag): Promise<{ entries: TakeoverEntry[]; dropped: number }> {
   const sent = entries.slice(0, MODEL_ENTRIES);
   const labels = new Map(sent.map((e, i) => [`E${i + 1}`, e]));
-  const user = [...labels].map(([label, e]) => entryForModel(e, label, facts)).join("\n\n");
-  const out = await llm.completeJson(organizeSchema, { system: ORGANIZE_SYSTEM(languageName(locale)), user, maxTokens: 6000, timeoutMs: 180_000, purpose: "plan" });
+  const ask = async (issues: boolean) => {
+    const asked = [...labels].filter(([, e]) => fromIssue(e) === issues);
+    if (!asked.length) return [];
+    const user = asked.map(([label, e]) => entryForModel(e, label, facts)).join("\n\n");
+    const out = await llm.completeJson(organizeSchema, { system: ORGANIZE_SYSTEM(languageName(locale)), user, maxTokens: 6000, timeoutMs: 180_000, purpose: "plan" });
+    return out.entries.filter((answer) => asked.some(([label]) => label === answer.label));
+  };
   const finished = new Set<string>();
-  for (const answer of out.entries) {
-    const entry = labels.get(answer.label);
-    if (!entry) continue;
+  for (const answer of (await Promise.all([ask(false), ask(true)])).flat()) {
+    const entry = labels.get(answer.label)!;
     if (answer.title?.trim()) entry.title = answer.title.trim();
     if (answer.summary?.trim()) entry.summary = answer.summary.trim();
     if (answer.finished && entry.sources.every((s) => s.kind === "session")) finished.add(entry.id);
@@ -207,9 +217,6 @@ export async function markCovered(llm: LlmService, entries: TakeoverEntry[], exi
     entry.covered = !missing.has(i) && !gaps.some((g) => overlap(g.title, entry.title) >= 0.3);
   });
 }
-
-/** An entry an open issue made by itself: its title and summary are the reporter's words. A branch's entry only names the issue it closes. */
-export const fromIssue = (entry: TakeoverEntry): boolean => entry.sources[0]?.kind === "issue";
 
 /**
  * A ticket's body: what is known, then every source, so the ticket can be traced back. An issue's comes first and quoted,

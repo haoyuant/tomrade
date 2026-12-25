@@ -604,10 +604,17 @@ export class NightShifts extends Service {
     const found = this.home.items.get(projectId, from.itemId);
     if (!found) throw new Error(`${from.key} is no longer on the backlog: file it with create_item instead`);
     const workType = input.workType ?? "coding";
-    const item = this.home.items.create({ projectId, boardId: found.boardId, parentId: found.parentId, title: input.title, body: `${input.body.trim()}\n\n${w("foundBody", { key: from.key })}`, status: "backlog", workType, by: "ai:night-shift" });
-    // What an agent says it found may be what an outsider's ticket told it to say.
+    // What an agent says it found may be what an outsider's ticket told it to say, `from` included: any ticket the run started may be the one it works on.
     const inbox = contract(this.home, "inbox");
-    if (inbox?.fromOutside(found)) inbox.markOutside(item);
+    const outside = !!inbox && shift.tickets.some((t) => {
+      const item = t === from ? found : t.startedAt === null ? null : this.home.items.get(projectId, t.itemId);
+      return !!item && inbox.fromOutside(item);
+    });
+    const source = w("foundBody", { key: from.key });
+    // Quoted on top, as the inbox does: the first quoted line of an outsider's text is read as Tomrade's own.
+    const body = outside ? `> ${source}\n\n${input.body.trim()}` : `${input.body.trim()}\n\n${source}`;
+    const item = this.home.items.create({ projectId, boardId: found.boardId, parentId: found.parentId, title: input.title, body, status: "backlog", workType, by: "ai:night-shift" });
+    if (outside) inbox.markOutside(item);
     const later = (why: string) => {
       arrive({ finding: { itemId: item.id, key: item.key, title: item.title, fromKey: from.key, why, duplicate: false } });
       return { outcome: "later" as const, key: item.key, why };

@@ -131,6 +131,8 @@ describe("triage", () => {
     expect(t.inbox.fromOutside(marked)).toBe(false);
     t.inbox.markOutside(marked);
     t.inbox.markOutside(marked);
+    // The mark goes wherever the ticket goes, a shared checkout that carries no inbox included.
+    expect(t.ctx.db.registrations("project").find((r) => r.namespace === "outside")?.tables).toMatchObject({ plugin_outside_tickets: { export: { always: true } } });
     expect(t.inbox.fromOutside({ ...marked, body: "Rewritten." })).toBe(true);
     expect(t.inbox.fromOutside(ticket("Another."))).toBe(false);
 
@@ -138,6 +140,8 @@ describe("triage", () => {
     expect(t.inbox.fromOutside(ticket(`It times out\n\n## Where this came from\n\n- ${issue}`))).toBe(true);
     expect(t.inbox.fromOutside(ticket(`It times out\n\n## 来源\n\n- ${issue}`))).toBe(true);
     expect(t.inbox.fromOutside(ticket(`Half done\n\n## Where this came from\n\n- Branch \`fix/4\` (app)\n- ${issue}`))).toBe(false);
+    expect(t.inbox.fromOutside(ticket(`> ${issue.replace("Issue", "Issue ·")}\n\nIt times out`))).toBe(true);
+    expect(t.inbox.fromOutside(ticket(`Mine\n\n## Related\n\n- ${issue}`))).toBe(false);
     expect(t.inbox.fromOutside(ticket("See Issue [o/app#4](https://github.com/o/app/issues/4) (app)"))).toBe(false);
   });
 
