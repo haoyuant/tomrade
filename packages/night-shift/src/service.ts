@@ -22,7 +22,7 @@ import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js"
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
-import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
+import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, NO_CHECKS_WAIT_MS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
 import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
@@ -405,6 +405,9 @@ export class NightShifts extends Service {
       case "checks-failed": return w("checksFailed");
       case "checks-unknown": return w("checksUnknown");
       case "checks-timeout": return w("checksTimeout");
+      case "review-timeout": return w("reviewTimeout");
+      case "review-errors": return w("reviewErrors", { n: why.n });
+      case "review-unfinished": return w("reviewUnfinished", { text: why.text });
       case "resumes-spent": return w("resumesSpent");
       case "stalled": return w("stalled");
       case "overtime": return w("overtime");
@@ -1242,13 +1245,19 @@ export class NightShifts extends Service {
     const patch = (fields: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...fields } : t)) });
     const refuse = (why: Why) => patch({ merge: "refused", mergeAt: null, why });
     try {
-      const { checks, head, unread } = await this.home.codeLink.prStanding(shift.projectId, ticket.itemId);
+      const { checks, head, unread, early } = await this.home.codeLink.prStanding(shift.projectId, ticket.itemId);
       if (this.stopped(shift)) return null;
-      const lookAgain = (spent: "checks-timeout" | "checks-unknown" = "checks-timeout") => (ticket.mergeWaits >= MERGE_WAITS ? refuse({ kind: spent }) : patch({ merge: "waiting", mergeAt: now + MERGE_WAIT_MS, mergeWaits: ticket.mergeWaits + 1 }));
+      const lookAgain = (spent: "checks-timeout" | "checks-unknown" | "review-timeout" = "checks-timeout", inMs = MERGE_WAIT_MS) => (ticket.mergeWaits >= MERGE_WAITS ? refuse({ kind: spent }) : patch({ merge: "waiting", mergeAt: now + inMs, mergeWaits: ticket.mergeWaits + 1 }));
       if (checks === "failed") return refuse({ kind: "checks-failed" });
       if (unread) return lookAgain("checks-unknown");
       if (checks === "unknown") return refuse({ kind: "checks-unknown" });
       if (checks === "pending") return lookAgain();
+      if (early) return lookAgain("checks-timeout", NO_CHECKS_WAIT_MS);
+      const review = await this.home.get("changeReview")?.standing(shift.projectId, ticket.itemId, head);
+      if (this.stopped(shift)) return null;
+      if (review?.state === "waiting") return lookAgain("review-timeout");
+      if (review?.state === "errors") return refuse({ kind: "review-errors", n: review.errors });
+      if (review?.state === "unfinished") return refuse({ kind: "review-unfinished", text: review.why });
       const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, { head });
       if (merged.merged) return patch({ merge: "merged", mergeAt: null, why: null });
       // Commits pushed since have checks of their own to wait for.
@@ -1300,7 +1309,7 @@ export class NightShifts extends Service {
         kit: "night-shift",
         title: "Ask to start an auto run",
         description:
-          "Asks the person to start an auto run: this does not start one by itself, and you cannot answer for them. They see the tickets and every setting and press Start, in the app or in their direct chat. Calling again replaces what they were asked. Once started it works through these tickets unattended, each with its own coding agent on its own branch, in dependency order, within the limits given. A ticket starts only when nothing it waits on is open. Upstream tickets must merge before what depends on them can start, so a chain runs only with autoMerge; without it the dependants are left waiting, not failed. autoMerge merges a delivery only once its pull request's checks pass; on a conflict its agent is sent back once to resolve it. A delivery with no pull request (a document, general work) has nothing to merge: the person accepts it, and what depends on it waits for that; with approver set to model, the run's model accepts it when it can see every acceptance criterion met at low risk, and leaves anything else to the person. Before you ask, think through what these tickets depend on: open tickets they wait on, recorded (get_item lists blockedBy) or not (plan_night_shift names dependencies the backlog lacks), and work the goal needs that no ticket describes yet (create_item). Put every one an agent can do into keys as well, ahead of what needs it: a ticket waiting on work outside the run never starts. Tell the person which ones need them instead. One run goes per project: when one is going, change its plan with edit_night_shift.",
+          "Asks the person to start an auto run: this does not start one by itself, and you cannot answer for them. They see the tickets and every setting and press Start, in the app or in their direct chat. Calling again replaces what they were asked. Once started it works through these tickets unattended, each with its own coding agent on its own branch, in dependency order, within the limits given. A ticket starts only when nothing it waits on is open. Upstream tickets must merge before what depends on them can start, so a chain runs only with autoMerge; without it the dependants are left waiting, not failed. autoMerge merges a delivery only once its pull request's checks pass and, where the person has agents review each delivery, once that review is over without errors; on a conflict its agent is sent back once to resolve it. A delivery with no pull request (a document, general work) has nothing to merge: the person accepts it, and what depends on it waits for that; with approver set to model, the run's model accepts it when it can see every acceptance criterion met at low risk, and leaves anything else to the person. Before you ask, think through what these tickets depend on: open tickets they wait on, recorded (get_item lists blockedBy) or not (plan_night_shift names dependencies the backlog lacks), and work the goal needs that no ticket describes yet (create_item). Put every one an agent can do into keys as well, ahead of what needs it: a ticket waiting on work outside the run never starts. Tell the person which ones need them instead. One run goes per project: when one is going, change its plan with edit_night_shift.",
         input: z.object({
           keys: z.array(z.string().min(1)).min(1).max(50).describe('Ticket keys in the order to try them, e.g. ["TOM-42", "TOM-43"]'),
           where: z.enum(["terminal", "session"]).optional().describe("terminal: each agent in a pane of the Terminal window. session: background sessions in the assistant panel. Absent: terminal, which is the default."),

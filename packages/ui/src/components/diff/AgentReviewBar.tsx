@@ -18,7 +18,7 @@ export function ReviewStatus({ review, when }: { review: AgentReviewView; when: 
           ? t("diff.reviewCancelled", { agent })
           : review.findings
             ? t("diff.reviewFound", { agent, count: review.findings, when: when(review.endedAt ?? review.startedAt) })
-            : t("diff.reviewClean", { agent, when: when(review.endedAt ?? review.startedAt) });
+            : t(review.reported === false ? "diff.reviewSilent" : "diff.reviewClean", { agent, when: when(review.endedAt ?? review.startedAt) });
   return (
     <>
       <span data-testid="changes-review-status" data-state={review.state}>{said}</span>

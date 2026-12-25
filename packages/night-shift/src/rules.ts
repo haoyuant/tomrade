@@ -79,10 +79,12 @@ export type Why =
   | { kind: "asked" | "error" | "outage" | "gate" | "merge-refused" | "merge-conflict" | "blocked"; text: string }
   | { kind: "found"; fromKey: string; text: string }
   | { kind: "switched"; from: string; to: string; cause: LimitCause }
+  | { kind: "review-errors"; n: number }
+  | { kind: "review-unfinished"; text: string }
   | { kind: "no-engine"; engine: string }
   | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
   | { kind: "waits-on"; key: string; text: string }
-  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" };
+  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" };
 
 export interface ShiftTicket {
   itemId: string;
@@ -246,6 +248,8 @@ export const MAX_OUTAGES = 10;
 /** Two minutes between looks at a pull request's checks, for an hour and a half. */
 export const MERGE_WAIT_MS = 2 * 60_000;
 export const MERGE_WAITS = 45;
+/** A commit without checks is looked at again this soon: GitHub lists them within moments of a push. */
+export const NO_CHECKS_WAIT_MS = 60_000;
 export const START_GRACE_MS = 60_000;
 export const NEVER_STARTED_MS = 5 * 60_000;
 /** A terminal agent this long without a word holds a place the next ticket could use; it may yet speak up and count again. */

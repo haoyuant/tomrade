@@ -305,6 +305,17 @@ export function useMergeTicket(projectId: string) {
   });
 }
 
+/** How the checks on a delivered ticket's pull request stand, asked again each minute until they are in. */
+export function usePrChecks(projectId: string, itemId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.codeLink.prChecks(projectId, itemId),
+    queryFn: () => invoke("codeLink.prChecks", projectId, itemId),
+    enabled,
+    staleTime: 30_000,
+    refetchInterval: (query) => (query.state.data === "pending" ? 60_000 : false)
+  });
+}
+
 /** A merge refused for a conflict: the ticket's session is sent back to bring its branch up to date, from this conversation. */
 export function useResolveMerge(projectId: string) {
   const qc = useQueryClient();

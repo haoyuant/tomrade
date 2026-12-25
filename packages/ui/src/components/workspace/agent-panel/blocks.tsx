@@ -11,7 +11,7 @@ import { clockLabel, PRIORITY_LABEL, WORK_TYPE_KEY } from "~/lib/domain";
 import { useI18n, type MessageKey } from "~/lib/i18n";
 import { traceState } from "~/lib/steps";
 import type { RunProgress } from "~/lib/agent";
-import { offerStart, permissionLabel, startBatchWaits, useMergeTicket, useResolveMerge, useStartTickets } from "~/lib/codeLink";
+import { offerStart, permissionLabel, startBatchWaits, useMergeTicket, usePrChecks, useResolveMerge, useStartTickets } from "~/lib/codeLink";
 import { useEngines } from "~/lib/agent";
 import { useAgentDock } from "~/components/chrome/ProjectShell";
 import type { MergeCard, StartBatchCard, StartBatchEntry, StartBatchRequest } from "@tomradex/code-link";
@@ -439,6 +439,8 @@ export function MergeBlock({ card, projectId, threadId, onOpenIssue }: { card: M
   const [pending, setPending] = useState(false);
   const busy = merge.isPending || resolve.isPending || (pending && card.state === "offered");
   const conflict = card.state === "refused" && card.cause === "conflict";
+  const undecided = card.state === "offered" || card.state === "refused" || card.state === "waiting";
+  const checks = usePrChecks(projectId, card.itemId, undecided && !!card.prUrl).data;
   return (
     <div className="tool-card" data-testid="merge-offer" data-state={card.state}>
       <div className="tool-head">
@@ -453,6 +455,8 @@ export function MergeBlock({ card, projectId, threadId, onOpenIssue }: { card: M
         )}
       </p>
       {card.state === "offered" && <p className="tool-row meta-txt dense">{t("agentPanel.mergeLead")}</p>}
+      {card.state === "waiting" && <p className="tool-row meta-txt dense" data-testid="merge-waiting">{t("agentPanel.mergeWaiting")}</p>}
+      {undecided && checks && <p className="tool-row meta-txt dense" data-testid="merge-checks" data-checks={checks}>{t(`agentPanel.mergeChecks_${checks}`)}</p>}
       {card.state === "merged" && <p className="tool-row meta-txt dense" data-testid="merge-done">{card.message ?? t("agentPanel.mergeMerged")}</p>}
       {card.state === "resolving" && <p className="tool-row meta-txt dense" data-testid="merge-resolving">{t("agentPanel.mergeResolving")}</p>}
       {card.state === "refused" && (
@@ -461,16 +465,16 @@ export function MergeBlock({ card, projectId, threadId, onOpenIssue }: { card: M
           {card.cause === "dirty" && ` ${t("agentPanel.mergeDirtyHint")}`}
         </p>
       )}
-      {(card.state === "offered" || card.state === "refused") && (
+      {undecided && (
         <div className="tool-row">
           <button
             type="button"
-            className={conflict ? "btn btn-xs" : "btn btn-primary btn-xs"}
+            className={conflict || card.state === "waiting" ? "btn btn-xs" : "btn btn-primary btn-xs"}
             disabled={busy}
             data-testid="merge-go"
             onClick={() => { setPending(true); merge.mutate(card.itemId, { onSettled: () => setPending(false) }); }}
           >
-            {busy && !resolve.isPending ? t("agentPanel.merging") : t(card.state === "refused" ? "agentPanel.mergeAgain" : "agentPanel.mergeButton")}
+            {busy && !resolve.isPending ? t("agentPanel.merging") : t(card.state === "refused" ? "agentPanel.mergeAgain" : card.state === "waiting" ? "agentPanel.mergeNow" : "agentPanel.mergeButton")}
           </button>
           {conflict && (
             <button type="button" className="btn btn-primary btn-xs" disabled={busy} data-testid="merge-resolve" onClick={() => resolve.mutate({ itemId: card.itemId, requestedBy: threadId })}>

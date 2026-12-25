@@ -585,3 +585,155 @@ it("reviews as before where the project has no roles plugin", async () => {
   await t.ctx.fiber.dispose();
 });
 
+/** The reviewing engine reads the change and says what it came to: findings of one severity, none, or nothing at all. */
+const reports = (t: Awaited<ReturnType<typeof machine>>, id: string, severities: ("info" | "warning" | "error")[] | null) =>
+  t.scripts.set(id, async (input, io) => {
+    if (input.input.kind !== "text" || !input.input.text.startsWith("<review-request") || !severities) return;
+    await io.tools.execute("submit_review_findings", { key: t.item.key, findings: severities.map((severity, i) => ({ ...t.draft({ line: i + 1, endLine: i + 1 }), severity })) });
+  });
+
+it("takes an empty list for a clean review, and says when a review ended without any", async () => {
+  const t = await machine();
+  t.working("writer");
+  reports(t, "checker", null);
+  const silent = await t.s.review(t.projectId, t.item.id);
+  await t.over(silent.id);
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ id: silent.id, state: "done", findings: 0, reported: false });
+  expect(t.told.at(-1)!.text).toContain("call submit_review_findings once with an empty findings list");
+
+  reports(t, "checker", []);
+  const clean = await t.s.review(t.projectId, t.item.id);
+  await t.over(clean.id);
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ id: clean.id, state: "done", findings: 0, reported: true });
+
+  reports(t, "checker", ["info"]);
+  const found = await t.s.review(t.projectId, t.item.id);
+  await t.over(found.id);
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ id: found.id, findings: 1, reported: true });
+
+  // outside a review Tomrade started, nothing to report is nothing to say
+  await expect(t.ctx.tools.execute("submit_review_findings", { key: t.item.key, findings: [] }, { by: "ai:reviewer", projectId: t.projectId })).rejects.toThrow("no findings given");
+  await t.ctx.fiber.dispose();
+});
+
+it("keeps a review from before this was asked as it was: neither reported nor not", async () => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true } });
+  const thread = t.ctx.agent.newThread(t.projectId, "checker", null, { title: "Review" });
+  t.dbFor(t.projectId)
+    .prepare("INSERT INTO plugin_changereview_reviews (id, project_id, item_id, delivery, engine, same, thread_id, heads, asked_by, state, findings, started_at) VALUES ('old', ?, ?, ?, 'checker', 0, ?, ?, 'auto', 'done', 0, 1)")
+    .run(t.projectId, t.item.id, t.link.delivery, thread.id, JSON.stringify({ [t.link.id]: { head: "c1", seen: "c1" } }));
+  expect(t.s.reviews(t.projectId, t.item.id)[0]!.reported).toBeNull();
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "clear" });
+  await t.ctx.fiber.dispose();
+});
+
+it("lets a merge nobody watches go only on a review of that very commit that said what it came to", async () => {
+  const t = await machine({ status: "verifying" });
+  const standing = (head: string | null = t.tip.sha) => t.s.standing(t.projectId, t.item.id, head);
+  t.working("writer");
+  expect(await standing()).toEqual({ state: "off" });
+
+  t.setPrefs({ autoReview: true });
+  expect(await standing()).toEqual({ state: "waiting" });
+  let release = () => {};
+  t.scripts.set("checker", () => new Promise<void>((resolve) => (release = resolve)));
+  await t.s.look(t.projectId);
+  await until(() => t.told.length === 1);
+  expect(await standing()).toEqual({ state: "waiting" });
+  release();
+  await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
+  expect(await standing()).toEqual({ state: "unfinished", why: "it ended without a report" });
+
+  const reviewed = async (severities: ("info" | "warning" | "error")[]) => {
+    reports(t, "checker", severities);
+    await t.s.look(t.projectId);
+    await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
+  };
+  t.moveTo("c2");
+  expect(await standing()).toEqual({ state: "waiting" });
+  await reviewed([]);
+  expect(await standing()).toEqual({ state: "clear" });
+  // where there is no pull request, the branch's tip here is what would merge
+  expect(await standing(null)).toEqual({ state: "clear" });
+  // the pull request is at a commit this machine does not have
+  expect(await standing("elsewhere")).toEqual({ state: "unfinished", why: "the commit to merge is not the one here, so it was not read" });
+
+  // a second look at the same commit that breaks off takes nothing from the first
+  reports(t, "checker", null);
+  await t.over((await t.s.review(t.projectId, t.item.id)).id);
+  expect(await standing()).toEqual({ state: "clear" });
+
+  t.moveTo("c3");
+  await reviewed(["warning", "error", "error"]);
+  expect(await standing()).toEqual({ state: "errors", errors: 2 });
+  for (const comment of t.s.comments(t.projectId, t.item.id)) if (comment.finding?.severity === "error") t.s.edit(t.projectId, comment.id, { state: "resolved" });
+  expect(await standing()).toEqual({ state: "clear" });
+
+  // what an older commit's review found is for the newer one's to say
+  t.moveTo("c4");
+  await reviewed(["error"]);
+  t.moveTo("c5");
+  await reviewed(["warning"]);
+  expect(await standing()).toEqual({ state: "clear" });
+  await t.ctx.fiber.dispose();
+});
+
+it("holds such a merge while findings go to the ticket's agent and it works on them", async () => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true, autoHandBack: true } });
+  t.working("writer");
+  reports(t, "checker", ["warning"]);
+  let release = () => {};
+  t.scripts.set("writer", () => new Promise<void>((resolve) => (release = resolve)));
+  const seen: string[] = [];
+  t.ctx.on("changeReview/changed", () => void t.s.standing(t.projectId, t.item.id, "c1").then((standing) => seen.push(standing.state)));
+  await t.s.look(t.projectId);
+  await until(() => t.told.some((told) => told.engine === "writer"));
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "waiting" });
+  await settle();
+  expect(new Set(seen)).toEqual(new Set(["waiting"]));
+  release();
+  await until(() => !t.ctx.agent.activeRuns().length);
+  // it changed nothing: the review of that commit stands
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "clear" });
+  await t.ctx.fiber.dispose();
+});
+
+it("stops waiting for a review that cannot start, and lets the next ticket have its own", async () => {
+  const t = await machine({ engines: ["blunt"], status: "verifying", prefs: { autoReview: true } });
+  const standing = () => t.s.standing(t.projectId, t.item.id, "c1");
+  expect(await standing()).toEqual({ state: "waiting" });
+  await t.s.look(t.projectId);
+  expect(await standing()).toEqual({ state: "waiting" });
+  await t.s.look(t.projectId);
+  expect(await standing()).toEqual({ state: "unfinished", why: "No coding agent here can review: Blunt: it has no read-only mode" });
+  // a newer commit is tried anew
+  t.moveTo("c2");
+  expect(await t.s.standing(t.projectId, t.item.id, "c2")).toEqual({ state: "waiting" });
+
+  const second = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Second", status: "verifying", workType: "coding", by: "human" });
+  t.ctx.codeLink.store.upsertLink(t.projectId, { itemId: second.id, repoId: t.repo.id, branch: "al-2/second" }, { source: "mcp", headSha: "c2" });
+  const asked: string[] = [];
+  const review = t.s.review.bind(t.s);
+  t.s.review = (projectId, itemId, opts) => (asked.push(itemId), review(projectId, itemId, opts));
+  await t.s.look(t.projectId);
+  expect(asked.sort()).toEqual([t.item.id, second.id].sort());
+  await t.ctx.fiber.dispose();
+});
+
+it("reviews a commit again when the app closed under its review and a merge waits on it", async () => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true } });
+  const thread = t.ctx.agent.newThread(t.projectId, "checker", null, { title: "Review" });
+  t.dbFor(t.projectId)
+    .prepare("INSERT INTO plugin_changereview_reviews (id, project_id, item_id, delivery, engine, same, thread_id, heads, asked_by, started_at) VALUES ('left', ?, ?, ?, 'checker', 0, ?, ?, 'auto', 1)")
+    .run(t.projectId, t.item.id, t.link.delivery, thread.id, JSON.stringify({ [t.link.id]: { head: "c1", seen: "c1" } }));
+  t.ctx.emit("db/opened", t.projectId);
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ state: "failed" });
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "waiting" });
+  reports(t, "writer", []);
+  await t.s.look(t.projectId);
+  const [again] = t.s.reviews(t.projectId, t.item.id);
+  expect(again!.id).not.toBe("left");
+  await t.over(again!.id);
+  expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "clear" });
+  await t.ctx.fiber.dispose();
+});

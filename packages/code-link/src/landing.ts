@@ -20,7 +20,7 @@ export interface OpenPrResult {
 }
 
 /** Why a merge did not go through: what the person (or the agent) can do about it hangs on this. */
-export type MergeCause = "conflict" | "dirty" | "no-branch" | "no-pr" | "no-checkout" | "no-gh" | "moved" | "refused" | "policy";
+export type MergeCause = "conflict" | "dirty" | "no-branch" | "no-pr" | "no-checkout" | "no-gh" | "moved" | "refused" | "policy" | "checks";
 
 /** What a pull request's checks say: `none` when nothing runs on it, `unknown` when they could not be read. */
 export type PrChecks = "none" | "pending" | "passed" | "failed" | "unknown";
@@ -31,6 +31,8 @@ export interface PrStanding {
   head: string | null;
   /** GitHub could not be asked just now: worth another look, where any other `unknown` is an answer. */
   unread?: true;
+  /** No check is listed, on a commit first seen without any only just now: GitHub may not have listed them yet. */
+  early?: true;
 }
 
 /** Which commit a merge is for. */
@@ -103,6 +105,8 @@ export interface LandingDeps {
   reevaluate: (projectId: string, itemId: string, repoId: string) => void;
   scan: (projectId: string) => Promise<ScanSummary>;
   worktreeOf: (projectId: string, itemId: string) => string | null;
+  /** How long a commit goes without a check before it counts as having none. */
+  noChecksMs: number;
 }
 
 /** Getting a ticket's branch in: whether agents may merge, a local merge without a remote, and a pull request. */
@@ -116,6 +120,9 @@ export class Landing {
   private readonly reevaluate: LandingDeps["reevaluate"];
   private readonly scan: LandingDeps["scan"];
   private readonly worktreeOf: LandingDeps["worktreeOf"];
+  private readonly noChecksMs: number;
+  /** The commit each pull request was first seen without checks at, by code link. */
+  private readonly bare = new Map<string, { head: string; at: number }>();
 
   constructor(deps: LandingDeps) {
     this.ctx = deps.ctx;
@@ -127,6 +134,7 @@ export class Landing {
     this.reevaluate = deps.reevaluate;
     this.scan = deps.scan;
     this.worktreeOf = deps.worktreeOf;
+    this.noChecksMs = deps.noChecksMs;
   }
 
   private currentLinks(projectId: string, itemId: string): CodeLinkView[] {
@@ -269,10 +277,21 @@ export class Landing {
     try {
       const env = await this.ctx.github.environment(this.git, cwd);
       const view = JSON.parse(await exec("gh", ["pr", "view", pr.prUrl, "--json", "statusCheckRollup,headRefOid"], cwd, env)) as { statusCheckRollup?: CheckRollup[]; headRefOid?: string };
-      return view.headRefOid ? { checks: rollupChecks(view.statusCheckRollup ?? []), head: view.headRefOid } : only("unknown");
+      const head = view.headRefOid;
+      if (!head) return only("unknown");
+      const checks = rollupChecks(view.statusCheckRollup ?? []);
+      return { checks, head, ...(checks === "none" && this.early(pr.id, head) ? { early: true } : {}) };
     } catch (err) {
       return { ...only("unknown"), ...(DEFINITE.test(errorMessage(err)) ? {} : { unread: true }) };
     }
+  }
+
+  private early(linkId: string, head: string): boolean {
+    const now = Date.now();
+    const seen = this.bare.get(linkId);
+    const at = seen?.head === head ? seen.at : now;
+    this.bare.set(linkId, { head, at });
+    return now - at < this.noChecksMs;
   }
 
   /** What the ticket's delivery changed, read from git; null when git no longer has it to show. `patch` stops at `maxBytes`. */
