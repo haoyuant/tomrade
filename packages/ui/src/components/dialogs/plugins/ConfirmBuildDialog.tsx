@@ -9,7 +9,7 @@ import { isLeadWindow } from "~/lib/window-chrome";
 import { Findings, Reach, TrustTags } from "./parts";
 import { reportAction } from "~/lib/analytics";
 
-type Grants = { permissions: { network: string[]; fs: string; exec: boolean; window?: boolean; renderer?: boolean }; inject: string[] };
+type Grants = { permissions: { network: string[]; fs: string; exec: boolean; window?: boolean; renderer?: boolean; holdTickets?: boolean }; inject: string[] };
 const wider = (before: Grants | null, after: Grants) => {
   if (!before) return [];
   const FS = ["none", "plugin", "project", "any"];
@@ -19,7 +19,8 @@ const wider = (before: Grants | null, after: Grants) => {
     ...(FS.indexOf(after.permissions.fs) > FS.indexOf(before.permissions.fs) ? [`fs: ${after.permissions.fs}`] : []),
     ...(after.permissions.exec && !before.permissions.exec ? ["exec"] : []),
     ...(after.permissions.window && !before.permissions.window ? ["window"] : []),
-    ...(after.permissions.renderer && !before.permissions.renderer ? ["renderer"] : [])
+    ...(after.permissions.renderer && !before.permissions.renderer ? ["renderer"] : []),
+    ...(after.permissions.holdTickets && !before.permissions.holdTickets ? ["holdTickets"] : [])
   ];
 };
 

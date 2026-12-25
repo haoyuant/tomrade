@@ -45,6 +45,8 @@ export interface ExtensionIdentity {
   window?: boolean;
   /** Its manifest grants `permissions.renderer`: a layout may run inside Tomrade's window. */
   renderer?: boolean;
+  /** Its manifest grants `permissions.holdTickets`; a built-in needs none. */
+  holdTickets?: boolean;
 }
 
 /**

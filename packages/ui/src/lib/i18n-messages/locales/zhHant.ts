@@ -639,6 +639,7 @@ export const zhHant: PartialMessages = {
     runsByExemption: "你放行了 {{version}}，所以它在這個版本上執行。",
     withdrawExemption: "撤回",
     risk_window: "會開啟自己的視窗，可接收鍵盤輸入",
+    "risk_hold-tickets": "可以暫緩自動執行即將開始的工單",
     "risk_raw-database": "繞過歷史與撤銷，直接開啟資料庫",
     "risk_core-table-writes": "繞過歷史與撤銷，直接寫應用程式自身的資料表",
     "risk_dynamic-code": "會執行事先無法讀到的程式碼",

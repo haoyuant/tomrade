@@ -606,6 +606,7 @@ export const fr: PartialMessages = {
     runsByExemption: "Fonctionne sur cette version parce que vous avez autorisé {{version}}.",
     withdrawExemption: "Retirer",
     risk_window: "Ouvre ses propres fenêtres, qui reçoivent ce que vous tapez",
+    "risk_hold-tickets": "Peut retenir des tickets qu’une exécution automatique s’apprête à démarrer",
     "risk_raw-database": "Ouvre directement la base de données, en contournant l’historique et l’annulation",
     "risk_core-table-writes": "Écrit dans les tables de l’application en contournant l’historique et l’annulation",
     "risk_dynamic-code": "Exécute du code impossible à lire à l’avance",

@@ -3,7 +3,7 @@ import { LANGUAGE_PACK_LIMITS, LanguageEntrySchema } from "./language.js";
 import { isRange, isVersion } from "./semver.js";
 
 /** The contract this SDK describes. A plugin's `engines.sdk` range is checked against the host's. */
-export const SDK_CONTRACT = "0.2.33";
+export const SDK_CONTRACT = "0.2.34";
 
 export const PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9-]{0,63}$/;
 export const NAMESPACE = /^[a-z][a-z0-9_]{1,31}$/;
@@ -29,10 +29,12 @@ export const PermissionsSchema = z
     window: z.boolean().default(false),
     /** SDK 0.2.31: runs its own code inside Tomrade's window (a layout with `render: "native"`), with everything the renderer reaches. */
     renderer: z.boolean().default(false),
+    /** SDK 0.2.34: may hold a ticket an auto run is about to start (`ctx.agent.ticketStarting`). */
+    holdTickets: z.boolean().default(false),
     /** Why the plugin needs a wide permission, in a sentence a person installing it can judge. Official plugins must say. */
-    why: z.object({ network: z.string().min(1), fs: z.string().min(1), exec: z.string().min(1), window: z.string().min(1), renderer: z.string().min(1), full: z.string().min(1) }).partial().optional()
+    why: z.object({ network: z.string().min(1), fs: z.string().min(1), exec: z.string().min(1), window: z.string().min(1), renderer: z.string().min(1), holdTickets: z.string().min(1), full: z.string().min(1) }).partial().optional()
   })
-  .default({ network: [], fs: "none", exec: false, window: false, renderer: false });
+  .default({ network: [], fs: "none", exec: false, window: false, renderer: false, holdTickets: false });
 
 export const ContributesSchema = z
   .object({
@@ -160,7 +162,7 @@ export type RiskLevel = "low" | "elevated" | "high";
 
 export interface Risk {
   level: RiskLevel;
-  /** Stable keys the UI words: `full`, `rows`, `exec`, `fs-any`, `network-any`, `renderer`, `network`, `fs-project`, `db`, `models`, `window`. */
+  /** Stable keys the UI words: `full`, `rows`, `exec`, `fs-any`, `network-any`, `renderer`, `network`, `fs-project`, `db`, `models`, `window`, `hold-tickets`. */
   reasons: string[];
 }
 
@@ -181,7 +183,9 @@ export function riskOf(manifest: Pick<Manifest, "permissions" | "inject" | "opti
     // A model provider reads the conversations of the profiles on it, and their keys.
     [...manifest.inject, ...manifest.optional].includes("models") && "models",
     // A window that takes keys could pass itself off as another app's: worth a look before installing.
-    p.window && "window"
+    p.window && "window",
+    // It can keep an unattended run from getting on with its work.
+    p.holdTickets && "hold-tickets"
   ].filter(Boolean) as string[];
   return { level: high.length ? "high" : elevated.length ? "elevated" : "low", reasons: [...high, ...elevated] };
 }

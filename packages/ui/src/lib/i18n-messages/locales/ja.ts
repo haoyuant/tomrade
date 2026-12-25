@@ -630,6 +630,7 @@ export const ja: PartialMessages = {
     runsByExemption: "{{version}} を許可したため、このバージョンで動作しています。",
     withdrawExemption: "取り消す",
     risk_window: "キー入力を受け付ける独自のウィンドウを開く",
+    "risk_hold-tickets": "自動実行がこれから始めるチケットを保留できる",
     "risk_raw-database": "履歴と取り消しを経由せずにデータベースを直接開く",
     "risk_core-table-writes": "履歴と取り消しを経由せずにアプリ自体のテーブルに書き込む",
     "risk_dynamic-code": "事前に読めないコードを実行する",

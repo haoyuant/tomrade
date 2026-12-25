@@ -50,7 +50,8 @@ const reach = (m: Manifest | null) => {
     inject: new Set([...(m?.inject ?? []), ...(m?.optional ?? [])]),
     hosts: new Set(p?.network ?? []),
     fs: p?.fs ?? "none",
-    exec: p?.exec ?? false
+    exec: p?.exec ?? false,
+    holdTickets: p?.holdTickets ?? false
   };
 };
 
@@ -63,7 +64,8 @@ export function expansion(installed: Manifest | null, next: Manifest | null): st
     ...[...b.inject].filter((s) => !a.inject.has(s)).map((s) => `service:${s}`),
     ...[...b.hosts].filter((h) => !a.hosts.has(h)).map((h) => `host:${h}`),
     ...(FS.indexOf(b.fs) > FS.indexOf(a.fs) ? [`fs:${b.fs}`] : []),
-    ...(b.exec && !a.exec ? ["exec"] : [])
+    ...(b.exec && !a.exec ? ["exec"] : []),
+    ...(b.holdTickets && !a.holdTickets ? ["holdTickets"] : [])
   ];
 }
 

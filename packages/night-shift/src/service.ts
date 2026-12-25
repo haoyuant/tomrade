@@ -22,7 +22,7 @@ import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js"
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
-import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
+import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type UnansweredGate, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
 import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
@@ -221,10 +221,30 @@ export const NightShiftConfig = z.preprocess(
     /** How often a shift looks again when nothing told it to. */
     tickMs: z.number().int().min(50).default(15_000),
     /** How long a burst of session changes settles before a shift looks. */
-    settleMs: z.number().int().min(0).default(2_000)
+    settleMs: z.number().int().min(0).default(2_000),
+    /** How long a plugin has to say whether a ticket may start before it starts without the answer. */
+    gateMs: z.number().int().min(1).default(5_000),
+    /** How long a held ticket waits before it is asked about again. */
+    holdMs: z.number().int().min(1).default(60_000)
   })
 );
 export type NightShiftConfig = z.output<typeof NightShiftConfig>;
+
+/** The ticket a run is about to start from its queue, as a plugin is asked about it. */
+export interface StartingTicket {
+  projectId: string;
+  runId: string;
+  itemId: string;
+  key: string;
+  title: string;
+}
+
+/** Answers `{ hold }` with the reason to keep the ticket in the queue for now, or nothing to let it start. */
+export type StartCheck = (ticket: StartingTicket) => Promise<{ hold: string } | void> | { hold: string } | void;
+
+/** A plugin's reason goes on the plan and into messages, so it stays a line. */
+const HOLD_CHARS = 300;
+const LATE = Symbol("late");
 
 const OPEN_TO_START = new Set(["backlog", "todo", "doing", "verifying"]);
 /** In review, a ticket is a delivery: the run reads it as one, so there is nothing to put back. */
@@ -264,6 +284,8 @@ export class NightShifts extends Service {
   private readonly arrivals = new Map<string, Arrival[]>();
   /** Submissions the run's model is reading now, so each is asked about once. */
   private readonly judging = new Set<string>();
+  /** Who is asked before a ticket starts, by the name the person knows them by. */
+  private readonly gates = new Set<{ by: string; check: StartCheck }>();
   private readonly proposals = new Map<string, { view: ShiftProposal; input: NightShiftInput; timer: ReturnType<typeof setTimeout> }>();
   /** Each project's last plan and what the model was shown for it; a failed one is not kept. */
   private readonly plans = new Map<string, { asked: string; answer: Promise<PlanAnswer> }>();
@@ -417,6 +439,8 @@ export class NightShifts extends Service {
       case "found": return w("foundFrom", { key: why.fromKey, text: why.text });
       case "switched": return w(why.cause === "balance" ? "switchedBalance" : "switchedLimit", { from: this.engineTitle(why.from), to: this.engineTitle(why.to) });
       case "no-engine": return w("noEngine", { engine: this.engineTitle(why.engine) });
+      case "held": return w("held", { by: why.by, text: why.text });
+      case "unanswered": return why.gates.map((g) => w(`unanswered_${g.reason}`, { by: g.by })).join(" ");
       case "waits-on": return w("waitsOn", { key: why.key, text: why.text });
       case "wait-refused": return w("waitRefused", { key: why.key, text: why.text, reason: w(`waitRefused_${why.reason}`, { key: why.key }) });
     }
@@ -1082,6 +1106,67 @@ export class NightShifts extends Service {
     return briefPath;
   }
 
+  /** Asks `check` each time a run is about to start a ticket from its queue; a person's own Start never comes here. Goes with the plugin that registered it. */
+  gate(by: string, check: StartCheck): () => void {
+    const gate = { by, check };
+    return this.ctx.effect(() => {
+      this.gates.add(gate);
+      return () => void this.gates.delete(gate);
+    }, `auto run gate ${by}`);
+  }
+
+  /** Every gate at once and within one limit, so a plugin that hangs costs a start a few seconds and never the start. */
+  private async askGates(shift: NightShift, ticket: ShiftTicket): Promise<{ hold: { by: string; text: string } | null; unanswered: UnansweredGate[] }> {
+    const asked = [...this.gates];
+    const unanswered: UnansweredGate[] = [];
+    const heldBy = ticket.held?.by;
+    if (heldBy && !asked.some((g) => g.by === heldBy)) unanswered.push({ by: heldBy, reason: "gone" });
+    const about: StartingTicket = { projectId: shift.projectId, runId: shift.id, itemId: ticket.itemId, key: ticket.key, title: ticket.title };
+    const holds = await Promise.all(
+      asked.map(async (gate) => {
+        const { by } = gate;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<typeof LATE>((resolve) => {
+          timer = setTimeout(() => resolve(LATE), this.config.gateMs);
+        });
+        const missed = (reason: UnansweredGate["reason"], detail: string) => {
+          this.home.logger.warn(`auto run starts ${ticket.key} without ${by}: ${detail}`);
+          unanswered.push({ by, reason: this.gates.has(gate) ? reason : "gone" });
+          return null;
+        };
+        try {
+          const answer = await Promise.race([Promise.resolve().then(() => gate.check({ ...about })), late]);
+          if (answer === LATE) return missed("slow", `no answer in ${this.config.gateMs} ms`);
+          if (!this.gates.has(gate)) return missed("gone", "it was removed");
+          if (answer?.hold === undefined) return null;
+          const text = typeof answer.hold === "string" ? answer.hold.trim().slice(0, HOLD_CHARS) : "";
+          return text ? { by, text } : missed("failed", "it held the ticket and gave no reason");
+        } catch (err) {
+          return missed("failed", errorMessage(err));
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+    return { hold: holds.find((h) => h !== null) ?? null, unanswered };
+  }
+
+  /** Starts a ticket from the queue, unless a plugin holds it: then it goes back there, which is no failure, and is asked about again later. */
+  private async begin(shift: NightShift, ticket: ShiftTicket, now: number): Promise<NightShift> {
+    const { held: _held, ...free } = ticket;
+    const replace = (next: ShiftTicket): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? next : t)) });
+    // The person pressed Start on it meanwhile: the run follows that session and sends it nothing.
+    const theirs = ticket.held && this.home.codeLink.store.sessions(shift.projectId, { itemId: ticket.itemId, live: true }).find((s) => s.state === "running" || s.state === "waiting");
+    if (theirs) return replace({ ...free, threadId: theirs.threadId ?? ticket.threadId, branch: theirs.branch || ticket.branch });
+    const { hold, unanswered } = await this.askGates(shift, ticket);
+    const queued = { state: "queued", startedAt: null, nudgedAt: null } as const;
+    // Stop may have come while the plugins were thinking.
+    const halt = this.running(shift.projectId)?.halt;
+    if (halt) return { ...replace({ ...ticket, ...queued }), halt };
+    if (hold) return replace({ ...ticket, ...queued, why: { kind: "held", ...hold }, held: { ...hold, until: now + this.config.holdMs } });
+    return this.enter(replace(free), free, unanswered.length ? { why: { kind: "unanswered", gates: unanswered } } : {});
+  }
+
   private async act(shift: NightShift, action: Action, now: number): Promise<NightShift> {
     const ticket = shift.tickets.find((t) => t.itemId === action.itemId)!;
     if (action.kind === "merge") return this.merge(shift, ticket, now);
@@ -1090,11 +1175,18 @@ export class NightShifts extends Service {
       return shift;
     }
     if (action.kind === "switch") return this.switchEngine(shift, ticket, now);
+    if (action.kind === "start") return this.begin(shift, ticket, now);
+    const { how, engineLost } = await this.how(shift, ticket);
+    return this.launch(shift, ticket, how, engineLost ? { engineLost } : {});
+  }
+
+  /** The start itself, with what a ticket is told as it leaves the queue. */
+  private async enter(shift: NightShift, ticket: ShiftTicket, fields: Partial<ShiftTicket>): Promise<NightShift> {
     const { how, engineLost } = await this.how(shift, ticket);
     // Only a ticket with a conversation has anything to carry on from.
     const waited = ticket.waited && ticket.waited.at >= (ticket.retriedAt ?? 0) ? ticket.waited : null;
     const again = !ticket.threadId ? "" : waited ? `${waitedLine(waited.key)}\n\n` : ticket.retriedAt ? `${retryLine}\n\n` : "";
-    return this.launch(shift, ticket, action.kind === "start" ? { ...how, message: `${again}${reportLine(ticket.key)}\n${waitLine(ticket.key)}` } : how, engineLost ? { engineLost } : {});
+    return this.launch(shift, ticket, { ...how, message: `${again}${reportLine(ticket.key)}\n${waitLine(ticket.key)}` }, { ...fields, ...(engineLost ? { engineLost } : {}) });
   }
 
   /**

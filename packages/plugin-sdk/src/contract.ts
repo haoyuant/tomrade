@@ -359,6 +359,15 @@ export interface TurnEnding {
   continued: number;
 }
 
+/** SDK 0.2.34: a ticket an auto run is about to start from its queue. */
+export interface StartingTicket {
+  projectId: string;
+  runId: string;
+  itemId: string;
+  key: string;
+  title: string;
+}
+
 /**
  * The agent's in-app conversations. The three hooks (SDK 0.2.14) reach the
  * conversation Tomrade runs itself (`engine-loop`); CLI agents — Claude Code,
@@ -372,6 +381,13 @@ export interface AgentApi {
   requestError(hook: (failure: ModelRequestFailure) => Maybe<ModelRetry | void>): Promise<Disposer>;
   /** A turn is about to end: answer `{ continue }` with a message to the model to keep it going. Bounded, so it cannot run forever. */
   turnEnding(hook: (ending: TurnEnding) => Maybe<{ continue: string } | void>): Promise<Disposer>;
+  /**
+   * SDK 0.2.34: an auto run is about to start a ticket from its queue. Answer `{ hold: "why" }` to keep it
+   * there for now — the run shows the reason and asks again about a minute later — or nothing to let it start.
+   * One that throws or takes longer than five seconds is passed over. A person's own Start is never asked about.
+   * Needs `permissions.holdTickets`.
+   */
+  ticketStarting(hook: (ticket: StartingTicket) => Maybe<{ hold: string } | void>): Promise<Disposer>;
   /**
    * SDK 0.2.15: a hook in the CLI agents Tomrade works with — Claude Code, Codex, dsh and the rest. It
    * hears their sessions and, in one Tomrade started, may answer: see `CLI_HOOK_COVERAGE` for which.

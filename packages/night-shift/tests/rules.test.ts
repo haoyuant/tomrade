@@ -32,6 +32,33 @@ describe("starting tickets", () => {
   });
 });
 
+describe("a ticket a plugin holds", () => {
+  const held = { by: "Queue", text: "5 decisions wait", until: T0 + 60_000 };
+
+  it("gives its place to the next, says why, keeps the run open, and is started once its time is up", () => {
+    const { shift, actions } = advance(shiftOf([ticket("A", { held }), ticket("B")], { concurrency: 1 }), world({}), T0 + 1000);
+    expect(actions).toEqual([{ kind: "start", itemId: "B" }]);
+    expect(shift.tickets[0]).toMatchObject({ state: "queued", why: { kind: "held", by: "Queue", text: "5 decisions wait" } });
+    const alone = advance(shiftOf([ticket("A", { held })]), world({}), T0 + 1000);
+    expect(alone.actions).toEqual([]);
+    expect(alone.shift).toMatchObject({ status: "running", failStreak: 0 });
+    expect(advance(alone.shift, world({}), held.until).actions).toEqual([{ kind: "start", itemId: "A" }]);
+  });
+
+  it("says so once, however often it is held again", () => {
+    const before = shiftOf([ticket("A")]);
+    const first = shiftOf([ticket("A", { held })]);
+    expect(stepsBetween(before, first, T0).map((s) => s.kind)).toEqual(["held"]);
+    expect(stepsBetween(first, shiftOf([ticket("A", { held: { ...held, until: T0 + 120_000 } })]), T0)).toEqual([]);
+  });
+
+  it("is skipped at the deadline, not failed", () => {
+    const run = shiftOf([ticket("A", { held })]);
+    const { shift } = advance(run, world({}), run.deadlineAt);
+    expect(shift).toMatchObject({ status: "ended", failStreak: 0, tickets: [{ state: "skipped", why: { kind: "halted", halt: "deadline" } }] });
+  });
+});
+
 describe("dependencies", () => {
   const chain = () => [ticket("A"), ticket("B")];
   const onA = { blockers: [{ itemId: "A", key: "A" }] };
