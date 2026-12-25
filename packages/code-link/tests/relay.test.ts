@@ -56,7 +56,14 @@ describe("Claude Code's input box on a pane's screen", () => {
   });
 
   it("is not one left behind above a shell, a password or a menu", () => {
-    for (const below of ["me@host % ", "zsh: suspended  claude\nme@host % rm -rf build", "Password:", "❯ 1. Yes\n  2. No"]) expect(inputBoxOnScreen(`${box("❯ ")}\n${below}`)).toBeNull();
+    for (const below of ["me@host % ", "zsh: suspended  claude\nme@host % rm -rf build", "Password:", " me@host  ~/x ", "❯ 1. Yes\n  2. No"]) expect(inputBoxOnScreen(`${box("❯ ")}\n${below}`)).toBeNull();
+  });
+
+  it("is not one a command draws inside a permission prompt", () => {
+    const rule = "─".repeat(60);
+    expect(inputBoxOnScreen([rule, " Bash command", "", "   : x", `   ${rule}`, "   ❯ [Pasted text #1]", `   ${rule}`, "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " Esc to cancel"].join("\n"))).toBeNull();
+    // with nothing but lines further in below it, its own indent tells
+    expect(inputBoxOnScreen([`  ${rule}`, "  ❯ ", `  ${rule}`, "    2. No"].join("\n"))).toBeNull();
   });
 
   it("is not told from shell mode, a menu, another agent or a box further up", () => {
@@ -97,7 +104,7 @@ async function world(opts: { dir?: string } = {}) {
   const said: string[] = [];
   const typed: string[] = [];
   /** A pane as Claude Code would have it: what is pasted shows in the box, Enter sends it. */
-  const pane = { box: "" as string | null, at: [] as string[], pastes: 0, enters: 0, takes: true, answers: true, onLook: undefined as (() => unknown) | undefined, onPaste: undefined as (() => unknown) | undefined };
+  const pane = { box: "" as string | null, at: [] as string[], pastes: 0, enters: 0, takes: true, answers: true, onLook: undefined as (() => unknown) | undefined, onPaste: undefined as (() => unknown) | undefined, onEnter: undefined as (() => unknown) | undefined, exited: false };
   const make = () =>
     new Relay({
       ctx: w.ctx,
@@ -115,17 +122,19 @@ async function world(opts: { dir?: string } = {}) {
           pane.enters++;
           if (pane.box) typed.push(pane.box);
           pane.box = "";
+          await pane.onEnter?.();
           return pane.answers;
         },
         hasInputBox: (s) => !!s.herdrPane && s.agent === "claude-code"
       },
-      exited: () => false,
+      exited: () => pane.exited,
       fileOf: (projectId) => path.join(dir, `${projectId}.json`),
       words: () => CODE_WORDS("en"),
       say: (_p, _t, text) => void said.push(text),
       retryMs: 5,
       lookMs: 1,
-      graceMs: 20
+      graceMs: 60,
+      steerMs: 20
     });
   const relay = make();
   const sessions = new Sessions(w.ctx, store, { dirOf: (id) => path.join(dir, id), onChange: () => {} });
@@ -167,9 +176,9 @@ describe("a message to a terminal session", () => {
   it("carries no key a terminal would act on, from the text or the conversation's title", async () => {
     const w = await world();
     w.open();
-    await w.relay.send(w.p, w.item, "a\x1b[201~\r!rm\x07\x9b", { threadId: "asker", title: "b\x1b[Z\x03" });
+    await w.relay.send(w.p, w.item, "a\x1b[201~\r!rm\x07\x9b\u202e\u200b\u{e0041}\u2028", { threadId: "asker", title: "b\x1b[Z\x03" });
     expect(w.typed[0]).toContain("a[201~ !rm”");
-    expect(w.typed[0]).not.toMatch(/\p{Cc}/u);
+    expect(w.typed[0]).not.toMatch(/[\p{Cc}\p{Cf}\u2028]/u);
     expect(() => w.tell("\x1b\x03")).toThrow(/no text/);
   });
 
@@ -217,7 +226,13 @@ describe("a message to a terminal session", () => {
     const s = w.open();
     const pasted = { text: "" };
     w.pane.onPaste = () => { pasted.text = w.pane.box!; w.pane.box = null; };
-    expect(await w.tell()).toEqual({ state: "waiting", on: "unclear" });
+    expect(await w.tell()).toEqual({ state: "waiting", on: "typed" });
+    expect(await w.tell("and bold")).toEqual({ state: "waiting", on: "typed" });
+    expect(JSON.parse(fs.readFileSync(path.join(w.dir, `${w.p}.json`), "utf8"))).toMatchObject([{ typed: s.id }, { text: "and bold" }]);
+    for (const other of ["[Pasted text #7 +40 lines]", pasted.text.slice(0, 90)]) {
+      w.pane.box = other;
+      await pause();
+    }
     w.pane.box = `${pasted.text} and mine`;
     await pause();
     // the screen shows it, a hook says a permission is asked
@@ -226,9 +241,75 @@ describe("a message to a terminal session", () => {
     await pause();
     expect(w.pane).toMatchObject({ pastes: 1, enters: 0 });
     await w.hook(s.id, { hook_event_name: "PostToolUse", tool_name: "Bash" });
-    await expect.poll(() => w.typed).toEqual([pasted.text]);
-    await expect.poll(() => w.said).toEqual([PASSED(w.item.key)]);
-    expect(w.pane.pastes).toBe(1);
+    w.pane.onPaste = undefined;
+    await expect.poll(() => w.typed[0]).toBe(pasted.text);
+    await expect.poll(() => w.said).toEqual([PASSED(w.item.key), PASSED(w.item.key, "and bold")]);
+    expect(w.pane.pastes).toBe(2);
+  });
+
+  it("asks again whether the person is asked something once the screen was read", async () => {
+    const w = await world();
+    const s = w.open();
+    w.pane.onLook = () => { w.pane.onLook = undefined; return w.hook(s.id, { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } }); };
+    expect(await w.tell()).toEqual({ state: "waiting", on: "answer" });
+    expect(w.pane.pastes).toBe(0);
+  });
+
+  it("stays in the box, not sent, when the ticket is locked, done or left meanwhile", async () => {
+    for (const how of ["locked", "done", "left"]) {
+      const w = await world();
+      const s = w.open();
+      let text = "";
+      w.pane.onPaste = () => { text = w.pane.box!; w.pane.box = null; };
+      expect(await w.tell()).toEqual({ state: "waiting", on: "typed" });
+      if (how === "locked") w.items.update(w.p, w.item.id, { humanLocked: true }, "human");
+      if (how === "done") w.items.update(w.p, w.item.id, { status: "done" }, "human");
+      if (how === "left") w.store.patchSession(w.p, s.id, { itemIds: [w.ticket("Another").id] });
+      w.pane.box = text;
+      await expect.poll(() => w.said).toEqual([expect.stringContaining("not seen to go in")]);
+      expect(w.pane).toMatchObject({ pastes: 1, enters: 0, box: text });
+    }
+  });
+
+  it("says nothing false of an Enter whose effect was not seen", async () => {
+    const w = await world();
+    w.open();
+    w.pane.onEnter = () => { w.pane.box = null; };
+    expect(await w.tell()).toEqual({ state: "waiting", on: "typed" });
+    w.pane.box = "";
+    await expect.poll(() => w.said).toEqual([expect.stringContaining("not seen to go in")]);
+    expect(w.pane).toMatchObject({ pastes: 1, enters: 1 });
+  });
+
+  it("waits for a session that stopped on a problem, and takes no more than five", async () => {
+    const w = await world();
+    const s = w.open();
+    w.store.patchSession(w.p, s.id, { state: "error" });
+    for (let i = 0; i < 5; i++) expect(await w.tell(`n${i}`)).toEqual({ state: "waiting", on: "stopped" });
+    expect(await w.tell("one more")).toMatchObject({ state: "refused", why: expect.stringContaining("5 messages") });
+    expect(w.pane.pastes).toBe(0);
+  });
+
+  it("goes to no pane whose agent exited, before or after the paste", async () => {
+    const w = await world();
+    w.open();
+    w.pane.exited = true;
+    expect(await w.tell()).toMatchObject({ state: "refused" });
+    w.pane.exited = false;
+    w.pane.onPaste = () => { w.pane.exited = true; };
+    expect(await w.tell()).toEqual({ state: "unsure" });
+    expect(w.pane).toMatchObject({ pastes: 1, enters: 0 });
+  });
+
+  it("does nothing more once Tomrade closed it", async () => {
+    const w = await world();
+    w.open();
+    let disposed: Promise<unknown> | undefined;
+    w.pane.onLook = () => { disposed ??= w.ctx.fiber.dispose(); };
+    expect(await w.tell()).toMatchObject({ state: "waiting" });
+    await disposed;
+    await pause();
+    expect(w.pane).toMatchObject({ pastes: 0, enters: 0 });
   });
 
   it("knows a long text by its placeholder or the part of it on screen", async () => {
@@ -251,7 +332,7 @@ describe("a message to a terminal session", () => {
     const w = await world();
     w.open();
     w.pane.takes = false;
-    expect(await w.tell()).toEqual({ state: "waiting", on: "unclear" });
+    expect(await w.tell()).toEqual({ state: "waiting", on: "typed" });
     await expect.poll(() => w.said).toEqual([expect.stringContaining(`Typed into ${w.item.key}'s terminal, but not seen to go in`)]);
     await pause();
     expect(w.pane).toMatchObject({ pastes: 1, enters: 0 });
@@ -297,8 +378,13 @@ describe("a message to a terminal session", () => {
     w.pane.box = "draft";
     await w.tell();
     await w.hook(s.id, { hook_event_name: "SessionEnd" });
-    const next = w.open({ externalId: "c2" }, "w1:p2");
+    await pause(20);
+    // its row is there before its pane is
+    const next = w.open({ externalId: "c2" }, null);
+    await pause(20);
+    expect(w.said).toEqual([]);
     w.pane.box = "";
+    w.store.patchSession(w.p, next.id, { herdrPane: "w1:p2" });
     await expect.poll(() => w.pane.at).toEqual([next.id]);
     await expect.poll(() => w.said).toEqual([PASSED(w.item.key)]);
   });
@@ -371,6 +457,65 @@ describe("a message to a background session", () => {
     await expect.poll(() => w.agent.activeRuns().length).toBe(0);
     await new Promise((r) => setTimeout(r, 30));
     expect(w.heard).toEqual(["go"]);
+  });
+
+  it("is answered as delivered, and told of no second time, when the turn reads it before the engine says it took it", async () => {
+    const w = await background(true);
+    await w.start();
+    const steer = w.agent.steer.bind(w.agent);
+    w.agent.steer = async (...args) => { const ok = await steer(...args); w.turns[0]!.io.takeSteers?.(); await pause(5); return ok; };
+    expect(await w.tell()).toEqual({ state: "delivered" });
+    expect(w.said).toEqual([]);
+    w.turns[0]!.end();
+    await expect.poll(() => w.agent.activeRuns().length).toBe(0);
+  });
+
+  it("does not hold up another ticket's while an engine takes its time, and is steered again only once refused", async () => {
+    const w = await background(true);
+    await w.start();
+    let answer!: (ok: boolean) => void;
+    let calls = 0;
+    w.agent.steer = () => (calls++, new Promise((resolve) => { answer = resolve; }));
+    expect(await w.tell()).toEqual({ state: "waiting", on: "step" });
+    const side = w.ticket("Side");
+    w.open({ itemIds: [side.id] });
+    expect(await w.tell("meanwhile", side)).toEqual({ state: "delivered" });
+    await pause();
+    expect(calls).toBe(1);
+    answer(false);
+    await expect.poll(() => calls).toBe(2);
+    answer(true);
+    w.turns[0]!.end();
+    await expect.poll(() => w.heard.length).toBe(2);
+    w.turns[1]!.end();
+    await expect.poll(() => w.agent.activeRuns().length).toBe(0);
+  });
+
+  it("is not read twice when Tomrade took up its messages again meanwhile", async () => {
+    const w = await background(true);
+    await w.start();
+    await w.tell();
+    const file = path.join(w.dir, `${w.p}.json`);
+    const kept = fs.readFileSync(file, "utf8");
+    expect(w.turns[0]!.io.takeSteers?.()).toHaveLength(1);
+    fs.writeFileSync(file, kept);
+    w.make();
+    await expect.poll(() => fs.existsSync(file)).toBe(false);
+    expect(w.turns[0]!.io.takeSteers?.() ?? []).toHaveLength(0);
+    w.turns[0]!.end();
+    await expect.poll(() => w.agent.activeRuns().length).toBe(0);
+    expect(w.heard).toEqual(["go"]);
+  });
+
+  it("waits out a usage limit, and is lost after a while when the conversation keeps refusing it", async () => {
+    const w = await background(false);
+    w.agent.parked = () => true as never;
+    expect(await w.tell()).toEqual({ state: "waiting", on: "limit" });
+    w.agent.parked = () => null as never;
+    w.agent.send = () => { throw new Error("runs elsewhere"); };
+    await expect.poll(() => w.said).toEqual([expect.stringContaining("Not passed on")]);
+    expect(await w.tell("again")).toEqual({ state: "refused", why: "runs elsewhere" });
+    expect(w.relay.pending(w.p, w.item.id)).toEqual([]);
   });
 
   it("becomes the next message when the turn ended before reading it, or takes none", async () => {

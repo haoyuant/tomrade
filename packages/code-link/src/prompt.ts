@@ -176,17 +176,17 @@ function dimmed(line: string): { char: string; dim: boolean }[] {
 
 /**
  * What is typed and not sent in Claude Code's input box at the bottom of a pane's styled screen, "" when nothing is: its
- * placeholder and its suggestions are drawn dim, a draft is not. Null for anything else there — a menu, a prompt, shell
- * mode, another agent, or a shell below a box left behind, which starts at the edge where Claude Code's own lines do not.
+ * placeholder and its suggestions are drawn dim, a draft is not. Null for anything else there: a menu, a prompt, shell
+ * mode, another agent. Claude Code draws the box from the screen's edge and its own lines below it further in, so one
+ * drawn by a command quoted in a prompt, or left behind above a shell, is not taken for it.
  */
 export function inputBoxOnScreen(screen: string): string | null {
   const lines = screen.split("\n").map((l) => dimmed(l.replace(/\r$/, "")));
-  const raw = lines.map((l) => l.map((c) => c.char).join("").trimEnd());
-  const plain = raw.map((l) => l.trim());
+  const plain = lines.map((l) => l.map((c) => c.char).join("").trimEnd());
   while (plain.length && !plain.at(-1)) plain.pop();
   let below = plain.length - 1;
   while (below >= 0 && !RULE_BELOW.test(plain[below]!)) below--;
-  if (below < 0 || plain.length - 1 - below > BELOW_BOX || raw.slice(below + 1).some((l) => /^\S/.test(l))) return null;
+  if (below < 0 || plain.length - 1 - below > BELOW_BOX || plain.slice(below + 1).some((l) => /^ ?\S/.test(l))) return null;
   let above = below - 1;
   while (above >= 0 && !RULE_ABOVE.test(plain[above]!)) above--;
   if (above < 0 || above === below - 1 || !/^❯(?:\s|$)/.test(plain[above + 1]!)) return null;

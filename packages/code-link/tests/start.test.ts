@@ -2633,7 +2633,7 @@ describe("starting tickets from a conversation", () => {
     expect(await say("the button says Save", false)).toMatch(/nobody asked for this/);
     expect(await say("the button says Save")).toEqual({ key: a.key, state: "delivered" });
     const said = agent.store.messages(project.id, session.threadId!).filter((m) => m.role === "user").map((m) => (m.block as { text: string }).text);
-    expect(said.at(-1)).toContain('from the conversation "Buttons"');
+    expect(said.at(-1)).toContain('what the person said in the conversation "Buttons"');
     expect(said.filter((t) => t.includes("the button says Save"))).toHaveLength(1);
     expect(await say("list")).toEqual({ key: a.key, waiting: [] });
   });
