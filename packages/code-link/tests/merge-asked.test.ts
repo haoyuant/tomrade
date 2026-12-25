@@ -68,9 +68,9 @@ async function working(opts: { autoMerge?: boolean; lookMs?: number; device?: st
   const card = () => agent.store.cards(projectId, thread.id).find((c) => c.schema === "merge")?.data as MergeCard | undefined;
   /** The ticket started once more, in a session of its own. */
   let started = Date.now();
-  const again = (over: { autoMerge: boolean; state: "ended" | "running" }) => {
+  const again = (over: { autoMerge: boolean; state: "ended" | "running"; mode?: "terminal" }) => {
     vi.spyOn(Date, "now").mockReturnValueOnce((started += 1_000));
-    const { id } = codeLink.store.createSession(projectId, { repoId: repo.id, delivery: link.delivery, branch: link.branch, itemIds: [item.id], mode: "headless", agent: "chatty", threadId: null, requestedBy: thread.id, autoMerge: over.autoMerge, device: hub.deviceId });
+    const { id } = codeLink.store.createSession(projectId, { repoId: repo.id, delivery: link.delivery, branch: link.branch, itemIds: [item.id], mode: over.mode ?? "headless", agent: "chatty", threadId: null, requestedBy: thread.id, autoMerge: over.autoMerge, device: hub.deviceId });
     codeLink.store.patchSession(projectId, id, { state: over.state });
     return id;
   };
@@ -303,6 +303,16 @@ describe.skipIf(process.platform === "win32")("a merge asked for beforehand", ()
     await restarted(t);
     await expect.poll(() => t.card()?.state).toBe("merged");
     expect(merged()).toEqual(["aaa"]);
+  });
+
+  it("holds after a restart too while an agent in a terminal is at work", async () => {
+    const t = await working();
+    const session = t.again({ autoMerge: true, state: "running", mode: "terminal" });
+    await restarted(t);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(merged()).toEqual([]);
+    t.codeLink.store.patchSession(t.projectId, session, { state: "ended" });
+    await expect.poll(() => t.card()?.state).toBe("merged");
   });
 
   it("is not taken up by another machine's Tomrade", async () => {

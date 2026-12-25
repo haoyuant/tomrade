@@ -2045,7 +2045,8 @@ export class CodeLink extends Service implements CodeLinkReader {
       if (!talked || this.asked.has(item.id)) continue;
       const id = this.mergeCardId(item.id, talked.delivery);
       if (!this.wantsMerge(projectId, item.id) || !talked.threadIds.some((threadId) => (agent.store.cards(projectId, threadId).find((c) => c.id === id)?.data as MergeCard | undefined)?.state === "waiting")) continue;
-      void this.landAsked(projectId, item.id).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`));
+      // Past its first look: an agent in a terminal works on while the app is closed.
+      void this.landAsked(projectId, item.id, 1).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`));
     }
   }
 
