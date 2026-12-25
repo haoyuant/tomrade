@@ -138,6 +138,30 @@ describe.skipIf(process.platform === "win32")("a merge asked for beforehand", ()
     expect(t.codeLink.atWork(t.projectId, t.itemId)).toBe(false);
   });
 
+  it("does not wait for ever on a permission nobody answers", async () => {
+    const t = await working({ lookMs: 5 });
+    pr(RUNNING);
+    t.deliver();
+    await expect.poll(() => t.card()?.state).toBe("waiting");
+    const session = t.again({ autoMerge: true, state: "running" });
+    t.codeLink.store.patchSession(t.projectId, session, { state: "waiting", ask: { kind: "permission", tool: "Bash", action: "run", detail: "git push" } });
+    pr(GREEN);
+    await expect.poll(() => t.card(), { timeout: 10_000 }).toMatchObject({ state: "refused", message: "its agent has been waiting on a permission for an hour and a half." });
+    expect(merged()).toEqual([]);
+  });
+
+  it("says it is merged though a pull request before it was closed", async () => {
+    const t = await working();
+    pr(RUNNING);
+    t.deliver();
+    await expect.poll(() => t.card()?.state).toBe("waiting");
+    const link = t.codeLink.links(t.projectId, t.itemId)[0]!;
+    t.codeLink.store.upsertLink(t.projectId, { itemId: t.itemId, repoId: link.repoId, branch: "tom-1/first-try" }, { headSha: "old", prUrl: "https://github.com/acme/app/pull/6", prNumber: 6, prState: "closed" });
+    t.codeLink.store.patchLink(t.projectId, link.id, { prState: "merged" });
+    t.status("done");
+    await expect.poll(() => t.card()?.state).toBe("merged");
+  });
+
   it("says it is merged when the person merged it on GitHub meanwhile", async () => {
     const t = await working();
     pr(RUNNING);

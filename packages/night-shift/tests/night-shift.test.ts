@@ -2364,6 +2364,26 @@ describe("its own word on agent reviews", () => {
     }
   });
 
+  it("waits anew for the review after a conflict, though no pull request names the commit", async () => {
+    const t = await delivered();
+    try {
+      t.code.head = null as never;
+      t.code.checks = "none";
+      let at = Date.now();
+      const looks = async (times: number) => { for (let i = 0; i < times; i += 1) await t.s.tick((at += 3 * 60_000)); };
+      t.reviews.stands = { state: "waiting" };
+      await looks(30);
+      expect(t.ticket()).toMatchObject({ merge: "waiting", reviewWaits: 30 });
+      t.code.conflicts = 1;
+      t.reviews.stands = { state: "clear", head: "tip" };
+      await looks(1);
+      expect(t.code.resolves).toHaveLength(1);
+      expect(t.ticket()).toMatchObject({ reviewWaits: 0, reviewQueued: 0 });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
   it("names the reviewed commit where there is no pull request to name one", async () => {
     const t = await delivered();
     try {

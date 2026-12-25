@@ -33,14 +33,14 @@ export function registerReviewTools(ctx: Context): void {
         const projectId = requireProjectId("read_review_changes", args.projectId, inv);
         const item = ticket(ctx, projectId, args.key);
         const opts = { linkId: args.linkId, ...(args.runId ? { scope: { kind: "run" as const, id: args.runId } } : {}) };
-        const noted = (view: ChangesView | null) => {
-          if (view && inv.run && !args.runId) ctx.changeReview.noteRead(projectId, item.id, inv.run.threadId, view.linkId, view.head);
+        const noted = (view: ChangesView | null, shown = !!view?.files.length) => {
+          if (view && inv.run && !args.runId) ctx.changeReview.noteRead(projectId, item.id, inv.run.threadId, view.linkId, view.head, shown);
           return view;
         };
         if (!args.path) return noted(await ctx.codeLink.changes(projectId, item.id, opts));
         const file = await ctx.codeLink.changeFile(projectId, item.id, { ...opts, path: args.path, full: true });
         // A file's lines come without their commit; only a review Tomrade started is held to one.
-        if (inv.run && !args.runId && ctx.changeReview.reads(projectId, inv.run.threadId)) noted(await ctx.codeLink.changes(projectId, item.id, opts));
+        if (inv.run && !args.runId && ctx.changeReview.reads(projectId, inv.run.threadId)) noted(await ctx.codeLink.changes(projectId, item.id, opts), !!file);
         // A picture's bytes are for a person's eyes.
         return file?.image ? { ...file, image: undefined } : file;
       }

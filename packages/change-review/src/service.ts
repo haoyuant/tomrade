@@ -329,11 +329,11 @@ export class ChangeReview extends Service {
     return this.store.reviewOfThread(projectId, threadId)?.state === "running";
   }
 
-  /** What a review was just shown, the commit it started from or not: a branch that is elsewhere than when it started leaves it speaking for no one commit. */
-  noteRead(projectId: string, itemId: string, threadId: string, linkId: string, head: string | null): void {
+  /** What a review just asked for, and whether it was shown any of the change: a branch that is elsewhere than when it started leaves it speaking for no one commit. */
+  noteRead(projectId: string, itemId: string, threadId: string, linkId: string, head: string | null, shown: boolean): void {
     const review = this.store.reviewOfThread(projectId, threadId);
     const read = review?.heads[linkId];
-    if (!review || review.itemId !== itemId || review.state !== "running" || !read || read.strayed || (read.shown && read.head === head)) return;
+    if (!review || review.itemId !== itemId || review.state !== "running" || !read || read.strayed || (read.head === head && (read.shown || !shown))) return;
     this.store.patchReview(projectId, review.id, { heads: { ...review.heads, [linkId]: { ...read, ...(read.head === head ? { shown: true } : { strayed: true }) } } });
   }
 
@@ -766,13 +766,19 @@ export class ChangeReview extends Service {
           return;
         } catch (error) {
           const before = this.unstarted.get(item.id);
-          this.unstarted.set(item.id, { tips, since: before?.tips === tips ? before.since : Date.now(), last: Date.now(), why: errorMessage(error) });
+          const now = Date.now();
+          this.unstarted.set(item.id, { tips, since: before?.tips === tips && this.lately(before) ? before.since : now, last: now, why: errorMessage(error) });
           this.home.logger("change-review").warn("%s was not reviewed: %s", item.key, errorMessage(error));
         }
       }
     })().finally(() => this.looking.delete(projectId));
     this.looking.set(projectId, run);
     return run;
+  }
+
+  /** Trouble seen long ago says nothing of now: the review is tried again first. */
+  private lately(failed: { last: number }): boolean {
+    return Date.now() - failed.last < this.startTroubleMs;
   }
 
   /** The branches a review of the ticket would read, and where Tomrade last saw them. */
@@ -800,7 +806,7 @@ export class ChangeReview extends Service {
     if (!last || (last.interrupted && last.askedBy === "auto")) {
       if (reviews.some((review) => review.state === "running")) return { state: "waiting" };
       const failed = this.unstarted.get(itemId);
-      if (failed && failed.last - failed.since >= this.startTroubleMs && failed.tips === this.tips(projectId, itemId)) return { state: "unfinished", why: failed.why };
+      if (failed && this.lately(failed) && failed.last - failed.since >= this.startTroubleMs && failed.tips === this.tips(projectId, itemId)) return { state: "unfinished", why: failed.why };
       if (last) this.redo.add(last.id);
       if (await this.reviewDue(projectId, item)) {
         this.schedule(projectId);

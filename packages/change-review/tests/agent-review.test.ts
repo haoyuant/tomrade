@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
 import type { Context } from "cordis";
 import { Agent, type Engine, type TurnIO, type TurnInput } from "@tomradex/agent";
 import { ChangeReview, MAX_ROUNDS, type ReviewDraft } from "@tomradex/change-review";
@@ -37,7 +37,8 @@ interface Told {
 type Script = (input: TurnInput, io: TurnIO) => void | Promise<void>;
 
 let n = 0;
-async function machine(opts: { engines?: string[]; prefs?: { autoReview?: boolean; autoHandBack?: boolean }; status?: "doing" | "verifying"; roles?: false; startTroubleMs?: number } = {}) {
+afterEach(() => void vi.restoreAllMocks());
+async function machine(opts: { engines?: string[]; prefs?: { autoReview?: boolean; autoHandBack?: boolean }; status?: "doing" | "verifying"; roles?: false; nothingShown?: boolean } = {}) {
   const hubDir = path.join(root, `hub-${n++}`);
   fs.mkdirSync(hubDir, { recursive: true });
   fs.writeFileSync(path.join(hubDir, "settings.json"), JSON.stringify({ language: "en", ...(opts.prefs ? { changeReview: opts.prefs } : {}) }));
@@ -85,7 +86,7 @@ async function machine(opts: { engines?: string[]; prefs?: { autoReview?: boolea
       ...(opts.roles === false ? [] : [Roles]),
       [CodeLink, { scanMs: 0, gitBinary: "git", defaultsPath: path.join(hubDir, "code-link.json") }],
       // Looks are asked for by the tests themselves.
-      [ChangeReview, { autoDelayMs: 3_600_000, ...(opts.startTroubleMs === undefined ? {} : { startTroubleMs: opts.startTroubleMs }) }]
+      [ChangeReview, { autoDelayMs: 3_600_000 }]
     ]
   });
   await settle();
@@ -97,7 +98,8 @@ async function machine(opts: { engines?: string[]; prefs?: { autoReview?: boolea
   const link = ctx.codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: "al-1/ticket" }, { source: "mcp", headSha: "c1" });
   // What git would say the branch's tip is; a test moves it.
   const tip = { sha: "c1" as string | null };
-  (ctx.codeLink as unknown as { changes: unknown }).changes = async () => (tip.sha ? { linkId: link.id, head: tip.sha } : null);
+  (ctx.codeLink as unknown as { changes: unknown }).changes = async () => (tip.sha ? { linkId: link.id, head: tip.sha, files: opts.nothingShown ? [] : [{ path: "src/a.ts" }] } : null);
+  (ctx.codeLink as unknown as { changeFile: unknown }).changeFile = async (_p: string, _i: string, o: { path: string }) => (o.path === "src/a.ts" ? { path: o.path } : null);
   const moveTo = (sha: string) => {
     tip.sha = sha;
     ctx.codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: link.branch }, { source: "mcp", headSha: sha });
@@ -701,16 +703,28 @@ it("holds such a merge while findings go to the ticket's agent and it works on t
 });
 
 it("stops waiting for a review that goes on failing to start, and lets the next ticket have its own", async () => {
-  const t = await machine({ engines: ["blunt"], status: "verifying", prefs: { autoReview: true }, startTroubleMs: 150 });
+  const t = await machine({ engines: ["blunt"], status: "verifying", prefs: { autoReview: true } });
+  const clock = Date.now;
+  let ahead = 0;
+  const later = (minutes: number) => (ahead += minutes * 60_000);
+  vi.spyOn(Date, "now").mockImplementation(() => clock() + ahead);
   const standing = () => t.s.standing(t.projectId, t.item.id, "c1");
   // a burst of looks is one moment's trouble, however many
   for (let i = 0; i < 3; i += 1) await t.s.look(t.projectId);
   expect(await standing()).toEqual({ state: "waiting" });
-  await new Promise((resolve) => setTimeout(resolve, 160));
-  // long ago is no reason either: it is tried again first
+  // long ago is no reason either, and neither are two moments far apart
+  later(30);
   expect(await standing()).toEqual({ state: "waiting" });
   await t.s.look(t.projectId);
+  expect(await standing()).toEqual({ state: "waiting" });
+  later(6);
+  await t.s.look(t.projectId);
+  later(6);
+  await t.s.look(t.projectId);
   expect(await standing()).toEqual({ state: "unfinished", why: "No coding agent here can review: Blunt: it has no read-only mode" });
+  // it went on for ten minutes, but that was half an hour ago
+  later(30);
+  expect(await standing()).toEqual({ state: "waiting" });
   // a newer commit is tried anew
   t.moveTo("c2");
   expect(await t.s.standing(t.projectId, t.item.id, "c2")).toEqual({ state: "waiting" });
@@ -784,9 +798,16 @@ it("says a review waits behind another ticket's", async () => {
   await t.ctx.fiber.dispose();
 });
 
-it("takes no word of a review that was never shown the change", async () => {
-  const t = await machine({ status: "verifying", prefs: { autoReview: true } });
-  t.scripts.set("writer", async (_input, io) => void (await io.tools.execute("submit_review_findings", { key: t.item.key, findings: [] })));
+it.each([
+  ["read nothing", {}, null],
+  ["asked for a file the change does not have", {}, { path: "no/such.ts" }],
+  ["was shown an empty change", { nothingShown: true }, {}]
+])("takes no word of a review that %s", async (_what, opts, read) => {
+  const t = await machine({ status: "verifying", prefs: { autoReview: true }, ...opts });
+  t.scripts.set("writer", async (_input, io) => {
+    if (read) await io.tools.execute("read_review_changes", { key: t.item.key, ...read });
+    await io.tools.execute("submit_review_findings", { key: t.item.key, findings: [] });
+  });
   await t.s.look(t.projectId);
   await t.over(t.s.reviews(t.projectId, t.item.id)[0]!.id);
   expect(await t.s.standing(t.projectId, t.item.id, "c1")).toEqual({ state: "unfinished", why: "it reported without reading the change" });

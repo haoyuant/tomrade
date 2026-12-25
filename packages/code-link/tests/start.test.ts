@@ -2925,6 +2925,17 @@ describe("starting tickets from a conversation", () => {
     expect(turns.at(-1)).toMatchObject({ threadId, cwd: started.ok ? started.cwd : "" });
     // the run was tracked on the ticket's session, as before the hand-off
     expect(codeLink.store.session(project.id, idle!.id)).toMatchObject({ state: "idle", externalId: "fake-session-1" });
+    // handed to a CLI agent it merges once done too; started again elsewhere without that, coming back does not bring it back
+    const handed = await codeLink.toCli(project.id, threadId, "fake-code");
+    expect(handed).toMatchObject({ ok: true });
+    const cell = codeLink.store.session(project.id, handed.ok ? handed.sessionId : "")!;
+    expect(cell).toMatchObject({ mode: "terminal", ...asked });
+    const later = codeLink.store.createSession(project.id, { repoId: repo!.id, delivery: cell.delivery, branch: cell.branch, itemIds: [item.id], mode: "headless", agent: "fake", threadId: null, device: ctx.hub.deviceId });
+    codeLink.store.patchSession(project.id, later.id, { state: "ended" });
+    fs.writeFileSync(path.join(codeLink.sessionDir(cell.id), "exited"), "");
+    ctx.bail("agent/before-send", agent.store.thread(project.id, threadId)!);
+    expect(await codeLink.backToPanel(project.id, threadId)).toMatchObject({ ok: true });
+    expect(codeLink.sessionsOf(project.id, item.id).find((s) => s.mode === "headless" && s.state === "idle")).toMatchObject({ requestedBy: asked.requestedBy, autoMerge: false });
     fake.close();
   });
 });

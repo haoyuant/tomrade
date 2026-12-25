@@ -579,7 +579,8 @@ export class CodeLink extends Service implements CodeLinkReader {
       herdr: this.herdr,
       words: () => this.words(),
       notify: (projectId) => this.notify(projectId),
-      say: (projectId, threadId, text) => this.sayToThread(projectId, threadId, text)
+      say: (projectId, threadId, text) => this.sayToThread(projectId, threadId, text),
+      wantsMerge: (projectId, itemId) => this.wantsMerge(projectId, itemId)
     });
     this.claims = new Claims({
       ctx: this.ctx,
@@ -1983,8 +1984,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const read = busy() ? null : await this.landing.prStanding(projectId, itemId);
     if (this.asked.get(itemId) !== turn) return;
     const item = this.ctx.db.has(projectId) ? this.ctx.items.get(projectId, itemId) : null;
-    const links = item ? this.currentLinks(projectId, itemId).filter((l) => l.branch) : [];
-    const landed = links.length > 0 && links.every((l) => !!l.mergedSha || l.prState === "merged");
+    const landed = !!item && deliveryMerged(this.currentLinks(projectId, itemId));
     if (item?.status !== "verifying" || landed || !this.wantsMerge(projectId, itemId)) {
       this.asked.delete(itemId);
       if (!item) return;
@@ -1992,16 +1992,18 @@ export class CodeLink extends Service implements CodeLinkReader {
       return;
     }
     const standing = busy() ? null : read;
+    // One at work goes on by itself; one stopped on a permission may never hear an answer.
+    const counted = !!standing || !this.working(projectId, itemId);
     const w = this.words();
     const leave = (message: string, cause: MergeCause = "checks") => {
       this.asked.delete(itemId);
       this.leaveMerge(projectId, item, message, cause);
     };
     const again = () => {
-      if (standing && looks >= MERGE_LOOKS) return leave(w(standing.unread ? "mergeChecksUnread" : "mergeChecksLate"));
+      if (counted && looks >= MERGE_LOOKS) return leave(w(!standing ? "mergeAgentAsks" : standing.unread ? "mergeChecksUnread" : "mergeChecksLate"));
       this.asked.set(itemId, turn);
       this.reportMerge(projectId, item, "waiting");
-      turn.timer = setTimeout(() => void this.landAsked(projectId, itemId, standing ? looks + 1 : looks).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`)), this.config.mergeLookMs);
+      turn.timer = setTimeout(() => void this.landAsked(projectId, itemId, counted ? looks + 1 : looks).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`)), this.config.mergeLookMs);
       turn.timer.unref?.();
     };
     if (!standing) return again();
@@ -2026,8 +2028,12 @@ export class CodeLink extends Service implements CodeLinkReader {
 
   /** Whether an agent is at the ticket now, or stopped mid-work on a permission. The conversation of an ended session can go on, and the session stays ended. */
   atWork(projectId: string, itemId: string): boolean {
+    return this.working(projectId, itemId) || this.store.sessions(projectId, { itemId, live: true }).some((s) => s.state === "waiting" && s.ask?.kind === "permission");
+  }
+
+  private working(projectId: string, itemId: string): boolean {
     if (this.ctx.get("agent")?.activeRuns().some(({ thread }) => thread.projectId === projectId && thread.itemId === itemId)) return true;
-    return this.store.sessions(projectId, { itemId, live: true }).some((s) => s.state === "running" || (s.state === "waiting" && s.ask?.kind === "permission"));
+    return this.store.sessions(projectId, { itemId, live: true }).some((s) => s.state === "running");
   }
 
   /** Merges that waited on their checks when the app closed go on waiting; another machine's stay with it. */
