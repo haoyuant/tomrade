@@ -61,9 +61,11 @@ async function machine(opts: { roles?: boolean; down?: string[] } = {}) {
   fs.mkdirSync(hubDir, { recursive: true });
   const turns: (TurnInput & { engine: string })[] = [];
   const down = new Set(opts.down ?? []);
+  const models = ["small", "large"];
   const engine = (id: string, modes: string[]): Engine => ({
     id, title: id[0]!.toUpperCase() + id.slice(1), author: `ai:${id}`, capabilities: ["backlog", "code", "general"],
     ...(modes.length ? { permissionModes: { default: modes.at(-1)!, choices: modes.map((value) => ({ value, label: value })) } } : {}),
+    local: { picks: () => [{ key: "model", title: "Model", choices: models.map((value) => ({ value })), freeText: true }] },
     available: async () => (down.has(id) ? { ok: false, reason: "not signed in" } : { ok: true }),
     async turn(input) {
       turns.push({ ...input, engine: id });
@@ -106,7 +108,7 @@ async function machine(opts: { roles?: boolean; down?: string[] } = {}) {
     const turn = turns.find((t) => t.threadId === result.threadId)!;
     return { result, turn, text: turn.input.kind === "text" ? turn.input.text : "", session: ctx.codeLink.sessionsOf(projectId).find((s) => s.id === result.sessionId)! };
   };
-  return { ...bag, ctx, projectId, codeLink: ctx.codeLink, turns, ticket, started, down };
+  return { ...bag, ctx, projectId, codeLink: ctx.codeLink, turns, ticket, started, down, models };
 }
 
 it("starts as it always did when no role says anything", async () => {
@@ -209,5 +211,42 @@ it("works as the implementer the project has changed, and never as a reviewing r
   const other = await t.started(await t.codeLink.start(t.projectId, t.ticket("Wrong stage").id, { mode: "run", role: REVIEWER }));
   expect(other.result).toMatchObject({ engine: "beta" });
   expect(other.session.role).toBeNull();
+  await t.ctx.fiber.dispose();
+});
+
+it("runs the role's agent on the model the role names, and the ticket shows it", async () => {
+  const t = await machine();
+  const role = t.ctx.roles.save(t.projectId, { title: "Hard ones", engines: ["beta", "alpha"], options: { beta: { model: "large" } } });
+  const item = t.ticket("Hard");
+  const { turn } = await t.started(await t.codeLink.start(t.projectId, item.id, { mode: "run", role: role.id }));
+  expect(turn).toMatchObject({ engine: "beta", options: { model: "large" } });
+  expect((await t.codeLink.timeline(t.projectId, item.id)).entries).toMatchObject([{ agent: "beta", model: "large" }]);
+  await t.ctx.fiber.dispose();
+});
+
+it("puts the options the person picks before the role's, and applies the implementer's where no role is named", async () => {
+  const t = await machine();
+  const role = t.ctx.roles.save(t.projectId, { title: "Hard ones", engines: ["beta", "alpha"], options: { beta: { model: "large" } } });
+  t.ctx.roles.save(t.projectId, { id: IMPLEMENTER, title: "Implementer", engines: ["alpha"], options: { alpha: { model: "small" } } });
+  expect((await t.started(await t.codeLink.start(t.projectId, t.ticket("Plain").id, { mode: "run" }))).turn.options).toMatchObject({ model: "small" });
+  // what the person picks, the default included, goes before the role; so does an agent the role names nothing for
+  expect((await t.started(await t.codeLink.start(t.projectId, t.ticket("Mine").id, { mode: "run", role: role.id, options: {} }))).turn.options).toEqual({});
+  expect((await t.started(await t.codeLink.start(t.projectId, t.ticket("Other").id, { mode: "run", role: role.id, engine: "alpha" }))).turn.options).toEqual({});
+  await t.ctx.fiber.dispose();
+});
+
+it("falls back to the agent's default when it no longer offers the role's model, and says so", async () => {
+  const t = await machine();
+  const role = t.ctx.roles.save(t.projectId, { title: "Hard ones", engines: ["beta"], options: { beta: { model: "large" } } });
+  t.models.splice(t.models.indexOf("large"), 1);
+  const said = "Beta no longer offers large, so it runs with its own default instead.";
+  const { result, turn, text } = await t.started(await t.codeLink.start(t.projectId, t.ticket("Gone").id, { mode: "run", role: role.id }));
+  expect(turn.options).toEqual({});
+  expect(result).toMatchObject({ gone: ["large"], warnings: [said] });
+  expect(text).not.toContain(said);
+  expect(t.ctx.agent.store.messages(t.projectId, result.threadId!).map((m) => m.block)).toContainEqual({ type: "note", text: said });
+  // a list the agent has not given yet says nothing of what it offers
+  t.models.length = 0;
+  expect((await t.started(await t.codeLink.start(t.projectId, t.ticket("Unknown").id, { mode: "run", role: role.id }))).turn.options).toEqual({ model: "large" });
   await t.ctx.fiber.dispose();
 });

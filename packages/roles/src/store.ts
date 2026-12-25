@@ -17,7 +17,9 @@ CREATE TABLE IF NOT EXISTS plugin_roles_roles (
   updated_at   INTEGER NOT NULL
 );
 `
-  }
+  },
+  // Beside the ids rather than in them: a machine on an older app still reads `engines_json`. Null on a row from one.
+  { version: 2, up: "ALTER TABLE plugin_roles_roles ADD COLUMN options_json TEXT" }
 ];
 
 /** A project's roles are how its tickets are worked on every machine that has it, so they go wherever the project does. */
@@ -43,6 +45,8 @@ export interface StoredRole {
   stage: RoleStage;
   /** Engine ids, the preferred one first. None: whichever this machine would start with. */
   engines: string[];
+  /** What each of `engines` runs with (model, effort…), by engine id; one left out runs with its own settings. */
+  options: Record<string, Record<string, unknown>>;
   /** The most its sessions may do without asking. Null: the engine's own default, or what the person picks at Start. */
   permission: Ceiling | null;
   /** What more its agent is told, after the ticket. */
@@ -56,6 +60,7 @@ interface Row {
   title: string;
   stage: string;
   engines_json: string;
+  options_json: string | null;
   permission: string | null;
   instructions: string;
   needs_json: string;
@@ -75,6 +80,7 @@ const toRole = (r: Row): StoredRole => ({
   title: r.title,
   stage: r.stage === "review" ? "review" : "implement",
   engines: parsed<string[]>(r.engines_json, []).filter((e) => typeof e === "string"),
+  options: r.options_json ? parsed<StoredRole["options"]>(r.options_json, {}) : {},
   permission: r.permission as Ceiling | null,
   instructions: r.instructions,
   needs: parsed<RoleNeeds>(r.needs_json, {}),
@@ -95,8 +101,8 @@ export class RoleStore {
 
   put(projectId: string, role: StoredRole): void {
     this.db(projectId)
-      .prepare("INSERT OR REPLACE INTO plugin_roles_roles (id, project_id, title, stage, engines_json, permission, instructions, needs_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(role.id, projectId, role.title, role.stage, JSON.stringify(role.engines), role.permission, role.instructions, JSON.stringify(role.needs), role.updatedAt);
+      .prepare("INSERT OR REPLACE INTO plugin_roles_roles (id, project_id, title, stage, engines_json, options_json, permission, instructions, needs_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(role.id, projectId, role.title, role.stage, JSON.stringify(role.engines), JSON.stringify(role.options), role.permission, role.instructions, JSON.stringify(role.needs), role.updatedAt);
   }
 
   remove(projectId: string, id: string): boolean {

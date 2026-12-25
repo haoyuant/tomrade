@@ -4,6 +4,7 @@ import type { Item } from "@tomradex/domain";
 import type { WorkRule } from "@tomradex/night-shift";
 import { Icon } from "~/components/icons";
 import { Fold } from "~/components/ui/atoms";
+import { EngineOptions } from "~/components/ui/engine-options";
 import { Field } from "~/components/dialogs/plugins/parts";
 import { permissionLabel } from "~/lib/codeLink";
 import { PRIORITIES, PRIORITY_LABEL } from "~/lib/domain";
@@ -161,8 +162,9 @@ function RuleEditor({ rule, index, count, engines, onChange, onDelete, onMove }:
             <WhereSelect id={`${id}-where`} value={rule.then.mode} onChange={(mode) => then(without(rule.then, "mode", mode))} />
           </Field>
           <Field label={t("nightShift.agent")} htmlFor={`${id}-engine`}>
-            <EngineSelect id={`${id}-engine`} value={rule.then.engine} engines={engines} onChange={(engine) => then(without(rule.then, "engine", engine))} />
+            <EngineSelect id={`${id}-engine`} value={rule.then.engine} engines={engines} onChange={(engine) => then(without(without(rule.then, "options", undefined), "engine", engine))} />
           </Field>
+          <EngineOptions id={`${id}-option`} engine={engines.find((e) => e.id === rule.then.engine)} value={rule.then.options} onChange={(options) => then(without(rule.then, "options", options))} />
           <Field label={t("nightShift.merge")} htmlFor={`${id}-merge`}>
             <MergeSelect id={`${id}-merge`} value={rule.then.autoMerge} onChange={(merge) => then(without(rule.then, "autoMerge", merge))} />
           </Field>

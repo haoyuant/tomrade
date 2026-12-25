@@ -36,9 +36,11 @@ const run = async () => {
   for (const seeded of ctx.projects.list()) ctx.projects.remove(seeded.id);
   const project = ctx.projects.create({ name: "Alpha", keyPrefix: "AL" });
   await ctx.storage.ready;
+  const models = ["small", "large"];
   const engine = (id, title, modes) => ({
     id, title, author: `ai:${id}`, capabilities: ["backlog", "code"],
     permissionModes: { default: modes.at(-1), choices: modes.map((value) => ({ value, label: value })) },
+    local: { picks: () => [{ key: "model", title: "Model", choices: models.map((value) => ({ value })), freeText: true }] },
     available: async () => ({ ok: true }),
     turn: async () => ({ stop: "end" })
   });
@@ -82,12 +84,14 @@ const run = async () => {
   await until(`document.querySelectorAll('[data-testid="role-engines"] li').length === 1`);
   await pick('[data-testid="role-engine-add"]', "alpha");
   check("its agents are kept in the order they were added", await until(`[...document.querySelectorAll('[data-testid="role-engines"] .role-engines__name')].map((n) => n.textContent).join() === 'Beta Agent,Alpha Agent'`), await $(`document.querySelector('[data-testid="role-engines"]')?.textContent`));
+  await pick("#roleEngine-beta-model", "large");
+  check("each agent has its models beside it, and no free text", (await $(`[...document.querySelectorAll('#roleEngine-beta-model option')].map((o) => o.value).join()`)) === ",small,large", await $(`document.querySelector('#roleEngine-beta-model')?.textContent`));
   await pick('[data-testid="role-limit"]', "edits");
   await type("#roleInstructions", "Measure before and after.");
   await press(`document.querySelector('[data-testid="role-save"]')`);
-  check("saving lists it under the built-in ones, with its agents and limit", await until(`${row("Careful")}?.textContent.includes('Beta Agent → Alpha Agent · Edit files, ask before commands')`), await rows());
+  check("saving lists it under the built-in ones, with its agents and limit", await until(`${row("Careful")}?.textContent.includes('Beta Agent (large) → Alpha Agent · Edit files, ask before commands')`), await rows());
   const made = ctx.roles.list(project.id).find((role) => role.title === "Careful");
-  check("and keeps it with the project", made?.engines.join() === "beta,alpha" && made.permission === "edits" && made.instructions === "Measure before and after." && !made.builtin, made);
+  check("and keeps it with the project", made?.engines.join() === "beta,alpha" && JSON.stringify(made.options) === '{"beta":{"model":"large"}}' && made.permission === "edits" && made.instructions === "Measure before and after." && !made.builtin, made);
   if (process.env.TOMRADE_SHOT) fs.writeFileSync(process.env.TOMRADE_SHOT.replace(/\.png$/, "-roles.png"), (await win.webContents.capturePage()).toPNG());
 
   // a built-in role is changed and put back, never deleted
@@ -112,6 +116,7 @@ const run = async () => {
   await pick("#stRole", made.id);
   check("as Careful, the role's first agent is the one picked", await until(`document.querySelector('#stEngine')?.value === 'beta'`) && (await $(`document.querySelector('[data-testid="start-role-hint"]')?.textContent`)) === "Careful names its agents: Beta Agent → Alpha Agent.", await $(`document.querySelector('#stEngine')?.value`));
   check("and the run is held to the most that agent may do within the role's limit", await until(`document.querySelector('#stPermission')?.value === 'workspace'`) && (await $(`document.querySelector('[data-testid="start-role-limit"]')?.textContent`)).startsWith("Careful lets its agent go this far at most: Edit files, ask before commands."), await $(`document.querySelector('#stPermission')?.value`));
+  check("on the model the role names for it, said to be the role's", await until(`document.querySelector('#stPick-model')?.value === 'large'`) && (await $(`document.querySelector('[data-testid="start-role-options"]')?.textContent`)) === "Careful sets these. Change one to set them aside for this start.", await $(`document.querySelector('#stPick-model')?.value`));
   await pick("#stEngine", "alpha");
   check("another agent the person picks is held to the same limit", await until(`document.querySelector('#stPermission')?.value === 'acceptEdits'`), await $(`document.querySelector('#stPermission')?.value`));
   await pick("#stPermission", "bypassPermissions");

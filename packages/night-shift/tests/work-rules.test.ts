@@ -30,5 +30,8 @@ describe("what a rule sets", () => {
   it("is what it names and no more; leaving out is not a setting", () => {
     expect(ruleConfig(rule("r", {}, { skip: true }))).toEqual({});
     expect(ruleConfig(rule("r", {}, { engine: "e", autoMerge: false }))).toEqual({ engine: "e", autoMerge: false });
+    expect(ruleConfig(rule("r", {}, { engine: "e", options: { model: "m" } }))).toEqual({ engine: "e", options: { model: "m" } });
+    // options belong to an agent: without one they say nothing
+    expect(ruleConfig(rule("r", {}, { options: { model: "m" } }))).toEqual({});
   });
 });

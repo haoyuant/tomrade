@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { Role, RoleInput, RoleNeeds, RoleStage } from "@tomradex/roles";
 import { Icon } from "~/components/icons";
 import { Spacer, Tag } from "~/components/ui/atoms";
+import { EngineOptions } from "~/components/ui/engine-options";
 import { useEngines } from "~/lib/agent";
 import { useDevices } from "~/lib/devices";
 import { useI18n, type MessageKey } from "~/lib/i18n";
@@ -12,14 +13,16 @@ import { reportAction } from "~/lib/analytics";
 const INSTRUCTIONS_MAX = 8000;
 
 /** What the editor holds of a role: what a person can change of it. */
-type Draft = Required<Pick<RoleInput, "title" | "stage" | "engines" | "permission" | "instructions" | "needs">> & { id?: string };
+type Draft = Required<Pick<RoleInput, "title" | "stage" | "engines" | "options" | "permission" | "instructions" | "needs">> & { id?: string };
 
-const draftOf = (role: Role): Draft => ({ id: role.id, title: role.title, stage: role.stage, engines: role.engines, permission: role.permission, instructions: role.instructions, needs: role.needs });
+const draftOf = (role: Role): Draft => ({ id: role.id, title: role.title, stage: role.stage, engines: role.engines, options: role.options, permission: role.permission, instructions: role.instructions, needs: role.needs });
 /** What a role asks of a computer, as one value of a select: nothing, a platform, or one computer by its name. */
 const needsValue = (needs: RoleNeeds): string => (needs.device ? `device:${needs.device}` : needs.platform ? `platform:${needs.platform}` : "");
 const needsOf = (value: string): RoleNeeds => (value.startsWith("device:") ? { device: value.slice(7) } : value.startsWith("platform:") ? { platform: value.slice(9) } : {});
+/** Each agent in order with what it runs with, whatever order the knobs were set in. */
+const enginesValue = (d: Draft) => JSON.stringify(d.engines.map((id) => [id, Object.entries(d.options[id] ?? {}).sort(([a], [b]) => a.localeCompare(b))]));
 const same = (a: Draft, b: Draft) =>
-  a.title.trim() === b.title && a.stage === b.stage && a.permission === b.permission && a.instructions.trim() === b.instructions && a.engines.join("\n") === b.engines.join("\n") && needsValue(a.needs) === needsValue(b.needs);
+  a.title.trim() === b.title && a.stage === b.stage && a.permission === b.permission && a.instructions.trim() === b.instructions && enginesValue(a) === enginesValue(b) && needsValue(a.needs) === needsValue(b.needs);
 const PLATFORMS: [string, MessageKey][] = [["darwin", "devices.platform_darwin"], ["win32", "devices.platform_win32"], ["linux", "devices.platform_linux"]];
 
 /**
@@ -36,6 +39,10 @@ export function RolesBlock({ projectId }: { projectId: string }) {
   const known = useMemo(() => (engines.data ?? []).filter((engine) => engine.capabilities.includes("code")), [engines.data]);
   const devices = useDevices().data?.devices ?? [];
   const titleOf = (id: string) => known.find((engine) => engine.id === id)?.title ?? t("roles.engineElsewhere", { agent: id });
+  const withModel = (role: Role) => (id: string) => {
+    const model = role.options[id]?.model;
+    return typeof model === "string" ? `${titleOf(id)} (${model})` : titleOf(id);
+  };
   // The role open in the editor: one of the list's by id, or a new one that has no id yet.
   const [open, setOpen] = useState<string | "new" | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -49,7 +56,7 @@ export function RolesBlock({ projectId }: { projectId: string }) {
   };
   const begin = (from?: Role) => {
     setOpen("new");
-    setDraft(from ? { ...draftOf(from), id: undefined, title: t("roles.copyOf", { title: from.title }) } : { title: t("roles.newTitle"), stage: "implement", engines: [], permission: null, instructions: "", needs: {} });
+    setDraft(from ? { ...draftOf(from), id: undefined, title: t("roles.copyOf", { title: from.title }) } : { title: t("roles.newTitle"), stage: "implement", engines: [], options: {}, permission: null, instructions: "", needs: {} });
   };
   const close = () => {
     setOpen(null);
@@ -109,6 +116,9 @@ export function RolesBlock({ projectId }: { projectId: string }) {
                 <button type="button" className="btn btn-icon" disabled={busy} aria-label={t("roles.engineRemove", { agent: titleOf(id) })} title={t("roles.engineRemove", { agent: titleOf(id) })} onClick={() => set({ engines: draft.engines.filter((engine) => engine !== id) })}>
                   <Icon name="i-close" size={13} />
                 </button>
+                <div className="role-engines__options">
+                  <EngineOptions id={`roleEngine-${id}`} engine={known.find((engine) => engine.id === id)} value={draft.options[id]} disabled={busy} onChange={(next) => { const { [id]: _old, ...rest } = draft.options; set({ options: next ? { ...rest, [id]: next } : rest }); }} />
+                </div>
               </li>
             ))}
           </ol>
@@ -197,7 +207,7 @@ export function RolesBlock({ projectId }: { projectId: string }) {
               {role.builtin && <Tag tone="faint">{t("roles.builtin")}</Tag>}
               <span className="meta-txt role-list__brief">
                 {[
-                  role.engines.map(titleOf).join(" → "),
+                  role.engines.map(withModel(role)).join(" → "),
                   role.stage === "implement" && role.permission ? t(`devices.ceiling_${role.permission}` as MessageKey) : "",
                   role.needs.device ?? (role.needs.platform ? t("devices.anyOf", { platform: t(PLATFORMS.find(([platform]) => platform === role.needs.platform)?.[1] ?? "devices.platform_linux") }) : "")
                 ].filter(Boolean).join(" · ")}

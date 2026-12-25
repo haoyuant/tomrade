@@ -2266,6 +2266,9 @@ importers:
       '@tomradex/repos':
         specifier: workspace:*
         version: link:../repos
+      '@tomradex/roles':
+        specifier: workspace:*
+        version: link:../roles
       '@tomradex/storage':
         specifier: workspace:*
         version: link:../storage

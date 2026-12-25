@@ -92,6 +92,8 @@ button.pickup-record__title:focus-visible { outline: 2px solid var(--accent); ou
 .pickup-record__quote { margin: 0; padding-left: var(--space-3); border-left: 2px solid var(--border); color: var(--fg-2); overflow-wrap: anywhere; }
 .role-editor { padding: var(--space-3); border-top: 1px solid var(--border-soft); }
 .role-engines { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 0 var(--space-2); padding: 0; list-style: none; }
-.role-engines__item { display: flex; gap: var(--space-2); align-items: center; }
+.role-engines__item { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .role-engines__name { flex: 1; min-width: 0; }
+.role-engines__options { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2) var(--space-3); }
+.role-engines__options:empty { display: none; }
 .role-engines__up { transform: rotate(180deg); }
