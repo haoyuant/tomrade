@@ -1591,6 +1591,8 @@ export class Agent extends Service implements AgentReader {
     const thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error(`unknown thread ${threadId}`);
     if (thread.execution) throw new Error("A General delivery's conversation does its work itself; it cannot move it to the background");
+    // with no turn to stop, nothing else says the work left
+    this.hold(projectId, threadId);
     const rc = this.activeByThread.get(threadId);
     if (rc) {
       rc.abort.abort();
