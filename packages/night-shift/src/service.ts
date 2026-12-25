@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Context, Service } from "cordis";
 import { z } from "zod";
 import { languageName, languageTag, type DeliverySubmission, type Item, type LanguageTag } from "@tomradex/domain";
-import { looksOutOfBalance } from "@tomradex/agent";
+import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
 import type {} from "@tomradex/contributions";
@@ -21,7 +21,7 @@ import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js"
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
-import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
+import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
 import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
@@ -388,6 +388,7 @@ export class NightShifts extends Service {
       case "asked": return named("asked", "askedBare", why.text);
       case "error": return named("error", "errorBare", why.text);
       case "blocked": return named("blocked", "blockedBare", why.text);
+      case "outage": return w("outage", { text: why.text });
       case "gate": return w("gate", { text: why.text });
       case "merge-refused": return w("mergeRefused", { text: why.text });
       case "merge-conflict": return w("mergeConflict", { text: why.text });
@@ -927,8 +928,10 @@ export class NightShifts extends Service {
       const interrupted = !!ticket.threadId && !!this.home.agent.store.interruptedRun(projectId, ticket.threadId);
       // A limit past its time has lifted, whether or not its timer has said so yet.
       const session = this.sessionFacts(shift, ticket);
+      // Its limit lifted while the app was closed: the thread goes on by itself a moment after opening.
+      const reopened = session?.state === "lost" && !!parked?.resume;
       const handover = item?.status === "verifying" && !this.home.codeLink.deliveredInGit(projectId, ticket.itemId) ? { submission: awaiting(item)?.id ?? null } : null;
-      return { status: item?.status ?? null, blockers, session, parkedUntil: parked && parked.until > now ? parked.until : null, interrupted, outOfBalance: session?.state === "error" && looksOutOfBalance(session.summary), ...(handover ? { handover } : {}) };
+      return { status: item?.status ?? null, blockers, session, parkedUntil: parked && (parked.until > now || reopened) ? parked.until : null, interrupted, outOfBalance: session?.state === "error" && looksOutOfBalance(session.summary), outage: session?.state === "error" && looksLikeOutage(session.summary), ...(handover ? { handover } : {}) };
     };
     return (itemId) => {
       const known = cache.get(itemId);
@@ -982,7 +985,12 @@ export class NightShifts extends Service {
     const { shift: next, actions } = advance({ ...shift, spentUsd: spent.usd }, this.factsOf(shift, now), now);
     if (JSON.stringify(next) !== JSON.stringify(shift)) this.save(next);
     let current = next;
-    for (const action of actions) current = await this.act(current, action, now);
+    for (const action of actions) {
+      const acted = this.stopped(shift) ? null : await this.act(current, action, now);
+      // Not carried out after all: the ticket is as it was before this pass set it going.
+      current = acted ?? { ...current, tickets: current.tickets.map((t) => (t.itemId === action.itemId ? (shift.tickets.find((was) => was.itemId === t.itemId) ?? t) : t)) };
+    }
+    if (current !== next && this.stopped(shift)) current = { ...current, halt: "stopped" };
     const steps = stepsBetween(shift, current, now);
     if (steps.length) current = { ...current, steps: [...(current.steps ?? []), ...steps].slice(-MAX_STEPS) };
     if (current !== next) this.save(current);
@@ -1073,7 +1081,13 @@ export class NightShifts extends Service {
     return briefPath;
   }
 
-  private async act(shift: NightShift, action: Action, now: number): Promise<NightShift> {
+  /** The person pressed Stop since the pass that holds `shift` read it: `stop` writes the row while a pass waits on a start or a merge. */
+  private stopped(shift: NightShift): boolean {
+    return shift.halt !== "stopped" && this.running(shift.projectId)?.halt === "stopped";
+  }
+
+  /** Null when the person stopped the run before the action took effect. */
+  private async act(shift: NightShift, action: Action, now: number): Promise<NightShift | null> {
     const ticket = shift.tickets.find((t) => t.itemId === action.itemId)!;
     if (action.kind === "merge") return this.merge(shift, ticket, now);
     if (action.kind === "approve") {
@@ -1082,24 +1096,27 @@ export class NightShifts extends Service {
     }
     if (action.kind === "switch") return this.switchEngine(shift, ticket, now);
     const { how, engineLost } = await this.how(shift, ticket);
+    if (this.stopped(shift)) return null;
     // Only a ticket with a conversation has anything to carry on from.
     const waited = ticket.waited && ticket.waited.at >= (ticket.retriedAt ?? 0) ? ticket.waited : null;
     const again = !ticket.threadId ? "" : waited ? `${waitedLine(waited.key)}\n\n` : ticket.retriedAt ? `${retryLine}\n\n` : "";
-    return this.launch(shift, ticket, action.kind === "start" ? { ...how, message: `${again}${reportLine(ticket.key)}\n${waitLine(ticket.key)}` } : how, engineLost ? { engineLost } : {});
+    // One an outage kept from starting has no conversation yet, and is told what any new one is.
+    return this.launch(shift, ticket, action.kind === "start" || !ticket.threadId ? { ...how, message: `${again}${reportLine(ticket.key)}\n${waitLine(ticket.key)}` } : how, now, engineLost ? { engineLost } : {});
   }
 
   /**
    * The agent stopped on quota, so the next one takes the ticket where it stands: the same thread, branch and worktree,
    * with a session of its own. A ticket no agent is left for stays as `outOfEngines` says.
    */
-  private async switchEngine(shift: NightShift, ticket: ShiftTicket, now: number): Promise<NightShift> {
+  private async switchEngine(shift: NightShift, ticket: ShiftTicket, now: number): Promise<NightShift | null> {
     const { projectId } = shift;
     const onThread = this.home.codeLink.store.sessions(projectId, { itemId: ticket.itemId }).filter((s) => s.threadId === ticket.threadId);
     const from = onThread[0]?.agent ?? settingsFor(shift.settings, ticket).engine ?? "";
-    const cause = ticket.limit?.cause ?? "limit";
+    const cause = ticket.limit?.cause === "balance" ? "balance" : "limit";
     const replace = (next: ShiftTicket): ShiftTicket[] => shift.tickets.map((t) => (t.itemId === ticket.itemId ? next : t));
     const capability = this.home.items.get(projectId, ticket.itemId)?.workType === "general" ? "general" : "code";
     const to = await this.home.codeLink.nextEngine(triedEngines(ticket, from), { capability, terminal: settingsFor(shift.settings, ticket).mode === "terminal" }).catch(() => null);
+    if (this.stopped(shift)) return null;
     if (!to) {
       const next = outOfEngines(ticket, from);
       return { ...shift, tickets: replace(next), failStreak: shift.failStreak + (next.state === "needs-you" ? 1 : 0) };
@@ -1112,16 +1129,20 @@ export class NightShifts extends Service {
     // Ahead of Start, which leaves a thread with an open question on its engine: nobody is there to answer it.
     if (ticket.threadId && this.home.agent.store.thread(projectId, ticket.threadId)) this.home.agent.setEngine(projectId, ticket.threadId, to);
     const { how } = await this.how(shift, moved);
-    return this.launch({ ...shift, tickets: replace(moved) }, moved, { ...how, message: `${takeOverLine(this.engineTitle(from), cause, ticket.said)}\n\n${reportLine(ticket.key)}` });
+    return this.launch({ ...shift, tickets: replace(moved) }, moved, { ...how, message: `${takeOverLine(this.engineTitle(from), cause, ticket.said)}\n\n${reportLine(ticket.key)}` }, now);
   }
 
-  private async launch(shift: NightShift, ticket: ShiftTicket, opts: StartOptions, fields: Partial<ShiftTicket> = {}): Promise<NightShift> {
+  private async launch(shift: NightShift, ticket: ShiftTicket, opts: StartOptions, now: number, fields: Partial<ShiftTicket> = {}): Promise<NightShift> {
     const patch = (more: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...more } : t)) });
     try {
       const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, opts);
       if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, branch: result.branch || ticket.branch, ...fields });
       // Something filed a dependency since the look: it waits like any other blocked ticket.
       if (result.gate === "blocked") return patch({ state: "queued", startedAt: null, nudgedAt: null });
+      if (result.gate === "remote" && looksLikeOutage(result.message)) {
+        const down = outage(ticket, result.message, now);
+        if (down.state === "limited") return patch(down);
+      }
       return failTicket(shift, ticket.itemId, { kind: "gate", text: result.message });
     } catch (err) {
       return failTicket(shift, ticket.itemId, { kind: "gate", text: errorMessage(err) });
@@ -1208,13 +1229,15 @@ export class NightShifts extends Service {
     }
   }
 
-  private async merge(shift: NightShift, ticket: ShiftTicket, now: number): Promise<NightShift> {
+  private async merge(shift: NightShift, ticket: ShiftTicket, now: number): Promise<NightShift | null> {
     const patch = (fields: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...fields } : t)) });
     const refuse = (why: Why) => patch({ merge: "refused", mergeAt: null, why });
     try {
-      const { checks, head } = await this.home.codeLink.prStanding(shift.projectId, ticket.itemId);
-      const lookAgain = () => (ticket.mergeWaits >= MERGE_WAITS ? refuse({ kind: "checks-timeout" }) : patch({ merge: "waiting", mergeAt: now + MERGE_WAIT_MS, mergeWaits: ticket.mergeWaits + 1 }));
+      const { checks, head, unread } = await this.home.codeLink.prStanding(shift.projectId, ticket.itemId);
+      if (this.stopped(shift)) return null;
+      const lookAgain = (spent: "checks-timeout" | "checks-unknown" = "checks-timeout") => (ticket.mergeWaits >= MERGE_WAITS ? refuse({ kind: spent }) : patch({ merge: "waiting", mergeAt: now + MERGE_WAIT_MS, mergeWaits: ticket.mergeWaits + 1 }));
       if (checks === "failed") return refuse({ kind: "checks-failed" });
+      if (unread) return lookAgain("checks-unknown");
       if (checks === "unknown") return refuse({ kind: "checks-unknown" });
       if (checks === "pending") return lookAgain();
       const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, { head });
@@ -1234,7 +1257,7 @@ export class NightShifts extends Service {
     const unresolved = (): NightShift => ({ ...shift, failStreak: shift.failStreak + 1, tickets: patch({ state: "needs-you", merge: "refused", mergeAt: null, conflictRetried: true, why: { kind: "conflict-unresolved" } }) });
     if (ticket.conflictRetried) return unresolved();
     // A shift past its limits spends nothing more on it.
-    if (shift.halt) return { ...shift, tickets: patch({ merge: "refused", mergeAt: null, why: { kind: "merge-conflict", text: message } }) };
+    if (shift.halt || this.stopped(shift)) return { ...shift, tickets: patch({ merge: "refused", mergeAt: null, why: { kind: "merge-conflict", text: message } }) };
     const { how } = await this.how(shift, ticket);
     const entry = await this.home.codeLink.resolveMerge(shift.projectId, ticket.itemId, null, how).catch(() => null);
     if (!entry?.ok) return unresolved();

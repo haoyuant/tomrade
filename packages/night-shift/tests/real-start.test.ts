@@ -408,3 +408,46 @@ it("set to wait, a limit keeps the ticket on its agent though another could take
   expect(t.ctx.agent.store.pending(t.project.id, ticket.threadId!)).toBeNull();
   await t.ctx.fiber.dispose();
 });
+
+it("in background sessions: a provider that is down is waited out, and a run the app's closing cut off is taken up again", { timeout: 60_000 }, async () => {
+  let turns = 0;
+  const flaky: Engine = {
+    ...deliveringEngine(),
+    id: "flaky",
+    title: "Flaky",
+    author: "ai:flaky",
+    async turn(input, io) {
+      turns += 1;
+      if (turns === 1) return { stop: "error", error: "API Error: Unable to connect to API (ECONNREFUSED)" };
+      if (turns === 2) return { stop: "end" };
+      return deliveringEngine().turn(input, io);
+    }
+  };
+  const t = await machine([flaky]);
+  const a = t.ticket("First");
+  t.s.start(t.project.id, { itemIds: [a.id], mode: "run", engine: "flaky", autoMerge: true });
+  const ticket = () => t.s.current(t.project.id)?.tickets[0];
+  await until(async () => {
+    await t.s.tick();
+    return ticket()?.state === "limited";
+  });
+  expect(t.s.current(t.project.id)).toMatchObject({ failStreak: 0, tickets: [{ why: { kind: "outage" }, outages: 1 }] });
+  await until(async () => {
+    await t.s.tick(Date.now() + 3 * 60_000);
+    return turns === 2 && t.ctx.agent.activeRuns().length === 0;
+  });
+  // A turn the app closes on: the store holds it as running, and no process does.
+  t.ctx.agent.store.beginRun(t.project.id, ticket()!.threadId!, "flaky");
+  t.ctx.codeLink.sessions.touch(t.project.id, t.ctx.codeLink.store.sessions(t.project.id, { itemId: a.id })[0]!.id, { state: "running" });
+  // What opening the project after a restart does: the run is marked interrupted, its session lost.
+  expect(t.ctx.agent.store.reconcileInterrupted(t.project.id)).toEqual([ticket()!.threadId]);
+  t.ctx.codeLink.sessions.reconcile(t.project.id);
+  expect(t.ctx.codeLink.store.sessions(t.project.id, { itemId: a.id })[0]).toMatchObject({ state: "lost" });
+  await until(async () => {
+    await t.s.tick(Date.now() + 5 * 60_000);
+    return t.s.current(t.project.id) === null;
+  }, 40_000);
+  expect(turns).toBe(3);
+  expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ halt: null, failStreak: 0, counts: { done: 1, failed: 0 }, tickets: [{ resumes: 1 }] });
+  await t.ctx.fiber.dispose();
+});

@@ -39,6 +39,7 @@ class FakeCodeLink extends Service {
   }
   async start(_projectId: string, itemId: string, opts: Record<string, unknown>) {
     this.starts.push({ itemId, opts });
+    this.meanwhile?.();
     if (this.refuse) return { ok: false, ...this.refuse };
     this.sessionsList.push({ id: `s-${itemId}`, itemIds: [itemId], state: "running", mode: opts.mode === "terminal" ? "terminal" : "headless", startedAt: Date.now() + 1, threadId: `th-${itemId}`, blocked: null, ask: null, summary: null });
     return { ok: true, threadId: `th-${itemId}`, branch: `b/${itemId}` };
@@ -58,7 +59,16 @@ class FakeCodeLink extends Service {
   heads: (string | null | undefined)[] = [];
   /** How many merges find the pull request moved on. */
   moves = 0;
+  /** Reads of the pull request that fail before one gets through. */
+  unreads = 0;
+  /** Runs while a start or a read is under way, as a press of Stop does. */
+  meanwhile: (() => void) | null = null;
   async prStanding() {
+    this.meanwhile?.();
+    if (this.unreads > 0) {
+      this.unreads -= 1;
+      return { checks: "unknown", head: null, unread: true };
+    }
     return { checks: this.checks, head: this.head };
   }
   async deliveryDiff() {
@@ -113,6 +123,83 @@ it("runs in the place the person chose, in order, and remembers it through a sav
     t.code.sessionsList[0]!.state = "waiting";
     await t.s.tick();
     expect(t.code.starts.map((s) => s.itemId)).toEqual([a.id, b.id]);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("a Stop pressed while a ticket starts holds: nothing else of that pass is carried out", async () => {
+  const t = await boot();
+  try {
+    const [a, b] = [t.make("A"), t.make("B")];
+    const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2 });
+    t.code.meanwhile = () => void t.s.stop(t.project.id, run.id);
+    await t.s.tick();
+    t.code.meanwhile = null;
+    expect(t.code.starts.map((s) => s.itemId)).toEqual([a.id]);
+    expect(t.s.current(t.project.id)).toMatchObject({ halt: "stopped", tickets: [{ state: "running" }, { state: "queued", startedAt: null }] });
+    await t.s.tick();
+    expect(t.code.starts).toHaveLength(1);
+    expect(t.s.current(t.project.id)).toMatchObject({ halt: "stopped" });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("a Stop pressed while the checks are read leaves the pull request unmerged", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    const run = t.s.start(t.project.id, { itemIds: [a.id], autoMerge: true });
+    await t.s.tick();
+    t.items.update(t.project.id, a.id, { status: "verifying" }, "human");
+    t.code.sessionsList[0]!.state = "idle";
+    t.code.meanwhile = () => void t.s.stop(t.project.id, run.id);
+    await t.s.tick();
+    t.code.meanwhile = null;
+    await t.s.tick();
+    expect(t.code.merges).toEqual([]);
+    expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", halt: "stopped", tickets: [{ state: "delivered", merge: "none" }] });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("looks again at a pull request that could not be read, and refuses at once on an answer", async () => {
+  const t = await boot();
+  try {
+    const [a, b] = [t.make("A"), t.make("B")];
+    t.s.start(t.project.id, { itemIds: [a.id, b.id], autoMerge: true, concurrency: 1 });
+    await t.s.tick();
+    t.items.update(t.project.id, a.id, { status: "verifying" }, "human");
+    t.code.sessionsList[0]!.state = "idle";
+    t.code.unreads = 1;
+    await t.s.tick();
+    expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ state: "delivered", merge: "waiting", mergeWaits: 1 });
+    await t.s.tick(Date.now() + 3 * 60_000);
+    expect(t.code.merges).toEqual([a.id]);
+    t.items.update(t.project.id, b.id, { status: "verifying" }, "human");
+    t.code.sessionsList.at(-1)!.state = "idle";
+    t.code.checks = "unknown";
+    await t.s.tick();
+    expect(t.s.list(t.project.id, 1)[0]!.tickets[1]).toMatchObject({ merge: "refused", why: { kind: "checks-unknown" } });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("a remote that cannot be reached at Start is an outage: the ticket is tried again, as a first start", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    t.s.start(t.project.id, { itemIds: [a.id] });
+    t.code.refuse = { gate: "remote", message: "origin is unreachable from this checkout (ssh: connect to host github.com port 22: Operation timed out)" };
+    await t.s.tick();
+    expect(t.s.current(t.project.id)).toMatchObject({ failStreak: 0, tickets: [{ state: "limited", why: { kind: "outage" } }] });
+    t.code.refuse = null;
+    await t.s.tick(Date.now() + 3 * 60_000);
+    expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ state: "running", threadId: `th-${a.id}` });
+    expect(t.code.starts[1]!.opts.message).toContain("report_finding");
   } finally {
     await t.ctx.fiber.dispose();
   }

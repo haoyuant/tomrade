@@ -21,6 +21,13 @@ const OUT_OF_BALANCE = /\b(insufficient[ _](?:balance|credits?|funds|quota)|paym
 /** The engine stopped because the account is out of money, as far as its words say. */
 export const looksOutOfBalance = (text: string | null | undefined): boolean => !!text && OUT_OF_BALANCE.test(text);
 
+const OUTAGE =
+  /\b(?:fetch failed|ECONN(?:REFUSED|RESET|ABORTED)|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE|socket hang up|network (?:error|is unreachable|connection)|connection (?:error|reset|refused|closed|lost|aborted|timed out)|(?:request|operation) timed out|could(?: not|n't) resolve host|unable to connect|error connecting|stream disconnected|went to sleep|overloaded(?:_error)?|bad gateway|service (?:temporarily )?unavailable|gateway time-?out|internal server error|server_error|api_error)\b|\b(?:status|code|https?|error|request failed)\b\W{0,3}5\d\d\b/i;
+const NOT_AN_OUTAGE = /\b40[134]\b|authenticat|unauthori[sz]ed|invalid api key/i;
+
+/** The engine stopped because the network or the provider was down, as far as its words say: nothing about the work, and the same request may pass later. */
+export const looksLikeOutage = (text: string | null | undefined): boolean => !!text && OUTAGE.test(text) && !NOT_AN_OUTAGE.test(text) && !looksRateLimited(text) && !looksOutOfBalance(text);
+
 /** Why a limit stopped an engine: `wait` lifts by itself (at `until`, when known), `balance` waits for someone to pay. */
 export type LimitCause = { kind: "wait"; until: number | null } | { kind: "balance" };
 
