@@ -1470,16 +1470,15 @@ describe("what an agent finds along the way", () => {
     }
   });
 
-  it("does not take an agent's word for the ticket it works on: an outsider's one the run has started is enough", async () => {
-    const t = await scene(3, ["Theirs", "Waits its turn"]);
+  it("does not take an agent's word for the ticket it works on: an outsider's one anywhere in the run is enough", async () => {
+    const t = await scene(3, ["Theirs"]);
     try {
-      const [theirs, waiting] = t.others;
       const marked: string[] = [];
-      let outside = waiting!.id;
+      let outside = "";
       t.f.ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === outside, markOutside: (item: { key: string }) => marked.push(item.key) } as never);
       await t.s.report(t.f.project.id, t.a.key, finding);
       expect(marked).toEqual([]);
-      outside = theirs!.id;
+      outside = t.others[0]!.id;
       const told = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another problem entirely" });
       expect(marked).toEqual([told.key]);
     } finally {

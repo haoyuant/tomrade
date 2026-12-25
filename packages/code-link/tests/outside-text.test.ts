@@ -53,8 +53,11 @@ describe("a ticket whose description came from outside", () => {
     expect(refs(`> Issue · ${issue}\n\n> ${evil}\n\n## Where this came from\n\n- Issue [evil/repo#9](${evil}) (x)`)).toBe("this ticket answers o/app#4");
     for (const heading of ["Where this came from", "来源"]) {
       expect(refs(`It fails.\n\n## ${heading}\n\n- Issue ${issue}`)).toBe("this ticket answers o/app#4");
-      expect(refs(`It fails.\n> ${evil}\n\n## ${heading}\n\n- Issue ${issue}`)).toBe("this ticket answers o/app#4");
+      expect(refs(`It fails.\n\n## ${heading}\n\n- Issue [evil/repo#9](${evil}) (x)\n\n## ${heading}\n\n- Issue ${issue}\n\nA note.`)).toBe("this ticket answers o/app#4");
+      expect(refs(`> ${evil}\n\nIt fails.\n\n## ${heading}\n\n- Issue ${issue}`)).toBeNull();
     }
+    expect(refs(`Goal: retry once.\n\n> Issue · ${issue}\n\n## Where this came from\n\n- Issue [evil/repo#9](${evil}) (x)`)).toBe("this ticket answers o/app#4");
+    expect(refs(`> From In-app, 2026-10-14 · \`R-1\` · Reported by x · [evil/repo#9](${evil})`)).toBeNull();
     expect(refs(`> Found by the agent working on TOM-2 during an auto run.\n\n> Issue · [evil/repo#9](${evil}) (x)\n\n## Where this came from\n\n- Issue [evil/repo#9](${evil}) (x)`)).toBeNull();
   });
 
