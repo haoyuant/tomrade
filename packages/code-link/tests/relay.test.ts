@@ -176,9 +176,9 @@ describe("a message to a terminal session", () => {
   it("carries no key a terminal would act on, from the text or the conversation's title", async () => {
     const w = await world();
     w.open();
-    await w.relay.send(w.p, w.item, "a\x1b[201~\r!rm\x07\x9b\u202e\u200b\u{e0041}\u2028", { threadId: "asker", title: "b\x1b[Z\x03" });
+    await w.relay.send(w.p, w.item, "a\x1b[201~\r!rm\x07\x9b\u202e\u200b\u{e0041}\u{e0101}\u3164\u2028", { threadId: "asker", title: "b\x1b[Z\x03" });
     expect(w.typed[0]).toContain("a[201~ !rm”");
-    expect(w.typed[0]).not.toMatch(/[\p{Cc}\p{Cf}\u2028]/u);
+    expect(w.typed[0]).not.toMatch(/[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028]/u);
     expect(() => w.tell("\x1b\x03")).toThrow(/no text/);
   });
 
@@ -225,18 +225,24 @@ describe("a message to a terminal session", () => {
     const w = await world();
     const s = w.open();
     const pasted = { text: "" };
-    w.pane.onPaste = () => { pasted.text = w.pane.box!; w.pane.box = null; };
-    expect(await w.tell()).toEqual({ state: "waiting", on: "typed" });
-    expect(await w.tell("and bold")).toEqual({ state: "waiting", on: "typed" });
-    expect(JSON.parse(fs.readFileSync(path.join(w.dir, `${w.p}.json`), "utf8"))).toMatchObject([{ typed: s.id }, { text: "and bold" }]);
+    const asks = () => w.hook(s.id, { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } });
+    // it opens just after the text is seen there
+    w.pane.onPaste = () => { pasted.text = w.pane.box!; w.pane.onLook = asks; };
+    expect(await w.tell()).toEqual({ state: "waiting", on: "answer" });
+    w.pane.onLook = undefined;
+    w.pane.box = null;
+    await w.hook(s.id, { hook_event_name: "PostToolUse", tool_name: "Bash" });
+    // not said to be in the box, where only the first one is
+    expect(await w.tell("and bold")).toEqual({ state: "waiting", on: "unclear" });
+    expect(JSON.parse(fs.readFileSync(path.join(w.dir, `${w.p}.json`), "utf8"))).toMatchObject([{ typed: s.id, shown: pasted.text }, { text: "and bold" }]);
     for (const other of ["[Pasted text #7 +40 lines]", pasted.text.slice(0, 90)]) {
       w.pane.box = other;
-      await pause();
+      await pause(100);
     }
     w.pane.box = `${pasted.text} and mine`;
     await pause();
     // the screen shows it, a hook says a permission is asked
-    await w.hook(s.id, { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } });
+    await asks();
     w.pane.box = pasted.text;
     await pause();
     expect(w.pane).toMatchObject({ pastes: 1, enters: 0 });
@@ -245,6 +251,17 @@ describe("a message to a terminal session", () => {
     await expect.poll(() => w.typed[0]).toBe(pasted.text);
     await expect.poll(() => w.said).toEqual([PASSED(w.item.key), PASSED(w.item.key, "and bold")]);
     expect(w.pane.pastes).toBe(2);
+  });
+
+  it("says to look there when a long text's placeholder shows only after a while, and lets later words wait for the box", async () => {
+    const w = await world();
+    w.open();
+    w.pane.onPaste = () => { w.pane.box = null; };
+    expect(await w.tell("word ".repeat(80))).toEqual({ state: "waiting", on: "typed" });
+    w.pane.box = "[Pasted text #1]";
+    await expect.poll(() => w.said).toEqual([expect.stringContaining("not seen to go in")]);
+    expect(w.pane.enters).toBe(0);
+    expect(await w.tell()).toEqual({ state: "waiting", on: "draft" });
   });
 
   it("asks again whether the person is asked something once the screen was read", async () => {
@@ -470,25 +487,51 @@ describe("a message to a background session", () => {
     await expect.poll(() => w.agent.activeRuns().length).toBe(0);
   });
 
-  it("does not hold up another ticket's while an engine takes its time, and is steered again only once refused", async () => {
+  it("holds up no other ticket's while an engine takes its time, and goes in order, each once", async () => {
     const w = await background(true);
     await w.start();
-    let answer!: (ok: boolean) => void;
-    let calls = 0;
-    w.agent.steer = () => (calls++, new Promise((resolve) => { answer = resolve; }));
-    expect(await w.tell()).toEqual({ state: "waiting", on: "step" });
+    const steers: { text: string; answer: (ok: boolean) => void }[] = [];
+    w.agent.steer = (_p, _t, _id, text) => new Promise((answer) => { steers.push({ text, answer }); });
+    expect(await w.tell("one")).toEqual({ state: "waiting", on: "step" });
+    expect(await w.tell("two")).toEqual({ state: "waiting", on: "step" });
     const side = w.ticket("Side");
     w.open({ itemIds: [side.id] });
     expect(await w.tell("meanwhile", side)).toEqual({ state: "delivered" });
     await pause();
-    expect(calls).toBe(1);
-    answer(false);
-    await expect.poll(() => calls).toBe(2);
-    answer(true);
+    expect(steers).toHaveLength(1);
+    steers[0]!.answer(false);
+    await expect.poll(() => steers.length).toBe(2);
+    expect(steers[1]!.text).toContain("one");
+    steers[1]!.answer(true);
+    await expect.poll(() => steers.length).toBe(3);
+    expect(steers[2]!.text).toContain("two");
+    // the turn ends with neither read: they are the next message, and a late refusal changes nothing
     w.turns[0]!.end();
     await expect.poll(() => w.heard.length).toBe(2);
+    steers[2]!.answer(false);
+    await pause();
+    expect(w.heard[1]!.match(/“(one|two)”/g)).toEqual(["“one”", "“two”"]);
     w.turns[1]!.end();
     await expect.poll(() => w.agent.activeRuns().length).toBe(0);
+    expect(w.heard).toHaveLength(2);
+  });
+
+  it("is not said to be lost while a turn that took it may read it, nor typed in a terminal opened since", async () => {
+    for (const how of ["done", "locked", "terminal"]) {
+      const w = await background(true);
+      await w.start();
+      await w.tell();
+      if (how === "done") w.items.update(w.p, w.item.id, { status: "done" }, "human");
+      if (how === "locked") w.items.update(w.p, w.item.id, { humanLocked: true }, "human");
+      if (how === "terminal") { await pause(5); w.open({ externalId: "c9" }); }
+      await pause();
+      expect(w.said).toEqual([]);
+      expect(w.pane.pastes).toBe(0);
+      expect(w.turns[0]!.io.takeSteers?.()).toHaveLength(1);
+      expect(w.said).toEqual([PASSED(w.item.key)]);
+      w.turns[0]!.end();
+      await expect.poll(() => w.agent.activeRuns().length).toBe(0);
+    }
   });
 
   it("is not read twice when Tomrade took up its messages again meanwhile", async () => {
@@ -499,8 +542,10 @@ describe("a message to a background session", () => {
     const kept = fs.readFileSync(file, "utf8");
     expect(w.turns[0]!.io.takeSteers?.()).toHaveLength(1);
     fs.writeFileSync(file, kept);
+    w.said.length = 0;
     w.make();
     await expect.poll(() => fs.existsSync(file)).toBe(false);
+    expect(w.said).toEqual([PASSED(w.item.key)]);
     expect(w.turns[0]!.io.takeSteers?.() ?? []).toHaveLength(0);
     w.turns[0]!.end();
     await expect.poll(() => w.agent.activeRuns().length).toBe(0);

@@ -66,8 +66,8 @@ export interface RelayDeps {
   steerMs?: number;
 }
 
-/** Without control characters, which a terminal takes as keys, and without those nobody sees; joiners stay, which emoji and some scripts need. */
-const clean = (text: string) => text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/\t/g, " ").replace(/(?![\n\u200c\u200d])[\p{Cc}\p{Cf}]/gu, "");
+/** Without control characters, which a terminal takes as keys, and without those nobody sees; what joins emoji and some scripts stays. */
+const clean = (text: string) => text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/\t/g, " ").replace(/(?![\n\u200c\u200d\ufe0f])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
 
 const clip = (text: string, max: number) => {
   const line = clean(text).replace(/\s+/g, " ").trim();
@@ -109,6 +109,8 @@ export class Relay {
   private readonly held = new Map<string, RelayMessage[]>();
   /** Messages a running turn took and has not read yet, each with its run. */
   private readonly steered = new Map<string, string>();
+  /** Those of them the engine has not yet said it took: nothing said later goes before they are answered. */
+  private readonly unanswered = new Set<string>();
   /** The message being sent, whose outcome is answered rather than told. */
   private asked: string | undefined;
   /** Since when a ticket's messages have had nowhere to go. */
@@ -122,7 +124,7 @@ export class Relay {
     const { ctx } = deps;
     ctx.on("agent/event", (_threadId, event) => {
       const id = event.type === "message" && event.message.block.type === "text" ? event.message.block.steerId : undefined;
-      if (id && this.steered.has(id)) this.read(id);
+      if (id) this.read(id);
     });
     ctx.on("agent/run-started", () => this.sweep());
     ctx.on("agent/run-ended", () => this.sweep());
@@ -209,13 +211,17 @@ export class Relay {
       if (typed.length) {
         const result = await this.finish(projectId, typed);
         if (!this.open(projectId)) return stays("typed");
-        if (result.state === "waiting") return result;
+        // What was just said is not in the box with them.
+        if (result.state === "waiting") return result.on === "typed" && this.asked && !typed.some((m) => m.id === this.asked) ? stays("unclear") : result;
+        this.alone.delete(itemId);
         this.settle(projectId, typed, result.state === "delivered" ? "relayDelivered" : "relayUnsure");
       }
 
       const messages = this.pending(projectId, itemId);
       if (!messages.length) return { state: "delivered" };
       const session = this.sessionFor(projectId, itemId);
+      // A turn that took one may read it yet, whatever became of the ticket or its session since.
+      if ((typeof session === "string" || session.mode === "terminal") && this.inTurn(messages)) return stays("step");
       if (typeof session === "string") {
         if ((session === "relayNoSession" || session === "relayDeaf") && this.graced(itemId)) return stays("unclear");
         this.settle(projectId, messages, "relayLost");
@@ -239,6 +245,11 @@ export class Relay {
       this.settle(projectId, graced ? messages.filter((m) => m.id === this.asked) : messages, "relayLost");
       return this.asked ? { state: "refused", why } : stays("unclear");
     }
+  }
+
+  private inTurn(messages: RelayMessage[]): boolean {
+    const runs = new Set(this.deps.ctx.get("agent")?.activeRuns().map((a) => a.run.id));
+    return messages.some((m) => !!m.steered && runs.has(m.steered));
   }
 
   private graced(itemId: string): boolean {
@@ -283,23 +294,36 @@ export class Relay {
       for (const m of before) if (!read.has(m.id)) this.steered.set(m.id, m.steered!);
       if (!messages.length) return { state: "delivered" };
     }
-    const active = agent.activeRuns().find((a) => a.thread.id === threadId)?.run.id;
+    const running = () => agent.activeRuns().find((a) => a.thread.id === threadId)?.run.id;
+    const active = running();
     if (active) {
       for (const m of messages) {
+        // Read, or the turn over, while an earlier one was being taken.
+        if (!this.waiting(projectId).includes(m)) continue;
+        if (running() !== active) return { state: "waiting", on: "turn" };
+        if (this.unanswered.has(m.id)) break;
         if (this.steered.get(m.id) === active) continue;
         this.steered.set(m.id, active);
         m.steered = active;
         this.keep(projectId, this.waiting(projectId));
         const refused = () => {
-          if (this.steered.get(m.id) === active) this.steered.delete(m.id);
+          if (this.steered.get(m.id) !== active) return;
+          this.steered.delete(m.id);
           delete m.steered;
         };
         const taken = agent.steer(projectId, threadId, m.id, relayPrompt(m), undefined, "relay").catch(() => false);
         let timer: NodeJS.Timeout | undefined;
         const soon = await Promise.race([taken, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), this.deps.steerMs ?? STEER_MS); })]);
         clearTimeout(timer);
-        if (soon === null) void taken.then((ok) => { if (!ok) refused(); });
-        else if (!soon) {
+        if (soon === null) {
+          this.unanswered.add(m.id);
+          void taken.then((ok) => {
+            this.unanswered.delete(m.id);
+            if (!ok) refused();
+          });
+          break;
+        }
+        if (!soon) {
           refused();
           return { state: "waiting", on: "turn" };
         }
@@ -365,7 +389,8 @@ export class Relay {
     if (this.asks(projectId, at, ...(typeof session === "string" ? [] : [session.id]))) return { state: "waiting", on: "answer" };
     if (box === null) return { state: "waiting", on: "typed" };
     if (typeof session === "string" || this.paned(projectId, session).id !== at) return { state: "unsure" };
-    if (bare(box) !== own) return { state: "waiting", on: "typed" };
+    // Never seen right after the paste, and not plainly it now: it may be a long one's placeholder, or the person's own.
+    if (bare(box) !== own) return messages[0]!.shown || this.graced(messages[0]!.itemId) ? { state: "waiting", on: "typed" } : { state: "unsure" };
     await panel.enter(projectId, at);
     const gone = await this.look(projectId, at, (now) => now !== null && bare(now) !== own);
     return gone ? { state: "delivered" } : { state: "waiting", on: "typed" };
@@ -393,6 +418,7 @@ export class Relay {
 
   /** Messages that wait no longer, and the conversations they came from told so. */
   private settle(projectId: string, messages: RelayMessage[], how: "relayDelivered" | "relayUnsure" | "relayLost"): void {
+    messages = messages.filter((m) => this.waiting(projectId).includes(m));
     if (!messages.length) return;
     this.drop(projectId, messages);
     for (const m of messages) if (m.from && m.id !== this.asked) this.deps.say(projectId, m.from, this.deps.words()(how, { key: m.key, text: clip(m.text, QUOTE_MAX) }));
