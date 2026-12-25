@@ -136,10 +136,12 @@ describe("tool arguments", () => {
     await expect(run("get_item", { itemId: item.id })).rejects.toThrow(/did you mean "id"/);
     // nested objects too: a patch key that does not exist used to vanish and the write "succeeded"
     // a dependency is written on the other item: "blocks" here would record it the wrong way round
-    const elsewhere = /unknown parameter "blockedBy" \(read only: call update_item on the item that comes first, not on this one, with patch\.blocks set to everything it already blocks plus this one\)/;
+    const elsewhere = /unknown parameter "block\w+" \(read only: get_item shows it as blockedBy\. A dependency is recorded on the item that comes first, not on the one that waits: update_item there, with patch\.blocks set to everything it already blocks plus the one that waits\. A session working on a ticket leaves other tickets as they are/;
     await expect(run("update_item", { id: item.id, patch: { blockedBy: [] } })).rejects.toThrow(elsewhere);
     await expect(run("update_item", { id: item.id, blockedBy: [] })).rejects.toThrow(elsewhere);
+    await expect(run("update_item", { id: item.id, patch: { blockers: [] } })).rejects.toThrow(elsewhere);
     await expect(run("create_item", { title: "B", blockedBy: [] })).rejects.toThrow(elsewhere);
+    await expect(run("list_items", { blockedBy: item.id })).rejects.toThrow(elsewhere);
     expect(items.get(project.id, item.id)?.version).toBe(1);
   });
 

@@ -2210,7 +2210,7 @@ describe("a ticket whose agent says another must land first", () => {
   it("says so when there is nothing to wait for, and refuses a ticket that is not at work in the run", async () => {
     const t = await boot();
     try {
-      const { a, c } = await going(t);
+      const { a, b, c } = await going(t);
       const done = t.make("Done");
       t.items.update(t.project.id, done.id, { status: "done" }, "human");
       expect(t.s.wait(t.project.id, a.key, done.key, "It needs that.")).toMatchObject({ waiting: false, note: expect.stringMatching(/is done already/) });
@@ -2220,6 +2220,13 @@ describe("a ticket whose agent says another must land first", () => {
       expect(() => t.s.wait(t.project.id, done.key, a.key, "Outside.")).toThrow(/do not change other tickets\. (?!.*update_item).*say in your report that TOM-\d+ waits on it/);
       await t.s.tick();
       expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
+      // delivered, it may land without anyone reading the report
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "ai:agent");
+      await t.s.tick();
+      expect(ticketOf(t, b.id)).toMatchObject({ state: "delivered" });
+      expect(() => t.s.wait(t.project.id, b.key, a.key, "Needs A.")).toThrow(/may be merged as it stands: if it must not land before TOM-\d+, say that first$/);
+      t.items.update(t.project.id, a.id, { status: "cancelled" }, "human");
+      expect(() => t.s.wait(t.project.id, a.key, c.key, "Needs C.")).toThrow(/was cancelled: end your turn now/);
     } finally {
       await t.ctx.fiber.dispose();
     }
@@ -2234,7 +2241,7 @@ describe("a ticket whose agent says another must land first", () => {
       await t.s.tick();
       expect(ticketOf(t, a.id)).toMatchObject({ state: "queued", waited: { key: b.key } });
       // it went on instead of ending its turn, and asks again
-      expect(() => t.s.wait(t.project.id, a.key, b.key, "Still needs B.")).toThrow(/is back in the run's queue already: end your turn now/);
+      expect(() => t.s.wait(t.project.id, a.key, b.key, "Still needs B.")).toThrow(/is back in the run's queue already: end your turn now and do nothing more on it\. If it needs TOM-\d+ as well, say so/);
     } finally {
       await t.ctx.fiber.dispose();
     }

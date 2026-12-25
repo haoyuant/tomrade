@@ -646,8 +646,9 @@ export class NightShifts extends Service {
     const unheld = `do not change other tickets. Do what does not need ${onKey} and, if it is still open, say in your report that ${fromKey} waits on it and why`;
     if (!shift || !from) throw new Error(`No auto run is working on ${fromKey}: ${unheld}`);
     // Its first wait took effect and the agent did not end its turn.
-    if (from.state === "queued" && from.waited) throw new Error(`${from.key} is back in the run's queue already: end your turn now and do nothing more on it`);
-    if (from.state !== "running") throw new Error(`${from.key} is not at work in this run: ${unheld}`);
+    if (from.state === "queued" && from.waited) throw new Error(`${from.key} is back in the run's queue already: end your turn now and do nothing more on it. If it needs ${onKey} as well, say so as you end`);
+    if (this.home.items.get(projectId, from.itemId)?.status === "cancelled") throw new Error(`${from.key} was cancelled: end your turn now and do nothing more on it`);
+    if (from.state !== "running") throw new Error(`${from.key} is not at work in this run: ${unheld}${from.state === "delivered" && from.merge !== "merged" ? `. It counts as delivered and may be merged as it stands: if it must not land before ${onKey}, say that first` : ""}`);
     const upstream = this.home.items.getByKey(projectId, onKey.toUpperCase());
     if (!upstream) throw new Error(`${onKey} is not on the backlog: file it with report_finding first, and pass the key it returns`);
     if (upstream.id === from.itemId) throw new Error("A ticket cannot wait on itself");
