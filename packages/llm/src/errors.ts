@@ -20,7 +20,7 @@ export class LlmError extends Error {
 }
 
 /** The stream closed without the ending its API promises: what came is part of a reply, never the whole of one. */
-export const brokenOff = (): LlmError => new LlmError("LLM request failed: connection error, the stream closed before the reply was finished");
+export const brokenOff = (cause?: unknown): LlmError => new LlmError("LLM request failed: connection error, the stream closed before the reply was finished", cause);
 
 /** The model is not at fault: the caller's time ran out, or it answered something that does not fit. Asking another source would not help. */
 export class NotAModelFailure extends LlmError {

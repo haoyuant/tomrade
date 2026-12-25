@@ -2282,7 +2282,7 @@ export const ja: PartialMessages = {
     error_rate: "モデルサービスが現在リクエストを制限しています — 少し待ってから再試行してください。",
     error_model: "このプロファイルで指定されたモデルをモデルサービスが認識していません。",
     error_server: "モデルサービス側でエラーが発生しました。",
-    error_network: "モデルサービスに接続できませんでした — 接続またはプロファイルのベース URL を確認してください。",
+    error_network: "モデルサービスに接続できないか、応答の途中で接続が切れました — 接続またはプロファイルのベース URL を確認してください。",
     errorDetails: "詳細",
     errorCopy: "コピー",
     errorCopied: "コピーしました",

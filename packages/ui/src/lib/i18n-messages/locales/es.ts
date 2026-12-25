@@ -2252,7 +2252,7 @@ export const es: PartialMessages = {
     error_rate: "El servicio del modelo está limitando las solicitudes ahora mismo; espera un momento y vuelve a intentarlo.",
     error_model: "El servicio del modelo no conoce el modelo que indica este perfil.",
     error_server: "El servicio del modelo tuvo un error propio.",
-    error_network: "No se pudo acceder al servicio del modelo; revisa la conexión o la URL base del perfil.",
+    error_network: "No se pudo acceder al servicio del modelo o la conexión se cortó a mitad de la respuesta; revisa la conexión o la URL base del perfil.",
     errorDetails: "Detalles",
     errorCopy: "Copiar",
     errorCopied: "Copiado",

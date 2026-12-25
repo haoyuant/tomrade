@@ -2252,7 +2252,7 @@ export const de: PartialMessages = {
     error_rate: "Der Modelldienst drosselt gerade die Anfragen – warte kurz und versuch es noch einmal.",
     error_model: "Der Modelldienst kennt das Modell nicht, das dieses Profil angibt.",
     error_server: "Beim Modelldienst ist ein interner Fehler aufgetreten.",
-    error_network: "Der Modelldienst ist nicht erreichbar – prüfe die Verbindung oder die Basis-URL des Profils.",
+    error_network: "Der Modelldienst ist nicht erreichbar oder die Verbindung brach mitten in der Antwort ab – prüfe die Verbindung oder die Basis-URL des Profils.",
     errorDetails: "Details",
     errorCopy: "Kopieren",
     errorCopied: "Kopiert",

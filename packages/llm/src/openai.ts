@@ -66,21 +66,54 @@ function toMessages(request: ChatRequest): OpenAiMessage[] {
   return out;
 }
 
-export async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+/** Reads until the end; a connection that drops on the way is a reply broken off, unless the caller stopped it. */
+export async function* unbroken<T>(stream: AsyncIterable<T>, signal?: AbortSignal): AsyncGenerator<T> {
+  try {
+    yield* stream;
+  } catch (err) {
+    // A socket's failure is undici's TypeError or carries a code; the SDK's own errors say what the provider said.
+    if (!signal?.aborted && (err instanceof TypeError || typeof (err as { code?: unknown } | null)?.code === "string")) throw brokenOff(err);
+    throw err;
+  }
+}
+
+/** A body that is no event stream but one JSON document saying what went wrong; null for anything else. */
+function errorBody(text: string): string | null {
+  try {
+    return (JSON.parse(text) as { error?: unknown } | null)?.error ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The data of a server-sent stream, and an error sent in place of one: an `error:` line (llama.cpp), or a plain JSON body under a 200. */
+export async function* sseData(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<string> {
   const decoder = new TextDecoder();
   let buffer = "";
-  for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
+  let streamed = false;
+  let plain = "";
+  const read = (raw: string): string | null => {
+    const line = raw.trim();
+    if (line.startsWith("data:")) {
+      streamed = true;
+      return line.slice(5).trim();
+    }
+    if (line.startsWith("error:")) return `{"error":${line.slice(6)}}`;
+    if (!streamed && plain.length < 20_000) plain += `${raw}\n`;
+    return null;
+  };
+  for await (const chunk of unbroken(body as unknown as AsyncIterable<Uint8Array>, signal)) {
     buffer += decoder.decode(chunk, { stream: true });
     let index: number;
     while ((index = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, index).trim();
+      const data = read(buffer.slice(0, index));
       buffer = buffer.slice(index + 1);
-      if (line.startsWith("data:")) yield line.slice(5).trim();
+      if (data !== null) yield data;
     }
   }
   // Some servers close right after the last line, without its newline.
-  const last = buffer.trim();
-  if (last.startsWith("data:")) yield last.slice(5).trim();
+  const last = read(buffer) ?? (streamed ? null : errorBody(plain));
+  if (last !== null) yield last;
 }
 
 const parseArgs = (raw: string): unknown => {
@@ -114,7 +147,7 @@ const GAVE_UP = new Map([
 /** What a chunk says went wrong, in the provider's words; null for one of a reply going well. */
 function streamFailure(chunk: StreamChunk): LlmError | null {
   const choice = chunk.choices?.[0];
-  const error = chunk.error || choice?.error || (chunk.object === "error" ? chunk : null);
+  const error = [chunk.error, choice?.error, chunk.object === "error" ? chunk : null].find((e) => (e && typeof e === "object" ? Object.values(e).some(Boolean) : e));
   if (!error) {
     const why = GAVE_UP.get(choice?.finish_reason ?? "");
     return why ? new LlmError(`LLM request failed: ${why}`) : null;
@@ -282,7 +315,7 @@ export class OpenAiCompatible implements ChatModel {
     };
     let stop: StopReason = "end";
     let ended = false;
-    for await (const data of sseData(res.body)) {
+    for await (const data of sseData(res.body, signal)) {
       if (data === "[DONE]") {
         ended = true;
         break;
@@ -356,6 +389,6 @@ export class OpenAiCompatible implements ChatModel {
       throw refusal(res, url, text, request);
     }
     if (!res.body) throw new LlmError("LLM response had no body");
-    yield* readResponses(sseData(res.body), replaysSearches(this.config.baseURL));
+    yield* readResponses(sseData(res.body, signal), replaysSearches(this.config.baseURL));
   }
 }

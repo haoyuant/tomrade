@@ -238,7 +238,7 @@ export class GeminiModel implements ChatModel {
         continue;
       }
       if (res.ok && res.body) {
-        yield* readInteraction(sseData(res.body));
+        yield* readInteraction(sseData(res.body, signal));
         return;
       }
       const text = await res.text().catch(() => "");

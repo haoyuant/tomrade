@@ -3,7 +3,7 @@
  * the ending its API promises. A reply cut at the output limit says so though it holds calls.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AnthropicModel, GeminiModel, OpenAiCompatible, collect, userMessage, type ChatEvent, type ChatModel, type ChatRequest } from "@tomradex/llm";
+import { AnthropicModel, GeminiModel, OpenAiCompatible, collect, probe, userMessage, withPromptTools, type ChatEvent, type ChatModel, type ChatRequest } from "@tomradex/llm";
 import { modelErrorKind } from "@tomradex/domain/model-errors";
 
 type Event = Record<string, unknown>;
@@ -98,6 +98,23 @@ describe.each(adapters)("$name", ({ make, request, text, call, ending, cut, fail
     expect((await drain(make(), request)).error?.message).toMatch(/before the reply was finished/);
   });
 
+  it("fails the same way when the connection drops", async () => {
+    let first = true;
+    serve(
+      new ReadableStream({
+        pull(controller) {
+          if (first) controller.enqueue(new TextEncoder().encode(lines([...text, ...call])));
+          else controller.error(Object.assign(new TypeError("terminated"), { cause: new Error("other side closed") }));
+          first = false;
+        }
+      })
+    );
+    const { events, error } = await drain(make(), request);
+    expect(events).toContainEqual({ type: "text", delta: "Half an" });
+    expect(events.some((e) => e.type === "stop")).toBe(false);
+    expect(error).toMatchObject({ message: "LLM request failed: connection error, the stream closed before the reply was finished", cause: { message: "terminated" } });
+  });
+
   it("fails with the provider's words when it reports an error on the way", async () => {
     serve(lines([...text, ...call, failed]));
     const { events, error } = await drain(make(), request);
@@ -140,8 +157,21 @@ describe("chat/completions endings", () => {
     expect(modelErrorKind(error!.message)).toBe(kind);
   });
 
-  it("goes on past an empty error field", async () => {
-    serve(lines([{ ...delta({ content: "ok" }, "stop"), error: null }]));
+  it.each([
+    ["a JSON body in place of a stream", '{\n  "error": {"message": "Your account is on hold"}\n}'],
+    ["llama.cpp's error line", lines([delta({ content: "Half an" })]) + 'error: {"code":500,"message":"Your account is on hold"}\n\n']
+  ])("reads an error from %s", async (_how, body) => {
+    serve(body);
+    expect((await drain(chat, ask)).error?.message).toMatch(/Your account is on hold/);
+  });
+
+  it("does not call a model that answers a test with an error working", async () => {
+    serve('{"error":{"code":402,"message":"no balance"}}');
+    expect(await probe(chat)).toMatchObject({ ok: false, kind: "quota" });
+  });
+
+  it.each([null, "", {}, { message: "", code: null }])("goes on past an error field that says nothing: %j", async (error) => {
+    serve(lines([{ ...delta({ content: "ok" }, "stop"), error }]));
     expect(await collect(chat.chat(ask))).toMatchObject({ text: "ok", stop: "end" });
   });
 });
@@ -172,4 +202,12 @@ it("says a stopped Claude reply was stopped, not broken off", async () => {
   const { events, error } = await drain(make(), ask, abort.signal);
   expect(events).toContainEqual({ type: "text", delta: "Half an" });
   expect(error?.name).toBe("AbortError");
+});
+
+it("shows the words a model without native tools had before it broke off, not the call it was writing", async () => {
+  const model = withPromptTools({ capabilities: { ...chat.capabilities, tools: false }, chat: (request, signal) => chat.chat(request, signal) });
+  serve(lines([delta({ content: "Adding it.\n```tool_" }), delta({ content: 'call\n{"name":"create_item","args":{}}\n```' })]));
+  const { events, error } = await drain(model, { ...ask, tools: [{ name: "create_item", description: "", inputSchema: {} }] });
+  expect(events).toEqual([{ type: "text", delta: "Adding it." }]);
+  expect(error?.message).toMatch(/before the reply was finished/);
 });

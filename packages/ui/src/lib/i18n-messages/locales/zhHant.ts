@@ -2334,7 +2334,7 @@ export const zhHant: PartialMessages = {
     error_rate: "模型服務目前正在限流，請稍候再試。",
     error_model: "模型服務不認得這個設定裡寫的模型名稱。",
     error_server: "模型服務本身出錯了。",
-    error_network: "連不上模型服務——請檢查網路，或設定裡的 base URL。",
+    error_network: "連不上模型服務，或回覆途中斷線了——請檢查網路，或設定裡的 base URL。",
     errorDetails: "詳細資訊",
     errorCopy: "複製",
     errorCopied: "已複製",
