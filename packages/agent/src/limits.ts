@@ -24,7 +24,7 @@ export const looksOutOfBalance = (text: string | null | undefined): boolean => !
 const OUTAGE =
   /\b(?:fetch failed|ECONN(?:REFUSED|RESET|ABORTED)|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE|socket hang up|network (?:error|is unreachable|connection)|unreachable on the network|connection (?:error|reset|refused|closed|lost|aborted|timed out)|(?:request|operation) timed out|could(?: not|n't) resolve host|(?:unable|failed) to connect|couldn't connect|error (?:connecting|sending request)|aborted due to timeout|at capacity|stream disconnected|went to sleep|overloaded(?:_error)?|bad gateway|service (?:temporarily )?unavailable|gateway time-?out|internal server error|server_error|api_error)\b|\b(?:status|code|https?|error|request failed)\b\W{0,3}5\d\d\b/i;
 // A refusal, a certificate, or a server on this machine (an MCP server, a database of the work): waiting mends none of them.
-const NOT_AN_OUTAGE = /\b40[134]\b|authenticat|unauthori[sz]ed|invalid api key|certificate|\bmcp\b|localhost|docker|unix:|127\.0\.0\.1|\[?::1\b/i;
+const NOT_AN_OUTAGE = /\b40[134]\b|authenticat|unauthori[sz]ed|invalid api key|certificate|\bmcp (?:error|server|client)\b|localhost|docker (?:api|daemon)|unix:|127\.0\.0\.1|\[?::1\b/i;
 
 /** The engine stopped because the network or the provider was down, as far as its words say: nothing about the work, and the same request may pass later. */
 export const looksLikeOutage = (text: string | null | undefined): boolean => !!text && OUTAGE.test(text) && !NOT_AN_OUTAGE.test(text) && !looksRateLimited(text) && !looksOutOfBalance(text);

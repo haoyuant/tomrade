@@ -306,6 +306,12 @@ describe("an outage", () => {
     expect([session("waiting"), session("idle"), session("running"), session("waiting", { asks: true })].map(state)).toEqual(["limited", "limited", "running", "needs-you"]);
   });
 
+  it("met while starting again holds, though the ticket's last session still says idle", () => {
+    const limited = started("A", { state: "limited", nudgedAt: T0, limit: { cause: "outage" }, limitedUntil: T0 + 60_000, why: { kind: "outage", text: "down" }, outages: 1 });
+    const state = (lastEventAt: number) => advance(shiftOf([limited]), world({ A: { status: "doing", session: session("idle", { lastEventAt }) } }), T0 + 1000).shift.tickets[0]!.state;
+    expect([state(T0 - 5000), state(T0 + 500)]).toEqual(["limited", "running"]);
+  });
+
   it("keeps its count through work in between, so the tries end, until the person puts the ticket back", () => {
     const back = started("A", { outages: 4 });
     const at = (now: number) => advance(shiftOf([back]), world({ A: { status: "doing", session: session("running") } }), now).shift.tickets[0]!.outages;

@@ -276,8 +276,9 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, s
     const down = !s || s.state === "error" || s.state === "lost";
     // Only the run would have tried it again, and a stopped one does not.
     if (down && stopped) return { ...t, state: "failed", why: { kind: "error", text: t.why?.kind === "outage" ? t.why.text : "" }, limitedUntil: null };
-    // A terminal agent says it is idle after the failure too; only work or a question ends its wait.
-    if (!stopped && (down || (!s.headless && (s.state === "idle" || (s.state === "waiting" && !s.asks))))) return t;
+    // A terminal agent says it is idle after the failure too, and a session from before this attempt says nothing of it; only work or a question ends the wait.
+    const unheard = (s?.lastEventAt ?? 0) <= (t.nudgedAt ?? 0);
+    if (!stopped && (down || ((!s.headless || unheard) && (s.state === "idle" || (s.state === "waiting" && !s.asks))))) return t;
   }
   // The limit has lifted, and a terminal agent waits for a word from Tomrade to go on.
   if (t.state === "limited" && (!s || (s.state === "error" && !f.outage))) return t;
