@@ -1,5 +1,5 @@
 import { inputMimes, systemText, type InputModality, type OutputModality, type MediaData, type ChatEvent, type ChatModel, type ChatRequest, type StopReason } from "./model.js";
-import { LlmError, MediaRefused, NativeMediaRefused, NativeSearchRefused, mediaRefusal } from "./errors.js";
+import { LlmError, MediaRefused, NativeMediaRefused, NativeSearchRefused, brokenOff, mediaRefusal } from "./errors.js";
 import { fitsResponses, readResponses, replaysSearches, responsesBody, searchesOnResponses } from "./responses.js";
 import { errorMessage } from "@tomradex/contracts";
 
@@ -66,18 +66,59 @@ function toMessages(request: ChatRequest): OpenAiMessage[] {
   return out;
 }
 
-export async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+/** Reads until the end; a connection that drops on the way is a reply broken off, unless the caller stopped it. */
+export async function* unbroken<T>(stream: AsyncIterable<T>, signal?: AbortSignal): AsyncGenerator<T> {
+  try {
+    yield* stream;
+  } catch (err) {
+    // A socket's failure is undici's TypeError or carries a code; the SDK's own errors say what the provider said.
+    if (!signal?.aborted && (err instanceof TypeError || typeof (err as { code?: unknown } | null)?.code === "string")) throw brokenOff(err);
+    throw err;
+  }
+}
+
+const parsed = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+/** A body that is no event stream but one JSON document saying what went wrong; null for anything else. */
+function errorBody(text: string): string | null {
+  const body = parsed(text) as { error?: unknown; object?: unknown } | null | undefined;
+  return body?.error || body?.object === "error" ? text : null;
+}
+
+/** The data of a server-sent stream, and an error sent in place of one: an `error:` line (llama.cpp), or a plain JSON body under a 200. */
+export async function* sseData(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<string> {
   const decoder = new TextDecoder();
   let buffer = "";
-  for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
+  let streamed = false;
+  let plain = "";
+  const read = (raw: string): string | null => {
+    const line = raw.trim();
+    if (line.startsWith("data:")) {
+      streamed = true;
+      return line.slice(5).trim();
+    }
+    if (line.startsWith("error:")) return JSON.stringify({ error: parsed(line.slice(6)) ?? line.slice(6).trim() });
+    if (!streamed && !line.startsWith(":") && plain.length < 20_000) plain += `${raw}\n`;
+    return null;
+  };
+  for await (const chunk of unbroken(body as unknown as AsyncIterable<Uint8Array>, signal)) {
     buffer += decoder.decode(chunk, { stream: true });
     let index: number;
     while ((index = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, index).trim();
+      const data = read(buffer.slice(0, index));
       buffer = buffer.slice(index + 1);
-      if (line.startsWith("data:")) yield line.slice(5).trim();
+      if (data !== null) yield data;
     }
   }
+  // Some servers close right after the last line, without its newline.
+  const last = read(buffer) ?? (streamed ? null : errorBody(plain));
+  if (last !== null) yield last;
 }
 
 const parseArgs = (raw: string): unknown => {
@@ -89,12 +130,35 @@ const parseArgs = (raw: string): unknown => {
 };
 
 interface StreamChunk {
+  /** A failure once the reply is under way comes in the stream, under a 200; vLLM's older one is the chunk itself. */
+  error?: unknown;
+  object?: string;
   /** Cached input, by provider: OpenAI and OpenRouter `prompt_tokens_details.cached_tokens`, DeepSeek `prompt_cache_hit_tokens`, Kimi `cached_tokens`. */
   usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } | null; prompt_cache_hit_tokens?: number; cached_tokens?: number } | null;
   choices?: {
     finish_reason?: string | null;
+    error?: unknown;
     delta?: { content?: string | { type: string; text?: string; image_url?: { url: string } }[] | null; images?: { image_url: { url: string }; index?: number }[]; audio?: { data?: string; transcript?: string }; tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[] };
   }[];
+}
+
+/** Finish reasons that say the provider gave up: OpenRouter's, GLM's, and DeepSeek's, whose own name would read as the account being out of credit. */
+const GAVE_UP = new Map([
+  ["error", "the provider stopped mid-reply"],
+  ["network_error", "the provider stopped mid-reply (network_error)"],
+  ["insufficient_system_resource", "service unavailable, the provider ran out of capacity mid-reply"]
+]);
+
+/** What a chunk says went wrong, in the provider's words; null for one of a reply going well. */
+function streamFailure(chunk: StreamChunk): LlmError | null {
+  const choice = chunk.choices?.[0];
+  const error = [chunk.error, choice?.error, chunk.object === "error" ? chunk : null].find((e) => (e && typeof e === "object" ? Object.values(e).some(Boolean) : e));
+  if (!error) {
+    const why = GAVE_UP.get(choice?.finish_reason ?? "");
+    return why ? new LlmError(`LLM request failed: ${why}`) : null;
+  }
+  const code = Number((error as { code?: unknown }).code);
+  return new LlmError(`LLM request failed${code >= 400 && code < 600 ? ` ${code}` : ""}: ${(typeof error === "string" ? error : JSON.stringify(error)).slice(0, 300)}`);
 }
 
 /** Any chat/completions endpoint: DeepSeek, OpenAI, Kimi, OpenRouter, Ollama, vLLM, LM Studio… */
@@ -255,14 +319,21 @@ export class OpenAiCompatible implements ChatModel {
       return { name: `image-${images.size}.${match[1].split("/")[1].replace("+xml", "")}`, mime: match[1], base64: match[2] };
     };
     let stop: StopReason = "end";
-    for await (const data of sseData(res.body)) {
-      if (data === "[DONE]") break;
+    let ended = false;
+    let reasoned = false;
+    for await (const data of sseData(res.body, signal)) {
+      if (data === "[DONE]") {
+        ended = true;
+        break;
+      }
       let chunk: StreamChunk;
       try {
         chunk = JSON.parse(data) as StreamChunk;
       } catch {
         continue;
       }
+      const failure = streamFailure(chunk);
+      if (failure) throw failure;
       if (chunk.usage) {
         const u = chunk.usage;
         const cached = u.prompt_cache_hit_tokens ?? u.prompt_tokens_details?.cached_tokens ?? u.cached_tokens;
@@ -286,16 +357,19 @@ export class OpenAiCompatible implements ChatModel {
         if (tc.function?.arguments) slot.args += tc.function.arguments;
         calls.set(tc.index, slot);
       }
+      if (choice.finish_reason) ended = reasoned = true;
       if (choice.finish_reason === "tool_calls") stop = "tool_use";
       else if (choice.finish_reason === "length") stop = "max_tokens";
       else if (choice.finish_reason === "content_filter") stop = "refusal";
     }
+    // A gateway may write [DONE] over a reply that died: a call whose arguments never came was not whole.
+    if (!ended || (!reasoned && [...calls.values()].some((call) => !call.args))) throw brokenOff();
     let n = 0;
     for (const [, call] of [...calls.entries()].sort(([a], [b]) => a - b)) {
       yield { type: "tool_call", id: call.id || `call_${n}`, name: call.name, args: parseArgs(call.args) };
       n += 1;
     }
-    if (n > 0) stop = "tool_use";
+    if (n > 0 && stop === "end") stop = "tool_use";
     if (audio.length) {
       const pcm = Buffer.concat(audio);
       const header = Buffer.alloc(44);
@@ -322,6 +396,6 @@ export class OpenAiCompatible implements ChatModel {
       throw refusal(res, url, text, request);
     }
     if (!res.body) throw new LlmError("LLM response had no body");
-    yield* readResponses(sseData(res.body), replaysSearches(this.config.baseURL));
+    yield* readResponses(sseData(res.body, signal), replaysSearches(this.config.baseURL));
   }
 }

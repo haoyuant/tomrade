@@ -2252,7 +2252,7 @@ export const fr: PartialMessages = {
     error_rate: "Le service du modèle limite actuellement le débit des requêtes — patientez un instant et réessayez.",
     error_model: "Le service du modèle ne connaît pas le modèle indiqué par ce profil.",
     error_server: "Le service du modèle a rencontré une erreur interne.",
-    error_network: "Impossible de joindre le service du modèle — vérifiez la connexion ou l’URL de base du profil.",
+    error_network: "Impossible de joindre le service du modèle, ou la connexion a été coupée en pleine réponse — vérifiez la connexion ou l’URL de base du profil.",
     errorDetails: "Détails",
     errorCopy: "Copier",
     errorCopied: "Copié",

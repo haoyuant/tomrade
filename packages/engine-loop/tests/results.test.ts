@@ -11,7 +11,7 @@ import { fresh } from "@tomradex/testkit";
 import { Tools, compactRow } from "@tomradex/tools";
 import { Settings } from "@tomradex/settings";
 import { Agent } from "@tomradex/agent";
-import { fakeChat, type ChatEvent, type ChatModel, type ChatRequest } from "@tomradex/llm";
+import { LlmError, fakeChat, type ChatEvent, type ChatModel, type ChatRequest } from "@tomradex/llm";
 import loop, { elideOldResults, render } from "@tomradex/engine-loop";
 import type { Message } from "@tomradex/llm";
 
@@ -262,6 +262,30 @@ describe("context budget", () => {
     const last = contents(requests[3]!.messages);
     expect(last[0]).toMatch(/^\(result dropped/);
     expect(last.slice(1).every((c) => !c.startsWith("(result dropped"))).toBe(true);
+    await ctx.fiber.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("a reply that breaks off", () => {
+  it("runs none of its calls, and the run ends in error with the words so far", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-loop-broken-"));
+    const model: ChatModel = {
+      capabilities: { tools: true, streaming: true, json: true },
+      async *chat() {
+        yield { type: "text", delta: "Adding it" };
+        yield { type: "tool_call", id: "a", name: "create_item", args: { title: "From half a reply" } };
+        throw new LlmError("LLM request failed: backend hiccup");
+      }
+    };
+    const f = await fresh({ plugins: [Tools, [Settings, { path: path.join(root, "settings.json") }], fakeChat(model), [Agent, { mediaDir: path.join(root, "media") }], loop] });
+    const { ctx, project } = f;
+    const thread = ctx.agent.newThread(project.id, "loop");
+    const run = ctx.agent.send(project.id, thread.id, { kind: "text", text: "add it" });
+    await expect.poll(() => ctx.agent.store.run(project.id, run.runId)?.status).toBe("error");
+    expect(ctx.agent.store.run(project.id, run.runId)?.error).toContain("backend hiccup");
+    expect(JSON.stringify(ctx.agent.store.messages(project.id, thread.id))).toContain("Adding it");
+    expect(f.items.list({ projectId: project.id }).some((i) => i.title === "From half a reply")).toBe(false);
     await ctx.fiber.dispose();
     fs.rmSync(root, { recursive: true, force: true });
   });

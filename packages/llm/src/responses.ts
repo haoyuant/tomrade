@@ -1,6 +1,6 @@
 import type { ChatEvent, ChatRequest, StopReason } from "./model.js";
 import { systemText } from "./model.js";
-import { LlmError } from "./errors.js";
+import { LlmError, brokenOff } from "./errors.js";
 
 const OPENAI = /^https?:\/\/api\.openai\.com(\/|$)/i;
 const DEEPSEEK = /^https?:\/\/api\.deepseek\.com(\/|$)/i;
@@ -84,6 +84,7 @@ interface ResponseEvent {
     error?: { message?: string } | null;
   };
   message?: string;
+  error?: { message?: string } | string | null;
 }
 
 /**
@@ -98,8 +99,12 @@ export async function* readResponses(data: AsyncIterable<string>, keep = false):
   const searches: unknown[] = [];
   let stop: StopReason = "end";
   let calls = 0;
+  let ended = false;
   for await (const raw of data) {
-    if (raw === "[DONE]") break;
+    if (raw === "[DONE]") {
+      ended = true;
+      break;
+    }
     let event: ResponseEvent;
     try {
       event = JSON.parse(raw) as ResponseEvent;
@@ -116,15 +121,18 @@ export async function* readResponses(data: AsyncIterable<string>, keep = false):
     } else if (event.type === "response.output_item.done" && event.item?.type === "message") {
       for (const part of event.item.content ?? []) for (const a of part.annotations ?? []) cite(a);
     } else if (event.type === "response.completed" || event.type === "response.incomplete") {
+      ended = true;
       const u = event.response?.usage;
       if (u) yield { type: "usage", inputTokens: u.input_tokens, outputTokens: u.output_tokens, ...(u.input_tokens_details?.cached_tokens != null ? { cacheReadTokens: u.input_tokens_details.cached_tokens } : {}) };
       const reason = event.response?.incomplete_details?.reason;
       if (reason === "max_output_tokens") stop = "max_tokens";
       else if (reason === "content_filter") stop = "refusal";
-    } else if (event.type === "response.failed" || event.type === "error") {
-      throw new LlmError(`LLM request failed: ${event.response?.error?.message ?? event.message ?? event.type}`);
+      else if (event.type === "response.incomplete") throw new LlmError(`LLM request failed: the provider stopped mid-reply (${reason ?? "incomplete"})`);
+    } else if (event.type === "response.failed" || event.type === "response.error" || event.type === "error" || event.error) {
+      throw new LlmError(`LLM request failed: ${event.response?.error?.message ?? (typeof event.error === "string" ? event.error : event.error?.message) ?? event.message ?? event.type}`);
     }
   }
+  if (!ended) throw brokenOff();
   if (searches.length) yield { type: "native", provider: SEARCHES, data: searches };
   if (sources.size) yield { type: "text", delta: "\n\n" + [...sources].map(([url, title]) => `- [${title.replace(/[[\]]/g, "")}](${url})`).join("\n") };
   yield { type: "stop", reason: calls > 0 && stop === "end" ? "tool_use" : stop };

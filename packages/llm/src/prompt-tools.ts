@@ -41,9 +41,16 @@ export function withPromptTools(model: ChatModel): ChatModel {
       const flattened: Message[] = request.messages.map((m) => ({ role: m.role, content: m.content.map(asText) }));
       // Retries pass straight through; the rest is read whole before the fence can be parsed.
       const events: ChatEvent[] = [];
-      for await (const event of model.chat({ ...request, system: systemText(request) + renderTools(request.tools), systemTail: undefined, messages: flattened, tools: undefined }, signal)) {
-        if (event.type === "retry") yield event;
-        else events.push(event);
+      try {
+        for await (const event of model.chat({ ...request, system: systemText(request) + renderTools(request.tools), systemTail: undefined, messages: flattened, tools: undefined }, signal)) {
+          if (event.type === "retry") yield event;
+          else events.push(event);
+        }
+      } catch (err) {
+        // The words it had before it broke off, short of a call it was writing.
+        const said = events.map((event) => (event.type === "text" ? event.delta : "")).join("").split(/```tool_call|```t(?:o(?:o(?:l(?:_(?:c(?:a(?:l)?)?)?)?)?)?)?$/)[0]!.trim();
+        if (said) yield { type: "text", delta: said };
+        throw err;
       }
       const inner = await collect((async function* () { yield* events; })());
       const match = FENCE.exec(inner.text);
