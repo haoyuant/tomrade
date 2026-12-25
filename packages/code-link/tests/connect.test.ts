@@ -19,7 +19,7 @@ import { Repos } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
 import { Settings } from "@tomradex/settings";
 import { Storage, digestState, exportState } from "@tomradex/storage";
-import { FakeGh, FakeHerdr, fresh, settle, herdrUnsupported } from "@tomradex/testkit";
+import { FakeGh, FakeHerdr, fakeProgram, fresh, settle, herdrUnsupported } from "@tomradex/testkit";
 import { Herdr } from "@tomradex/herdr";
 import { claudeRecord } from "@tomradex/engine-kit";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -1716,6 +1716,76 @@ describe("outside clients, told apart by their connection", () => {
     git(["push", "-q", "origin", "main"], checkout);
     await codeLink.scan(project.id);
     expect(items.get(project.id, item.id)?.status).toBe("done");
+  });
+
+  /** A machine whose git writes down every folder `git status` ran in. */
+  async function watchedMachine() {
+    const wrapper = path.join(root, `git-status-${n++}`);
+    const calls = `${wrapper}.log`;
+    fs.writeFileSync(calls, "");
+    const m = await machine({ gitBinary: fakeProgram(wrapper, `#!/bin/sh\n[ "$1" = status ] && echo "$PWD" >> "${calls}"\nexec git "$@"\n`) });
+    /** The folders looked at since it was last asked. */
+    const looked = () => {
+      const dirs = fs.readFileSync(calls, "utf8").split("\n").filter(Boolean).map((dir) => path.basename(dir));
+      fs.writeFileSync(calls, "");
+      return dirs.sort();
+    };
+    /** A ticket with uncommitted work in a worktree of its own. */
+    const working = (title: string) => {
+      const item = m.items.create({ projectId: m.project.id, boardId: m.board.id, title, status: "doing", by: "human" });
+      const branch = `tom-${item.keyNum}/work`;
+      const dir = path.join(root, `wt-${n++}`);
+      git(["worktree", "add", "-q", "-b", branch, dir, "main"], m.checkout);
+      fs.writeFileSync(path.join(dir, "half.ts"), "half\n");
+      return { item, branch, dir, name: path.basename(dir) };
+    };
+    const merged = (key: string, branch: string) =>
+      m.ctx.tools.execute("link_code", { key, branch, prUrl: "https://github.com/acme/plugins/pull/8", prState: "merged" }, { by: "human", projectId: m.project.id });
+    return { ...m, looked, working, merged };
+  }
+
+  it.skipIf(process.platform === "win32")("reads no worktree for uncommitted work while the project's work is all in one repository", async () => {
+    const { codeLink, project, looked, working } = await watchedMachine();
+    const many = Array.from({ length: 4 }, (_, i) => working(`One repository ${i}`));
+    await codeLink.scan(project.id);
+    await codeLink.scan(project.id);
+    expect(codeLink.links(project.id, many[0]!.item.id)).toHaveLength(1);
+    expect(looked()).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("reads only unsettled tickets' worktrees in a project of several repositories", async () => {
+    const { codeLink, ctx, items, project, looked, working, merged } = await watchedMachine();
+    const [open, done, early, cancelled, lent, borrower] = ["Open", "Done", "Said done before git agrees", "Cancelled", "Done, its branch linked elsewhere", "Linked to it"].map(working);
+    await codeLink.scan(project.id);
+    ctx.repos.create({ projectId: project.id, remote: "git@github.com:acme/plugins.git" });
+    for (const t of [done!, lent!]) codeLink.store.patchLink(project.id, codeLink.links(project.id, t.item.id)[0]!.id, { prState: "merged" });
+    for (const t of [done!, lent!, early!]) items.update(project.id, t.item.id, { status: "done" }, "human");
+    items.update(project.id, cancelled!.item.id, { status: "cancelled" }, "human");
+    codeLink.store.upsertLink(project.id, { itemId: borrower!.item.id, repoId: codeLink.links(project.id, open!.item.id)[0]!.repoId, branch: lent!.branch }, { source: "mcp" });
+    // The borrower's own worktree is clean: only the branch it was lent holds it.
+    fs.rmSync(path.join(borrower!.dir, "half.ts"));
+    await codeLink.scan(project.id);
+    expect(looked()).toEqual([open!, early!, lent!, borrower!].map((t) => t.name).sort());
+
+    await merged(borrower!.item.key, borrower!.branch);
+    await codeLink.scan(project.id);
+    expect(items.get(project.id, borrower!.item.id)?.status).not.toBe("done");
+    fs.rmSync(path.join(lent!.dir, "half.ts"));
+    await codeLink.scan(project.id);
+    expect(items.get(project.id, borrower!.item.id)?.status).toBe("done");
+  });
+
+  it.skipIf(process.platform === "win32")("still waits on uncommitted work once the repository that merged left the project", async () => {
+    const { codeLink, ctx, items, project, looked, working, merged } = await watchedMachine();
+    const plugins = ctx.repos.create({ projectId: project.id, remote: "git@github.com:acme/plugins.git" });
+    const { item, branch, name } = working("Spans two repositories");
+    await codeLink.scan(project.id);
+    await merged(item.key, branch);
+    ctx.repos.remove(project.id, plugins.id);
+    looked();
+    await codeLink.scan(project.id);
+    expect(looked()).toEqual([name]);
+    expect(items.get(project.id, item.id)?.status).not.toBe("done");
   });
 
   it("follows a client with no hooks through its connection until it closes", async () => {

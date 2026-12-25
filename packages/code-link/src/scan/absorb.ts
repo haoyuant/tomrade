@@ -223,9 +223,10 @@ export class GitScan {
     const now = Date.now();
     await this.migrateCredentialHelpers(projectId);
     // Read before any repository is judged: one repository's merge waits on another's uncommitted work.
+    const awaited = this.awaitedBranches(projectId, repos, prefix);
     for (const repo of repos) {
       const checkout = this.ctx.repos.checkout(repo.remote).checkout;
-      if (checkout && fs.existsSync(checkout)) this.uncommitted.set(repo.id, await uncommittedBranches(this.git, checkout, prefix));
+      if (awaited && checkout && fs.existsSync(checkout)) this.uncommitted.set(repo.id, await uncommittedBranches(this.git, checkout, awaited));
       else this.uncommitted.delete(repo.id);
     }
     for (const repo of repos) {
@@ -291,6 +292,27 @@ export class GitScan {
     // A pass that found nothing new tells no one: every window would read the project's tickets and threads again.
     if (firstScan || this.footprint(projectId) !== before || JSON.stringify(unlinked) !== unlinkedBefore) this.notify(projectId);
     return summary;
+  }
+
+  /**
+   * The ticket branches whose uncommitted work can hold a delivery open: an unsettled ticket's own, or linked to one.
+   * Null when all the work is in one repository, which waits on no other. A repository taken out of the project
+   * still counts while a ticket has a link there.
+   */
+  private awaitedBranches(projectId: string, repos: Repo[], prefix: string): ((branch: string) => boolean) | null {
+    const rows = this.ctx.db.for(projectId).prepare(
+      `SELECT i.key_num AS keyNum, l.repo_id AS repoId, l.branch AS branch FROM items i
+       LEFT JOIN plugin_code_link_links l ON l.project_id = i.project_id AND l.item_id = i.id
+       WHERE i.project_id = ? AND (i.status NOT IN ('done', 'cancelled')
+         OR EXISTS (SELECT 1 FROM deliveries d WHERE d.project_id = i.project_id AND d.item_id = i.id AND d.state = 'active'))`
+    ).all(projectId) as { keyNum: number; repoId: string | null; branch: string | null }[];
+    if (new Set([...repos.map((r) => r.id), ...rows.flatMap((r) => r.repoId ?? [])]).size < 2) return null;
+    const keys = new Set(rows.map((r) => r.keyNum));
+    const linked = new Set(rows.map((r) => r.branch));
+    return (branch) => {
+      const keyNum = parseBranch(branch, prefix);
+      return keyNum !== null && (keys.has(keyNum) || linked.has(branch));
+    };
   }
 
   /** Whether an agent is running in that folder right now, in any open project: a session only open there is not. */
