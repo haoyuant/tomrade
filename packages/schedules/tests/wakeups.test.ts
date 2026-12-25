@@ -609,7 +609,7 @@ it("does not list one whose conversation takes no more turns", async () => {
     expect(listed()).toEqual([own.id, t.thread.id]);
     t.ctx.items.update(t.project.id, item.id, { status: "done" }, "human");
     expect(listed()).toEqual([t.thread.id]);
-    t.ctx.agent.archiveThread(t.project.id, t.thread.id, true);
+    t.ctx.agent.archiveThread(t.project.id, t.thread.id);
     expect(listed()).toEqual([]);
   } finally {
     await t.ctx.fiber.dispose();
