@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Settings } from "@tomradex/settings";
 import { fresh, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
+import { Digest } from "@tomradex/digest";
 import { Agent } from "@tomradex/agent";
 import { Contributions } from "@tomradex/contributions";
 import { NightShifts, PlanReply, applyEdit, insertGate } from "@tomradex/night-shift";
@@ -128,7 +129,12 @@ it("waits for a dependency at work outside the run, then starts what it blocks",
     await t.s.tick();
     expect(t.code.starts).toEqual([]);
     expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ state: "queued", why: { kind: "waits-elsewhere", keys: [a.key] } });
+    // a digest says so, and no longer once the blocker is done, before the run has looked again
+    await t.ctx.plugin(Digest, {});
+    const ahead = async () => (await t.ctx.digest.read(t.project.id)).facts.filter((f) => f.section === "ahead");
+    expect(await ahead()).toMatchObject([{ key: b.key, new: false, data: { kind: "queued", blockers: [a.key] } }]);
     t.items.update(t.project.id, a.id, { status: "done" }, "human");
+    expect(await ahead()).toEqual([]);
     await t.s.tick();
     expect(t.code.starts.map((x) => x.itemId)).toEqual([b.id]);
   } finally {

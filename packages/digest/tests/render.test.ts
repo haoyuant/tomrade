@@ -202,4 +202,8 @@ it("ends with what goes on by itself, which is never the reason for a message", 
   expect(short.body).toContain("TOM-6");
   expect(short.body).not.toContain("Goes on by itself");
   expect(short.leftOut).toBe(4);
+  // one thing happened; the rest is only to come
+  expect(renderDigest([project([...ahead, news])], UTC)).toMatchObject({ count: 1, title: "Tomrade digest, 2:00 PM · 1 thing" });
+  const late = fact("ahead", null, null, { kind: "wakeup", conversation: "Deploy", text: "check it went out" }, { at: NOW - HOUR, new: false });
+  expect(renderDigest([project([late, news])], UTC)!.body).toContain("- “Deploy” goes on as soon as it is free: check it went out");
 });

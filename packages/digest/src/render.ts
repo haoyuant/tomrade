@@ -3,10 +3,10 @@ import { DIGEST_WORDS, type DigestWords } from "./words.js";
 
 /** A digest as a person reads it on a phone: plain text, no markup. */
 export interface DigestMessage {
-  /** Says when the facts were read, and how many lines follow. */
+  /** Says when the facts were read, and how many things it tells. */
   title: string;
   body: string;
-  /** Lines the message holds. */
+  /** Lines the message holds of what happened or needs the person. */
   count: number;
   /** Lines and facts that did not fit. */
   leftOut: number;
@@ -65,9 +65,8 @@ export function renderDigest(projects: RenderProject[], opts: RenderOptions = {}
   const asOf = Math.max(...projects.map((p) => p.reading.asOf));
   const when = whenIn(w, opts, asOf);
   const groups = projects
-    .map((p) => ({ name: p.name, sections: sectionsOf(p, w, when) }))
+    .map((p) => ({ name: p.name, sections: sectionsOf(p, w, when, asOf) }))
     .filter((g) => SECTIONS.some((s) => g.sections[s].length));
-  const lines = () => groups.reduce((n, g) => n + SECTIONS.reduce((m, s) => m + g.sections[s].length, 0), 0);
   if (!groups.some((g) => SECTIONS.some((s) => s !== "ahead" && g.sections[s].length))) return null;
   let leftOut = projects.reduce((n, p) => n + p.reading.more, 0);
   // Never dropped for length: other lines give way to it.
@@ -89,7 +88,8 @@ export function renderDigest(projects: RenderProject[], opts: RenderOptions = {}
       leftOut += 1;
     }
   }
-  const count = lines();
+  // what is ahead has not happened: it is not one of the things told
+  const count = groups.reduce((n, g) => n + SECTIONS.reduce((m, s) => m + (s === "ahead" ? 0 : g.sections[s].length), 0), 0);
   return { title: `${w("title", { time: when.time(asOf) })} · ${count === 1 ? w("countOne") : w("count", { n: count })}`, body: body(), count, leftOut };
 }
 
@@ -114,7 +114,7 @@ function whenIn(w: DigestWords, opts: RenderOptions, asOf: number): When {
   };
 }
 
-function sectionsOf(project: RenderProject, w: DigestWords, when: When): Record<Section, string[]> {
+function sectionsOf(project: RenderProject, w: DigestWords, when: When, asOf: number): Record<Section, string[]> {
   const told = project.reading.facts.filter((f) => f.new || f.section === "needs-you" || f.section === AHEAD);
   const of = (section: string) => told.filter((f) => f.section === section);
   const list = new Intl.ListFormat(w.locale, { style: "long", type: "conjunction" });
@@ -190,6 +190,7 @@ function sectionsOf(project: RenderProject, w: DigestWords, when: When): Record<
     const title = text(fact.data.conversation);
     const conversation = title ? w("conversation", { title }) : w("aConversation");
     const said = text(fact.data.text);
+    if (fact.at && fact.at <= asOf) return [w("wakeupDue", { conversation, text: said })];
     return [fact.at ? w("wakeupAt", { conversation, time: when.due(fact.at), text: said }) : w("wakeupOn", { conversation, key: text(fact.data.key), status: status(fact.data.status), text: said })];
   });
 

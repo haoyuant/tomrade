@@ -278,3 +278,11 @@ it("what is ahead is never news, and takes only the room the rest leaves", async
   expect(full.facts.filter((f) => f.section === "ahead")).toHaveLength(2);
   expect(full.more).toBe(3);
 });
+
+it("read_digest gives what a wake-up is for only to its own conversation", async () => {
+  const t = await boot();
+  await t.ctx.plugin(plugin(source("next", () => [{ id: "w", section: "ahead", at: 5, threadId: "mine", data: { kind: "wakeup", conversation: "Salaries", text: "ask about the raise" } }])));
+  const read = async (threadId?: string) => ((await t.ctx.tools.execute("read_digest", { peek: true }, { by: "ai:test", projectId: t.p, ...(threadId ? { run: { threadId } as never } : {}) })) as { facts: Record<string, unknown>[] }).facts;
+  for (const other of [undefined, "a-group's"]) expect(await read(other)).toEqual([{ section: "ahead", new: false, at: "1970-01-01T00:00:00.005Z", data: { kind: "wakeup" } }]);
+  expect(await read("mine")).toMatchObject([{ data: { conversation: "Salaries", text: "ask about the raise" } }]);
+});

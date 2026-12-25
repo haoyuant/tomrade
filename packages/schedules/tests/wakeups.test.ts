@@ -596,3 +596,22 @@ it("lists every conversation's pending wake-ups, soonest first, and a digest tel
     await t.ctx.fiber.dispose();
   }
 });
+
+it("does not list one whose conversation takes no more turns", async () => {
+  const t = await boot();
+  try {
+    const board = t.ctx.boards.list(t.project.id)[0]!;
+    const item = t.ctx.items.create({ projectId: t.project.id, title: "Own", boardId: board.id, by: "human" });
+    const own = t.ctx.agent.newThread(t.project.id, "echo", null, { itemId: item.id });
+    const listed = () => t.w.upcoming(t.project.id).map((w) => w.threadId);
+    t.w.schedule(t.project.id, own.id, null, { afterMinutes: 30 }, "check the deploy");
+    t.w.schedule(t.project.id, t.thread.id, null, { afterMinutes: 40 }, "later");
+    expect(listed()).toEqual([own.id, t.thread.id]);
+    t.ctx.items.update(t.project.id, item.id, { status: "done" }, "human");
+    expect(listed()).toEqual([t.thread.id]);
+    t.ctx.agent.archiveThread(t.project.id, t.thread.id, true);
+    expect(listed()).toEqual([]);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});

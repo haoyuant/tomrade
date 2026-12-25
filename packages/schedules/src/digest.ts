@@ -13,6 +13,7 @@ export function digestSource(upcoming: (projectId: string, now: number) => Upcom
         .map((w) => ({
           id: `wakeup:${w.id}`,
           section: "ahead",
+          threadId: w.threadId,
           ...(w.on.kind === "time" ? { at: w.on.dueAt } : {}),
           data: { kind: "wakeup", conversation: oneLine(w.conversation), text: oneLine(w.note), ...(w.on.kind === "status" ? { key: w.on.key, status: w.on.status } : {}) }
         }))

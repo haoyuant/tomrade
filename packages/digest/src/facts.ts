@@ -11,6 +11,8 @@ export interface DigestFact {
   /** When it happened; of what is ahead, when it is due. */
   at?: number;
   data: Record<string, unknown>;
+  /** The conversation `data` quotes in `conversation` and `text`: `read_digest` leaves those out for any other, which may be a group's. */
+  threadId?: string;
 }
 
 /** A fact as a reading returns it. */
