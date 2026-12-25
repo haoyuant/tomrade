@@ -1,6 +1,6 @@
 /** Backlog tools, run through the tool registry like an agent would call them. */
 import { describe, expect, it } from "vitest";
-import { NotFoundError } from "@tomradex/domain";
+import { NotFoundError, patchSchema } from "@tomradex/domain";
 import { ToolInputError, Tools } from "@tomradex/tools";
 import { fresh } from "@tomradex/testkit";
 import { RECOMMEND_WITHIN_MS } from "@tomradex/items";
@@ -135,7 +135,11 @@ describe("tool arguments", () => {
     await expect(run("list_items", { query: "dark" })).rejects.toThrow(/unknown parameter "query" \(did you mean "search"\?\) — accepted: .*search/);
     await expect(run("get_item", { itemId: item.id })).rejects.toThrow(/did you mean "id"/);
     // nested objects too: a patch key that does not exist used to vanish and the write "succeeded"
-    await expect(run("update_item", { id: item.id, patch: { blockedBy: [] } })).rejects.toThrow(/patch: unknown parameter "blockedBy" \(did you mean "blocks"\?\)/);
+    // a dependency is written on the other item: "blocks" here would record it the wrong way round
+    const elsewhere = /unknown parameter "blockedBy" \(read only: call update_item on the item that comes first, not on this one, with patch\.blocks set to everything it already blocks plus this one\)/;
+    await expect(run("update_item", { id: item.id, patch: { blockedBy: [] } })).rejects.toThrow(elsewhere);
+    await expect(run("update_item", { id: item.id, blockedBy: [] })).rejects.toThrow(elsewhere);
+    await expect(run("create_item", { title: "B", blockedBy: [] })).rejects.toThrow(elsewhere);
     expect(items.get(project.id, item.id)?.version).toBe(1);
   });
 
@@ -157,6 +161,10 @@ describe("tool arguments", () => {
     expect(await run("create_item", { title: "PDF export", parentId: epic.key.toLowerCase(), playbookId: null })).toMatchObject({ parentId: epic.id });
     expect(await run("list_items", { parentId: epic.key })).toHaveLength(2);
     expect(await run("update_item", { id: epic.key, patch: { blocks: [ticket.key] } })).toMatchObject({ blocks: [ticket.id] });
+    // as its description says, the list is the whole list
+    expect(patchSchema.shape.blocks.description).toContain("The list replaces the old one");
+    const other = items.create({ projectId: project.id, title: "Another", boardId: board.id, by: "human" });
+    expect(await run("update_item", { id: epic.key, patch: { blocks: [other.key] } })).toMatchObject({ blocks: [other.id] });
     await expect(run("update_item", { id: ticket.key, patch: { parentId: "TOM-999" } })).rejects.toThrow("Item TOM-999 not found");
     await expect(run("create_item", { title: "Orphan", parentId: "TOM-999", playbookId: null })).rejects.toThrow("Item TOM-999 not found");
     expect(items.get(project.id, ticket.id)?.parentId).toBe(epic.id);

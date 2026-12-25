@@ -138,7 +138,12 @@ export class ToolInputError extends Error {
 }
 
 /** Names agents reach for that a tool spells differently. */
-const ALIASES: Record<string, string[]> = { query: ["search"], q: ["search"], text: ["search", "body"], itemId: ["id"], key: ["id"], ticket: ["id"], ticketId: ["id"], description: ["body"], content: ["body"], blockedBy: ["blocks"], parent: ["parentId"] };
+const ALIASES: Record<string, string[]> = { query: ["search"], q: ["search"], text: ["search", "body"], itemId: ["id"], key: ["id"], ticket: ["id"], ticketId: ["id"], description: ["body"], content: ["body"], parent: ["parentId"] };
+
+/** Names items are read with that no tool writes: where the change goes instead. */
+const WRITTEN_ELSEWHERE: Record<string, string> = {
+  blockedBy: 'read only: call update_item on the item that comes first, not on this one, with patch.blocks set to everything it already blocks plus this one'
+};
 
 function distance(a: string, b: string): number {
   const row = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -194,6 +199,7 @@ function tighten(schema: z.ZodType): z.ZodType {
         error: (issue: { code: string; keys?: string[] }) => {
           if (issue.code !== "unrecognized_keys" || !issue.keys) return def.error?.(issue);
           const hints = issue.keys.map((key) => {
+            if (Object.hasOwn(WRITTEN_ELSEWHERE, key)) return `"${key}" (${WRITTEN_ELSEWHERE[key]})`;
             const near = nearestParam(key, accepted);
             return near ? `"${key}" (did you mean "${near}"?)` : `"${key}"`;
           });
