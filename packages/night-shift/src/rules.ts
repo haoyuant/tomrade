@@ -96,6 +96,8 @@ export interface ShiftTicket {
   /** The last time Tomrade set its agent going: a session that has not spoken since is not yet judged. */
   nudgedAt: number | null;
   resumes: number;
+  /** When it last turned to the person; kept once it goes on. */
+  waitingSince?: number;
   limitedUntil: number | null;
   merge: "none" | "waiting" | "merged" | "refused";
   mergeAt: number | null;
@@ -242,6 +244,8 @@ export const START_GRACE_MS = 60_000;
 export const NEVER_STARTED_MS = 5 * 60_000;
 /** A terminal agent this long without a word holds a place the next ticket could use; it may yet speak up and count again. */
 export const STALL_MS = 30 * 60_000;
+/** A ticket that turned to the person keeps its place this long: most go on within it, and one nobody answers cannot hold the run. */
+export const WAIT_HOLD_MS = 10 * 60_000;
 /** How long past its deadline a shift waits for what is still at work before it stops watching. */
 export const OVERTIME_MS = 60 * 60_000;
 
@@ -296,6 +300,9 @@ const isFailure = (t: ShiftTicket) => t.state === "failed" || t.why?.kind === "c
  */
 const mayGoOn = (t: ShiftTicket, f: TicketFacts): boolean => t.state === "needs-you" && !isFailure(t) && !!f.session && f.session.state !== "ended" && f.session.state !== "lost";
 
+/** It counts against the limit though it waits. One that stalled has had its half hour already. */
+const holdsPlace = (t: ShiftTicket, f: TicketFacts, now: number): boolean => mayGoOn(t, f) && t.why?.kind !== "stalled" && now - (t.waitingSince ?? now) < WAIT_HOLD_MS;
+
 /** The whole of a shift's judgement: what the world now says of each ticket, and what to do next. */
 export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFacts, now: number): { shift: NightShift; actions: Action[] } {
   if (shift.status === "ended") return { shift, actions: [] };
@@ -303,7 +310,8 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   const switches = (t: ShiftTicket) => settingsFor(settings, t).whenLimited === "switch";
   let failStreak = shift.failStreak;
   let tickets = shift.tickets.map((t) => {
-    const next = settle(t, factsOf(t.itemId), now, switches(t));
+    const settled = settle(t, factsOf(t.itemId), now, switches(t));
+    const next = settled.state === "needs-you" ? { ...settled, waitingSince: t.state === "needs-you" ? (t.waitingSince ?? now) : now } : settled;
     if (isFailure(next) && !isFailure(t)) failStreak += 1;
     else if ((next.state === "delivered" || next.state === "done") && t.state !== "delivered" && t.state !== "done") failStreak = 0;
     return next;
@@ -394,7 +402,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     return blockers.length ? { kind: "waits-upstream", keys: blockers.map((b) => b.key) } : null;
   };
 
-  let busy = tickets.filter((t) => WORKING.has(t.state)).length;
+  let busy = tickets.filter((t) => WORKING.has(t.state) || holdsPlace(t, factsOf(t.itemId), now)).length;
   const held = tickets.some((t) => t.state === "limited" && (t.limitedUntil ?? 0) > now);
   tickets = tickets.map((t) => {
     if (t.state !== "queued") return t;

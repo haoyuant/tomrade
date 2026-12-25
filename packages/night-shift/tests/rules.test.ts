@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_RESUMES, MERGE_WAIT_MS, OVERTIME_MS, STALL_MS, START_GRACE_MS, advance, failTicket, outOfEngines, settingsFor, stepsBetween, takeOverLine, triedEngines, type NightShift, type SessionFacts, type ShiftSettings, type ShiftTicket, type TicketFacts } from "../src/rules.js";
+import { MAX_RESUMES, MERGE_WAIT_MS, OVERTIME_MS, STALL_MS, START_GRACE_MS, WAIT_HOLD_MS, advance, failTicket, outOfEngines, settingsFor, stepsBetween, takeOverLine, triedEngines, type NightShift, type SessionFacts, type ShiftSettings, type ShiftTicket, type TicketFacts } from "../src/rules.js";
 
 const T0 = 1_000_000;
 const ticket = (key: string, over: Partial<ShiftTicket> = {}): ShiftTicket => ({ itemId: key, key, title: key, state: "queued", why: null, threadId: null, branch: null, startedAt: null, nudgedAt: null, resumes: 0, limitedUntil: null, merge: "none", mergeAt: null, mergeWaits: 0, conflictRetried: false, ...over });
@@ -19,9 +19,38 @@ describe("starting tickets", () => {
     expect(shift.tickets.map((t) => t.state)).toEqual(["running", "running", "queued"]);
   });
 
-  it("a ticket that went to asking frees its place for the next", () => {
-    const { actions } = advance(shiftOf([started("A"), ticket("B")], { concurrency: 1 }), world({ A: { status: "doing", session: session("waiting", { asks: true }) } }), T0 + 1000);
-    expect(actions).toEqual([{ kind: "start", itemId: "B" }]);
+  const asking = { A: { status: "doing" as const, session: session("waiting", { asks: true }) } };
+
+  it("a ticket that asks and goes on within ten minutes never gave up its place", () => {
+    const asked = advance(shiftOf([started("A"), ticket("B")], { concurrency: 1 }), world(asking), T0 + 1000);
+    expect(asked.shift.tickets.map((t) => t.state)).toEqual(["needs-you", "queued"]);
+    expect(asked.actions).toEqual([]);
+    const still = advance(asked.shift, world(asking), T0 + WAIT_HOLD_MS);
+    expect(still.actions).toEqual([]);
+    const on = advance(still.shift, world({ A: { status: "doing", session: session("running") } }), T0 + WAIT_HOLD_MS + 500);
+    expect(on.shift.tickets.map((t) => t.state)).toEqual(["running", "queued"]);
+    expect(on.actions).toEqual([]);
+    // asking again is a new wait, with ten minutes of its own
+    expect(advance(on.shift, world(asking), T0 + 2 * WAIT_HOLD_MS).actions).toEqual([]);
+  });
+
+  it("one nobody answers in ten minutes frees its place for the next", () => {
+    const asked = advance(shiftOf([started("A"), ticket("B")], { concurrency: 1 }), world(asking), T0 + 1000);
+    expect(advance(asked.shift, world(asking), T0 + 1000 + WAIT_HOLD_MS).actions).toEqual([{ kind: "start", itemId: "B" }]);
+  });
+
+  it("a run at its limit starts nothing for tickets that wait, only for a place that is free", () => {
+    const run = shiftOf([started("A"), started("B"), ticket("C"), ticket("D")]);
+    const full = advance(run, world({ ...asking, B: { status: "doing", session: session("running") } }), T0 + 1000);
+    expect(full.actions).toEqual([]);
+    const freed = advance(full.shift, world({ ...asking, B: { status: "done" } }), T0 + 2000);
+    expect(freed.actions).toEqual([{ kind: "start", itemId: "C" }]);
+  });
+
+  it("a ticket delivered, failed, or whose session is gone frees its place at once, even after it asked", () => {
+    const asked = advance(shiftOf([started("A"), ticket("B")], { concurrency: 1 }), world(asking), T0 + 1000).shift;
+    for (const a of [{ status: "verifying" as const, session: session("waiting") }, { status: "doing" as const, session: session("error") }, { status: "doing" as const, session: session("ended") }, { status: "doing" as const, session: session("lost") }, { status: "doing" as const, session: null }])
+      expect(advance(asked, world({ A: a }), T0 + 2000).actions).toEqual([{ kind: "start", itemId: "B" }]);
   });
 
   it("holds new tickets while a usage limit is on: they would only hit it too", () => {
