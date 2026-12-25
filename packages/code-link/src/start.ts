@@ -226,6 +226,7 @@ export class Starter {
     // fetch fails — wrong account, no network — looks the same from here, and
     // bootstrapping a repository that is full elsewhere would be the wrong move.
     if (state?.readiness === "empty" || state?.readiness === "unknown") {
+      if (probe?.state === "offline") return { ok: false, gate: "remote", message: remoteFailureMessage(probe.stderr), ...onRepo };
       if (probe?.state === "exists") {
         // The remote has the branch but this machine never fetched it: fetch now and read again.
         await this.host.scan(projectId);

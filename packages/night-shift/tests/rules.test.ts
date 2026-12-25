@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MAX_RESUMES, MERGE_WAIT_MS, OVERTIME_MS, STALL_MS, START_GRACE_MS, advance, failTicket, outOfEngines, settingsFor, stepsBetween, takeOverLine, triedEngines, type NightShift, type SessionFacts, type ShiftSettings, type ShiftTicket, type TicketFacts } from "../src/rules.js";
+import { MAX_OUTAGES, MAX_RESUMES, MERGE_WAIT_MS, OUTAGE_WAIT_MAX_MS, OUTAGE_WAIT_MS, OVERTIME_MS, STALL_MS, START_GRACE_MS, advance, failTicket, outOfEngines, settingsFor, stepsBetween, takeOverLine, triedEngines, type NightShift, type SessionFacts, type ShiftSettings, type ShiftTicket, type TicketFacts } from "../src/rules.js";
+import { requeued } from "../src/edit.js";
 
 const T0 = 1_000_000;
 const ticket = (key: string, over: Partial<ShiftTicket> = {}): ShiftTicket => ({ itemId: key, key, title: key, state: "queued", why: null, threadId: null, branch: null, startedAt: null, nudgedAt: null, resumes: 0, limitedUntil: null, merge: "none", mergeAt: null, mergeWaits: 0, conflictRetried: false, ...over });
@@ -7,7 +8,7 @@ const shiftOf = (tickets: ShiftTicket[], settings: Partial<ShiftSettings> = {}, 
   id: "s", projectId: "p", tickets, status: "running", halt: null, startedAt: T0, deadlineAt: T0 + 3_600_000, endedAt: null, failStreak: 0, spentUsd: 0, briefPath: null,
   settings: { mode: "run", concurrency: 2, maxMinutes: 60, maxUsd: null, maxFailures: 3, autoMerge: false, keepAwake: true, judge: true, ...settings }, ...over
 });
-const facts = (over: Partial<TicketFacts> = {}): TicketFacts => ({ status: "todo", blockers: [], session: null, parkedUntil: null, interrupted: false, outOfBalance: false, ...over });
+const facts = (over: Partial<TicketFacts> = {}): TicketFacts => ({ status: "todo", blockers: [], session: null, parkedUntil: null, interrupted: false, outOfBalance: false, outage: false, ...over });
 const session = (state: SessionFacts["state"], over: Partial<SessionFacts> = {}): SessionFacts => ({ state, engine: "a", headless: true, blocked: false, asks: false, summary: null, lastEventAt: null, ...over });
 const world = (map: Record<string, Partial<TicketFacts>>) => (id: string) => facts(map[id]);
 const started = (key: string, over: Partial<ShiftTicket> = {}) => ticket(key, { state: "running", startedAt: T0, nudgedAt: T0, ...over });
@@ -243,6 +244,89 @@ describe("going on", () => {
     const { actions, shift } = advance(shiftOf([started("A", { threadId: "th" })]), world({ A: { status: "doing", interrupted: true, session: session("running") } }), T0 + START_GRACE_MS + 1);
     expect(actions).toEqual([{ kind: "continue", itemId: "A" }]);
     expect(shift.tickets[0]!.startedAt).toBe(T0);
+  });
+
+  it("takes up a background session a restart cut off, whether it was at work or waiting on a permission", () => {
+    const cut = { status: "doing" as const, interrupted: true, session: session("lost") };
+    const { actions, shift } = advance(shiftOf([started("A"), started("B", { state: "needs-you", why: { kind: "asked", text: "?" } })]), world({ A: cut, B: cut }), T0 + START_GRACE_MS + 1);
+    expect(actions).toEqual([{ kind: "continue", itemId: "A" }, { kind: "continue", itemId: "B" }]);
+    expect(shift).toMatchObject({ failStreak: 0, tickets: [{ state: "running", resumes: 1 }, { state: "running", why: null }] });
+    const spent = advance(shiftOf([started("A", { resumes: MAX_RESUMES })]), world({ A: cut }), T0 + START_GRACE_MS + 1);
+    expect(spent.shift.tickets[0]).toMatchObject({ state: "failed", why: { kind: "resumes-spent" } });
+    const stopped = advance(shiftOf([started("A")], {}, { halt: "stopped" }), world({ A: cut }), T0 + START_GRACE_MS + 1);
+    expect(stopped).toMatchObject({ actions: [], shift: { status: "ended", tickets: [{ state: "failed" }] } });
+  });
+
+  it("after a restart, one that had turned to the person still waits for them, and holds what depends on it", () => {
+    const { shift } = advance(shiftOf([started("A", { state: "needs-you", why: { kind: "stopped" } }), ticket("B")], { autoMerge: true }), world({ A: { status: "doing", session: session("lost") }, B: { blockers: [{ itemId: "A", key: "A" }] } }), T0 + START_GRACE_MS + 1);
+    expect(shift).toMatchObject({ status: "running", failStreak: 0, tickets: [{ state: "needs-you", why: { kind: "stopped" } }, { state: "queued", why: { kind: "waits-person" } }] });
+  });
+});
+
+describe("an outage", () => {
+  const down = { status: "doing" as const, outage: true, session: session("error", { summary: "stopped: fetch failed" }) };
+
+  it("is waited out: no failure is counted, nothing new starts meanwhile, and the ticket is tried again", () => {
+    const first = advance(shiftOf([started("A"), started("B"), ticket("C")], { concurrency: 3, whenLimited: "switch" }), world({ A: down, B: down }), T0 + 1000);
+    expect(first).toMatchObject({ actions: [], shift: { failStreak: 0, halt: null, status: "running" } });
+    expect(first.shift.tickets).toMatchObject([{ state: "limited", why: { kind: "outage", text: "stopped: fetch failed" }, limitedUntil: T0 + 1000 + OUTAGE_WAIT_MS }, { state: "limited" }, { state: "queued" }]);
+    expect(stepsBetween(shiftOf([started("A")]), { ...first.shift, tickets: first.shift.tickets.slice(0, 1) }, T0).map((s) => s.kind)).toEqual(["outage"]);
+    const again = advance(first.shift, world({ A: down, B: down }), T0 + 1000 + OUTAGE_WAIT_MS);
+    expect(again.actions).toEqual([{ kind: "continue", itemId: "A" }, { kind: "continue", itemId: "B" }, { kind: "start", itemId: "C" }]);
+    expect(again.shift.tickets[0]).toMatchObject({ state: "running", why: null, resumes: 0, outages: 1 });
+    expect(again.shift.tickets[0]!.limit).toBeUndefined();
+  });
+
+  it("waits longer each time, up to a cap, and out of tries fails the ticket", () => {
+    let shift = shiftOf([started("A")]);
+    let now = T0;
+    const waits: number[] = [];
+    for (let i = 0; i < MAX_OUTAGES; i++) {
+      shift = advance(shift, world({ A: down }), now).shift;
+      waits.push(shift.tickets[0]!.limitedUntil! - now);
+      now = shift.tickets[0]!.limitedUntil!;
+      shift = { ...advance(shift, world({ A: down }), now).shift, deadlineAt: Number.MAX_SAFE_INTEGER };
+    }
+    expect(waits.slice(0, 3)).toEqual([OUTAGE_WAIT_MS, 2 * OUTAGE_WAIT_MS, 4 * OUTAGE_WAIT_MS]);
+    expect(waits.at(-1)).toBe(OUTAGE_WAIT_MAX_MS);
+    expect(advance(shift, world({ A: down }), now).shift).toMatchObject({ failStreak: 1, tickets: [{ state: "failed", why: { kind: "error" } }] });
+  });
+
+  it("is not waited out by a run the person stopped, and survives a restart", () => {
+    const limited = started("A", { state: "limited", limit: { cause: "outage" }, limitedUntil: T0 + 60_000, why: { kind: "outage", text: "down" }, outages: 1 });
+    expect(advance(shiftOf([limited], {}, { halt: "stopped" }), world({ A: down }), T0).shift).toMatchObject({ status: "ended", tickets: [{ state: "failed", why: { kind: "error", text: "down" } }] });
+    const reopened = { status: "doing" as const, session: session("lost") };
+    expect(advance(shiftOf([limited]), world({ A: reopened }), T0).shift.tickets[0]).toMatchObject({ state: "limited" });
+    expect(advance(shiftOf([limited]), world({ A: reopened }), T0 + 60_000).actions).toEqual([{ kind: "continue", itemId: "A" }]);
+  });
+
+  it("holds through a terminal agent's word that it is idle, and ends when it works or asks", () => {
+    const limited = started("A", { state: "limited", limit: { cause: "outage" }, limitedUntil: T0 + 60_000, why: { kind: "outage", text: "down" }, outages: 1 });
+    const state = (s: SessionFacts) => advance(shiftOf([limited], { mode: "terminal" }), world({ A: { status: "doing", session: { ...s, headless: false } } }), T0).shift.tickets[0]!.state;
+    expect([session("waiting"), session("idle"), session("running"), session("waiting", { asks: true })].map(state)).toEqual(["limited", "limited", "running", "needs-you"]);
+  });
+
+  it("met while starting again holds, though the ticket's last session still says idle", () => {
+    const limited = started("A", { state: "limited", nudgedAt: T0, limit: { cause: "outage" }, limitedUntil: T0 + 60_000, why: { kind: "outage", text: "down" }, outages: 1 });
+    const state = (lastEventAt: number) => advance(shiftOf([limited]), world({ A: { status: "doing", session: session("idle", { lastEventAt }) } }), T0 + 1000).shift.tickets[0]!.state;
+    expect([state(T0 - 5000), state(T0 + 500)]).toEqual(["limited", "running"]);
+  });
+
+  it("keeps its count through work in between, so the tries end, until the person puts the ticket back", () => {
+    const back = started("A", { outages: 4 });
+    const at = (now: number) => advance(shiftOf([back]), world({ A: { status: "doing", session: session("running") } }), now).shift.tickets[0]!.outages;
+    expect([at(T0 + 60_000), at(T0 + OUTAGE_WAIT_MAX_MS + 1)]).toEqual([4, 4]);
+    expect(requeued(back, T0).outages).toBeUndefined();
+  });
+
+  it("met by the run that a lifted limit took up again is waited out too", () => {
+    const limited = started("A", { state: "limited", limit: { cause: "limit" }, limitedUntil: T0 });
+    expect(advance(shiftOf([limited]), world({ A: down }), T0 + 60_000).shift.tickets[0]).toMatchObject({ limit: { cause: "outage" }, outages: 1 });
+  });
+
+  it("gives way to a usage limit met later", () => {
+    const limited = started("A", { state: "limited", limit: { cause: "outage" }, limitedUntil: T0, outages: 1 });
+    expect(advance(shiftOf([limited]), world({ A: { status: "doing", parkedUntil: T0 + 60_000, session: session("idle") } }), T0).shift.tickets[0]).toMatchObject({ limit: { cause: "limit" }, why: null });
   });
 });
 

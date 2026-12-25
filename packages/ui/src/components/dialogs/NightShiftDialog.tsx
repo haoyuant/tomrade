@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import type { NightShiftView, ShiftProposal } from "@tomradex/night-shift";
+import type { NightShiftTicketView, NightShiftView, ShiftProposal } from "@tomradex/night-shift";
 import type { Item } from "@tomradex/domain";
 import { Icon } from "~/components/icons";
 import { Spacer, Tag } from "~/components/ui/atoms";
@@ -97,12 +97,15 @@ function TicketRows({ shift, onOpenIssue, retry }: { shift: NightShiftView; onOp
           </div>
           {retry?.(ticket)}
           {ticket.why?.kind === "review-gate" && <button type="button" className="btn btn-ghost" data-testid="plan-gate-review" onClick={() => onOpenIssue(ticket.itemId)}><Icon name="i-merge" size={13} /> {t("nightShift.gateReview")}</button>}
-          <Tag tone={ticket.state === "needs-you" || ticket.state === "failed" || ticket.why?.kind === "review-gate" ? "strong" : "faint"}>{t(ticket.why?.kind === "review-gate" ? "nightShift.gateWaiting" : (`nightShift.state_${ticket.state}` as MessageKey))}</Tag>
+          <Tag tone={ticket.state === "needs-you" || ticket.state === "failed" || ticket.why?.kind === "review-gate" ? "strong" : "faint"}>{t(stateKey(ticket))}</Tag>
         </div>
       ))}
     </div>
   );
 }
+
+const stateKey = (ticket: Pick<NightShiftTicketView, "state" | "why">): MessageKey =>
+  ticket.why?.kind === "review-gate" ? "nightShift.gateWaiting" : ticket.why?.kind === "outage" ? "nightShift.step_outage" : (`nightShift.state_${ticket.state}` as MessageKey);
 
 /** A node's settings with its review gate set or taken off; the run's own choice needs no word on the node. */
 function withGate(override: NodeOverride | undefined, gate: boolean, runMerges: boolean): NodeOverride | null {
@@ -167,7 +170,7 @@ function GoingGraph({ projectId, shift, onOpenIssue, editing, inspected, onInspe
     if (!ticket) return beside.has(item.id) ? t("nightShift.outsideRun") : null;
     if (removes.has(item.id)) return t(stopsAnAgent(ticket.state) ? "nightShift.editStopNote" : "nightShift.editRemoveNote");
     const from = ticket.origin ? t("nightShift.addedFrom", { key: ticket.origin.fromKey, why: ticket.origin.why }) : ticket.joinedAt ? t("nightShift.addedByYou") : null;
-    return [t(ticket.why?.kind === "review-gate" ? "nightShift.gateWaiting" : (`nightShift.state_${ticket.state}` as MessageKey)), ticket.note, from].filter(Boolean).join(" · ");
+    return [t(stateKey(ticket)), ticket.note, from].filter(Boolean).join(" · ");
   };
   if (!items.length) return null;
   const reading = inspected ? (all.data ?? []).find((item) => item.id === inspected) : undefined;

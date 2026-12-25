@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { limitCause, looksOutOfBalance, looksRateLimited, resetTime } from "../src/limits.js";
+import { limitCause, looksLikeOutage, looksOutOfBalance, looksRateLimited, resetTime } from "../src/limits.js";
 
 // 2026-10-12 21:30 in Shanghai (UTC+8, no daylight saving)
 const NOW = Date.UTC(2026, 9, 12, 13, 30);
@@ -100,5 +100,31 @@ describe("resetTime", () => {
 
   it("ignores an unknown zone rather than failing", () => {
     expect(resetTime("resets 11pm (Mars/Olympus)", NOW)).not.toBeNull();
+  });
+});
+
+describe("an outage", () => {
+  it("is read from what engines and git say when the network or the provider is down", () => {
+    for (const text of [
+      "stopped: server_error — API Error: Your computer went to sleep mid-response.",
+      "API Error: Unable to connect to API (ECONNREFUSED)",
+      "TypeError: fetch failed",
+      "getaddrinfo ENOTFOUND api.anthropic.com",
+      "LLM request failed 503: upstream",
+      'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}',
+      "stream disconnected before completion",
+      "error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
+      "Selected model is at capacity. Please try a different model.",
+      "The operation was aborted due to timeout",
+      "origin is unreachable on the network (fatal: unable to access 'https://github.com/acme/docker-mcp-server/': Could not resolve host: github.com)",
+      "origin is unreachable on the network (ssh: connect to host github.com port 22: Operation timed out)",
+      "fatal: unable to access 'https://github.com/a/b/': Failed to connect to github.com port 443: Couldn't connect to server",
+      "ssh: connect to host github.com port 22: Operation timed out"
+    ]) expect(looksLikeOutage(text), text).toBe(true);
+  });
+
+  it("is not a refusal, a limit, an empty account or trouble with the work", () => {
+    for (const text of [null, "", "API Error: 401 authentication_error: connection closed", "HTTP 403 Forbidden", "429 too many requests, connection reset", "Credit balance is too low", "tests failed: 512 of 900", "MCP error -32000: Connection closed", "MCP server failed: connection closed", "connect ECONNREFUSED 127.0.0.1:5432", "Failed to connect to the docker API at unix:///var/run/docker.sock", "Unable to connect to API: Self-signed certificate detected", "invalid_request — prompt is too long", "The engine stopped without an error message."])
+      expect(looksLikeOutage(text), String(text)).toBe(false);
   });
 });

@@ -76,7 +76,7 @@ export type Halt = "stopped" | "deadline" | "budget" | "failures";
 export type Why =
   | { kind: "waits-merge" | "waits-upstream" | "upstream-stuck" | "waits-person" | "waits-accept" | "waits-outside" | "waits-elsewhere"; keys: string[] }
   | { kind: "halted"; halt: Halt }
-  | { kind: "asked" | "error" | "gate" | "merge-refused" | "merge-conflict" | "blocked"; text: string }
+  | { kind: "asked" | "error" | "outage" | "gate" | "merge-refused" | "merge-conflict" | "blocked"; text: string }
   | { kind: "found"; fromKey: string; text: string }
   | { kind: "switched"; from: string; to: string; cause: LimitCause }
   | { kind: "no-engine"; engine: string }
@@ -117,8 +117,10 @@ export interface ShiftTicket {
   waited?: { itemId: string; key: string; at: number; text: string };
   /** Its agent said so and the run could not wait: the reason it gives the person when it stops. */
   waitRefused?: { key: string; reason: WaitRefused; text: string };
-  /** What stopped it, while it is limited. `noEngine`: no other agent could take it, so it waits this one out. */
-  limit?: { cause: LimitCause; noEngine?: boolean };
+  /** What stopped it, while it is limited. `noEngine`: no other agent could take it, so it waits this one out. An outage is no agent's limit: another would meet it too. */
+  limit?: { cause: LimitCause | "outage"; noEngine?: boolean };
+  /** Times the network or the provider failed it, since it was last put in the queue. */
+  outages?: number;
   /** Oldest first; the last `to` is the agent it goes on with. */
   switches?: EngineSwitch[];
   /** Its agent's last word while it worked, for whoever takes over: a stop writes over the session's own. */
@@ -152,7 +154,7 @@ export interface ShiftStep {
   why: Why | null;
 }
 
-export type StepKind = "started" | "limited" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched";
+export type StepKind = "started" | "limited" | "outage" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched";
 
 export interface NightShift {
   id: string;
@@ -193,6 +195,8 @@ export interface TicketFacts {
   interrupted: boolean;
   /** Its session stopped because the agent's account has nothing left. */
   outOfBalance: boolean;
+  /** Its session stopped because the network or the provider was down. */
+  outage: boolean;
   /** In review with nothing in git to merge: the submission that awaits a verdict, null when none was made. Absent when git carries the delivery. */
   handover?: { submission: string | null };
 }
@@ -235,6 +239,10 @@ export const takeOverLine = (from: string, cause: LimitCause, said: string | und
 export const retryLine = "The auto run put this ticket back in its queue after it stopped, and its turn has come again: whatever it waited on has landed. Bring your branch up to date with the default branch first, then carry on from where the work stopped.";
 
 export const MAX_RESUMES = 5;
+/** Two minutes after the first outage, twice as long after each, half an hour at most: about three and a half hours in all. */
+export const OUTAGE_WAIT_MS = 2 * 60_000;
+export const OUTAGE_WAIT_MAX_MS = 30 * 60_000;
+export const MAX_OUTAGES = 10;
 /** Two minutes between looks at a pull request's checks, for an hour and a half. */
 export const MERGE_WAIT_MS = 2 * 60_000;
 export const MERGE_WAITS = 45;
@@ -247,7 +255,14 @@ export const OVERTIME_MS = 60 * 60_000;
 
 const WORKING = new Set<TicketState>(["running", "limited"]);
 
-function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean): ShiftTicket {
+/** The network or the provider went down under it: it is tried again in a while, and out of tries it failed like any other. */
+export function outage(t: ShiftTicket, text: string, now: number): ShiftTicket {
+  const outages = (t.outages ?? 0) + 1;
+  if (outages > MAX_OUTAGES) return { ...t, state: "failed", why: { kind: "error", text }, limitedUntil: null };
+  return { ...t, state: "limited", why: { kind: "outage", text }, limit: { cause: "outage" }, limitedUntil: now + Math.min(OUTAGE_WAIT_MS * 2 ** (outages - 1), OUTAGE_WAIT_MAX_MS), outages };
+}
+
+function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, stopped: boolean): ShiftTicket {
   if (t.state === "skipped" || t.state === "done") return t;
   if (f.status === null || f.status === "cancelled") return { ...t, state: "skipped", why: null };
   if (f.status === "done") return { ...t, state: "done", why: null, limitedUntil: null };
@@ -255,10 +270,18 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean): 
   if (f.status === "verifying") return { ...t, state: "delivered", why: t.state === "delivered" ? t.why : null, limitedUntil: null };
   if (t.state === "queued") return t;
 
-  if (f.parkedUntil !== null) return { ...t, state: "limited", limitedUntil: f.parkedUntil, why: null, limit: t.limit ?? { cause: "limit" } };
+  if (f.parkedUntil !== null) return { ...t, state: "limited", limitedUntil: f.parkedUntil, why: null, limit: t.limit && t.limit.cause !== "outage" ? t.limit : { cause: "limit" } };
   const s = f.session;
+  if (t.state === "limited" && t.limit?.cause === "outage" && !s?.blocked) {
+    const down = !s || s.state === "error" || s.state === "lost";
+    // Only the run would have tried it again, and a stopped one does not.
+    if (down && stopped) return { ...t, state: "failed", why: { kind: "error", text: t.why?.kind === "outage" ? t.why.text : "" }, limitedUntil: null };
+    // A terminal agent says it is idle after the failure too, and a session from before this attempt says nothing of it; only work or a question ends the wait.
+    const unheard = (s?.lastEventAt ?? 0) <= (t.nudgedAt ?? 0);
+    if (!stopped && (down || ((!s.headless || unheard) && (s.state === "idle" || (s.state === "waiting" && !s.asks))))) return t;
+  }
   // The limit has lifted, and a terminal agent waits for a word from Tomrade to go on.
-  if (t.state === "limited" && (!s || s.state === "error")) return t;
+  if (t.state === "limited" && (!s || (s.state === "error" && !f.outage))) return t;
   const since = t.nudgedAt ?? t.startedAt ?? now;
   if (!s) {
     // Stopped at a gate, it has no session and never will.
@@ -268,7 +291,11 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean): 
   if (s.blocked) return { ...t, state: "needs-you", why: { kind: "blocked", text: s.summary ?? "" } };
   // No clock lifts this, so it is no failure while another agent may take the ticket.
   if (s.state === "error" && f.outOfBalance && switching) return t.why?.kind === "no-engine" ? t : { ...t, state: "limited", limitedUntil: null, why: null, limit: { cause: "balance" } };
+  if (s.state === "error" && f.outage && !stopped && t.state !== "failed") return outage(t, s.summary ?? "", now);
   if (s.state === "error") return { ...t, state: "failed", why: { kind: "error", text: s.summary ?? "" } };
+  // The app closed on its background session. Cut off mid-turn it is taken up again; one that had turned to the person still waits for them.
+  if (s.state === "lost" && f.interrupted && !stopped && (t.state === "running" || (t.state === "needs-you" && !isFailure(t)))) return { ...t, state: "running", why: null };
+  if (s.state === "lost" && t.state === "needs-you") return t;
   if (s.state === "ended" || s.state === "lost") return { ...t, state: "failed", why: { kind: "ended" } };
   if (s.state === "waiting") return { ...t, state: "needs-you", why: s.asks ? { kind: "asked", text: s.summary ?? "" } : { kind: "stopped" } };
   // A background session rests idle once its run ended; a terminal one only went quiet.
@@ -278,8 +305,8 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean): 
 }
 
 /** A conflict its agent could not get past is the person's, however the agent stopped. */
-function settle(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean): ShiftTicket {
-  const next = read(t, f, now, switching);
+function settle(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, stopped: boolean): ShiftTicket {
+  const next = read(t, f, now, switching, stopped);
   if (t.conflictRetried && next.state === "failed") return { ...next, state: "needs-you", why: { kind: "conflict-unresolved" } };
   // It stopped as it was told to: what it said it waits on is the reason, not that it stopped.
   if (next.waitRefused && next.state === "needs-you" && next.why?.kind === "stopped") return { ...next, why: { kind: "wait-refused", ...next.waitRefused } };
@@ -294,7 +321,7 @@ const isFailure = (t: ShiftTicket) => t.state === "failed" || t.why?.kind === "c
  * A ticket that turned to the person with its session still there may go on: an agent that ended its turn waiting
  * on a long build picks up again, and so does one the person answers. What depends on it waits, and the run with it.
  */
-const mayGoOn = (t: ShiftTicket, f: TicketFacts): boolean => t.state === "needs-you" && !isFailure(t) && !!f.session && f.session.state !== "ended" && f.session.state !== "lost";
+const mayGoOn = (t: ShiftTicket, f: TicketFacts): boolean => t.state === "needs-you" && !isFailure(t) && !!f.session && f.session.state !== "ended";
 
 /** The whole of a shift's judgement: what the world now says of each ticket, and what to do next. */
 export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFacts, now: number): { shift: NightShift; actions: Action[] } {
@@ -303,7 +330,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   const switches = (t: ShiftTicket) => settingsFor(settings, t).whenLimited === "switch";
   let failStreak = shift.failStreak;
   let tickets = shift.tickets.map((t) => {
-    const next = settle(t, factsOf(t.itemId), now, switches(t));
+    const next = settle(t, factsOf(t.itemId), now, switches(t), shift.halt === "stopped");
     if (isFailure(next) && !isFailure(t)) failStreak += 1;
     else if ((next.state === "delivered" || next.state === "done") && t.state !== "delivered" && t.state !== "done") failStreak = 0;
     return next;
@@ -334,7 +361,8 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
       actions.push({ kind: "merge", itemId: t.itemId });
       return t;
     }
-    if (t.state === "limited" && t.limit && !t.limit.noEngine && switches(t)) {
+    const outaged = t.state === "limited" && t.limit?.cause === "outage";
+    if (t.state === "limited" && t.limit && !outaged && !t.limit.noEngine && switches(t)) {
       if (!halt) {
         actions.push({ kind: "switch", itemId: t.itemId });
         return t;
@@ -345,15 +373,16 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
         return outOfEngines(t, f.session?.engine ?? "");
       }
     }
-    const due = t.state === "limited" ? settingsFor(settings, t).mode === "terminal" && (t.limitedUntil ?? 0) <= now : t.state === "running" && f.interrupted && now - (t.nudgedAt ?? 0) > START_GRACE_MS;
+    const due = t.state === "limited" ? (outaged || settingsFor(settings, t).mode === "terminal") && (t.limitedUntil ?? 0) <= now : t.state === "running" && f.interrupted && now - (t.nudgedAt ?? 0) > START_GRACE_MS;
     if (!due || halt === "stopped") return t;
-    if (t.resumes >= MAX_RESUMES) {
+    // An outage has its own count, spent where it is met.
+    if (!outaged && t.resumes >= MAX_RESUMES) {
       failStreak += 1;
       return { ...t, state: "failed" as const, why: { kind: "resumes-spent" as const }, limitedUntil: null };
     }
     actions.push({ kind: "continue", itemId: t.itemId });
     const { limit: _lifted, ...going } = t;
-    return { ...going, state: "running" as const, resumes: t.resumes + 1, limitedUntil: null, nudgedAt: now };
+    return { ...going, state: "running" as const, why: null, resumes: t.resumes + (outaged ? 0 : 1), limitedUntil: null, nudgedAt: now };
   });
 
   const byId = new Map(tickets.map((t) => [t.itemId, t]));
@@ -446,7 +475,7 @@ export function stepsBetween(before: NightShift, after: NightShift, at: number):
     if (t.state === "done" && prior?.state !== "done" && t.approval) return [{ ...step("accepted"), why: t.approval === "accepted" ? { kind: "accepted-by-model" } : null }];
     if (prior?.state === t.state) return [];
     if (t.state === "running") return prior?.state === "queued" ? [step("started")] : [];
-    const kind = STEP_OF[t.state];
+    const kind = t.state === "limited" && t.limit?.cause === "outage" ? "outage" : STEP_OF[t.state];
     return kind ? [step(kind)] : [];
   });
 }

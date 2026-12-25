@@ -23,20 +23,22 @@ export const scrubRemoteOutput = (text: string): string => text.replace(/\/\/[^@
 /** A Tomrade credential helper that cannot run: git then ends with a vague "unable to access" that hides it. */
 const BROKEN_HELPER = /tomrade-credential.*(?:cannot execute|No such file or directory|Permission denied|not found)/i;
 
+const NETWORK = /Could not resolve host|(?:Connection|Operation) timed out|Connection (?:closed|reset)|No route to host|Failed to connect|Connection refused|Network is unreachable/i;
+
 export function remoteFailureDetail(stderr: string): string | null {
   const lines = scrubRemoteOutput(stderr)
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  // The helper's own line is the cause; the last line is only what git concluded from it.
-  return (lines.find((line) => BROKEN_HELPER.test(line)) ?? lines.at(-1))?.slice(0, 400) ?? null;
+  // The helper's own line is the cause, or ssh's; the last line is only what git concluded from it.
+  return (lines.find((line) => BROKEN_HELPER.test(line)) ?? (classifyRemoteFailure(stderr) === "network" ? lines.find((line) => NETWORK.test(line)) : undefined) ?? lines.at(-1))?.slice(0, 400) ?? null;
 }
 
 /** The remedy differs: credentials belong to a person; a network outage can be worked around locally. */
 export function classifyRemoteFailure(stderr: string): RemoteFailure {
   if (BROKEN_HELPER.test(stderr)) return "helper";
   if (/Authentication failed|could not read Username|Permission denied \(publickey\)|repository(?:\s+'[^']*'|\s+"[^"]*")?\s+not found|\b403\b|The requested URL returned error: 40[13]|Invalid username or token/i.test(stderr)) return "credentials";
-  if (/Could not resolve host|Connection timed out|Failed to connect|Connection refused|Network is unreachable/i.test(stderr)) return "network";
+  if (NETWORK.test(stderr)) return "network";
   if (/unable to access/i.test(stderr)) return "network";
   return "unknown";
 }

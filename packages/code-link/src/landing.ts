@@ -29,6 +29,8 @@ export type PrChecks = "none" | "pending" | "passed" | "failed" | "unknown";
 export interface PrStanding {
   checks: PrChecks;
   head: string | null;
+  /** GitHub could not be asked just now: worth another look, where any other `unknown` is an answer. */
+  unread?: true;
 }
 
 /** Which commit a merge is for. */
@@ -38,6 +40,9 @@ export interface MergeOptions {
   /** Merge what the agent just handed over, as the person asked for beforehand: there is no earlier look to hold it to. */
   handedOver?: boolean;
 }
+
+/** What gh says when asking again would get the same answer: no sign-in, no access, no such pull request. */
+const DEFINITE = /auth login|HTTP 40[134]\b|not accessible|could not resolve to an? /i;
 
 interface CheckRollup {
   status?: string | null;
@@ -265,8 +270,8 @@ export class Landing {
       const env = await this.ctx.github.environment(this.git, cwd);
       const view = JSON.parse(await exec("gh", ["pr", "view", pr.prUrl, "--json", "statusCheckRollup,headRefOid"], cwd, env)) as { statusCheckRollup?: CheckRollup[]; headRefOid?: string };
       return view.headRefOid ? { checks: rollupChecks(view.statusCheckRollup ?? []), head: view.headRefOid } : only("unknown");
-    } catch {
-      return only("unknown");
+    } catch (err) {
+      return { ...only("unknown"), ...(DEFINITE.test(errorMessage(err)) ? {} : { unread: true }) };
     }
   }
 

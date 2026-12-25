@@ -768,6 +768,17 @@ describe("starting a ticket", () => {
     expect(ctx.items.list({ projectId: project.id }).some((i) => i.labels.includes(BOOTSTRAP_LABEL))).toBe(false);
   });
 
+  it("starts nothing in a repository it has not read while the network is down, and names ssh's own line", async () => {
+    const source = codeRepo();
+    const world = await machine(source, { gitBinary: gitWithFailure("ls-remote", "ssh: connect to host github.com port 22: Operation timed out") });
+    const { codeLink, ctx, project, repo, ticket } = world;
+    await ctx.repos.setCheckout(repo!.remote, source.checkout);
+    const item = ticket("Offline");
+    await codeLink.scan(project.id);
+    codeLink.store.upsertRepoState(project.id, repo!.id, { readiness: "unknown" });
+    expect(await codeLink.start(project.id, item.id, { mode: "run" })).toMatchObject({ ok: false, gate: "remote", message: expect.stringContaining("Operation timed out") });
+  });
+
   it("refuses a scaffolded repository when the live probe reports a credential failure", async () => {
     const source = codeRepo();
     const world = await machine(source, { gitBinary: gitWithFailure("ls-remote", "remote: Repository not found.") });
