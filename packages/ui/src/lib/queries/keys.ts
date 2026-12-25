@@ -192,7 +192,7 @@ export const keys = {
     changesAll: (projectId: string) => ["codeLink", projectId, "changes"] as const,
     changesSummary: (projectId: string, itemId: string) => ["codeLink", projectId, "changesSummary", itemId] as const,
     // Asked of GitHub, so not under the project's prefix: a change here is no reason to ask again.
-    prChecks: (projectId: string, itemId: string) => ["prChecks", projectId, itemId] as const,
+    prChecks: (projectId: string, itemId: string, card: string) => ["prChecks", projectId, itemId, card] as const,
     terminalWindow: (projectId: string) => ["codeLink", projectId, "terminalWindow"] as const,
     /** The look back's first page (`query` empty), or its search by title and ticket, `limit` rows: read again as sessions and conversations change. */
     review: (projectId: string, query: string, limit = 0) => ["codeLink", projectId, "review", query, limit] as const,

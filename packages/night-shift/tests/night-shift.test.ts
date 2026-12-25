@@ -2305,8 +2305,8 @@ describe("its own word on agent reviews", () => {
       t.reviews.stands = { state: "waiting" };
       await t.s.tick();
       expect(t.code.merges).toEqual([]);
-      expect(t.ticket()).toMatchObject({ state: "delivered", merge: "waiting", mergeWaits: 1 });
-      t.reviews.stands = { state: "clear" };
+      expect(t.ticket()).toMatchObject({ state: "delivered", merge: "waiting", mergeWaits: 0, reviewWaits: 1 });
+      t.reviews.stands = { state: "clear", head: "sha-1" };
       await t.s.tick(Date.now() + 3 * 60_000);
       expect(t.code.merges).toEqual([t.a.id]);
       expect(t.reviews.asked).toEqual(["sha-1", "sha-1"]);
@@ -2338,6 +2338,40 @@ describe("its own word on agent reviews", () => {
       for (let i = 0; i < 60 && t.ticket().merge !== "refused"; i += 1) await t.s.tick(Date.now() + i * 3 * 60_000);
       expect(t.ticket()).toMatchObject({ merge: "refused", why: { kind: "review-timeout" } });
       expect(t.code.merges).toEqual([]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("counts neither the wait behind other tickets' reviews nor looks at an older commit against it", async () => {
+    const t = await delivered();
+    try {
+      let at = Date.now();
+      const looks = async (times: number) => { for (let i = 0; i < times; i += 1) await t.s.tick((at += 3 * 60_000)); };
+      t.reviews.stands = { state: "waiting", queued: true };
+      await looks(60);
+      expect(t.ticket()).toMatchObject({ merge: "waiting", reviewWaits: 0, reviewQueued: 60 });
+      t.reviews.stands = { state: "waiting" };
+      await looks(40);
+      t.code.head = "sha-2";
+      await looks(40);
+      expect(t.ticket()).toMatchObject({ merge: "waiting", mergeHead: "sha-2", reviewWaits: 40, reviewQueued: 0 });
+      t.reviews.stands = { state: "clear", head: "sha-2" };
+      await looks(1);
+      expect(t.code.heads).toEqual(["sha-2"]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("names the reviewed commit where there is no pull request to name one", async () => {
+    const t = await delivered();
+    try {
+      t.code.head = null as never;
+      t.code.checks = "none";
+      t.reviews.stands = { state: "clear", head: "tip" };
+      await t.s.tick();
+      expect(t.code.heads).toEqual(["tip"]);
     } finally {
       await t.ctx.fiber.dispose();
     }

@@ -110,12 +110,12 @@ const SECTION: SettingsSection<Prefs> = {
 
 /** How often a review's findings go to the agent by themselves for one delivery of a ticket; past that they wait on the person. */
 export const MAX_ROUNDS = 3;
-/** How often in a row an automatic review may fail to start on a commit before a merge stops waiting for it. */
-const START_TRIES = 2;
 
 export interface ChangeReviewConfig {
   /** How long after a ticket or its code changed the look for tickets to review waits, so a burst of changes is one look. */
   autoDelayMs?: number;
+  /** How long an automatic review may go on failing to start on a commit before a merge stops waiting for it. */
+  startTroubleMs?: number;
 }
 
 /** Where a ticket's comments would go: its session's terminal pane, its background conversation, or nowhere Tomrade can reach. */
@@ -125,9 +125,10 @@ export type ReviewTarget = { kind: "terminal" | "conversation"; sessionId: strin
 export type ReviewStanding =
   /** Reviews do not start by themselves for this ticket: nothing to wait for. */
   | { state: "off" }
-  /** A review of it is due, going, or being handed to the ticket's agent. */
-  | { state: "waiting" }
-  | { state: "clear" }
+  /** A review of it is due, going, or being handed to the ticket's agent. `queued`: another ticket's review goes first. */
+  | { state: "waiting"; queued?: true }
+  /** `head`: the commit the review read. */
+  | { state: "clear"; head: string }
   /** Open findings of severity error on it. */
   | { state: "errors"; errors: number }
   /** No review vouches for it, and none will by itself. */
@@ -207,19 +208,20 @@ export class ChangeReview extends Service {
   private readonly looks = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly looking = new Map<string, Promise<void>>();
   private readonly runs = new Set<RunReviewPrefs>();
-  /** Automatic reviews the app closed under, and those of them whose commit is due one again since a merge waits on it. */
-  private readonly interrupted = new Set<string>();
+  private readonly startTroubleMs: number;
+  /** Automatic reviews the app closed under whose commit is due one again, since a merge waits on it. */
   private readonly redo = new Set<string>();
   /** Reviews whose findings are on their way to the ticket's agent. */
   private readonly handing = new Set<string>();
-  /** Automatic reviews that could not start, by ticket: at which tips, how often in a row, and why. */
-  private readonly unstarted = new Map<string, { tips: string; times: number; why: string }>();
+  /** Automatic reviews that could not start, by ticket: at which tips, since when, and why. */
+  private readonly unstarted = new Map<string, { tips: string; since: number; why: string }>();
 
   constructor(ctx: Context, config: ChangeReviewConfig = {}) {
     super(ctx, "changeReview");
     this.home = ctx;
     this.store = new ReviewStore((projectId) => ctx.db.for(projectId));
     this.autoDelayMs = config.autoDelayMs ?? 2000;
+    this.startTroubleMs = config.startTroubleMs ?? 10 * 60_000;
   }
 
   [Service.init]() {
@@ -320,6 +322,19 @@ export class ChangeReview extends Service {
       this.home.emit("changeReview/changed", projectId, itemId);
     }
     return kept;
+  }
+
+  /** Whether a conversation is a review going now, held to the commits it started from. */
+  reads(projectId: string, threadId: string): boolean {
+    return this.store.reviewOfThread(projectId, threadId)?.state === "running";
+  }
+
+  /** What a review was just shown: a branch that is elsewhere than when it started leaves it speaking for no one commit. */
+  noteRead(projectId: string, itemId: string, threadId: string, linkId: string, head: string | null): void {
+    const review = this.store.reviewOfThread(projectId, threadId);
+    const read = review?.heads[linkId];
+    if (!review || review.itemId !== itemId || review.state !== "running" || !read || read.strayed || read.head === head) return;
+    this.store.patchReview(projectId, review.id, { heads: { ...review.heads, [linkId]: { ...read, strayed: true } } });
   }
 
   /** Null when the comment is not there. */
@@ -707,8 +722,7 @@ export class ChangeReview extends Service {
     for (const review of this.store.runningReviews(projectId)) {
       if (live.has(review.threadId) || agent.store.pending(projectId, review.threadId)) continue;
       const findings = this.store.of(projectId, review.itemId).filter((comment) => comment.finding?.reviewId === review.id).length;
-      this.store.patchReview(projectId, review.id, { state: "failed", findings, error: this.words()("reviewInterrupted"), endedAt: Date.now() });
-      if (review.askedBy === "auto") this.interrupted.add(review.id);
+      this.store.patchReview(projectId, review.id, { state: "failed", findings, error: this.words()("reviewInterrupted"), interrupted: true, endedAt: Date.now() });
       this.home.emit("changeReview/changed", projectId, review.itemId);
     }
   }
@@ -752,7 +766,7 @@ export class ChangeReview extends Service {
           return;
         } catch (error) {
           const before = this.unstarted.get(item.id);
-          this.unstarted.set(item.id, { tips, times: before?.tips === tips ? before.times + 1 : 1, why: errorMessage(error) });
+          this.unstarted.set(item.id, { tips, since: before?.tips === tips ? before.since : Date.now(), why: errorMessage(error) });
           this.home.logger("change-review").warn("%s was not reviewed: %s", item.key, errorMessage(error));
         }
       }
@@ -785,26 +799,27 @@ export class ChangeReview extends Service {
     const w = this.words();
     const at = head ?? (await this.home.codeLink.changes(projectId, itemId, { linkId: links[0]!.id }).catch(() => null))?.head ?? null;
     const reviews = this.store.reviews(projectId, itemId).filter((review) => review.delivery === links[0]!.delivery);
-    const ofIt = at ? reviews.filter((review) => Object.values(review.heads).some((read) => read.head === at)) : [];
+    const ofIt = at ? reviews.filter((review) => Object.values(review.heads).some((read) => read.head === at && !read.strayed)) : [];
     // One that said what it came to stands, though a later one of the same commit broke off.
-    const last = ofIt.find((review) => review.state === "running" || (review.state === "done" && review.reported !== false)) ?? ofIt[0];
-    if (!last || this.interrupted.has(last.id)) {
+    const said = (review: AgentReview) => review.reported === true || !!review.findings;
+    const last = ofIt.find((review) => review.state === "running" || (review.state === "done" && said(review))) ?? ofIt[0];
+    if (!last || (last.interrupted && last.askedBy === "auto")) {
       if (reviews.some((review) => review.state === "running")) return { state: "waiting" };
       const failed = this.unstarted.get(itemId);
-      if (failed && failed.times >= START_TRIES && failed.tips === this.tips(projectId, itemId)) return { state: "unfinished", why: failed.why };
+      if (failed && Date.now() - failed.since >= this.startTroubleMs && failed.tips === this.tips(projectId, itemId)) return { state: "unfinished", why: failed.why };
       if (last) this.redo.add(last.id);
       if (await this.reviewDue(projectId, item)) {
         this.schedule(projectId);
-        return { state: "waiting" };
+        return { state: "waiting", ...(this.store.runningReviews(projectId).length ? { queued: true as const } : {}) };
       }
-      return { state: "unfinished", why: this.store.reviews(projectId, itemId).some((review) => review.held) ? w("reviewHeld") : w("reviewElsewhere") };
+      return { state: "unfinished", why: w(reviews.some((review) => review.held) ? "reviewHeld" : "reviewElsewhere") };
     }
     if (last.state === "running" || this.handing.has(last.id)) return { state: "waiting" };
     if (last.state !== "done") return { state: "unfinished", why: last.error ?? w("reviewStopped") };
-    if (last.reported === false) return { state: "unfinished", why: w("reviewSilent") };
+    if (!said(last)) return { state: "unfinished", why: w("reviewSilent") };
     const ids = new Set(ofIt.map((review) => review.id));
     const errors = this.store.of(projectId, itemId).filter((c) => c.state === "open" && c.finding?.severity === "error" && !!c.finding.reviewId && ids.has(c.finding.reviewId)).length;
-    return errors ? { state: "errors", errors } : { state: "clear" };
+    return errors ? { state: "errors", errors } : { state: "clear", head: at! };
   }
 
   /** Whether a delivered ticket should be reviewed now without being asked: its commit is unreviewed, nobody is at it, and the person is not owed a look first. */
@@ -823,7 +838,7 @@ export class ChangeReview extends Service {
       for (const link of links) {
         const read = last.heads[link.id];
         const tip = link.headSha && (link.headSha === read?.head || link.headSha === read?.seen) ? read!.head : ((await this.home.codeLink.changes(projectId, item.id, { linkId: link.id }).catch(() => null))?.head ?? null);
-        if (tip && tip !== read?.head) moved = true;
+        if (tip && (tip !== read?.head || read.strayed)) moved = true;
       }
       if (!moved) return false;
       if (this.rounds(projectId, last) >= MAX_ROUNDS) {

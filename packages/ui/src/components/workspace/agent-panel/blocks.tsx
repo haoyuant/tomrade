@@ -440,7 +440,7 @@ export function MergeBlock({ card, projectId, threadId, onOpenIssue }: { card: M
   const busy = merge.isPending || resolve.isPending || (pending && card.state === "offered");
   const conflict = card.state === "refused" && card.cause === "conflict";
   const undecided = card.state === "offered" || card.state === "refused" || card.state === "waiting";
-  const checks = usePrChecks(projectId, card.itemId, undecided && !!card.prUrl).data;
+  const checks = usePrChecks(projectId, card.itemId, card.state, undecided && !!card.prUrl).data;
   return (
     <div className="tool-card" data-testid="merge-offer" data-state={card.state}>
       <div className="tool-head">

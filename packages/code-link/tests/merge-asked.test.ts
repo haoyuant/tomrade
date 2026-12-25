@@ -66,7 +66,13 @@ async function working(opts: { autoMerge?: boolean; lookMs?: number; device?: st
   codeLink.store.patchSession(projectId, session.id, { state: "ended" });
   const status = (to: "doing" | "verifying" | "done") => void bag.items.update(projectId, item.id, { status: to }, "human");
   const card = () => agent.store.cards(projectId, thread.id).find((c) => c.schema === "merge")?.data as MergeCard | undefined;
-  return { ctx: bag.ctx, codeLink, projectId, itemId: item.id, key: item.key, thread, status, deliver: () => status("verifying"), card };
+  /** The ticket started once more, in a session of its own. */
+  const again = (over: { autoMerge: boolean; state: "ended" | "running" }) => {
+    const { id } = codeLink.store.createSession(projectId, { repoId: repo.id, delivery: link.delivery, branch: link.branch, itemIds: [item.id], mode: "headless", agent: "chatty", threadId: null, requestedBy: thread.id, autoMerge: over.autoMerge, device: hub.deviceId });
+    codeLink.store.patchSession(projectId, id, { state: over.state });
+    return id;
+  };
+  return { again, ctx: bag.ctx, codeLink, projectId, itemId: item.id, key: item.key, thread, status, deliver: () => status("verifying"), card };
 }
 
 describe.skipIf(process.platform === "win32")("a merge asked for beforehand", () => {
@@ -85,6 +91,49 @@ describe.skipIf(process.platform === "win32")("a merge asked for beforehand", ()
     const looked = count("view");
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(count("view")).toBe(looked);
+  });
+
+  it("does not take the first check to pass for all of them", async () => {
+    const t = await working({ lookMs: 400 });
+    pr(GREEN);
+    t.deliver();
+    await expect.poll(() => t.card()?.state).toBe("waiting");
+    pr([...GREEN, ...RED]);
+    await expect.poll(() => t.card()?.state, { timeout: 5_000 }).toBe("refused");
+    expect(merged()).toEqual([]);
+  });
+
+  it("ends when the ticket is started again without the wish, and the card asks instead", async () => {
+    const t = await working();
+    pr(RUNNING);
+    t.deliver();
+    await expect.poll(() => t.card()?.state).toBe("waiting");
+    t.again({ autoMerge: false, state: "ended" });
+    pr(GREEN);
+    await expect.poll(() => t.card()?.state).toBe("offered");
+    expect(merged()).toEqual([]);
+  });
+
+  it("holds while an agent is back at work on the ticket", async () => {
+    const t = await working();
+    pr(RUNNING);
+    t.deliver();
+    await expect.poll(() => t.card()?.state).toBe("waiting");
+    const session = t.again({ autoMerge: true, state: "running" });
+    pr(GREEN);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(merged()).toEqual([]);
+    t.codeLink.store.patchSession(t.projectId, session, { state: "ended" });
+    await expect.poll(() => t.card()?.state).toBe("merged");
+  });
+
+  it("says what is missing where the checks cannot be asked for at all", async () => {
+    const t = await working();
+    pr(GREEN);
+    vi.spyOn(t.ctx.repos, "checkout").mockReturnValue({ checkout: null } as never);
+    t.deliver();
+    await expect.poll(() => t.card()?.state).toBe("refused");
+    expect(t.card()).toMatchObject({ cause: "no-checkout", message: expect.stringContaining("no checkout") });
   });
 
   it("is not made on red checks: the card says why, and it waits on the person", async () => {
@@ -145,6 +194,7 @@ describe.skipIf(process.platform === "win32")("a merge asked for beforehand", ()
     t.deliver();
     await expect.poll(() => t.card()?.state).toBe("waiting");
     t.status("doing");
+    await expect.poll(() => t.card()?.state).toBe("offered");
     pr(GREEN);
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(merged()).toEqual([]);
@@ -200,9 +250,11 @@ describe.skipIf(process.platform === "win32")("a merge asked for beforehand", ()
 
   it("is not taken up by another machine's Tomrade", async () => {
     const t = await working({ device: "elsewhere" });
-    await restarted(t);
+    pr(GREEN);
+    t.deliver();
+    t.ctx.emit("db/opened", t.projectId);
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(merged()).toEqual([]);
-    expect(t.card()?.state).toBe("waiting");
+    expect(t.card()?.state).toBe("offered");
   });
 });

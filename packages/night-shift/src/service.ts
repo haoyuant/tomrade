@@ -22,7 +22,7 @@ import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js"
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
-import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, NO_CHECKS_WAIT_MS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
+import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
 import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
@@ -1247,18 +1247,20 @@ export class NightShifts extends Service {
     try {
       const { checks, head, unread, early } = await this.home.codeLink.prStanding(shift.projectId, ticket.itemId);
       if (this.stopped(shift)) return null;
-      const lookAgain = (spent: "checks-timeout" | "checks-unknown" | "review-timeout" = "checks-timeout", inMs = MERGE_WAIT_MS) => (ticket.mergeWaits >= MERGE_WAITS ? refuse({ kind: spent }) : patch({ merge: "waiting", mergeAt: now + inMs, mergeWaits: ticket.mergeWaits + 1 }));
+      const looks = head && head !== ticket.mergeHead ? { mergeHead: head, mergeWaits: 0, reviewWaits: 0, reviewQueued: 0 } : { mergeWaits: ticket.mergeWaits, reviewWaits: ticket.reviewWaits ?? 0, reviewQueued: ticket.reviewQueued ?? 0 };
+      const lookAgain = (spent: "checks-timeout" | "checks-unknown" | "review-timeout" = "checks-timeout", inMs = MERGE_WAIT_MS, count: "mergeWaits" | "reviewWaits" | "reviewQueued" = "mergeWaits") =>
+        looks[count] >= (count === "reviewQueued" ? REVIEW_QUEUE_WAITS : MERGE_WAITS) ? refuse({ kind: spent }) : patch({ ...looks, merge: "waiting", mergeAt: now + inMs, [count]: looks[count] + 1 });
       if (checks === "failed") return refuse({ kind: "checks-failed" });
       if (unread) return lookAgain("checks-unknown");
       if (checks === "unknown") return refuse({ kind: "checks-unknown" });
       if (checks === "pending") return lookAgain();
-      if (early) return lookAgain("checks-timeout", NO_CHECKS_WAIT_MS);
+      if (early) return lookAgain("checks-timeout", LISTED_WAIT_MS);
       const review = await this.home.get("changeReview")?.standing(shift.projectId, ticket.itemId, head);
       if (this.stopped(shift)) return null;
-      if (review?.state === "waiting") return lookAgain("review-timeout");
+      if (review?.state === "waiting") return lookAgain("review-timeout", MERGE_WAIT_MS, review.queued ? "reviewQueued" : "reviewWaits");
       if (review?.state === "errors") return refuse({ kind: "review-errors", n: review.errors });
       if (review?.state === "unfinished") return refuse({ kind: "review-unfinished", text: review.why });
-      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, { head });
+      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, { head: head ?? (review?.state === "clear" ? review.head : null) });
       if (merged.merged) return patch({ merge: "merged", mergeAt: null, why: null });
       // Commits pushed since have checks of their own to wait for.
       if (merged.cause === "moved") return lookAgain();

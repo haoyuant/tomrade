@@ -12,7 +12,7 @@ vi.mock("~/lib/i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("~/lib/codeLink", () => ({
   useMergeTicket: () => ({ isPending: false }),
   useResolveMerge: () => ({ isPending: false }),
-  usePrChecks: (_projectId: string, _itemId: string, enabled: boolean) => (asked.enabled.push(enabled), { data: enabled ? asked.checks : undefined })
+  usePrChecks: (_projectId: string, _itemId: string, _card: string, enabled: boolean) => (asked.enabled.push(enabled), { data: enabled ? asked.checks : undefined })
 }));
 // What else the card's module draws with, none of it on a merge card.
 vi.mock("~/lib/queries/items", () => ({ useItems: () => ({ data: [] }) }));

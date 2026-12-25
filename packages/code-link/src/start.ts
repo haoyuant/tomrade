@@ -403,7 +403,7 @@ export class Starter {
     if (mode === "terminal") agent.hold(projectId, thread.id);
     if (continued && (session.blocked || session.state === "error")) store.patchSession(projectId, session.id, { blocked: null, state: "idle", activity: null });
     // A continued session answers to whoever asked last, and merges by itself only if asked to this time.
-    if (live && opts.requestedBy && (live.requestedBy !== opts.requestedBy || live.autoMerge !== !!opts.autoMerge)) store.patchSession(projectId, session.id, { requestedBy: opts.requestedBy, autoMerge: !!opts.autoMerge });
+    if (live && ((opts.requestedBy && live.requestedBy !== opts.requestedBy) || live.autoMerge !== !!opts.autoMerge)) store.patchSession(projectId, session.id, { ...(opts.requestedBy ? { requestedBy: opts.requestedBy } : {}), autoMerge: !!opts.autoMerge });
     const artifactDir = ctx.get("storage")?.artifactDirFor(projectId) ?? null;
     const decisions = artifactDir ? listDecisions(artifactDir) : [];
     const completionPolicy = ctx.codeLink.completionPolicy(projectId, item);

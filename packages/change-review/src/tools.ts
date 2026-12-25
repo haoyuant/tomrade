@@ -1,6 +1,6 @@
 import type { Context } from "cordis";
 import { z } from "zod";
-import type {} from "@tomradex/code-link";
+import type { ChangesView } from "@tomradex/code-link";
 import type {} from "@tomradex/items";
 import { defineTool, requireProjectId } from "@tomradex/tools";
 import type {} from "./service.js";
@@ -33,8 +33,14 @@ export function registerReviewTools(ctx: Context): void {
         const projectId = requireProjectId("read_review_changes", args.projectId, inv);
         const item = ticket(ctx, projectId, args.key);
         const opts = { linkId: args.linkId, ...(args.runId ? { scope: { kind: "run" as const, id: args.runId } } : {}) };
-        if (!args.path) return ctx.codeLink.changes(projectId, item.id, opts);
+        const noted = (view: ChangesView | null) => {
+          if (view && inv.run && !args.runId) ctx.changeReview.noteRead(projectId, item.id, inv.run.threadId, view.linkId, view.head);
+          return view;
+        };
+        if (!args.path) return noted(await ctx.codeLink.changes(projectId, item.id, opts));
         const file = await ctx.codeLink.changeFile(projectId, item.id, { ...opts, path: args.path, full: true });
+        // A file's lines come without their commit; only a review Tomrade started is held to one.
+        if (inv.run && !args.runId && ctx.changeReview.reads(projectId, inv.run.threadId)) noted(await ctx.codeLink.changes(projectId, item.id, opts));
         // A picture's bytes are for a person's eyes.
         return file?.image ? { ...file, image: undefined } : file;
       }

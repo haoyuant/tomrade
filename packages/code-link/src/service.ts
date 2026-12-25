@@ -248,9 +248,9 @@ declare module "@tomradex/ipc" {
     "codeLink.openPr": (projectId: string, itemId: string) => OpenPrResult;
     /** A repository with no remote: merge the ticket's branch into the default branch on this machine. */
     "codeLink.mergeLocal": (projectId: string, itemId: string) => MergeLocalResult;
-    /** Land the ticket's delivery on the person's word: the pull request through gh, or the branch here without a remote. A conflict goes back to its session by itself. */
     /** How the checks on the ticket's open pull request stand; null without one. A commit too new to have any reads as `pending`. */
     "codeLink.prChecks": (projectId: string, itemId: string) => PrChecks | null;
+    /** Land the ticket's delivery on the person's word: the pull request through gh, or the branch here without a remote. A conflict goes back to its session by itself. */
     "codeLink.merge": (projectId: string, itemId: string) => MergeLocalResult & { resolving?: boolean };
     /** Start several tickets headless from a conversation, with one configuration. */
     "codeLink.startTickets": (projectId: string, request: StartBatchRequest) => StartBatchEntry[];
@@ -367,7 +367,7 @@ export const CodeLinkConfig = z.preprocess(
     hiddenScanMs: z.number().int().min(0).default(600_000),
     /** How often sessions are checked against the clock and their process; 0 turns it off. */
     sweepMs: z.number().int().min(0).default(5_000),
-    /** How long between looks at the checks a merge asked for beforehand waits on, and how long a commit goes without any before it counts as having none. */
+    /** How long between looks at the checks a merge asked for beforehand waits on, and how long after a commit is first seen its list of checks counts as whole. */
     mergeLookMs: z.number().int().min(0).default(60_000),
     /** How often finished tickets' worktrees are looked at for removal; 0 turns it off, with the pass a finished ticket asks for. */
     worktreeSweepMs: z.number().int().min(0).default(3_600_000),
@@ -621,7 +621,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       reevaluate: (projectId, itemId, repoId) => this.reevaluate(projectId, itemId, repoId),
       scan: (projectId) => this.scan(projectId),
       worktreeOf: (projectId, itemId) => this.worktreeOf(projectId, itemId),
-      noChecksMs: this.config.mergeLookMs
+      listedMs: this.config.mergeLookMs
     });
     this.changesReader = new Changes({ ctx: this.ctx, store: this.store, git: this.git, binary: this.config.gitBinary, worktreeOf: (projectId, itemId) => this.worktreeOf(projectId, itemId) });
     this.repoConnect = new RepoConnect({
@@ -1971,38 +1971,61 @@ export class CodeLink extends Service implements CodeLinkReader {
 
   /**
    * A merge asked for before the work was in, which nobody watches: it goes through once the pull request's checks pass,
-   * and is the person's again when they fail, cannot be read, or do not finish. It ends when the ticket leaves Verifying.
+   * and is the person's again when they fail, cannot be read, or do not finish. It ends when the ticket leaves Verifying
+   * or is started again without the wish, and holds while an agent is back at work on it.
    */
   private async landAsked(projectId: string, itemId: string, looks = 0): Promise<void> {
     const turn: { timer?: NodeJS.Timeout } = {};
     clearTimeout(this.asked.get(itemId)?.timer);
     this.asked.set(itemId, turn);
-    const standing = await this.landing.prStanding(projectId, itemId);
+    // The session that hands over is still in its turn at the first look.
+    const busy = () => looks > 0 && this.ctx.db.has(projectId) && this.atWork(projectId, itemId);
+    const read = busy() ? null : await this.landing.prStanding(projectId, itemId);
     if (this.asked.get(itemId) !== turn) return;
     const item = this.ctx.db.has(projectId) ? this.ctx.items.get(projectId, itemId) : null;
-    if (item?.status !== "verifying") {
+    if (item?.status !== "verifying" || !this.wantsMerge(projectId, itemId)) {
       this.asked.delete(itemId);
-      if (item?.status === "done") this.reportMerge(projectId, item, "merged", this.words()("merged"));
+      if (!item) return;
+      const landed = this.currentLinks(projectId, itemId).some((l) => !!l.mergedSha || l.prState === "merged");
+      this.reportMerge(projectId, item, landed ? "merged" : "offered", landed ? this.words()("merged") : undefined);
       return;
     }
+    const standing = busy() ? null : read;
     const w = this.words();
-    const { checks, head, unread, early } = standing;
-    const leave = (message: string) => {
+    const leave = (message: string, cause: MergeCause = "checks") => {
       this.asked.delete(itemId);
-      this.leaveMerge(projectId, item, message, "checks");
+      this.leaveMerge(projectId, item, message, cause);
     };
     const again = () => {
-      if (looks >= MERGE_LOOKS) return leave(w(unread ? "mergeChecksUnread" : "mergeChecksLate"));
+      if (standing && looks >= MERGE_LOOKS) return leave(w(standing.unread ? "mergeChecksUnread" : "mergeChecksLate"));
       this.asked.set(itemId, turn);
       this.reportMerge(projectId, item, "waiting");
-      turn.timer = setTimeout(() => void this.landAsked(projectId, itemId, looks + 1).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`)), this.config.mergeLookMs);
+      turn.timer = setTimeout(() => void this.landAsked(projectId, itemId, standing ? looks + 1 : looks).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`)), this.config.mergeLookMs);
       turn.timer.unref?.();
     };
+    if (!standing) return again();
+    const { checks, head, unread, early } = standing;
     if (checks === "failed") return leave(w("mergeChecksFailed"));
     if (checks === "pending" || early || unread) return again();
-    if (checks === "unknown") return leave(w("mergeChecksUnread"));
+    if (checks === "unknown") {
+      // Without a commit to name nothing merges: this only says what is missing, gh or a checkout or the pull request.
+      const { message, cause } = await this.landing.merge(projectId, itemId, { head: null });
+      return cause && cause !== "refused" ? leave(message, cause) : leave(w("mergeChecksUnread"));
+    }
     const result = await this.land(projectId, itemId, { handedOver: true, ...(head ? { head } : {}) });
     if (head && result.cause === "moved" && !this.asked.has(itemId)) again();
+  }
+
+  /** Whether the ticket's newest session was started to merge once done: a later start without the wish takes it back. */
+  private wantsMerge(projectId: string, itemId: string): boolean {
+    const delivery = this.store.activeDelivery(projectId, itemId) ?? this.store.currentDelivery(projectId, itemId);
+    const newest = delivery ? this.store.sessions(projectId, { itemId, delivery: delivery.sequence }).sort((a, b) => b.startedAt - a.startedAt)[0] : null;
+    return !!newest?.autoMerge && newest.device === this.ctx.hub.deviceId;
+  }
+
+  private atWork(projectId: string, itemId: string): boolean {
+    if (this.ctx.get("agent")?.activeRuns().some(({ thread }) => thread.projectId === projectId && thread.itemId === itemId)) return true;
+    return this.store.sessions(projectId, { itemId, live: true }).some((s) => s.state === "running");
   }
 
   /** Merges that waited on their checks when the app closed go on waiting; another machine's stay with it. */
@@ -2012,9 +2035,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     for (const item of this.ctx.items.list({ projectId, status: "verifying" })) {
       const talked = this.mergeThreadsOf(projectId, item.id);
       if (!talked || this.asked.has(item.id)) continue;
-      const here = this.store.sessions(projectId, { itemId: item.id, delivery: talked.delivery }).some((s) => s.autoMerge && s.device === this.ctx.hub.deviceId);
       const id = this.mergeCardId(item.id, talked.delivery);
-      if (!here || !talked.threadIds.some((threadId) => (agent.store.cards(projectId, threadId).find((c) => c.id === id)?.data as MergeCard | undefined)?.state === "waiting")) continue;
+      if (!this.wantsMerge(projectId, item.id) || !talked.threadIds.some((threadId) => (agent.store.cards(projectId, threadId).find((c) => c.id === id)?.data as MergeCard | undefined)?.state === "waiting")) continue;
       void this.landAsked(projectId, item.id).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`));
     }
   }
@@ -2049,7 +2071,7 @@ export class CodeLink extends Service implements CodeLinkReader {
   /** What the ticket's pull request's checks say right now; read, not waited for. */
   async prChecks(projectId: string, itemId: string): Promise<PrChecks> {
     const { checks, early } = await this.landing.prStanding(projectId, itemId);
-    return early ? "pending" : checks;
+    return early && checks === "none" ? "pending" : checks;
   }
 
   /** The same for a merge card, which has nothing to show without an open pull request. */
@@ -2164,12 +2186,11 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (!card.prUrl && this.store.repoState(projectId, link!.repoId)?.remote !== "none") return;
     this.placeMergeCard(projectId, item, talked, card, false);
     // The person said, when asking for the work, to merge it once in: no question, the card reports the outcome.
-    const wanted = this.store.sessions(projectId, { itemId: item.id, delivery: talked.delivery }).some((s) => s.autoMerge);
-    if (wanted) void this.landAsked(projectId, item.id).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`));
+    if (this.wantsMerge(projectId, item.id)) void this.landAsked(projectId, item.id).catch((err) => this.ctx.logger.warn(`auto-merge of ${item.key} failed: ${errorMessage(err)}`));
   }
 
   /** Every merge card on the delivery shows how the merge went; a conversation without one is not told. */
-  private reportMerge(projectId: string, item: Item, state: "merged" | "refused" | "waiting", message?: string, cause?: MergeCause): void {
+  private reportMerge(projectId: string, item: Item, state: Exclude<MergeCard["state"], "resolving">, message?: string, cause?: MergeCause): void {
     const talked = this.mergeThreadsOf(projectId, item.id);
     const card = talked && this.mergeCard(projectId, item, state, message, cause);
     if (talked && card) this.placeMergeCard(projectId, item, talked, card, true);

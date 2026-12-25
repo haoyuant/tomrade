@@ -200,7 +200,7 @@ describe.skipIf(process.platform === "win32")("merging a pull request", () => {
     const t = await delivered("aaa");
     headIs("bbb");
     const standing = await t.codeLink.prStanding(t.projectId, t.itemId);
-    expect(standing).toEqual({ checks: "passed", head: "bbb" });
+    expect(standing).toEqual({ checks: "passed", head: "bbb", early: true });
     gh.answer("pr merge", { stderr: "X Pull request acme/app#7 is not mergeable: the base branch policy prohibits the merge." } as never);
     expect(await t.codeLink.merge(t.projectId, t.itemId, { head: standing.head })).toMatchObject({ merged: false, cause: "conflict" });
     headIs("ccc");

@@ -2744,6 +2744,13 @@ describe("starting tickets from a conversation", () => {
     expect(codeLink.mergeNotices()).toEqual([]);
   });
 
+  it("merges a branch without a remote only at the commit it is asked for", { timeout: 30_000 }, async () => {
+    const { codeLink, project, a } = await deliveredAndClashing(false);
+    expect(await codeLink.merge(project.id, a.id, { head: "0".repeat(40) })).toMatchObject({ merged: false, cause: "moved" });
+    const tip = (await codeLink.changes(project.id, a.id))!.head;
+    expect(await codeLink.merge(project.id, a.id, { head: tip })).toMatchObject({ merged: false, cause: "conflict" });
+  });
+
   it("leaves a conflict its session could not settle to the person, waiting on them, after sending it back twice", { timeout: 30_000 }, async () => {
     const { codeLink, ctx, agent, project, a, thread } = await deliveredAndClashing(false);
     expect(await codeLink.land(project.id, a.id)).toMatchObject({ resolving: true });
