@@ -117,12 +117,18 @@ export class SessionPanel {
     return terminals.sendInput(s.herdrPane, { text, keys: ["enter"] });
   }
 
+  /** Whether the session runs an agent whose input box can be read, in a pane that can be typed into. */
+  hasInputBox(session: SessionView): boolean {
+    const terminals = this.terminals();
+    return !!session.herdrPane && session.agent === BOXED_AGENT && !!terminals?.sendInput && !!terminals.readStyled;
+  }
+
   /** What the session's input box holds, read from its pane; null when it cannot be told. */
   async inputBox(projectId: string, sessionId: string): Promise<"empty" | "draft" | null> {
     const s = this.live(projectId, sessionId);
     const terminals = this.terminals();
-    if (!s?.herdrPane || s.agent !== BOXED_AGENT || !terminals?.sendInput || !terminals.readStyled) return null;
-    const screen = await terminals.readStyled(s.herdrPane, PROMPT_LINES).catch(() => null);
+    if (!s?.herdrPane || !this.hasInputBox(s)) return null;
+    const screen = await terminals!.readStyled!(s.herdrPane, PROMPT_LINES).catch(() => null);
     return screen ? inputBoxOnScreen(screen) : null;
   }
 

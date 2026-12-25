@@ -27,11 +27,10 @@ const RELAY_TEXT_MAX = 2000;
 const RELAY_WAITS: Record<RelayWait, string> = {
   step: "Its running turn took it; the agent reads it at its next step.",
   turn: "It is in the middle of a turn that takes no messages; it goes in once that turn ends.",
-  hook: "It is working in a terminal; the agent gets it after its current tool call, or when it stops.",
   answer: "It is waiting for the person to answer a question or a permission there; the message goes in after that, so it is not taken as the answer.",
-  draft: "The person has something typed in its terminal and not sent. That was left alone; the message goes in with the next thing they send there.",
-  unclear: "It rests in a terminal whose input box could not be read as empty, so nothing was typed; the message goes in with the next thing the person sends there.",
-  stopped: "Its work is stopped; the message goes in when the person continues it.",
+  draft: "The person has something typed in its terminal and not sent. That was left alone; the message goes in once they send or clear it.",
+  unclear: "Its terminal shows something other than an empty input box, such as a menu, so nothing was typed; the message goes in once the box is there again.",
+  stopped: "Its work is stopped, by the person or by a problem; the message goes in when the person continues it.",
   limit: "It is paused on a usage limit; the message goes in when it goes on."
 };
 

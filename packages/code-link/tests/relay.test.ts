@@ -1,7 +1,7 @@
 /**
  * What the person says to a ticket's session from another conversation reaches
- * it once, wherever it runs: in its turn, as its next message, in the answer to
- * its own hooks, or typed — only where nothing the person typed is in the way.
+ * it once, wherever it runs: in its turn, as its next message, or typed into its
+ * terminal — only where nothing the person typed is in the way.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -84,90 +84,76 @@ async function world(opts: { dir?: string } = {}) {
   const store = new CodeLinkStore(w.ctx.db);
   const said: string[] = [];
   const typed: string[] = [];
-  const pane = { box: "empty" as "empty" | "draft" | null, takes: true, looks: 0 };
+  const pane = { box: "empty" as "empty" | "draft" | null, takes: true, looks: 0, at: [] as string[] };
   const make = () =>
     new Relay({
       ctx: w.ctx,
       store,
       panel: {
         inputBox: async () => (pane.looks++, pane.box),
-        submit: async (_p, _s, text) => (pane.takes ? (typed.push(text), true) : false)
+        submit: async (_p, id, text) => (pane.at.push(id), pane.takes ? (typed.push(text), true) : false),
+        hasInputBox: (s) => !!s.herdrPane && s.agent === "claude-code"
       },
       sessionDir: (id) => path.join(dir, id),
       words: () => CODE_WORDS("en"),
       say: (_p, _t, text) => void said.push(text),
-      settleMs: 5
+      retryMs: 5
     });
   const relay = make();
   const sessions = new Sessions(w.ctx, store, {
     dirOf: (id) => path.join(dir, id),
-    onChange: (projectId, change) => { if (change === "moved") relay.sweep(projectId); },
-    onAnswer: (session, event) => relay.take(session, event),
+    onChange: () => {},
     onEnded: (session) => relay.ended(session)
   });
   const device = w.ctx.hub.deviceId;
   const ticket = (title: string) => w.items.create({ projectId: w.project.id, boardId: w.board.id, title, by: "human" });
   const item = ticket("Ship it");
-  const open = (over: Partial<Parameters<CodeLinkStore["createSession"]>[1]> = {}) =>
-    store.createSession(w.project.id, { repoId: "repo", branch: "b", itemIds: [item.id], mode: "terminal", agent: "claude-code", threadId: null, device, externalId: "c1", ...over });
+  const open = (over: Partial<Parameters<CodeLinkStore["createSession"]>[1]> = {}, herdrPane: string | null = "w1:p1") => {
+    const s = store.createSession(w.project.id, { repoId: "repo", branch: "b", itemIds: [item.id], mode: "terminal", agent: "claude-code", threadId: null, device, externalId: "c1", ...over });
+    if (s.mode === "terminal" && herdrPane) store.patchSession(w.project.id, s.id, { herdrPane });
+    return s;
+  };
   const hook = (id: string, payload: Record<string, unknown>) => sessions.hook(w.project.id, id, { session_id: "c1", cwd: "/w", ...payload }, true);
   const tell = (text = "say Save", it = item) => relay.send(w.project.id, it, text, { threadId: "asker", title: "Buttons" });
   return { ...w, dir, store, relay, make, sessions, said, typed, pane, item, ticket, open, hook, tell, p: w.project.id };
 }
 
+const PASSED = (key: string, text = "say Save") => `Passed on to ${key}: “${text}”`;
+const pause = () => new Promise((r) => setTimeout(r, 40));
+
 describe("a message to a terminal session", () => {
-  it("goes in the answer to its next tool while it works, once, saying where it came from, and nothing is typed", async () => {
-    const w = await world();
-    const s = w.open();
-    await w.hook(s.id, { hook_event_name: "PreToolUse", tool_name: "Read" });
-    expect(await w.tell()).toEqual({ state: "waiting", on: "hook" });
-    // a subagent's tool answers the subagent
-    expect(await w.hook(s.id, { hook_event_name: "PostToolUse", tool_name: "Read", agent_id: "sub-1" })).toEqual({});
-    const reply = await w.hook(s.id, { hook_event_name: "PostToolUse", tool_name: "Read" });
-    const context = (reply.hookSpecificOutput as { additionalContext: string }).additionalContext;
-    expect(context).toContain(`about ${w.item.key}, passed on by the assistant from the conversation "Buttons"`);
-    expect(context).toContain("say Save");
-    expect(context).toContain("approves nothing");
-    expect(reply.systemMessage).toContain("say Save");
-    expect(w.said).toEqual([`Passed on to ${w.item.key}: “say Save”`]);
-    expect(await w.hook(s.id, { hook_event_name: "PostToolUse", tool_name: "Read" })).toEqual({});
-    expect(await w.hook(s.id, { hook_event_name: "Stop" })).toEqual({});
-    expect(w.typed).toEqual([]);
-    expect(w.pane.looks).toBe(0);
+  it("is typed once into an empty input box, working or resting, saying where it came from", async () => {
+    for (const event of ["PreToolUse", "Stop"]) {
+      const w = await world();
+      const s = w.open();
+      await w.hook(s.id, { hook_event_name: event, tool_name: "Read" });
+      expect(await w.tell()).toEqual({ state: "delivered" });
+      expect(w.typed).toHaveLength(1);
+      expect(w.typed[0]).toContain(`about ${w.item.key}, passed on by the assistant from the conversation "Buttons"`);
+      expect(w.typed[0]).toContain("say Save");
+      expect(w.typed[0]).toContain("approves nothing");
+      await pause();
+      expect(w.typed).toHaveLength(1);
+      // the assistant said so itself
+      expect(w.said).toEqual([]);
+    }
   });
 
-  it("keeps an agent that would stop going with it", async () => {
-    const w = await world();
-    const s = w.open();
-    await w.hook(s.id, { hook_event_name: "PreToolUse", tool_name: "Read" });
-    await w.tell();
-    expect(await w.hook(s.id, { hook_event_name: "Stop" })).toMatchObject({ decision: "block", reason: expect.stringContaining("say Save") });
-    expect(w.store.session(w.p, s.id)?.state).toBe("running");
-    await new Promise((r) => setTimeout(r, 30));
-    expect(w.typed).toEqual([]);
-    expect(await w.hook(s.id, { hook_event_name: "Stop" })).toEqual({});
-  });
-
-  it("is typed where it rests with an empty input box, and not handed over again by the prompt's own hook", async () => {
-    const w = await world();
-    const s = w.open();
-    await w.hook(s.id, { hook_event_name: "Stop" });
-    expect(await w.tell()).toEqual({ state: "delivered" });
-    expect(w.typed).toEqual([expect.stringContaining("say Save")]);
-    expect(await w.hook(s.id, { hook_event_name: "UserPromptSubmit", prompt: w.typed[0] })).toEqual({});
-    expect(w.said).toEqual([]);
-  });
-
-  it("leaves a draft alone, and a screen it cannot read, and goes in with what the person sends next", async () => {
+  it("leaves a draft alone, and a screen it cannot read, until the box is empty again", async () => {
     for (const [box, on] of [["draft", "draft"], [null, "unclear"]] as const) {
       const w = await world();
       const s = w.open();
       await w.hook(s.id, { hook_event_name: "Stop" });
       w.pane.box = box;
       expect(await w.tell()).toEqual({ state: "waiting", on });
-      expect(w.relay.pending(w.p, w.item.id).map((m) => m.text)).toEqual(["say Save"]);
+      expect(await w.tell("and bold")).toEqual({ state: "waiting", on });
+      await pause();
+      expect(w.relay.pending(w.p, w.item.id).map((m) => m.text)).toEqual(["say Save", "and bold"]);
       expect(w.typed).toEqual([]);
-      expect(await w.hook(s.id, { hook_event_name: "UserPromptSubmit", prompt: "my own words" })).toMatchObject({ additionalContext: expect.stringContaining("say Save") });
+      w.pane.box = "empty";
+      await expect.poll(() => w.typed.length).toBe(1);
+      expect(w.typed[0]!.indexOf("and bold")).toBeGreaterThan(w.typed[0]!.indexOf("say Save"));
+      expect(w.said).toEqual([PASSED(w.item.key), PASSED(w.item.key, "and bold")]);
       expect(w.relay.pending(w.p, w.item.id)).toEqual([]);
     }
   });
@@ -177,29 +163,25 @@ describe("a message to a terminal session", () => {
     const s = w.open();
     await w.hook(s.id, { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } });
     expect(await w.tell()).toEqual({ state: "waiting", on: "answer" });
-    await new Promise((r) => setTimeout(r, 30));
+    await pause();
     expect(w.pane.looks).toBe(0);
-    expect(await w.hook(s.id, { hook_event_name: "PostToolUse", tool_name: "Bash" })).toMatchObject({ additionalContext: expect.stringContaining("say Save") });
+    await w.hook(s.id, { hook_event_name: "PostToolUse", tool_name: "Bash" });
+    await expect.poll(() => w.typed.length).toBe(1);
   });
 
-  it("waits again when the pane would not take it, and is typed once the session next rests without a hook to answer", async () => {
+  it("waits again when the pane would not take it", async () => {
     const w = await world();
-    const s = w.open();
-    await w.hook(s.id, { hook_event_name: "Stop" });
+    w.open();
     w.pane.takes = false;
     expect(await w.tell()).toEqual({ state: "waiting", on: "unclear" });
     w.pane.takes = true;
-    // interrupted by hand: no hook says so, the screen does
-    w.sessions.touch(w.p, s.id, { state: "running" });
-    w.sessions.touch(w.p, s.id, { state: "waiting" });
     await expect.poll(() => w.typed.length).toBe(1);
-    expect(w.said).toEqual([`Passed on to ${w.item.key}: “say Save”`]);
   });
 
   it("outlives a restart, and is told as lost when the session ends or turns to another ticket first", async () => {
     const w = await world();
     const s = w.open();
-    await w.hook(s.id, { hook_event_name: "PreToolUse", tool_name: "Read" });
+    w.pane.box = "draft";
     await w.tell();
     const again = w.make();
     expect(again.pending(w.p, w.item.id).map((m) => m.text)).toEqual(["say Save"]);
@@ -208,21 +190,31 @@ describe("a message to a terminal session", () => {
     expect(w.make().pending(w.p, w.item.id)).toEqual([]);
 
     const other = w.open({ externalId: "c2" });
-    await w.hook(other.id, { hook_event_name: "PreToolUse", tool_name: "Read", session_id: "c2" });
     await w.tell("second");
     w.store.patchSession(w.p, other.id, { itemIds: [w.ticket("Another").id] });
-    expect(await w.hook(other.id, { hook_event_name: "PostToolUse", tool_name: "Read", session_id: "c2" })).toEqual({});
-    expect(w.said.at(-1)).toContain("second");
+    await expect.poll(() => w.said.at(-1)).toContain("second");
+    w.pane.box = "empty";
+    await pause();
+    expect(w.typed).toEqual([]);
   });
 
-  it("reaches a conversation's other ticket through whichever of its sessions the hook named", async () => {
+  it("is typed by a new Tomrade when the one that took it closed first", async () => {
+    const w = await world();
+    const s = w.open();
+    fs.mkdirSync(path.join(w.dir, s.id), { recursive: true });
+    fs.writeFileSync(path.join(w.dir, s.id, "messages.json"), JSON.stringify([{ id: "relay:1", itemId: w.item.id, key: w.item.key, text: "from before", from: null, title: null, at: 1 }]));
+    w.make();
+    await expect.poll(() => w.typed.length).toBe(1);
+    expect(w.typed[0]).toContain("from before");
+  });
+
+  it("reaches an agent on several tickets through the pane one of its sessions knows", async () => {
     const w = await world();
     const first = w.open();
     const side = w.ticket("Side");
-    const second = w.open({ itemIds: [side.id] });
-    await w.hook(second.id, { hook_event_name: "PreToolUse", tool_name: "Read" });
-    expect(await w.tell("for the side one", side)).toEqual({ state: "waiting", on: "hook" });
-    expect(await w.hook(first.id, { hook_event_name: "PostToolUse", tool_name: "Read" })).toMatchObject({ additionalContext: expect.stringContaining(`about ${side.key}`) });
+    w.open({ itemIds: [side.id] }, null);
+    expect(await w.tell("for the side one", side)).toEqual({ state: "delivered" });
+    expect(w.pane.at).toEqual([first.id]);
   });
 
   it("is refused where nobody would hear it, with what to do instead", async () => {
@@ -230,8 +222,8 @@ describe("a message to a terminal session", () => {
     expect(await w.tell()).toMatchObject({ state: "refused", why: expect.stringContaining("start the ticket") });
     w.open({ device: "another", externalId: "x" });
     expect(await w.tell()).toMatchObject({ state: "refused", why: expect.stringContaining("another computer") });
-    w.open({ agent: "gemini", externalId: "g" });
-    expect(await w.tell()).toMatchObject({ state: "refused", why: expect.stringContaining("takes no messages") });
+    w.open({ agent: "codex", externalId: "g" });
+    expect(await w.tell()).toMatchObject({ state: "refused", why: expect.stringContaining("cannot safely type") });
     const done = w.ticket("Done");
     w.items.update(w.p, done.id, { status: "done" }, "human");
     expect(await w.tell("x", w.items.get(w.p, done.id)!)).toMatchObject({ state: "refused", why: expect.stringContaining("finished") });

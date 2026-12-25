@@ -2,12 +2,11 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
-import type { Agent, CliHookEvent } from "@tomradex/agent";
+import type { Agent } from "@tomradex/agent";
 import { errorMessage } from "@tomradex/contracts";
 import type { Item } from "@tomradex/domain";
 import type {} from "@tomradex/hub";
 import type {} from "@tomradex/items";
-import { CLI_HOOK_COVERAGE } from "@tomradex/plugin-sdk";
 import { z } from "zod";
 import type { SessionPanel } from "./panel.js";
 import type { CodeLinkStore, SessionView } from "./store.js";
@@ -16,22 +15,18 @@ import type { CODE_WORDS } from "./words.js";
 
 /** Where a session's messages wait, in its own folder, so a restart loses none. */
 const WAITING_FILE = "messages.json";
-/** One session holds this many at most; a hook's answer carries them all at once. */
+/** One session holds this many at most: they go in together. */
 const WAITING_MAX = 5;
-/** After a session moves, its hooks are answered first: only what they left is typed. */
-const SETTLE_MS = 1500;
+/** How often a terminal session that could not take a message is looked at again, while one waits. */
+const RETRY_MS = 3000;
 const QUOTE_MAX = 80;
-
-/** The hook events whose answer can carry a message to the agent. */
-const CARRIERS = ["prompt", "post-tool", "stop"] as const satisfies readonly CliHookEvent[];
-const carries = (event: CliHookEvent) => (CARRIERS as readonly CliHookEvent[]).includes(event);
 
 const Message = z.object({ id: z.string(), itemId: z.string(), key: z.string(), text: z.string(), from: z.string().nullable(), title: z.string().nullable(), at: z.number() });
 /** One thing said to a ticket's session from a conversation. */
 export type RelayMessage = z.infer<typeof Message>;
 
 /** What a message still waits for. */
-export type RelayWait = "step" | "turn" | "hook" | "answer" | "draft" | "unclear" | "stopped" | "limit";
+export type RelayWait = "step" | "turn" | "answer" | "draft" | "unclear" | "stopped" | "limit";
 export type RelayResult =
   | { state: "delivered" }
   | { state: "waiting"; on: RelayWait }
@@ -40,12 +35,12 @@ export type RelayResult =
 export interface RelayDeps {
   ctx: Context;
   store: CodeLinkStore;
-  panel: Pick<SessionPanel, "inputBox" | "submit">;
+  panel: Pick<SessionPanel, "inputBox" | "submit" | "hasInputBox">;
   sessionDir(sessionId: string): string;
   words(): ReturnType<typeof CODE_WORDS>;
   /** A line of Tomrade's into the conversation the message came from. */
   say(projectId: string, threadId: string, text: string): void;
-  settleMs?: number;
+  retryMs?: number;
 }
 
 const clip = (text: string, max: number) => {
@@ -69,9 +64,9 @@ const promptOf = (messages: RelayMessage[]) => messages.map(relayPrompt).join("\
 
 /**
  * Messages to the session working a ticket, wherever it runs, each delivered once. A conversation takes one into its
- * running turn, or as its next. A terminal session hears it in the answer to its own hooks while it works, and has it
- * typed while it rests — only into an input box seen empty. What cannot go yet waits, and goes at the session's next
- * event; the conversation that sent it is told how that ended.
+ * running turn, or as its next. A terminal session has it typed, working or resting, and only into an input box seen
+ * empty. Not through its hooks: what a hook adds is not the person's word to the agent, and Claude Code says so and
+ * passes it over. What cannot go yet waits, and the conversation that sent it is told how that ended.
  */
 export class Relay {
   private readonly held = new Map<string, RelayMessage[]>();
@@ -89,6 +84,8 @@ export class Relay {
     });
     ctx.on("agent/run-started", (_run, thread) => this.moved(thread.projectId, thread.id));
     ctx.on("agent/run-ended", (_run, thread) => this.moved(thread.projectId, thread.id));
+    for (const projectId of ctx.db.openIds()) this.resume(projectId);
+    ctx.on("db/opened", (projectId) => this.resume(projectId));
     ctx.effect(() => () => {
       for (const timer of this.timers.values()) clearTimeout(timer);
       this.timers.clear();
@@ -112,47 +109,37 @@ export class Relay {
     return this.deps.store.sessions(projectId, { itemId }).flatMap((s) => this.waiting(s.id)).filter((m) => m.itemId === itemId).sort((a, b) => a.at - b.at);
   }
 
-  /**
-   * What waits for a terminal session, for the answer to a hook it just posted: taken off here, so nothing else sends
-   * it too. Its conversation's other sessions, on tickets worked in parallel, hear theirs through the same hook.
-   */
-  take(session: SessionView, event: CliHookEvent): { text: string; notice: string } | null {
-    if (session.mode !== "terminal" || !carries(event)) return null;
-    const others = session.externalId ? this.deps.store.sessions(session.projectId, { live: true, externalId: session.externalId }) : [];
-    const rows = [session, ...others.filter((s) => s.id !== session.id && s.mode === "terminal" && isSameConversation(s, session))];
-    const taken: RelayMessage[] = [];
-    for (const row of rows) {
-      const mine = this.current(row);
-      if (!mine.length) continue;
-      this.keep(row.id, []);
-      taken.push(...mine);
-    }
-    if (!taken.length) return null;
-    for (const m of taken) this.tell(session.projectId, m, "relayDelivered");
-    const w = this.deps.words();
-    return { text: promptOf(taken), notice: taken.map((m) => w("relayNotice", { key: m.key, text: clip(m.text, QUOTE_MAX) })).join("\n") };
+  /** Terminal sessions outlive Tomrade: what waited for them when it closed is tried again. */
+  private resume(projectId: string): void {
+    for (const s of this.deps.store.sessions(projectId, { live: true })) if (s.mode === "terminal" && this.waiting(s.id).length) this.later(projectId, s.id);
   }
 
-  /** The project's sessions moved: what waits for a terminal one is tried again once its hooks had their answer. */
-  sweep(projectId: string): void {
-    for (const [sessionId, messages] of this.held) {
-      if (!messages.length || this.timers.has(sessionId)) continue;
-      const session = this.deps.store.session(projectId, sessionId);
-      if (session?.mode !== "terminal") continue;
-      const timer = setTimeout(() => {
-        this.timers.delete(sessionId);
-        void this.attempt(projectId, sessionId);
-      }, this.deps.settleMs ?? SETTLE_MS);
-      timer.unref?.();
-      this.timers.set(sessionId, timer);
-    }
+  /** Looks at a terminal session again soon; nothing on this side says when a draft is sent or cleared. */
+  private later(projectId: string, sessionId: string): void {
+    if (this.timers.has(sessionId)) return;
+    const timer = setTimeout(() => {
+      this.timers.delete(sessionId);
+      if (this.deps.ctx.db.has(projectId) && this.waiting(sessionId).length) void this.attempt(projectId, sessionId);
+    }, this.deps.retryMs ?? RETRY_MS);
+    timer.unref?.();
+    this.timers.set(sessionId, timer);
   }
 
   /** A terminal session is over: what it never heard is said to have been lost. */
   ended(session: SessionView): void {
     if (session.mode !== "terminal") return;
-    for (const m of this.waiting(session.id)) this.tell(session.projectId, m, "relayLost");
-    this.keep(session.id, []);
+    this.lose(session.projectId, session.id, this.waiting(session.id));
+  }
+
+  private lose(projectId: string, sessionId: string, messages: RelayMessage[]): void {
+    this.drop(sessionId, messages);
+    for (const m of messages) this.tell(projectId, m, "relayLost");
+  }
+
+  /** The session's own row, or the one of the same conversation its pane is known by: an agent on several tickets reports through one of them. */
+  private paned(projectId: string, session: SessionView): SessionView {
+    if (session.herdrPane || !session.externalId) return session;
+    return this.deps.store.sessions(projectId, { live: true, externalId: session.externalId }).find((s) => !!s.herdrPane && isSameConversation(s, session)) ?? session;
   }
 
   /** The one session here to tell: the ticket's newest live one, else the background one whose conversation can go on; or why there is none. */
@@ -164,7 +151,7 @@ export class Relay {
     const talks = (s: SessionView) => s.mode === "headless" && !!s.threadId && !!ctx.get("agent")?.store.thread(projectId, s.threadId);
     const session = here.find((s) => live(s) && (s.mode === "terminal" || talks(s))) ?? here.find(talks);
     if (!session) return all.some(live) ? "relayElsewhere" : "relayNoSession";
-    if (session.mode === "terminal" && !CARRIERS.some((event) => CLI_HOOK_COVERAGE[event].answers.includes(session.agent))) return "relayDeaf";
+    if (session.mode === "terminal" && !this.deps.panel.hasInputBox(this.paned(projectId, session))) return "relayDeaf";
     return session;
   }
 
@@ -174,17 +161,22 @@ export class Relay {
    */
   private attempt(projectId: string, sessionId: string, asked?: string): Promise<RelayResult> {
     const run = (this.busy.get(sessionId) ?? Promise.resolve()).then(async (): Promise<RelayResult> => {
-      const messages = this.waiting(sessionId);
-      if (!messages.length || (asked && !messages.some((m) => m.id === asked))) return this.gone(projectId, sessionId);
       const session = this.deps.store.session(projectId, sessionId);
+      // It turned to another ticket: words about the one it left are not for it.
+      const strayed = this.waiting(sessionId).filter((m) => !session?.itemIds.includes(m.itemId));
+      if (strayed.length) this.lose(projectId, sessionId, strayed);
+      const messages = this.waiting(sessionId);
+      if (!session || !messages.length || (asked && !messages.some((m) => m.id === asked))) return { state: "refused", why: this.deps.words()("relayGone") };
       let result: RelayResult;
       try {
-        if (!session) result = this.nobody(messages[0]!);
-        else result = session.mode === "terminal" ? await this.toTerminal(projectId, session, messages) : await this.toConversation(projectId, session, messages, !!asked);
+        result = session.mode === "terminal" ? await this.toTerminal(projectId, session, messages) : await this.toConversation(projectId, session, messages, !!asked);
       } catch (err) {
         result = { state: "refused", why: errorMessage(err) };
       }
-      if (result.state === "waiting") return result;
+      if (result.state === "waiting") {
+        if (session.mode === "terminal") this.later(projectId, sessionId);
+        return result;
+      }
       this.drop(sessionId, messages);
       for (const m of messages) if (m.id !== asked) this.tell(projectId, m, result.state === "delivered" ? "relayDelivered" : "relayLost");
       return result;
@@ -198,12 +190,6 @@ export class Relay {
 
   private nobody(message: RelayMessage): RelayResult {
     return { state: "refused", why: this.deps.words()("relayNoSession", { key: message.key }) };
-  }
-
-  /** A message no longer waiting: a hook took it, or its session ended with it. */
-  private gone(projectId: string, sessionId: string, message?: RelayMessage): RelayResult {
-    const session = this.deps.store.session(projectId, sessionId);
-    return session && session.state !== "ended" ? { state: "delivered" } : message ? this.nobody(message) : { state: "refused", why: "the session ended" };
   }
 
   private async toConversation(projectId: string, session: SessionView, messages: RelayMessage[], now: boolean): Promise<RelayResult> {
@@ -233,22 +219,17 @@ export class Relay {
   }
 
   private async toTerminal(projectId: string, session: SessionView, messages: RelayMessage[]): Promise<RelayResult> {
-    const rests = (s: SessionView | null) => !!s && (s.state === "waiting" || s.state === "idle") && !s.ask;
     if (session.state === "ended" || session.state === "lost") return this.nobody(messages[0]!);
-    if (session.ask) return { state: "waiting", on: "answer" };
+    const at = this.paned(projectId, session).id;
+    const asks = () => [session.id, at].some((id) => !!this.deps.store.session(projectId, id)?.ask);
+    if (asks()) return { state: "waiting", on: "answer" };
     if (session.state === "error") return { state: "waiting", on: "stopped" };
-    if (!rests(session)) return { state: "waiting", on: "hook" };
-    const box = await this.deps.panel.inputBox(projectId, session.id);
-    // It may have moved, or its hook taken them, while the screen was read.
-    const still = this.waiting(session.id);
-    if (messages.some((m) => !still.includes(m))) return this.gone(projectId, session.id, messages[0]);
-    if (!rests(this.deps.store.session(projectId, session.id))) return { state: "waiting", on: "hook" };
+    const box = await this.deps.panel.inputBox(projectId, at);
+    // It may have ended, or turned to the person, while the screen was read.
+    if (this.deps.store.session(projectId, session.id)?.state === "ended") return this.nobody(messages[0]!);
+    if (asks()) return { state: "waiting", on: "answer" };
     if (box !== "empty") return { state: "waiting", on: box ?? "unclear" };
-    // Off the list before they are typed: the prompt's own hook would hand them over a second time.
-    this.drop(session.id, messages);
-    if (await this.deps.panel.submit(projectId, session.id, promptOf(messages)).catch(() => false)) return { state: "delivered" };
-    this.keep(session.id, [...messages, ...this.waiting(session.id)]);
-    return { state: "waiting", on: "unclear" };
+    return (await this.deps.panel.submit(projectId, at, promptOf(messages))) ? { state: "delivered" } : { state: "waiting", on: "unclear" };
   }
 
   /** A conversation's run began or ended: its session's messages are tried again. */
@@ -268,17 +249,6 @@ export class Relay {
       const projectId = this.deps.ctx.db.openIds().find((p) => this.deps.store.session(p, sessionId)?.threadId === threadId);
       if (projectId) this.tell(projectId, message, "relayDelivered");
     }
-  }
-
-  /** A session's messages about tickets it still works; one it moved on from is told as lost. */
-  private current(session: SessionView): RelayMessage[] {
-    const messages = this.waiting(session.id);
-    const mine = messages.filter((m) => session.itemIds.includes(m.itemId));
-    if (mine.length < messages.length) {
-      for (const m of messages) if (!mine.includes(m)) this.tell(session.projectId, m, "relayLost");
-      this.keep(session.id, mine);
-    }
-    return mine;
   }
 
   private tell(projectId: string, message: RelayMessage, how: "relayDelivered" | "relayLost"): void {

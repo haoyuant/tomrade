@@ -540,11 +540,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     this.sessions = new Sessions(this.ctx, this.store, {
       onBoundary: (session, event, cwd) => this.cliBoundary(session, event, cwd),
       dirOf: (id) => this.sessionDir(id),
-      onChange: (projectId, change) => {
-        this.notify(projectId, change);
-        if (change === "moved") this.relay.sweep(projectId);
-      },
-      onAnswer: (session, event) => this.relay.take(session, event),
+      onChange: (projectId, change) => this.notify(projectId, change),
       prefixOf: (projectId) => this.prefixOf(projectId),
       onMoment: (session, moment) => this.noteMoment(session, moment),
       onWaiting: (session, ask) => this.herdr.waiting(session, askLine(ask, this.words())),
