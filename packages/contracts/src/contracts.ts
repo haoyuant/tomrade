@@ -83,13 +83,21 @@ export interface BoardsReader {
   get(projectId: string, id: string): Board | null;
 }
 
+/** A folder git no longer works in: a worktree Tomrade made, whose history is elsewhere, or a checkout, which may hold the only copy of its own. */
+export interface BrokenFolder {
+  dir: string;
+  kind: "worktree" | "checkout";
+}
+
 export interface ReposReader {
   workdirFor(
     projectId: string,
     boardId: string,
     threadId: string,
     opts?: { branch?: string | null; create?: boolean }
-  ): Promise<{ cwd: string | null; worktree: string | null; branch: string; repo: { remote: string } } | null>;
+  ): Promise<{ cwd: string | null; worktree: string | null; checkout: string; branch: string; repo: { remote: string } } | null>;
+  /** The worktree or checkout `dir` lies in when git no longer works there, so an agent would reach the repository around it; else null. */
+  brokenFolder(dir: string): Promise<BrokenFolder | null>;
 }
 
 export interface FilesReader {

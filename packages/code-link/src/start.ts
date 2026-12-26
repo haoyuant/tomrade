@@ -14,7 +14,7 @@ import { normalizeRepoPath, repoSubfolder, type Author, type Board, type Item, t
 import { GitFolder, type Git } from "@tomradex/git";
 import { fitsCommandLine, promptAsArgument } from "./command-line.js";
 import { listDecisions } from "./decisions.js";
-import { holdsBranch, isWorktreeRoot } from "./held.js";
+import { holdsBranch } from "./held.js";
 import { branchFor, titleSlug } from "./keys.js";
 import { BOOTSTRAP_LABEL, bootstrapBody, continuePrompt, firstPrompt, languageLine, loosePrompt } from "./prompts.js";
 import { classifyRemoteFailure, probeRemote, remoteFailureDetail, remoteFailureMessage, scrubRemoteOutput } from "./remote.js";
@@ -520,6 +520,8 @@ export class Starter {
     if (!agent) return { ok: false, gate: "engine", message: "the agent plugin is not loaded" };
     if (!session?.externalId || !session.cwd) return { ok: false, gate: "workdir", message: "this conversation cannot be taken up again here" };
     if (session.state !== "ended" && session.state !== "lost") return { ok: false, gate: "engine", message: "this conversation is still running" };
+    const broken = await this.folderGate(session.cwd);
+    if (broken) return broken;
     if (!ctx.get("mcp")?.url) return { ok: false, gate: "mcp", message: "the MCP server is not running — enable the mcp plugin" };
     const picked = await this.pickEngine(agent, session.agent, true);
     if (!picked.ok) return { ok: false, gate: "engine", message: picked.reason, engine: session.agent };
@@ -549,6 +551,8 @@ export class Starter {
     if (!ctx.get("mcp")?.url) return { ok: false, gate: "mcp", message: "the MCP server is not running — enable the mcp plugin" };
     const picked = await this.pickEngine(agent, input.engine, true);
     if (!picked.ok) return { ok: false, gate: "engine", message: picked.reason, ...(input.engine ? { engine: input.engine } : {}) };
+    const broken = await this.folderGate(input.cwd);
+    if (broken) return broken;
     const engineId = picked.engine.id;
     const terminalSettings = await this.host.herdr.terminalSettings();
     const locale = ctx.settings.locale?.() ?? "en";
@@ -575,6 +579,12 @@ export class Starter {
     this.host.notify(projectId);
     const fallback = this.host.herdr.fallbackNote(locale, launch);
     return { ok: true, continued: false, threadId: null, sessionId: session.id, branch: "", worktree: null, cwd: input.cwd, mode: "terminal", command, launched: launch.launched, pane: launch.paneId ?? null, engine: engineId, ...(fallback ? { warnings: [fallback] } : {}) };
+  }
+
+  /** A start in a folder no thread's workdir answers for, refused when git no longer works there. */
+  private async folderGate(cwd: string): Promise<StartResult | null> {
+    const broken = await this.host.ctx.repos.brokenFolder(cwd);
+    return broken ? { ok: false, gate: "workdir", message: CODE_WORDS(this.host.ctx.settings.locale?.())(broken.kind === "worktree" ? "worktreeBroken" : "checkoutBroken", { dir: broken.dir }) } : null;
   }
 
   /** The thread's terminal session whose agent still runs, if any: one whose agent exited, its pane back at the shell, ends here. */
@@ -669,7 +679,6 @@ export class Starter {
   /** A carried conversation's worktree onto the new delivery's branch, from the default branch; the reason it cannot, or null. */
   private async moveWorktree(worktree: string, branch: string, defaultBranch: string, carry = false): Promise<string | null> {
     const git = this.host.git;
-    if (!(await isWorktreeRoot(git, worktree))) return `could not move ${worktree} onto ${branch}: git no longer reads it as a worktree, its .git is probably missing or broken`;
     const head = (await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: worktree, ok: true })).stdout.trim();
     if (head === branch) return null;
     const dirty = !!(await git(["status", "--porcelain"], { cwd: worktree, ok: true })).stdout.trim();

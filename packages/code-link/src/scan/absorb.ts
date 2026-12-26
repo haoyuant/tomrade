@@ -161,7 +161,7 @@ export class GitScan {
   async migrateCredentialHelpers(projectId: string): Promise<void> {
     for (const repo of this.ctx.repos.list(projectId)) {
       const checkout = this.ctx.repos.checkout(repo.remote).checkout;
-      if (!checkout || !fs.existsSync(checkout)) continue;
+      if (!checkout || !fs.existsSync(checkout) || (await this.ctx.repos.checkoutAstray(repo.remote))) continue;
       try {
         await this.ctx.github.migrateHelper(this.git, checkout);
       } catch (err) {
@@ -224,15 +224,19 @@ export class GitScan {
     await this.migrateCredentialHelpers(projectId);
     // Read before any repository is judged: one repository's merge waits on another's uncommitted work.
     const awaited = this.awaitedBranches(projectId, repos, prefix);
+    const astray = new Set<string>();
     for (const repo of repos) {
       const checkout = this.ctx.repos.checkout(repo.remote).checkout;
-      if (awaited && checkout && fs.existsSync(checkout)) this.uncommitted.set(repo.id, await uncommittedBranches(this.git, checkout, awaited));
+      if (await this.ctx.repos.checkoutAstray(repo.remote)) astray.add(repo.id);
+      if (awaited && checkout && fs.existsSync(checkout) && !astray.has(repo.id)) this.uncommitted.set(repo.id, await uncommittedBranches(this.git, checkout, awaited));
       else this.uncommitted.delete(repo.id);
     }
     for (const repo of repos) {
       const placement = this.ctx.repos.checkout(repo.remote);
-      if (!placement.checkout || !fs.existsSync(placement.checkout)) {
-        summary.skipped.push({ repoId: repo.id, reason: "no checkout on this machine" });
+      if (!placement.checkout || !fs.existsSync(placement.checkout) || astray.has(repo.id)) {
+        const reason = astray.has(repo.id) ? `${placement.checkout} is no longer a checkout of ${repo.name}: its .git is probably missing or broken` : "no checkout on this machine";
+        if (astray.has(repo.id)) this.ctx.logger.warn(`not scanned: ${reason}`);
+        summary.skipped.push({ repoId: repo.id, reason });
         if (!this.store.repoState(projectId, repo.id)) this.store.upsertRepoState(projectId, repo.id, {});
         // Nothing here can be read from git, but GitHub can still say what became of its pull requests.
         const outcome = await this.settlePulls(projectId, repo);

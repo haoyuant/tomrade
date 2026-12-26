@@ -1705,6 +1705,127 @@ describe("starting a ticket", () => {
     expect(git(["symbolic-ref", "HEAD"], at)).toBe("refs/heads/theirs");
   });
 
+  it("starts no agent in a worktree git no longer works in, says how to bring it back, and goes on once it is", async () => {
+    const { codeLink, ctx, agent, project, repo, checkout, ticket, hubDir, turns } = await machine(codeRepo());
+    await ctx.repos.setCheckout(repo!.remote, checkout!);
+    const item = ticket("Continue where git is gone");
+    const started = await codeLink.start(project.id, item.id, { mode: "run" });
+    if (!started.ok) throw new Error(started.message);
+    await untilRunsSettle(agent);
+    // The Hub folder lies in a repository of the person's own.
+    git(["init", "-q", "-b", "mine"], hubDir);
+    git(["-c", "user.email=dev@localhost", "-c", "user.name=Dev", "commit", "-q", "--allow-empty", "-m", "mine"], hubDir);
+    const mine = git(["rev-parse", "HEAD"], hubDir);
+    const worktree = started.worktree!;
+    const own = path.join(worktree, ".git");
+    const child = agent.newThread(project.id, "fake-code", ctx.boards.list(project.id)[0].id, { itemId: item.id, branch: started.branch, parentId: started.threadId });
+    const failed = (threadId: string) => agent.store.runs(project.id, threadId).at(-1);
+    const ran = turns.length;
+    const damage: [string, () => void][] = [
+      ["missing", () => {}],
+      ["an empty folder", () => fs.mkdirSync(own)],
+      ["a link to nowhere", () => fs.symlinkSync(path.join(root, "nowhere"), own, "junction")]
+    ];
+    for (const [how, damaged] of damage) {
+      fs.rmSync(own, { recursive: true, force: true });
+      damaged();
+      const refused = await codeLink.start(project.id, item.id, { mode: "run" });
+      expect(refused, how).toMatchObject({ ok: false, gate: "workdir", message: expect.stringContaining(worktree) });
+      expect(refused.ok ? "" : refused.message).toContain("git worktree repair");
+      for (const threadId of [started.threadId, child.id]) {
+        agent.send(project.id, threadId, { kind: "text", text: "go on" });
+        await untilRunsSettle(agent);
+        expect(failed(threadId), how).toMatchObject({ status: "error" });
+        expect(JSON.stringify(agent.store.messages(project.id, threadId).at(-1)!.block)).toContain("its .git is probably missing or broken");
+      }
+      // Only looking at the conversation is no problem.
+      expect(await agent.workdir(project.id, started.threadId)).toMatchObject({ worktree, problem: null });
+    }
+    expect(turns).toHaveLength(ran);
+    expect(git(["rev-parse", "HEAD"], hubDir)).toBe(mine);
+
+    fs.rmSync(own, { recursive: true, force: true });
+    git(["worktree", "repair"], checkout!);
+    expect(await codeLink.start(project.id, item.id, { mode: "run" })).toMatchObject({ ok: true, continued: true, worktree });
+    await untilRunsSettle(agent);
+    expect(turns).toHaveLength(ran + 1);
+    expect(git(["rev-parse", "--abbrev-ref", "HEAD"], worktree)).toBe(started.branch);
+  }, 60_000);
+
+  it("leaves the repository around a checkout that lost its .git alone: no scan, no push, no agent", async () => {
+    const around = codeRepo();
+    const inner = codeRepo();
+    const checkout = path.join(around.checkout, "inner");
+    fs.renameSync(inner.checkout, checkout);
+    const { codeLink, ctx, agent, project, repo, ticket } = await machine({ remote: inner.remote, checkout });
+    await ctx.repos.setCheckout(repo!.remote, checkout);
+    ctx.repos.setRunInCheckout(repo!.remote, true);
+    const item = ticket("In the checkout itself");
+    const started = await codeLink.start(project.id, item.id, { mode: "run" });
+    if (!started.ok) throw new Error(started.message);
+    expect(started.cwd).toBe(checkout);
+    await untilRunsSettle(agent);
+    fs.appendFileSync(path.join(around.checkout, ".git", "info", "exclude"), "inner\n");
+    // Both are behind their remotes on a branch of the same name.
+    const elsewhere = path.join(root, `elsewhere-${n++}`);
+    git(["clone", "-q", around.remote, elsewhere], root);
+    git(["-c", "user.email=dev@localhost", "-c", "user.name=Dev", "commit", "-q", "--allow-empty", "-m", "theirs"], elsewhere);
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], elsewhere);
+    const refs = () => git(["for-each-ref"], around.checkout);
+    const was = refs();
+    const onRemote = git(["for-each-ref"], around.remote);
+    fs.renameSync(path.join(checkout, ".git"), path.join(root, `kept-${n}.git`));
+
+    const summary = await codeLink.scan(project.id);
+    expect(refs()).toBe(was);
+    expect(summary.skipped).toEqual([{ repoId: repo!.id, reason: expect.stringContaining(checkout) }]);
+    expect(await codeLink.openPr(project.id, item.id)).toMatchObject({ pushed: false, message: expect.stringContaining(checkout) });
+    agent.send(project.id, started.threadId, { kind: "text", text: "go on" });
+    await untilRunsSettle(agent);
+    expect(JSON.stringify(agent.store.messages(project.id, started.threadId).at(-1)!.block)).toContain("has no working .git of its own");
+    expect(refs()).toBe(was);
+    expect(git(["for-each-ref"], around.remote)).toBe(onRemote);
+
+    fs.renameSync(path.join(root, `kept-${n}.git`), path.join(checkout, ".git"));
+    expect((await codeLink.scan(project.id)).skipped).toEqual([]);
+  }, 60_000);
+
+  it("pushes nothing from another copy of the same repository around a checkout that lost its .git", async () => {
+    const source = codeRepo();
+    const checkout = path.join(source.checkout, "dev");
+    git(["worktree", "add", "-q", "-b", "dev", checkout], source.checkout);
+    const { codeLink, ctx, agent, project, repo, ticket } = await machine({ remote: source.remote, checkout });
+    await ctx.repos.setCheckout(repo!.remote, checkout);
+    ctx.repos.setRunInCheckout(repo!.remote, true);
+    const item = ticket("In a worktree of the person's");
+    const started = await codeLink.start(project.id, item.id, { mode: "run" });
+    if (!started.ok) throw new Error(started.message);
+    await untilRunsSettle(agent);
+    git(["-c", "user.email=dev@localhost", "-c", "user.name=Dev", "commit", "-q", "--allow-empty", "-m", "not pushed yet"], source.checkout);
+    fs.rmSync(path.join(checkout, ".git"));
+    const onRemote = git(["for-each-ref"], source.remote);
+    expect(await codeLink.openPr(project.id, item.id)).toMatchObject({ pushed: false, message: expect.stringContaining(checkout) });
+    expect(git(["for-each-ref"], source.remote)).toBe(onRemote);
+  });
+
+  it("still scans, and follows the remote in, a checkout set to a folder inside its repository", async () => {
+    const source = codeRepo();
+    fs.mkdirSync(path.join(source.checkout, "app"));
+    fs.writeFileSync(path.join(source.checkout, "app", "index.ts"), "export {};\n");
+    git(["add", "-A"], source.checkout);
+    git(["commit", "-q", "-m", "app"], source.checkout);
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], source.checkout);
+    const { codeLink, ctx, project, repo } = await machine(source);
+    await ctx.repos.setCheckout(repo!.remote, path.join(source.checkout, "app"));
+    expect(ctx.repos.checkout(repo!.remote).problem).toBe("not-git");
+    const elsewhere = path.join(root, `elsewhere-${n++}`);
+    git(["clone", "-q", source.remote, elsewhere], root);
+    git(["-c", "user.email=dev@localhost", "-c", "user.name=Dev", "commit", "-q", "--allow-empty", "-m", "more"], elsewhere);
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], elsewhere);
+    expect((await codeLink.scan(project.id)).skipped).toEqual([]);
+    expect(git(["rev-parse", "main"], source.checkout)).toBe(git(["rev-parse", "HEAD"], elsewhere));
+  });
+
   it("neither pushes nor moves the repository around Tomrade's own worktree when that lost its .git", async () => {
     const { codeLink, ctx, agent, project, repo, checkout, ticket, hubDir } = await machine(codeRepo());
     await ctx.repos.setCheckout(repo!.remote, checkout!);

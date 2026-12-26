@@ -266,6 +266,81 @@ describe("repositories", () => {
     expect(await repos.adoptOrigins(project.id)).toEqual([]);
   });
 
+  it("takes no origin from the repository around a folder that lost its .git, and names that folder", async () => {
+    const { repos, project, board, boards } = await machine();
+    const around = codeRepo();
+    const folder = path.join(around.checkout, "local");
+    fs.mkdirSync(folder);
+    git(["init", "-q", "-b", "main"], folder);
+    git(["config", "user.email", "dev@localhost"], folder);
+    git(["config", "user.name", "Dev"], folder);
+    fs.writeFileSync(path.join(folder, "a.ts"), "export {};\n");
+    const { repo } = await repos.addFromFolder(project.id, folder);
+    boards.update(project.id, board.id, { repoId: repo.id });
+    expect(repos.checkout(repo.remote).problem).toBeUndefined();
+    fs.rmSync(path.join(folder, ".git"), { recursive: true });
+    for (const damaged of [() => {}, () => fs.mkdirSync(path.join(folder, ".git"))]) {
+      damaged();
+      expect(repos.checkout(repo.remote).problem).toBe("not-git");
+      expect(await repos.checkoutAstray(repo.remote)).toBe(true);
+      expect(await repos.adoptOrigins(project.id)).toEqual([]);
+      await expect(repos.workdirFor(project.id, board.id, "t1")).rejects.toThrow(`${folder}, has no working .git`);
+    }
+    expect(repos.get(project.id, repo.id)!.remote).toBe(repo.remote);
+  });
+
+  it("names the worktree or checkout a folder lies in once git no longer works there, and nothing else", async () => {
+    const { repos, project, board, boards } = await machine();
+    const around = codeRepo();
+    // The person's own notes, never pushed anywhere: the repository around has no origin to compare.
+    git(["remote", "remove", "origin"], around.checkout);
+    const code = codeRepo();
+    const checkout = path.join(around.checkout, "app");
+    fs.renameSync(code.checkout, checkout);
+    const { repo } = await repos.addFromFolder(project.id, checkout);
+    boards.update(project.id, board.id, { repoId: repo.id });
+    const { worktree } = (await repos.workdirFor(project.id, board.id, "t1"))!;
+    const own = path.join(checkout, "vendor");
+    fs.mkdirSync(own);
+    git(["init", "-q"], own);
+    const inside = [worktree!, path.join(worktree!, "packages", "ui"), checkout, path.join(checkout, "packages")];
+    for (const dir of [...inside, own, around.checkout, root]) expect(await repos.brokenFolder(dir), dir).toBeNull();
+
+    const lostWorktree = { dir: worktree, kind: "worktree" };
+    const lostCheckout = { dir: checkout, kind: "checkout" };
+    fs.rmSync(path.join(worktree!, ".git"));
+    expect(await Promise.all(inside.map((dir) => repos.brokenFolder(dir)))).toEqual([lostWorktree, lostWorktree, null, null]);
+    fs.renameSync(path.join(checkout, ".git"), path.join(root, `lost-${n++}`));
+    expect(await Promise.all(inside.map((dir) => repos.brokenFolder(dir)))).toEqual([lostWorktree, lostWorktree, lostCheckout, lostCheckout]);
+    for (const dir of [own, around.checkout, root]) expect(await repos.brokenFolder(dir), dir).toBeNull();
+    // What is gone starts nothing, so nothing is said to be broken there.
+    for (const dir of [checkout, path.dirname(worktree!)].map((folder) => path.join(fs.realpathSync(folder), "gone"))) expect(await repos.brokenFolder(dir), dir).toBeNull();
+
+    // The repository's worktrees moved to another disk, a link left in their place: found under either name.
+    const disk = path.join(around.checkout, "disk");
+    fs.renameSync(path.dirname(worktree!), disk);
+    fs.symlinkSync(disk, path.dirname(worktree!), "junction");
+    for (const dir of [worktree!, path.join(disk, "t1")]) expect(await repos.brokenFolder(dir), dir).toEqual(lostWorktree);
+
+    // Folded into the repository around and taken out of the project: the person's folder like any other.
+    boards.update(project.id, board.id, { repoId: null });
+    repos.remove(project.id, repo.id);
+    expect(await repos.brokenFolder(checkout)).toBeNull();
+  });
+
+  it("tells a lost worktree inside its own repository from a folder of that repository", async () => {
+    const { repos } = await machine();
+    const code = codeRepo();
+    const dev = path.join(code.checkout, "dev");
+    git(["worktree", "add", "-q", "-b", "dev", dev], code.checkout);
+    await repos.setCheckout(code.remote, path.join(code.checkout, "packages"));
+    expect(await repos.checkoutAstray(code.remote)).toBe(false);
+    await repos.setCheckout(code.remote, dev);
+    expect(await repos.checkoutAstray(code.remote)).toBe(false);
+    fs.rmSync(path.join(dev, ".git"));
+    expect(await repos.checkoutAstray(code.remote)).toBe(true);
+  });
+
   it("initialises git in a plain folder and commits what is there, keeping dependency folders out", async () => {
     const { repos, boards, project, board } = await machine();
     const plain = path.join(root, `plain-${n++}`);

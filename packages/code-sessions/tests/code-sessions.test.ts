@@ -998,6 +998,28 @@ it.skipIf(herdrUnsupported)("opens plain terminals in herdr without code link, k
   next.spec.onMessage({ type: "closeTerminal", terminalId: "again" });
   await until(() => !listed(next.states, "again"));
 
+  // Where git no longer works no agent is taken up again, and the window names the folder; a plain shell still opens there.
+  class FakeRepos extends Service {
+    static provide = "repos";
+    constructor(ctx: Context) {
+      super(ctx, "repos");
+    }
+    brokenFolder = async (dir: string) => ({ dir, kind: "worktree" as const });
+  }
+  const repos = await w.ctx.plugin(FakeRepos);
+  const before = fake.of("tab.create").length + fake.of("workspace.create").length;
+  next.spec.onMessage({ type: "newTerminal", terminalId: "broken", cwd: repo, resume: "s9" });
+  await until(() => next.posts.at(-1)?.type === "toast");
+  expect(JSON.stringify(next.posts.at(-1))).toContain(`git no longer works in ${repo}`);
+  expect(fake.of("tab.create").length + fake.of("workspace.create").length).toBe(before);
+  expect(holds).toHaveLength(1);
+  next.spec.onMessage({ type: "newTerminal", terminalId: "shell", cwd: repo });
+  await until(() => !!listed(next.states, "shell")?.pane);
+  next.spec.onMessage({ type: "closeTerminal", terminalId: "shell" });
+  await until(() => !listed(next.states, "shell"));
+  await repos.dispose();
+  next.posts.length = 0;
+
   // herdr gone: the window says so, nothing is kept.
   fake.stop();
   next.spec.onMessage({ type: "newTerminal", terminalId: "t3", cwd: repo });

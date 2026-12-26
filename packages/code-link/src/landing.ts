@@ -8,7 +8,7 @@ import type { CodeWords } from "./words.js";
 import type { StartDefaultsStore } from "./defaults.js";
 import type { CodeLinkStore, CodeLinkView } from "./store.js";
 import { commandOk, exec } from "./terminal.js";
-import { holdsBranch, isWorktreeRoot } from "./held.js";
+import { holdsBranch } from "./held.js";
 import { currentLinks, primaryOf, type ScanSummary } from "./scan/absorb.js";
 import { bestEffort, errorMessage } from "@tomradex/contracts";
 
@@ -430,10 +430,8 @@ export class Landing {
     if (link.branch === repo.defaultBranch) return { pushed: false, url: null, created: false, message: "never the default branch" };
     const cwd = this.worktreeOf(projectId, itemId);
     if (!cwd) return { pushed: false, url: compareUrl(repo.remote, repo.defaultBranch, link.branch), created: false, message: `no Tomrade worktree for ${link.branch} on this machine — push it from where you work` };
-    // Pushing HEAD from a worktree of Tomrade's that lost its `.git` would push the repository around it. A conversation may also run in a checkout's subfolder, which is no root.
-    const root = this.ctx.repos.worktreesDir();
-    const inside = root ? path.relative(root, cwd) : "";
-    if (inside && !inside.startsWith("..") && !path.isAbsolute(inside) && !(await isWorktreeRoot(this.git, cwd))) return { pushed: false, url: null, created: false, message: `nothing was pushed: git no longer reads ${cwd} as a worktree, its .git is probably missing or broken` };
+    // Pushing HEAD from a folder that lost its `.git` would push the repository around it.
+    if (await this.ctx.repos.brokenFolder(cwd)) return { pushed: false, url: null, created: false, message: `nothing was pushed: git no longer works on ${repo.name} in ${cwd}, its .git is probably missing or broken` };
     if (!(await new GitFolder(this.git, cwd).remoteUrl())) return { pushed: false, url: null, created: false, message: `${repo.name} has no remote — merge ${link.branch} into ${repo.defaultBranch} in your checkout instead` };
 
     const pushed = await this.git(["push", "-q", "-u", "origin", `HEAD:refs/heads/${link.branch}`], { cwd, ok: true });

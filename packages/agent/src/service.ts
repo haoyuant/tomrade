@@ -50,7 +50,7 @@ export interface WorkdirStatus {
    * Why there is no folder. no-board, no-board-repo and unknown-repo come with no `problem`: a conversation
    * on a workstream without a repository runs fine without one, and only a Start needs to say so.
    */
-  code: "no-checkout" | "no-repos" | "no-board" | "no-board-repo" | "unknown-repo" | "no-hub" | "branch-in-use" | "folder-outside" | "finished" | "error" | null;
+  code: "no-checkout" | "no-repos" | "no-board" | "no-board-repo" | "unknown-repo" | "no-hub" | "branch-in-use" | "folder-outside" | "finished" | "worktree-broken" | "error" | null;
   /** branch-in-use: the other worktree that has the branch. */
   heldAt?: string;
 }
@@ -1577,6 +1577,10 @@ export class Agent extends Service implements AgentReader {
         const refused = finished && !thread.archived && !opts.revive;
         const key = ticket?.key ?? thread.title;
         return { ...none, remote: view.repo.remote, branch: view.branch, problem: refused ? this.words()("finishedNoWorktree", { key }) : null, code: refused ? "finished" : null };
+      }
+      // Asked only when something is to run there: the conversation can still be read.
+      if (opts.create && view.worktree && (await repos.brokenFolder(view.worktree))) {
+        return { ...none, remote: view.repo.remote, branch: view.branch, problem: this.words()("worktreeBroken", { dir: view.worktree, checkout: view.checkout }), code: "worktree-broken" };
       }
       return { cwd: view.cwd, remote: view.repo.remote, branch: view.branch, worktree: view.worktree, problem: null, code: null };
     } catch (err) {
