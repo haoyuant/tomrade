@@ -36,6 +36,9 @@ const NO_TICKET_TOOL = /(?:^|[_.:/])work_without_ticket$/;
 /** `tomrade claim <KEY>` in a shell: the claim an agent makes when its MCP connection is missing. */
 const CLAIM_COMMAND = /(?:^|[\s;&|(`])tomrade(?:\.cmd)?\s+claim\s+(?:--?\S+\s+)*([A-Za-z][A-Za-z0-9]*-\d+)\b/;
 const FILE_TOOL = /(?:^|[_.:/])create_item$/;
+const EDIT_TOOL = /(?:^|[_.:/])update_item$/;
+/** The same for update_item: longer, for the agent may first ask the person for leave to call it. */
+const EDIT_HEARD_MS = 10 * 60 * 1000;
 /** The tools that change files, under every agent's names; the shell tools; and the shell commands that write git history. */
 const WRITE_TOOL = /^(?:Edit|Write|MultiEdit|NotebookEdit|StrReplace|Delete|apply_patch|edit_file|write_file|create_file|str_replace_editor|str_replace_based_edit_tool)$/i;
 const SHELL_TOOL = /^(?:Bash|Shell|exec|exec_command|run_command|run_terminal_cmd|terminal)$/i;
@@ -344,6 +347,8 @@ export class Sessions {
   private readonly excusing = new Map<string, { projectId: string; at: number }>();
   /** A create_item each session's hooks announced, by the title it files. */
   private readonly filing = new Map<string, { projectId: string; title: string; at: number }>();
+  /** Each update_item the sessions' hooks announced, by the id or key it names: agents make several at once. */
+  private editing: { projectId: string; sessionId: string; id: string; at: number }[] = [];
   /** The herdr panes each session's hooks spoke from and did not end in, the latest last: one conversation can run in two. */
   private readonly panes = new Map<string, Set<string>>();
   /**
@@ -511,6 +516,14 @@ export class Sessions {
     }
     if (best) this.filing.delete(best.sessionId);
     return best?.sessionId ?? null;
+  }
+
+  /** Every session whose hooks announced changing this ticket and has not been asked about since. */
+  editors(item: { id: string; key: string }): SessionView[] {
+    const named = (e: { id: string }) => e.id === item.id || e.id.toUpperCase() === item.key.toUpperCase();
+    const heard = this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS);
+    this.editing = heard.filter((e) => !named(e));
+    return heard.filter(named).flatMap((e) => (this.ctx.db.has(e.projectId) ? (this.store.session(e.projectId, e.sessionId) ?? []) : []));
   }
 
   /**
@@ -707,6 +720,9 @@ export class Sessions {
         if (p.tool_name && NO_TICKET_TOOL.test(p.tool_name)) this.excusing.set(sessionId, { projectId, at: Date.now() });
         if (p.tool_name && FILE_TOOL.test(p.tool_name) && typeof p.tool_input?.title === "string") {
           this.filing.set(sessionId, { projectId, title: p.tool_input.title.trim(), at: Date.now() });
+        }
+        if (p.tool_name && EDIT_TOOL.test(p.tool_name) && typeof p.tool_input?.id === "string") {
+          this.editing = [...this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS), { projectId, sessionId, id: p.tool_input.id.trim(), at: Date.now() }];
         }
         deny = this.ticketGate(session, p);
         break;

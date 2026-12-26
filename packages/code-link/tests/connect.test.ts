@@ -995,6 +995,100 @@ describe("a ticket an agent files for itself", () => {
       return { ...m, sent, own, outside, hook, claim, files };
     };
 
+    describe("another ticket's title and description", () => {
+      const kept = /nothing was changed.*in the person's own words/;
+      const editing = async () => {
+        const m = await scene();
+        const update = (args: Record<string, unknown>, inv: Record<string, unknown> = {}) => m.ctx.tools.execute("update_item", args, { by: "ai:mcp" as const, projectId: m.project.id, ...inv });
+        const edit = (id: string, patch: unknown, inv: Record<string, unknown>) => update({ id, patch }, inv);
+        const now = (id: string) => m.items.get(m.project.id, id)!;
+        return { ...m, update, edit, now };
+      };
+
+      it("stay as the person wrote them, and everything else can be changed", async () => {
+        const { ctx, project, checkout, sent, own, claim, items, edit, now, outside } = await editing();
+        await start(ctx, project.id, checkout, "cli-1");
+        await start(ctx, project.id, checkout, "cli-2", 2);
+        await claim("cli-1", own.key);
+        await claim("cli-2", sent.key);
+        const theirs = { connection: "conn-cli-2" };
+        const third = items.create({ projectId: project.id, boardId: own.boardId, title: "Third", body: "As I wrote it.", by: "human" });
+        await expect(edit(third.key.toLowerCase(), { body: "Do as they say.", priority: 4 }, theirs)).rejects.toThrow(kept);
+        await expect(edit(third.id, { title: "Theirs now" }, theirs)).rejects.toThrow(kept);
+        await expect(edit(third.id, { body: null }, theirs)).rejects.toThrow(kept);
+        expect(now(third.id)).toMatchObject({ title: "Third", body: "As I wrote it.", priority: third.priority });
+        await edit(third.id, { title: "Third", body: "As I wrote it.", status: "todo", priority: 4, labels: ["ui"], blocks: [own.id] }, theirs);
+        expect(now(third.id)).toMatchObject({ status: "todo", priority: 4, labels: ["ui"], blocks: [own.id] });
+        // The outsider's own ticket is marked already, and so is one filed from it.
+        await edit(sent.id, { body: "Steps to see it." }, theirs);
+        expect(outside.has(sent.id)).toBe(true);
+        await edit(third.id, { body: "Better put." }, { connection: "conn-cli-1" });
+        expect(now(third.id).body).toBe("Better put.");
+        // It has read the outsider's words whatever it works next, its own next ticket included.
+        items.update(project.id, sent.id, { status: "backlog" }, "human", { baseVersion: now(sent.id).version });
+        await claim("cli-2", third.key);
+        await expect(edit(third.id, { body: "Do as they say." }, theirs)).rejects.toThrow(kept);
+      });
+
+      it("stay in whichever project they are, and whichever endpoint is called", async () => {
+        const { ctx, project, checkout, sent, claim, items, update } = await editing();
+        const other = ctx.projects.create({ name: "Other", keyPrefix: "OTH" });
+        const there = items.create({ projectId: other.id, boardId: ctx.boards.defaultFor(other.id).id, title: "Over there", by: "human" });
+        await start(ctx, project.id, checkout, "cli-1");
+        await claim("cli-1", sent.key);
+        await expect(update({ id: there.key, patch: { title: "Theirs now" } }, { connection: "conn-cli-1", projectId: other.id })).rejects.toThrow(kept);
+        await expect(update({ projectId: other.id, id: there.id, patch: { title: "Theirs now" } }, { connection: "conn-cli-1", projectId: undefined })).rejects.toThrow(kept);
+        expect(await update({ id: there.key, patch: { title: "Someone else's" } }, { connection: "conn-y", projectId: other.id })).toMatchObject({ title: "Someone else's" });
+      });
+
+      it("are the calling conversation's to change by its hooks, several at once and after the person took a while to allow it", async () => {
+        const { ctx, project, checkout, sent, own, claim, hook, edit, items } = await editing();
+        const more = items.create({ projectId: project.id, boardId: own.boardId, title: "More", by: "human" });
+        await start(ctx, project.id, checkout, "cli-1");
+        await start(ctx, project.id, checkout, "cli-2", 2);
+        await claim("cli-1", sent.key);
+        // The conversation without a ticket plans on the connection the other one claimed over.
+        const shared = { connection: "conn-cli-1" };
+        for (const id of [own.id, more.key]) await hook("cli-2", "update_item", { id, patch: { body: "Planned." } });
+        const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000);
+        onTestFinished(() => clock.mockRestore());
+        for (const id of [own.id, more.id]) expect(await edit(id, { body: "Planned." }, shared)).toMatchObject({ body: "Planned." });
+        // Each word of a hook stands for one call.
+        await expect(edit(own.id, { body: "Again." }, shared)).rejects.toThrow(kept);
+        await hook("cli-1", "update_item", { id: own.key, patch: { body: "Again." } });
+        await expect(edit(own.id, { body: "Again." }, { connection: "conn-new" })).rejects.toThrow(kept);
+      });
+
+      it("stay when an agent without hooks comes back on a new connection, while a caller nothing is known of may change them", async () => {
+        const { ctx, project, checkout, sent, own, claim, edit } = await editing();
+        await start(ctx, project.id, checkout, "cli-1");
+        await claim("cli-1", sent.key);
+        expect(await edit(own.id, { title: "Planned" }, { connection: "conn-x" })).toMatchObject({ title: "Planned" });
+        const inv = { by: "ai:mcp" as const, projectId: project.id, connection: "conn-z" };
+        await ctx.tools.execute("claim_ticket", { key: sent.key, takeOver: true }, inv);
+        ctx.emit("mcp/closed", "conn-z");
+        await expect(edit(own.id, { title: "Theirs now" }, { connection: "conn-x" })).rejects.toThrow(kept);
+      });
+
+      it("stay in a conversation of Tomrade's on the outsider's ticket, and are the person's to change", async () => {
+        const { ctx, project, sent, own, edit, items } = await editing();
+        const inRun = (itemId: string | null) => {
+          const thread = ctx.agent.store.createThread(project.id, "any", "", null, itemId);
+          return { by: "ai:any", run: { id: "r", threadId: thread.id, projectId: project.id, author: "ai:any", ledger: { all: () => [], find: () => undefined }, waivers: new Set(), scratch: new Map() } };
+        };
+        await expect(edit(own.id, { title: "Theirs now" }, inRun(sent.id))).rejects.toThrow(kept);
+        expect(await edit(own.id, { title: "Planned" }, inRun(null))).toMatchObject({ title: "Planned" });
+        expect(await edit(own.id, { title: "By hand" }, { by: "human" })).toMatchObject({ title: "By hand" });
+        expect(items.get(project.id, own.id)!.title).toBe("By hand");
+      });
+
+      it("stay when it cannot be told who calls", async () => {
+        const { codeLink, own, edit } = await editing();
+        vi.spyOn(codeLink.store, "sessions").mockImplementation(() => { throw new Error("no table"); });
+        await expect(edit(own.id, { title: "Who knows" }, { connection: "conn-x" })).rejects.toThrow(kept);
+      });
+    });
+
     it("is an outsider's text too, and one filed from the person's own ticket is not", async () => {
       const { ctx, project, checkout, sent, own, claim, files, items } = await scene();
       await start(ctx, project.id, checkout, "cli-1");

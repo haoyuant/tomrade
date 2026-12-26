@@ -60,7 +60,7 @@ import { Review, type ReviewCursor, type ReviewPage, type ReviewSaid, type Revie
 import { recordOf, resumeCommand } from "./titles.js";
 import { AUTO_TERMINAL, TerminalSettings, commandOk, exec, locatedCommand, terminalApps, terminalPath } from "./terminal.js";
 import { registerTools } from "./tools.js";
-import { type CodeLinkReader, contract, errorMessage } from "@tomradex/contracts";
+import { type CodeLinkReader, contract, errorMessage, type InboxReader } from "@tomradex/contracts";
 import { ghRow, probeGh, type GhStatus } from "./gh.js";
 import { tellDeviceSessions } from "./device-activity.js";
 
@@ -690,6 +690,10 @@ export class CodeLink extends Service implements CodeLinkReader {
     this.home.inject(["digest", "oplog"], (ctx) => void ctx.digest.source(digestSource(ctx, this)));
 
     this.home.inject(["tools"], (ctx) => {
+      ctx.on("tools/pre-execute", async (call, next) => {
+        if (call.name === "update_item") this.keepWords(call);
+        return next();
+      });
       // A ticket an agent files while it holds none is the one it works: the terminal it speaks from takes it, so
       // the sidebar names the ticket at once and the calls that name it later reach that session.
       ctx.on("tools/result", (call, outcome) => {
@@ -1787,18 +1791,39 @@ export class CodeLink extends Service implements CodeLinkReader {
    */
   private markFiled(item: Item, call: ToolCall, announced: SessionView[]): void {
     const inbox = contract(this.home, "inbox");
-    if (!inbox) return;
-    let outside = true;
+    if (inbox && this.readOutside(inbox, item, call, announced)) inbox.markOutside(item);
+  }
+
+  /**
+   * An agent that read an outsider's ticket may be passing on what that one told it to say, so it does not rewrite
+   * what the person wrote. Refused rather than marked: a mark would make an outsider's text of the person's words too.
+   */
+  private keepWords(call: ToolCall): void {
+    const inbox = contract(this.home, "inbox");
+    const mcp = call.by === `ai:${MCP_AGENT}`;
+    if (!inbox || (!mcp && !call.run)) return;
+    const { projectId = call.projectId, id, patch } = call.args as { projectId?: string; id: string; patch: { title?: string; body?: string | null } };
+    const item = projectId ? (this.ctx.items.get(projectId, id) ?? this.ctx.items.getByKey(projectId, id)) : null;
+    if (!item) return;
+    const announced = mcp ? this.sessions.editors(item) : [];
+    const rewrites = (patch.title !== undefined && patch.title !== item.title) || (patch.body !== undefined && (patch.body ?? "") !== (item.body ?? ""));
+    if (!rewrites || inbox.fromOutside(item) || !this.readOutside(inbox, item, call, announced)) return;
+    throw new Error(
+      `update_item: nothing was changed. ${item.key} is in the person's own words, and this conversation works or may have worked a ticket someone outside wrote, so it cannot change that title or description. Tell the person what you would write there and let them change it. Its other fields can be changed in a call without title and body.`
+    );
+  }
+
+  /** Whether the conversation a call came from has read an outsider's ticket; yes when that cannot be told. */
+  private readOutside(inbox: InboxReader, item: Item, call: ToolCall, announced: SessionView[]): boolean {
     try {
-      outside = this.readBefore(item, call, announced).some(({ projectId, itemId }) => {
+      return this.readBefore(item, call, announced).some(({ projectId, itemId }) => {
         const read = this.ctx.items.get(projectId, itemId);
         return !read || inbox.fromOutside(read);
       });
     } catch (err) {
-      // The ticket is filed already: an error here must not say it is not, nor let it pass as the person's.
-      this.ctx.logger.warn(`${item.key} is taken for an outsider's text, who filed it could not be told: ${errorMessage(err)}`);
+      this.ctx.logger.warn(`${call.name} on ${item.key} is taken for an outsider's text, who called it could not be told: ${errorMessage(err)}`);
+      return true;
     }
-    if (outside) inbox.markOutside(item);
   }
 
   /** The tickets the conversation a call came from has taken on, in whichever project. */
@@ -1822,9 +1847,10 @@ export class CodeLink extends Service implements CodeLinkReader {
     // A session a restart lost still counts as live in the store, and is nobody at work.
     const atWork = (s: SessionView) => s.endedAt === null && s.state !== "ended" && s.state !== "lost";
     if (folder) known.push(...[...this.store.sessions(folder.projectId, { itemId: folder.itemId }), ...this.store.movedOn(folder.projectId, folder.itemId)].filter(atWork));
-    // Nothing says who files: any session at work may, and so may an agent without hooks back on a new connection.
+    // Nothing says who calls: any session at work may, and so may an agent without hooks back on a new connection. An
+    // edit is refused for it, where a new ticket is only marked, so there only agents without hooks count: the others' announce it.
     if (!known.length) {
-      known.push(...this.store.sessions(item.projectId, { live: true }).filter(atWork));
+      known.push(...this.store.sessions(item.projectId, { live: true }).filter((s) => atWork(s) && (call.name === "create_item" || s.agent === MCP_AGENT)));
       if (call.connection) known.push(...this.store.sessions(item.projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter((s) => s.agent === MCP_AGENT));
     }
     return [...(folder ? [folder] : []), ...ticketsOf(known)];
