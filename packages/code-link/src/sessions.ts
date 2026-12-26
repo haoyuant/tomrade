@@ -45,6 +45,8 @@ const GIT_WRITE = /\bgit\s+(?:commit|push|merge|rebase|cherry-pick|revert|am|app
 export const sessionContext = new AsyncLocalStorage<{ projectId: string; sessionId: string }>();
 /** The session whose terminal, kept open after its run ended, a call comes from. It owns no ticket any more; what it read it still knows. */
 export const endedContext = new AsyncLocalStorage<{ projectId: string; sessionId: string }>();
+/** The ticket whose branch is checked out where the `tomrade` command runs. */
+export const folderContext = new AsyncLocalStorage<{ projectId: string; itemId: string }>();
 
 /** What Claude Code's hooks post. Only the fields read here; the rest of the payload is the agent's business. */
 interface HookPayload {
