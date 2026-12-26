@@ -34,7 +34,7 @@ import { limitCause, untilLabel, type LimitCause } from "./limits.js";
 import { describeFailure, readableError, redactSecrets } from "./failure.js";
 import { conversationRecap, firstSentence, handoffRecap } from "./recap.js";
 import { ticketSpend, usageSummary, windowStart, type EngineUsage, type TicketSpend, type UsageRun, type UsageSummary } from "./usage.js";
-import { type AgentReader, bestEffort, contract, errorMessage, localeOf } from "@tomradex/contracts";
+import { type AgentReader, bestEffort, contract, errorMessage, localeOf, quotaProblem, settleQuota, type QuotaView } from "@tomradex/contracts";
 
 /** Where a thread's engine would run, or the one reason it cannot yet. `code` is stable for the renderer to translate. */
 /** Which of these threads a plugin opened, and what to call that: thread id → label. */
@@ -167,6 +167,8 @@ declare module "@tomradex/ipc" {
     "agent.threads": (projectId: string) => ThreadSummary[];
     "agent.thread": (projectId: string, threadId: string, afterSeq?: number) => ThreadDetail;
     "agent.usage": (days?: number) => UsageSummary;
+    /** What is left of the plan an engine's CLI is signed in to, asked now and kept nowhere. */
+    "agent.quota": (engineId: string) => QuotaView;
     /** One ticket's runs, all time, by agent and delivery. */
     "agent.ticketUsage": (projectId: string, itemId: string) => TicketSpend;
     /** The project's rules for every agent, as the person wrote them; empty when there are none. */
@@ -547,6 +549,7 @@ export class Agent extends Service implements AgentReader {
         );
       });
       ctx.ipc.handle("agent.thread", (projectId, threadId, afterSeq) => ctx.agent.thread(projectId, threadId, afterSeq));
+      ctx.ipc.handle("agent.quota", (engineId) => ctx.agent.quota(engineId));
       ctx.ipc.handle("agent.usage", (days?: number) => ctx.agent.usage(Date.now(), typeof days === "number" ? days : 7));
       ctx.ipc.handle("agent.ticketUsage", (projectId: string, itemId: string) => ctx.agent.ticketUsage(projectId, itemId));
       ctx.ipc.handle("agent.rules", (projectId) => ({ body: ctx.agent.rules(projectId) ?? "", file: ctx.agent.rulesFile(projectId) }));
@@ -824,6 +827,22 @@ export class Agent extends Service implements AgentReader {
         }
       })
     );
+  }
+
+  async quota(engineId: string): Promise<QuotaView> {
+    const engine = this.engines.get(engineId);
+    const source = engine?.local?.quota;
+    const read = source?.read;
+    const page = source?.page ? { page: source.page } : {};
+    if (!engine || !read) return { reading: quotaProblem("unsupported"), ...page };
+    const reading = await settleQuota(async () => {
+      let state = await engine.available();
+      // The kept answer may be from before the person signed in.
+      if (!state.ok) state = await engine.available({ fresh: true });
+      if (!state.ok) return quotaProblem(state.need === "sign-in" ? "sign-in" : "failed", state.reason);
+      return read();
+    });
+    return { reading, ...page };
   }
 
   playbookIndex(projectId?: string): PlaybookIndexEntry[] {

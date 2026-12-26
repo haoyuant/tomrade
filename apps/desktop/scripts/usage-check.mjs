@@ -43,6 +43,17 @@ const run = async () => {
     return { stop: "end", costUsd: spend[n++] ?? 0, usage: { inputTokens: 2000, outputTokens: 300 } };
   } });
 
+  // what is left on each service: a plan near its end, a sign-in that ran out, a profile whose address is not its provider's own
+  const cli = { state: "ready", name: "fake", path: "/fake", attempts: [], searched: [], platform: process.platform, arch: process.arch };
+  let asked = 0;
+  const planned = (id, title, read) => ctx.agent.engine({ id, title, author: `ai:${id}`, available: async () => ({ ok: true, cli }), local: { quota: { page: `https://${id}.example/usage`, read } }, async turn() { return { stop: "end" }; } });
+  planned("fake-plan", "Fake Plan", async () => {
+    asked++;
+    return { ok: true, balances: [], windows: [{ minutes: 300, usedPercent: 12.4, resetsAt: Date.now() + 3_600_000 }, { minutes: 10080, usedPercent: 86, resetsAt: Date.now() + 3 * 86_400_000 }, { minutes: 10080, scope: "Large", usedPercent: 100, resetsAt: null }] };
+  });
+  planned("fake-expired", "Fake Expired", async () => ({ ok: false, why: "sign-in", detail: "401" }));
+  planned("fake-balance", "Fake Balance", async () => ({ ok: true, windows: [], balances: [{ amount: 49.5, currency: "CNY" }] }));
+
   const board = ctx.boards.list(project.id)[0];
   const [big, small, none] = ["Rewrite the importer", "Fix a typo", "Never started"].map((title) => ctx.items.create({ projectId: project.id, boardId: board.id, title, by: "human" }));
   const spendOn = async (item, times) => {
@@ -58,7 +69,7 @@ const run = async () => {
   await spendOn(big, 1);
   await spendOn(small, 2);
   // worker calls on a lent model the person chose, as a signed-in CLI would answer them
-  ctx.settings.set({ ...ctx.settings.get(), models: { profiles: [], roles: { worker: "lent:fake-cli" } } });
+  ctx.settings.set({ ...ctx.settings.get(), models: { profiles: [{ id: "proxied", title: "Proxied", provider: "deepseek", baseURL: "http://127.0.0.1:9/v1", apiKey: "sk-check", model: "m" }], roles: { worker: "lent:fake-cli" } } });
   ctx.llm.lend({ id: "fake-cli", title: "Fake CLI", ready: async () => true, model: { capabilities: { tools: false, streaming: false, json: false }, async *chat() {
     yield { type: "usage", inputTokens: 15000, cacheReadTokens: 14000, outputTokens: 40 };
     yield { type: "text", delta: '{"ok":true}' };
@@ -102,6 +113,30 @@ const run = async () => {
   const usage = await $(`[...document.querySelectorAll('[data-testid="usage-pane"] tr[data-engine="spender"]')].map((r) => [...r.querySelectorAll('td')].map((d) => d.textContent))`);
   check("Usage lists the engine once, over the chosen range", usage.length === 1, usage);
   check("with its runs, tokens and spend", usage[0]?.[0] === "Spender" && usage[0]?.[1] === "3" && usage[0]?.[2].startsWith("6,000") && usage[0]?.[3] === "read 0 · write 0" && usage[0]?.[4] === "900" && usage[0]?.[5] === "0%" && usage[0]?.[7]?.startsWith("$1.75"), usage[0]);
+
+  // What is left, above it all: a row per service, each on its own.
+  const quota = (id) => $(`(() => { const r = document.querySelector('[data-quota="${id}"]'); return r && { text: r.textContent, levels: [...r.querySelectorAll('[data-level]')].map((n) => n.dataset.level), why: r.querySelector('[data-why]')?.dataset.why ?? null, page: !!r.querySelector('button') }; })()`);
+  const plan = await quota("fake-plan");
+  check("a plan shows each limit, how full it is and when it starts over", plan?.levels.join() === "ok,low,out" && ["5 hours", "12% used", "Weekly", "86% used", "Weekly · Large", "100% used", "resets"].every((s) => plan.text.includes(s)), plan);
+  check("and links to the service's own usage page", plan?.page, plan);
+  check("a sign-in that ran out says so and holds up no other row", (await quota("fake-expired"))?.why === "sign-in", await quota("fake-expired"));
+  check("a balance is written in its currency", (await quota("fake-balance"))?.text.includes("¥49.50"), await quota("fake-balance"));
+  check("a profile at an address of the person's own is not asked", (await quota("proxied"))?.why === "address", await quota("proxied"));
+  check("an engine without a CLI of its own has no row", (await quota("spender")) === null);
+  await $(`document.querySelector('[data-testid="quota"]')?.scrollIntoView({ block: 'center' });true`);
+  await sleep(300);
+  await shot("usage-06-quota");
+  const spills = await $(`[...document.querySelectorAll('[data-testid="quota"] .quota-reset, [data-testid="quota"] .quota-value')].filter((n) => n.scrollWidth > n.clientWidth + 1 && getComputedStyle(n).display !== 'inline').map((n) => n.textContent)`);
+  check("no figure runs out of its column", spills.length === 0, spills);
+  const before = asked;
+  await press(`[...document.querySelectorAll('.dlg-nav button')].find((b) => b.textContent?.trim() !== 'Usage')`);
+  await sleep(300);
+  await press(`[...document.querySelectorAll('.dlg-nav button')].find((b) => b.textContent?.trim() === 'Usage')`);
+  await sleep(600);
+  check("coming back within five minutes asks nothing again", asked === before, { before, asked });
+  await press(`document.querySelector('[data-testid="quota-refresh"]')`);
+  await sleep(600);
+  check("Refresh does", asked === before + 1, { before, asked });
 
   // The dashboard itself: four KPIs, a bar per local day in both charts, and a share bar.
   const kpis = await $(`[...document.querySelectorAll('[data-testid="usage-pane"] .usage-kpi')].map((k) => [k.querySelector('.eyebrow')?.textContent, k.querySelector('.usage-kpi-value')?.textContent])`);

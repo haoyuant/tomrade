@@ -14,7 +14,7 @@ export const LENT_IDLE_MS = 5 * 60_000;
 const SESSION_SYSTEM = "Each message opens with <instructions>. Follow them for that message alone, and reply with the answer only.";
 
 /** No tools, MCP servers, settings (so no hooks fire) or saved session: the CLI answers text and nothing else. */
-const bare = (launch: CliLaunch, model: string | undefined): Options => ({
+export const bare = (launch: CliLaunch, model: string | undefined): Options => ({
   ...sdkLaunch(launch), cwd: os.tmpdir(), env: launch.env(process.env),
   tools: [], mcpServers: {}, strictMcpConfig: true, settingSources: [], persistSession: false, model
 });

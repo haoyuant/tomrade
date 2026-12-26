@@ -1,3 +1,4 @@
+import type { QuotaSource } from "@tomradex/contracts";
 import type { ModelCapabilities } from "./capabilities.js";
 import type { ChatModel, InputModality, OutputModality } from "./model.js";
 import type { ProviderPreset } from "./providers.js";
@@ -57,6 +58,8 @@ export interface ModelProviderSpec {
   defaultInput: InputModality[];
   /** A model's media: what its listing entry says, else what the provider knows; undefined keeps a profile's stored values. */
   capabilities(model: string, listed?: ModelCapabilities): ModelCapabilities | undefined;
+  /** What is left on the account behind a key; `baseURL` is the profile's address, or the provider's own. */
+  quota?: QuotaSource<[endpoint: { baseURL: string; apiKey: string }]>;
   /** A profile saved for another provider that this one now serves, rewritten for it; read once at start-up. */
   claims?(profile: ProviderProfile): ProviderProfile | undefined;
   build(profile: ProviderProfile): ChatModel;

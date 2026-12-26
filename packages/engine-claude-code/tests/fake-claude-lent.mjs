@@ -13,6 +13,13 @@ const result = (text) => send({ type: 'result', subtype: 'success', is_error: fa
 for await (const line of readline.createInterface({ input: process.stdin })) {
   const m = JSON.parse(line);
   if (m.type === 'control_request') {
+    if (m.request.subtype === 'get_usage' && process.env.FAKE_USAGE) {
+      record({ usage: m.request });
+      if (process.env.FAKE_USAGE === 'hang') continue;
+      const { error, ...response } = JSON.parse(process.env.FAKE_USAGE);
+      send({ type: 'control_response', response: error ? { subtype: 'error', request_id: m.request_id, error } : { subtype: 'success', request_id: m.request_id, response } });
+      continue;
+    }
     send({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id,
       response: m.request.subtype === 'initialize' ? { commands: [], models: [], agents: [], output_style: 'default', available_output_styles: [], account: {} } : {} } });
     continue;

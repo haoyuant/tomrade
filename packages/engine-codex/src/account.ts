@@ -18,12 +18,11 @@ export interface CodexAccount {
 type Json = Record<string, any>;
 
 /**
- * Asks Codex itself whether it can run, over one short app-server connection.
- * `codex login status` only knows about OpenAI sign-in, so it says "Not
- * logged in" for a custom provider that needs none. Null when this Codex has
- * no answer (an older version without app-server or account/read).
+ * One question to Codex over a short app-server connection of its own, which
+ * ends with the answer. Null when Codex did not start, did not take the
+ * connection, or was still silent at the deadline.
  */
-export function readCodexAccount(launch: CliLaunch, env: NodeJS.ProcessEnv = process.env, timeoutMs = 10_000): Promise<CodexAccount | null> {
+export function askCodex<T>(launch: CliLaunch, env: NodeJS.ProcessEnv, timeoutMs: number, question: (request: (method: string, params: Json | null) => Promise<Json>) => Promise<T | null>): Promise<T | null> {
   let child: ChildProcessWithoutNullStreams;
   try {
     child = spawnCli(launch, ["app-server"], { env, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
@@ -32,21 +31,11 @@ export function readCodexAccount(launch: CliLaunch, env: NodeJS.ProcessEnv = pro
   }
   // No request waits on its own: the whole check has one deadline.
   const peer = new JsonLinePeer(child, { name: "Codex", dialect: jsonRpc({ empty: () => ({}) }), timeoutMs: 0 });
-  const request = (method: string, params: Json): Promise<Json | null> => peer.request(method, params).catch(() => null);
 
-  const ask = async (): Promise<CodexAccount | null> => {
-    if (!(await request("initialize", { clientInfo: { name: "tomrade", version: "0.0.0" } }))) return null;
+  const ask = async (): Promise<T | null> => {
+    await peer.request("initialize", { clientInfo: { name: "tomrade", version: "0.0.0" } });
     peer.notify("initialized", {});
-    // refreshToken false: a readiness check must not rotate the person's ChatGPT token.
-    const [account, listed] = await Promise.all([request("account/read", { refreshToken: false }), request("model/list", {})]);
-    if (typeof account?.requiresOpenaiAuth !== "boolean") return null;
-    const data: Json[] = Array.isArray(listed?.data) ? listed.data : [];
-    return {
-      requiresOpenaiAuth: account.requiresOpenaiAuth,
-      signedIn: !!account.account,
-      models: data.filter((m) => !m.hidden && typeof (m.model ?? m.id) === "string")
-        .map((m) => ({ value: String(m.model ?? m.id), ...(m.displayName ? { label: String(m.displayName) } : {}) }))
-    };
+    return question((method, params) => peer.request(method, params as Json));
   };
 
   let timer: NodeJS.Timeout | undefined;
@@ -60,6 +49,28 @@ export function readCodexAccount(launch: CliLaunch, env: NodeJS.ProcessEnv = pro
     const kill = setTimeout(() => stopCli(child, "SIGKILL"), 2000);
     kill.unref();
     child.once("close", () => clearTimeout(kill));
+  });
+}
+
+/**
+ * Asks Codex itself whether it can run. `codex login status` only knows about
+ * OpenAI sign-in, so it says "Not logged in" for a custom provider that needs
+ * none. Null when this Codex has no answer (an older version without
+ * app-server or account/read).
+ */
+export function readCodexAccount(launch: CliLaunch, env: NodeJS.ProcessEnv = process.env, timeoutMs = 10_000): Promise<CodexAccount | null> {
+  return askCodex(launch, env, timeoutMs, async (request) => {
+    const quietly = (method: string, params: Json): Promise<Json | null> => request(method, params).catch(() => null);
+    // refreshToken false: a readiness check must not rotate the person's ChatGPT token.
+    const [account, listed] = await Promise.all([quietly("account/read", { refreshToken: false }), quietly("model/list", {})]);
+    if (typeof account?.requiresOpenaiAuth !== "boolean") return null;
+    const data: Json[] = Array.isArray(listed?.data) ? listed.data : [];
+    return {
+      requiresOpenaiAuth: account.requiresOpenaiAuth,
+      signedIn: !!account.account,
+      models: data.filter((m) => !m.hidden && typeof (m.model ?? m.id) === "string")
+        .map((m) => ({ value: String(m.model ?? m.id), ...(m.displayName ? { label: String(m.displayName) } : {}) }))
+    };
   });
 }
 

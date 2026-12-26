@@ -125,6 +125,13 @@ export const keys = {
     git: ["machineSetup", "git"] as const
   },
 
+  /** Under a root of their own: what refreshes the agents or the models must not ask every service again. */
+  quota: {
+    all: ["quota"] as const,
+    engine: (engineId: string, cli: string, ok: boolean) => ["quota", "engine", engineId, cli, ok] as const,
+    profile: (profileId: string, provider: string, baseURL: string, keyEnd: string) => ["quota", "profile", profileId, provider, baseURL, keyEnd] as const
+  },
+
   llm: {
     worker: ["llm", "worker"] as const,
     workerTest: ["llm", "workerTest"] as const,

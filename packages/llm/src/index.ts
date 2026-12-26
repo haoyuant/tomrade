@@ -10,7 +10,7 @@ import type { SettingsSection } from "@tomradex/settings";
 import type { WebSearchProvider } from "@tomradex/web-search";
 import { BUILTIN_PROVIDERS } from "./builtin-providers.js";
 import { sameCapabilities, type ModelCapabilities } from "./capabilities.js";
-import { contract, errorMessage } from "@tomradex/contracts";
+import { contract, errorMessage, quotaProblem, settleQuota, type QuotaView } from "@tomradex/contracts";
 export { ImagesModel } from "./images.js";
 import { LlmError, MediaRefused, NotAModelFailure } from "./errors.js";
 import { assistantMessage, collect, modalityOf, userMessage, type ChatEvent, type ChatModel, type ChatRequest, type Collected, type LlmRole, type Message } from "./model.js";
@@ -31,6 +31,7 @@ export { deepseekKey, deepseekProvider, type DeepSeekKey } from "./search/deepse
 export { kimiKey, kimiProvider, type KimiKey } from "./search/kimi.js";
 export type { ModelListResult, ModelProviderSpec, ModelProviderView, ModelWire, ProviderProfile, ProviderSignIn } from "./provider.js";
 export type { KeptTest } from "./kept-tests.js";
+export type { QuotaBalance, QuotaKeyCap, QuotaProblem, QuotaReading, QuotaView, QuotaWindow } from "@tomradex/contracts";
 export { LlmError, MediaRefused, NativeMediaRefused, NativeSearchRefused, type LlmErrorResponse, NotAModelFailure } from "./errors.js";
 export { OpenAiCompatible, type OpenAiConfig } from "./openai.js";
 export { AnthropicModel, type AnthropicConfig } from "./anthropic.js";
@@ -248,6 +249,8 @@ declare module "@tomradex/ipc" {
     "llm.adopt": (id: string) => QuickSetupResult;
     "llm.workerUsage": (days?: number) => WorkerUsageSummary;
     "llm.searchRoute": () => SearchRoute;
+    /** What is left on the account behind a profile's key, asked of its provider now and kept nowhere. */
+    "llm.quota": (profileId: string) => QuotaView;
     /** Runs the provider's own sign-in, in the person's browser. */
     "llm.signIn": (provider: string) => SignInResult;
   }
@@ -449,6 +452,7 @@ export class Llm extends Service implements LlmService {
       ctx.ipc.handle("llm.quickSetup", (input) => this.quickSetup(input));
       ctx.ipc.handle("llm.adopt", (id) => this.adopt(id));
       ctx.ipc.handle("llm.workerUsage", (days?: number) => this.workerUsage(Date.now(), typeof days === "number" ? days : 7));
+      ctx.ipc.handle("llm.quota", (profileId) => this.quota(profileId));
       ctx.ipc.handle("llm.signIn", (provider) => this.signIn(provider));
     });
     this.ctx.inject(["db"], (ctx) => {
@@ -527,6 +531,15 @@ export class Llm extends Service implements LlmService {
     const result = await probe(this.build(profile));
     this.keptTests.write(profile, { ok: result.ok, ...(result.ok ? {} : { kind: result.kind, detail: result.detail }), at: Date.now() });
     return result;
+  }
+
+  async quota(profileId: string): Promise<QuotaView> {
+    const profile = this.models().profiles.find((p) => p.id === profileId);
+    const kind = profile && this.kinds.get(profile.provider);
+    const source = kind?.quota;
+    const read = source?.read;
+    const reading = profile && kind && read ? await settleQuota(() => read({ baseURL: profile.baseURL || kind.baseURL.default, apiKey: profile.apiKey })) : quotaProblem("unsupported");
+    return { reading, ...(source?.page ? { page: source.page } : {}) };
   }
 
   tested(profile: Pick<ModelProfile, "provider" | "baseURL" | "apiKey" | "model">): KeptTest | null {

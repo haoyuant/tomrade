@@ -8,6 +8,7 @@ import { invoke } from "~/lib/api";
 import { usd } from "~/lib/domain";
 import { useI18n, type MessageKey } from "~/lib/i18n";
 import { keys } from "~/lib/queries";
+import { QuotaSection } from "./QuotaSection";
 import { ScorecardSection } from "./Scorecard";
 
 const RANGES = [
@@ -473,6 +474,8 @@ export function UsagePane({ onLeave }: { onLeave?: () => void } = {}) {
   const totals = range?.totals;
   return (
     <>
+      <QuotaSection />
+      <hr className="rule" />
       <SectionHead
         title={t("usage.title")}
         aside={
