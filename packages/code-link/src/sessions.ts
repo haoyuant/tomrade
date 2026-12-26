@@ -228,6 +228,12 @@ const OUT_OF_SCOPE_TOOLS = new Set([
   "stop_night_shift"
 ]);
 
+/** The title and description an update_item gives, to tell one call from another. */
+const wordsOf = (patch: unknown): string => {
+  const { title, body } = (patch ?? {}) as { title?: unknown; body?: unknown };
+  return JSON.stringify([title, body]);
+};
+
 const bashCommand = (p: HookPayload): string => (p.tool_name === "Bash" && typeof p.tool_input?.command === "string" ? p.tool_input.command : "");
 
 /** What a shell tool runs, whichever agent's name the tool goes by. */
@@ -347,8 +353,8 @@ export class Sessions {
   private readonly excusing = new Map<string, { projectId: string; at: number }>();
   /** A create_item each session's hooks announced, by the title it files. */
   private readonly filing = new Map<string, { projectId: string; title: string; at: number }>();
-  /** Each update_item the sessions' hooks announced, by the id or key it names: agents make several at once. */
-  private editing: { projectId: string; sessionId: string; id: string; at: number }[] = [];
+  /** Each update_item of a title or description the sessions' hooks announced: agents make several at once. */
+  private editing: { projectId: string; sessionId: string; id: string; words: string; at: number }[] = [];
   /** The herdr panes each session's hooks spoke from and did not end in, the latest last: one conversation can run in two. */
   private readonly panes = new Map<string, Set<string>>();
   /**
@@ -518,12 +524,26 @@ export class Sessions {
     return best?.sessionId ?? null;
   }
 
-  /** Every session whose hooks announced changing this ticket and has not been asked about since. */
-  editors(item: { id: string; key: string }): SessionView[] {
-    const named = (e: { id: string }) => e.id === item.id || e.id.toUpperCase() === item.key.toUpperCase();
+  /** Keeps a hook's word that its session is about to change a ticket's title or description. */
+  hearEdit(projectId: string, sessionId: string, payload: unknown): void {
+    const { hook_event_name: event, tool_name: tool, tool_input: input } = payload as { hook_event_name?: string; tool_name?: string; tool_input?: { id?: unknown; patch?: unknown } };
+    if (event !== "PreToolUse" || !tool || !EDIT_TOOL.test(tool) || typeof input?.id !== "string") return;
+    const patch = input.patch;
+    if (patch && typeof patch === "object" && !("title" in patch) && !("body" in patch)) return;
+    this.editing = [...this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS), { projectId, sessionId, id: input.id.trim(), words: wordsOf(patch), at: Date.now() }];
+  }
+
+  /**
+   * The sessions whose hooks announced giving this ticket this title or description, else any on this ticket. One
+   * announcement of each is used up: a conversation may have two calls on a ticket under way.
+   */
+  editors(item: { id: string; key: string }, patch: unknown): SessionView[] {
     const heard = this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS);
-    this.editing = heard.filter((e) => !named(e));
-    return heard.filter(named).flatMap((e) => (this.ctx.db.has(e.projectId) ? (this.store.session(e.projectId, e.sessionId) ?? []) : []));
+    const named = heard.filter((e) => e.id === item.id || e.id.toUpperCase() === item.key.toUpperCase());
+    const same = named.filter((e) => e.words === wordsOf(patch));
+    const used = (same.length ? same : named).filter((e, i, all) => all.findIndex((o) => o.sessionId === e.sessionId) === i);
+    this.editing = heard.filter((e) => !used.includes(e));
+    return used.flatMap((e) => (this.ctx.db.has(e.projectId) ? (this.store.session(e.projectId, e.sessionId) ?? []) : []));
   }
 
   /**
@@ -721,9 +741,7 @@ export class Sessions {
         if (p.tool_name && FILE_TOOL.test(p.tool_name) && typeof p.tool_input?.title === "string") {
           this.filing.set(sessionId, { projectId, title: p.tool_input.title.trim(), at: Date.now() });
         }
-        if (p.tool_name && EDIT_TOOL.test(p.tool_name) && typeof p.tool_input?.id === "string") {
-          this.editing = [...this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS), { projectId, sessionId, id: p.tool_input.id.trim(), at: Date.now() }];
-        }
+        this.hearEdit(projectId, sessionId, p);
         deny = this.ticketGate(session, p);
         break;
       case "PostToolUse":

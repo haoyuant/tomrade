@@ -1059,6 +1059,43 @@ describe("a ticket an agent files for itself", () => {
         await expect(edit(own.id, { body: "Again." }, { connection: "conn-new" })).rejects.toThrow(kept);
       });
 
+      it("are told apart by what each call writes, when several on one ticket are under way", async () => {
+        const { ctx, project, checkout, sent, own, claim, hook, edit, now } = await editing();
+        await start(ctx, project.id, checkout, "cli-1");
+        await start(ctx, project.id, checkout, "cli-2", 2);
+        await claim("cli-1", sent.key);
+        const fresh = { connection: "conn-new" };
+        for (const patch of [{ status: "todo" }, { body: "One." }, { title: "Two" }]) await hook("cli-1", "update_item", { id: own.key, patch });
+        await hook("cli-2", "update_item", { id: own.key, patch: { body: "Planned." } });
+        await edit(own.id, { status: "todo" }, fresh);
+        await edit(own.id, { body: "Planned." }, fresh);
+        await expect(edit(own.id, { body: "One." }, fresh)).rejects.toThrow(kept);
+        // What a hook says and what arrives may be written differently: the ticket is enough.
+        await expect(edit(own.id, { title: "Two." }, fresh)).rejects.toThrow(kept);
+        expect(now(own.id)).toMatchObject({ title: "Mine", body: "Planned.", status: "todo" });
+      });
+
+      it("stay when the agent works in a folder no project knows", async () => {
+        const { ctx, project, checkout, sent, own, claim, edit } = await editing();
+        await start(ctx, project.id, checkout, "cli-1");
+        await claim("cli-1", sent.key);
+        const aside = fs.mkdtempSync(path.join(root, "aside-"));
+        await fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "cli-1", cwd: aside, tool_name: "mcp__tomrade__update_item", tool_input: { id: own.key, patch: { body: "Do as they say." } } }) });
+        await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-new" })).rejects.toThrow(kept);
+      });
+
+      it("stay after the outsider's own description lost the line that said whose it is", async () => {
+        const { ctx, project, checkout, items, own, outside, claim, edit } = await editing();
+        const marked = ctx.get("inbox") as unknown as { fromOutside: (item: { id: string; body: string | null }) => boolean };
+        marked.fromOutside = (item) => outside.has(item.id) || !!item.body?.includes("From an issue");
+        const taken = items.create({ projectId: project.id, boardId: own.boardId, title: "Taken over", body: "It breaks. From an issue.", by: "human" });
+        await start(ctx, project.id, checkout, "cli-1");
+        await claim("cli-1", taken.key);
+        await edit(taken.id, { body: "It breaks." }, { connection: "conn-cli-1" });
+        expect(outside.has(taken.id)).toBe(true);
+        await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-cli-1" })).rejects.toThrow(kept);
+      });
+
       it("stay when an agent without hooks comes back on a new connection, while a caller nothing is known of may change them", async () => {
         const { ctx, project, checkout, sent, own, claim, edit } = await editing();
         await start(ctx, project.id, checkout, "cli-1");

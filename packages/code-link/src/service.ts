@@ -1804,10 +1804,12 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (!inbox || (!mcp && !call.run)) return;
     const { projectId = call.projectId, id, patch } = call.args as { projectId?: string; id: string; patch: { title?: string; body?: string | null } };
     const item = projectId ? (this.ctx.items.get(projectId, id) ?? this.ctx.items.getByKey(projectId, id)) : null;
-    if (!item) return;
-    const announced = mcp ? this.sessions.editors(item) : [];
-    const rewrites = (patch.title !== undefined && patch.title !== item.title) || (patch.body !== undefined && (patch.body ?? "") !== (item.body ?? ""));
-    if (!rewrites || inbox.fromOutside(item) || !this.readOutside(inbox, item, call, announced)) return;
+    if (!item || (patch.title === undefined && patch.body === undefined)) return;
+    const announced = mcp ? this.sessions.editors(item, patch) : [];
+    if ((patch.title ?? item.title) === item.title && (patch.body === undefined || (patch.body ?? "") === (item.body ?? ""))) return;
+    // Some are known by a line of their description alone: it may be the one that goes.
+    if (inbox.fromOutside(item)) return inbox.markOutside(item);
+    if (!this.readOutside(inbox, item, call, announced)) return;
     throw new Error(
       `update_item: nothing was changed. ${item.key} is in the person's own words, and this conversation works or may have worked a ticket someone outside wrote, so it cannot change that title or description. Tell the person what you would write there and let them change it. Its other fields can be changed in a call without title and body.`
     );
@@ -1840,10 +1842,12 @@ export class CodeLink extends Service implements CodeLinkReader {
     const folder = folderContext.getStore();
     const claimed = call.connection ? this.connections.everClaimed(call.connection) : [];
     const token = sessionContext.getStore() ?? endedContext.getStore();
-    const known = announced.length
+    const known = [
+      ...announced,
       // Its hooks name the conversation: of the rest its connection claimed, only what no other conversation's hooks hold.
-      ? [...announced, ...claimed.filter((s) => !s.externalId)]
-      : [...claimed, ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])].filter((s) => s !== null);
+      ...(announced.length ? claimed.filter((s) => !s.externalId) : claimed),
+      ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])
+    ].filter((s) => s !== null);
     // A session a restart lost still counts as live in the store, and is nobody at work.
     const atWork = (s: SessionView) => s.endedAt === null && s.state !== "ended" && s.state !== "lost";
     if (folder) known.push(...[...this.store.sessions(folder.projectId, { itemId: folder.itemId }), ...this.store.movedOn(folder.projectId, folder.itemId)].filter(atWork));

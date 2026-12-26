@@ -351,6 +351,11 @@ export class Connections {
         return this.heard(projectId, created.id, payload);
       }
     }
+    // From a folder of no project, a worktree nobody named say: only what it is about to rewrite is taken in.
+    for (const projectId of this.ctx.db.openIds()) {
+      const known = mine(projectId)[0];
+      if (known) this.sessions.hearEdit(projectId, known.id, payload);
+    }
     void this.placeFrom(cwd).catch((err) => this.ctx.logger.warn(`placing a checkout from ${cwd} failed: ${errorMessage(err)}`));
     return undefined;
   }

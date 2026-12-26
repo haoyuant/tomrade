@@ -2275,6 +2275,12 @@ describe("starting a ticket", () => {
       const made = ctx.items.list({ projectId: project.id }).find((i) => i.title === `Filed after ${how}`)!;
       expect(made).toMatchObject({ updatedBy: "ai:mcp" });
       expect(outside.has(made.id), how).toBe(outside.has(item.id));
+      // Nor does it rewrite the person's ticket, though another conversation had said it was about to and never did.
+      const mine = ticket(`Mine when ${how}`);
+      const planner = codeLink.store.createSession(project.id, { repoId: repo!.id, branch: "", itemIds: [], mode: "terminal", agent: "claude-code", threadId: null, device: "d", externalId: `planner-${item.id}` });
+      const args = { id: mine.key, patch: { body: "Reworded." } };
+      codeLink.sessions.hearEdit(project.id, planner.id, { hook_event_name: "PreToolUse", tool_name: "mcp__tomrade__update_item", tool_input: args });
+      expect((await client.callTool({ name: "update_item", arguments: args })).isError ?? false, how).toBe(outside.has(item.id));
       await client.close();
     }
 
