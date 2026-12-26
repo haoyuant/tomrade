@@ -265,13 +265,16 @@ CREATE TABLE plugin_code_link_runs (
 `
   },
   // The project's role a session works as, when its Start named one.
-  { version: 25, up: "ALTER TABLE plugin_code_link_sessions ADD COLUMN role TEXT" }
+  { version: 25, up: "ALTER TABLE plugin_code_link_sessions ADD COLUMN role TEXT" },
+  // Conversations that have read an outsider's ticket: a thread, a session row or the agent's own session id.
+  { version: 26, up: "CREATE TABLE plugin_code_link_outside_readers (reader TEXT PRIMARY KEY, project_id TEXT NOT NULL, at INTEGER NOT NULL)" }
 ];
 
 /** Durable code links travel with the project; running sessions belong to this machine. */
 export const TABLES = {
   plugin_code_link_links: { project: "project_id", export: { order: "id" } },
   plugin_code_link_deliveries: { project: "project_id", export: false },
+  plugin_code_link_outside_readers: { project: "project_id", export: false },
   plugin_code_link_repos: { project: "project_id", export: { order: "repo_id" } },
   plugin_code_link_proposals: { project: "project_id", export: { order: "id" } },
   plugin_code_link_sessions: { project: "project_id", export: false },
@@ -787,6 +790,15 @@ export class CodeLinkStore {
     private readonly pool: Db,
     private readonly onPull?: (step: PullStep) => void
   ) {}
+
+  /** What these conversations write from now on may be what an outsider's ticket told them to. */
+  readOutside(projectId: string, readers: readonly string[]): void {
+    for (const reader of readers) this.db(projectId).prepare("INSERT OR IGNORE INTO plugin_code_link_outside_readers (reader, project_id, at) VALUES (?, ?, ?)").run(reader, projectId, Date.now());
+  }
+
+  hasReadOutside(projectId: string, readers: readonly string[]): boolean {
+    return readers.some((reader) => !!this.db(projectId).prepare("SELECT 1 FROM plugin_code_link_outside_readers WHERE reader = ?").get(reader));
+  }
 
   private db(projectId: string): ProjectDb {
     return this.pool.for(projectId);

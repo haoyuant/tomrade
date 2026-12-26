@@ -84,7 +84,7 @@ export type Why =
   | { kind: "no-engine"; engine: string }
   | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
   | { kind: "waits-on"; key: string; text: string }
-  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" | "cut" | "limit-left" };
+  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" | "cut" | "cut-open" | "limit-left" };
 
 export interface ShiftTicket {
   itemId: string;
@@ -211,6 +211,8 @@ export interface TicketFacts {
   outage: boolean;
   /** In review with nothing in git to merge: the submission that awaits a verdict, null when none was made. Absent when git carries the delivery. */
   handover?: { submission: string | null };
+  /** The run was just stopped with its agent at work: ended, or `open` in a terminal window that only the person can close. */
+  cut?: "ended" | "open";
 }
 
 export type Action = { kind: "start" | "continue" | "merge" | "switch" | "approve"; itemId: string };
@@ -284,8 +286,8 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, s
   if (f.status === "done") return { ...t, state: "done", why: null, limitedUntil: null };
   if (f.status === "verifying" && t.state === "needs-you" && t.merge === "refused") return t;
   if (f.status === "verifying") return { ...t, state: "delivered", why: t.state === "delivered" ? t.why : null, limitedUntil: null };
-  if (t.state === "queued") return t;
-  if (cut) return WORKING.has(t.state) ? { ...t, state: "needs-you", why: { kind: "cut" }, limitedUntil: null } : t;
+  if (cut && (f.cut || WORKING.has(t.state))) return { ...t, state: "needs-you", why: { kind: f.cut === "open" ? "cut-open" : "cut" }, limitedUntil: null };
+  if (cut || t.state === "queued") return t;
   // Nothing takes it up again but the person.
   if (t.why?.kind === "limit-left" && f.session?.state !== "running") return t;
 
@@ -458,16 +460,16 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   });
 
   for (const t of tickets) byId.set(t.itemId, t);
+  const { waitsFor: _waited, ...rest } = shift;
   // Agents go on past this; only the shift stops waiting for them, so it cannot stay open for good.
   if (now >= shift.deadlineAt + OVERTIME_MS) {
     const closed = tickets.map((t): ShiftTicket => (WORKING.has(t.state) || (t.state === "delivered" && t.merge === "waiting") ? { ...t, state: "needs-you", why: { kind: "overtime" }, limitedUntil: null } : t.state === "queued" ? { ...t, state: "skipped", why: t.why ?? { kind: "halted", halt: "deadline" } } : t));
-    return { shift: { ...shift, tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
+    return { shift: { ...rest, tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
   }
   // A delivery waiting on the person keeps the run open only for what waits on it; one the model has yet to judge keeps it open itself.
   const landing = (t: ShiftTicket) => !shift.cut && (factsOf(t.itemId).handover ? t.approval === "model" : merging(t) ? willLand(t, new Set()) : factsOf(t.itemId).session?.state === "running");
   const atWork = tickets.filter((t) => WORKING.has(t.state) || (t.state === "delivered" && landing(t)));
   const active = actions.length > 0 || atWork.length > 0 || tickets.some((t) => t.state === "queued" && canStart(t, new Set()));
-  const { waitsFor: _waited, ...rest } = shift;
   const next: NightShift = { ...rest, tickets, halt, failStreak, ...(halt && active ? { waitsFor: atWork.map((t) => t.key) } : {}) };
   if (active) return { shift: next, actions };
   const closed = tickets.map((t) => (t.state === "queued" ? { ...t, state: "skipped" as const, why: t.why ?? (halt ? { kind: "halted" as const, halt } : null) } : t));
@@ -501,7 +503,7 @@ export function stepsBetween(before: NightShift, after: NightShift, at: number):
     if (t.state === "done" && prior?.state !== "done" && t.approval) return [{ ...step("accepted"), why: t.approval === "accepted" ? { kind: "accepted-by-model" } : null }];
     if (prior?.state === t.state) return [];
     if (t.state === "running") return prior?.state === "queued" ? [step("started")] : [];
-    if (t.state === "needs-you" && (t.why?.kind === "cut" || t.why?.kind === "limit-left")) return [step("cut")];
+    if (t.state === "needs-you" && (t.why?.kind === "cut" || t.why?.kind === "cut-open" || t.why?.kind === "limit-left")) return [step("cut")];
     const kind = t.state === "limited" && t.limit?.cause === "outage" ? "outage" : STEP_OF[t.state];
     return kind ? [step(kind)] : [];
   });

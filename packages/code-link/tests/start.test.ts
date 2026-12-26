@@ -716,6 +716,23 @@ describe("starting a ticket", () => {
     await expect(codeLink.start(project.id, item.id, { mode: "run" })).rejects.toThrow(`Starting ${item.key} took longer than 1 seconds`);
   });
 
+  it("says how a start it gave up on came out after all", async () => {
+    const repo = codeRepo();
+    const { codeLink, ctx, project, ticket } = await machine(repo, { startTimeoutMs: 50 });
+    await ctx.repos.setCheckout(repo.remote, repo.checkout);
+    const item = ticket("Slow git");
+    const scan = codeLink.scan.bind(codeLink);
+    let answer = () => {};
+    codeLink.scan = async (projectId) => {
+      await new Promise<void>((resolve) => { answer = resolve; });
+      return scan(projectId);
+    };
+    const late = new Promise((resolve) => {
+      void expect(codeLink.start(project.id, item.id, { mode: "run", late: resolve })).rejects.toThrow("took longer").then(() => answer());
+    });
+    expect(await late).toMatchObject({ ok: true, sessionId: codeLink.sessionsOf(project.id, item.id)[0]!.id });
+  });
+
   it("keeps what a stopped ticket's gate names on the start card, beside the others' outcomes", async () => {
     const repo = codeRepo();
     const { codeLink, agent, project, ticket, repo: row } = await machine(repo);

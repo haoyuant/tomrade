@@ -1328,10 +1328,12 @@ export class Im extends Service {
         if (event.kind === "message") this.react(b, event.messageId, "failed");
         return;
       }
+      // What the message quotes from a group is other people's words, though the person sent it.
+      const others = event.kind === "message" && event.activation !== "dm" && input.kind === "text" && input.text !== event.text && input.text.startsWith("> ");
       // Identity is provenance, never a forged human author or a policy bypass.
       const { runId } = this.home.agent.send(b.project_id, b.thread_id, input, { requestId: `im:${row.id}`, source: {
         kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId,
-        actor: event.actor.id, event: event.eventId
+        actor: event.actor.id, event: event.eventId, ...(others ? { others: "true" } : {})
       } });
       if (input.kind === "text") this.store.run("UPDATE plugin_im_bindings SET actor_id = ?, anchor = ? WHERE id = ?", event.actor.id, reply.anchor, b.id);
       if (event.kind === "message") this.react(b, event.messageId, "received");

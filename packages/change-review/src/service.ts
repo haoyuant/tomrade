@@ -633,7 +633,8 @@ export class ChangeReview extends Service {
       threadId: thread.id, heads, askedBy: opts.askedBy ?? "person", startedAt: Date.now()
     });
     try {
-      agent.send(projectId, thread.id, { kind: "text", text: reviewerPrompt({ ...item, outside: contract(this.home, "inbox")?.fromOutside(item) ?? false }, role) }, { requestId: `change-review:review:${review.id}`, source: { kind: "change-review" } });
+      const outside = contract(this.home, "inbox")?.fromOutside(item) ?? false;
+      agent.send(projectId, thread.id, { kind: "text", text: reviewerPrompt({ ...item, outside }, role) }, { requestId: `change-review:review:${review.id}`, source: { kind: "change-review", ...(outside ? { others: "true" } : {}) } });
     } catch (error) {
       this.store.patchReview(projectId, review.id, { state: "failed", error: errorMessage(error), findings: 0, endedAt: Date.now() });
       this.home.emit("changeReview/changed", projectId, itemId);

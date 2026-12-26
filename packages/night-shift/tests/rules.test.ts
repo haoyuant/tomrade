@@ -690,6 +690,15 @@ describe("a run the person stopped", () => {
     expect(later).toMatchObject({ status: "ended", failStreak: 0, tickets: [{ state: "needs-you", why: { kind: "limit-left" } }, {}] });
   });
 
+  it("names nobody it waits for once overtime has ended it", () => {
+    const at = world({ A: { status: "doing", session: session("running") } });
+    const waiting = advance(halted([started("A")]), at, T0 + 1000).shift;
+    expect(waiting.waitsFor).toEqual(["A"]);
+    const ended = advance(waiting, at, waiting.deadlineAt + 61 * 60_000).shift;
+    expect(ended.status).toBe("ended");
+    expect(ended.waitsFor).toBeUndefined();
+  });
+
   it("still waits a limit out when only the time is up", () => {
     const limited = started("A", { state: "limited", limit: { cause: "limit" }, limitedUntil: T0 + 90_000 });
     expect(advance(halted([limited], { halt: "deadline" }), world({ A: { status: "doing", parkedUntil: T0 + 90_000 } }), T0 + 1000).shift).toMatchObject({ status: "running", tickets: [{ state: "limited" }], waitsFor: ["A"] });

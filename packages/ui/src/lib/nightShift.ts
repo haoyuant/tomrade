@@ -24,7 +24,7 @@ export function useShiftOffered(projectId: string): boolean {
   return !going.isError && (!!going.data || !!repos.data?.length);
 }
 
-/** A run an agent asked for, waiting on the person. */
+/** A run an agent asked for, or a change to the one going, waiting on the person. */
 export function useShiftProposal(projectId: string) {
   useLive(projectId);
   return useQuery({ queryKey: keys.nightShift.proposal(projectId), queryFn: () => invoke("nightShift.proposal", projectId), retry: false });
@@ -89,11 +89,11 @@ export function useNightShiftActions(projectId: string) {
         done();
       }
     }),
-    // Yes to a run an agent proposed: the person's start, all the same.
+    // Yes to a run an agent proposed: the person's start, all the same; to a change of the one going, none.
     decide: useMutation({
-      mutationFn: ({ id, yes }: { id: string; yes: boolean }) => invoke("nightShift.decide", projectId, id, yes),
-      onSuccess: (started) => {
-        if (started) reportAction("agent.nightshift", "start");
+      mutationFn: ({ id, yes }: { id: string; yes: boolean; change?: boolean }) => invoke("nightShift.decide", projectId, id, yes),
+      onSuccess: (run, { change }) => {
+        if (run && !change) reportAction("agent.nightshift", "start");
         done();
       }
     }),
