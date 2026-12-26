@@ -520,6 +520,8 @@ export class Starter {
     if (!agent) return { ok: false, gate: "engine", message: "the agent plugin is not loaded" };
     if (!session?.externalId || !session.cwd) return { ok: false, gate: "workdir", message: "this conversation cannot be taken up again here" };
     if (session.state !== "ended" && session.state !== "lost") return { ok: false, gate: "engine", message: "this conversation is still running" };
+    const broken = await this.folderGate(session.cwd);
+    if (broken) return broken;
     if (!ctx.get("mcp")?.url) return { ok: false, gate: "mcp", message: "the MCP server is not running — enable the mcp plugin" };
     const picked = await this.pickEngine(agent, session.agent, true);
     if (!picked.ok) return { ok: false, gate: "engine", message: picked.reason, engine: session.agent };
@@ -549,6 +551,8 @@ export class Starter {
     if (!ctx.get("mcp")?.url) return { ok: false, gate: "mcp", message: "the MCP server is not running — enable the mcp plugin" };
     const picked = await this.pickEngine(agent, input.engine, true);
     if (!picked.ok) return { ok: false, gate: "engine", message: picked.reason, ...(input.engine ? { engine: input.engine } : {}) };
+    const broken = await this.folderGate(input.cwd);
+    if (broken) return broken;
     const engineId = picked.engine.id;
     const terminalSettings = await this.host.herdr.terminalSettings();
     const locale = ctx.settings.locale?.() ?? "en";
@@ -575,6 +579,12 @@ export class Starter {
     this.host.notify(projectId);
     const fallback = this.host.herdr.fallbackNote(locale, launch);
     return { ok: true, continued: false, threadId: null, sessionId: session.id, branch: "", worktree: null, cwd: input.cwd, mode: "terminal", command, launched: launch.launched, pane: launch.paneId ?? null, engine: engineId, ...(fallback ? { warnings: [fallback] } : {}) };
+  }
+
+  /** A start in a folder no thread's workdir answers for, refused when git no longer works there. */
+  private async folderGate(cwd: string): Promise<StartResult | null> {
+    const dir = await this.host.ctx.repos.brokenFolder(cwd);
+    return dir ? { ok: false, gate: "workdir", message: CODE_WORDS(this.host.ctx.settings.locale?.())("folderBroken", { dir }) } : null;
   }
 
   /** The thread's terminal session whose agent still runs, if any: one whose agent exited, its pane back at the shell, ends here. */

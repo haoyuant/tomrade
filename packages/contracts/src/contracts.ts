@@ -90,8 +90,8 @@ export interface ReposReader {
     threadId: string,
     opts?: { branch?: string | null; create?: boolean }
   ): Promise<{ cwd: string | null; worktree: string | null; checkout: string; branch: string; repo: { remote: string } } | null>;
-  /** Whether git still works in that worktree, or an agent there would reach the repository around it. */
-  worktreeWorks(worktree: string): Promise<boolean>;
+  /** The worktree or checkout `dir` lies in when git no longer works there, so an agent would reach the repository around it; else null. */
+  brokenFolder(dir: string): Promise<string | null>;
 }
 
 export interface FilesReader {

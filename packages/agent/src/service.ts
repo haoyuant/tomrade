@@ -1579,7 +1579,7 @@ export class Agent extends Service implements AgentReader {
         return { ...none, remote: view.repo.remote, branch: view.branch, problem: refused ? this.words()("finishedNoWorktree", { key }) : null, code: refused ? "finished" : null };
       }
       // Asked only when something is to run there: the conversation can still be read.
-      if (opts.create && view.worktree && !(await repos.worktreeWorks(view.worktree))) {
+      if (opts.create && view.worktree && (await repos.brokenFolder(view.worktree))) {
         return { ...none, remote: view.repo.remote, branch: view.branch, problem: this.words()("worktreeBroken", { dir: view.worktree, checkout: view.checkout }), code: "worktree-broken" };
       }
       return { cwd: view.cwd, remote: view.repo.remote, branch: view.branch, worktree: view.worktree, problem: null, code: null };

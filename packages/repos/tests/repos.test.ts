@@ -284,9 +284,33 @@ describe("repositories", () => {
       expect(repos.checkout(repo.remote).problem).toBe("not-git");
       expect(await repos.checkoutAstray(repo.remote)).toBe(true);
       expect(await repos.adoptOrigins(project.id)).toEqual([]);
-      await expect(repos.workdirFor(project.id, board.id, "t1")).rejects.toThrow(`${folder}, is no longer a git repository`);
+      await expect(repos.workdirFor(project.id, board.id, "t1")).rejects.toThrow(`${folder}, has no working .git`);
     }
     expect(repos.get(project.id, repo.id)!.remote).toBe(repo.remote);
+  });
+
+  it("names the worktree or checkout a folder lies in once git no longer works there, and nothing else", async () => {
+    const { repos, project, board, boards } = await machine();
+    const around = codeRepo();
+    // The person's own notes, never pushed anywhere: the repository around has no origin to compare.
+    git(["remote", "remove", "origin"], around.checkout);
+    const code = codeRepo();
+    const checkout = path.join(around.checkout, "app");
+    fs.renameSync(code.checkout, checkout);
+    const { repo } = await repos.addFromFolder(project.id, checkout);
+    boards.update(project.id, board.id, { repoId: repo.id });
+    const { worktree } = (await repos.workdirFor(project.id, board.id, "t1"))!;
+    const own = path.join(checkout, "vendor");
+    fs.mkdirSync(own);
+    git(["init", "-q"], own);
+    const inside = [worktree!, path.join(worktree!, "packages", "ui"), checkout, path.join(checkout, "packages")];
+    for (const dir of [...inside, own, around.checkout, root]) expect(await repos.brokenFolder(dir), dir).toBeNull();
+
+    fs.rmSync(path.join(worktree!, ".git"));
+    expect(await Promise.all(inside.map((dir) => repos.brokenFolder(dir)))).toEqual([worktree, worktree, null, null]);
+    fs.renameSync(path.join(checkout, ".git"), path.join(root, `lost-${n++}`));
+    expect(await Promise.all(inside.map((dir) => repos.brokenFolder(dir)))).toEqual([worktree, worktree, checkout, checkout]);
+    for (const dir of [own, around.checkout, root]) expect(await repos.brokenFolder(dir), dir).toBeNull();
   });
 
   it("initialises git in a plain folder and commits what is there, keeping dependency folders out", async () => {

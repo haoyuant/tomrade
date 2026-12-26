@@ -59,7 +59,7 @@ export const AGENT_WORDS = defineWords("agent", {
     cancelElsewhere: "This turn is running on another machine and can only be stopped there. Take the conversation over to go on here.",
     reopenToContinue: "{{key}} is done. Reopen it to keep working in this conversation.",
     finishedNoWorktree: "{{key}} is done and its worktree is gone. Reopen the ticket and Start it to bring the work back.",
-    worktreeBroken: "The agent was not started: git no longer reads {{dir}} as a worktree, its .git is probably missing or broken. To bring it back, delete what is left of .git in that folder, then run `git worktree repair` in {{checkout}}.",
+    worktreeBroken: "The agent was not started: git no longer reads {{dir}} as a worktree, its .git is probably missing or broken. To bring it back, delete what is left of .git in that folder, then run `git worktree repair` in {{checkout}}. If that changes nothing, git has forgotten this worktree: move the files you need elsewhere, delete the folder and start again.",
     // The coding moved to a conversation of its own under this one, and what it reports back.
     backgroundTitle: "{{title}} · writing code",
     backgroundTitleBare: "Writing code",
@@ -143,7 +143,7 @@ export const AGENT_WORDS = defineWords("agent", {
     cancelElsewhere: "这一轮正在另一台机器上运行，只能在那台机器上停止。要在这里继续，请接手这段对话。",
     reopenToContinue: "{{key}} 已完成。重新打开工单后才能在这段对话里继续。",
     finishedNoWorktree: "{{key}} 已完成，它的 worktree 也已删除。重新打开这张工单再开始，才会把工作带回来。",
-    worktreeBroken: "没有启动 agent：git 已认不出 {{dir}} 是 worktree，很可能是其中的 .git 丢失或损坏。要恢复，先删掉该文件夹里残留的 .git，再到 {{checkout}} 运行 `git worktree repair`。",
+    worktreeBroken: "没有启动 agent：git 已认不出 {{dir}} 是 worktree，很可能是其中的 .git 丢失或损坏。要恢复，先删掉该文件夹里残留的 .git，再到 {{checkout}} 运行 `git worktree repair`。如果没有效果，说明 git 已不再记录这个 worktree：把需要的文件移到别处，删掉该文件夹再重新开始。",
     backgroundTitle: "{{title}} · 写代码",
     backgroundTitleBare: "写代码",
     movedToBackground: "放到了后台：「{{title}}」接着写代码，这里可以继续聊。",

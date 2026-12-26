@@ -1782,13 +1782,31 @@ describe("starting a ticket", () => {
     expect(await codeLink.openPr(project.id, item.id)).toMatchObject({ pushed: false, message: expect.stringContaining(checkout) });
     agent.send(project.id, started.threadId, { kind: "text", text: "go on" });
     await untilRunsSettle(agent);
-    expect(JSON.stringify(agent.store.messages(project.id, started.threadId).at(-1)!.block)).toContain("is no longer a git repository");
+    expect(JSON.stringify(agent.store.messages(project.id, started.threadId).at(-1)!.block)).toContain("has no working .git of its own");
     expect(refs()).toBe(was);
     expect(git(["for-each-ref"], around.remote)).toBe(onRemote);
 
     fs.renameSync(path.join(root, `kept-${n}.git`), path.join(checkout, ".git"));
     expect((await codeLink.scan(project.id)).skipped).toEqual([]);
   }, 60_000);
+
+  it("pushes nothing from another copy of the same repository around a checkout that lost its .git", async () => {
+    const source = codeRepo();
+    const checkout = path.join(source.checkout, "dev");
+    git(["worktree", "add", "-q", "-b", "dev", checkout], source.checkout);
+    const { codeLink, ctx, agent, project, repo, ticket } = await machine({ remote: source.remote, checkout });
+    await ctx.repos.setCheckout(repo!.remote, checkout);
+    ctx.repos.setRunInCheckout(repo!.remote, true);
+    const item = ticket("In a worktree of the person's");
+    const started = await codeLink.start(project.id, item.id, { mode: "run" });
+    if (!started.ok) throw new Error(started.message);
+    await untilRunsSettle(agent);
+    git(["-c", "user.email=dev@localhost", "-c", "user.name=Dev", "commit", "-q", "--allow-empty", "-m", "not pushed yet"], source.checkout);
+    fs.rmSync(path.join(checkout, ".git"));
+    const onRemote = git(["for-each-ref"], source.remote);
+    expect(await codeLink.openPr(project.id, item.id)).toMatchObject({ pushed: false, message: expect.stringContaining(checkout) });
+    expect(git(["for-each-ref"], source.remote)).toBe(onRemote);
+  });
 
   it("still scans, and follows the remote in, a checkout set to a folder inside its repository", async () => {
     const source = codeRepo();

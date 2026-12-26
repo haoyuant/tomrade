@@ -333,18 +333,23 @@ describe("connecting a repository", () => {
     expect(parseToml(reconnected).notify).toEqual(["notify-me"]);
   });
 
-  it("connects nothing in the repository around a checkout that lost its .git", async () => {
+  it.each([["with an origin of its own", false], ["with no origin", true]])("connects nothing in the repository around a checkout that lost its .git, one %s", async (_, local) => {
     const { codeLink, ctx, project, repo, checkout } = await machine();
     const around = codeRepo();
+    if (local) git(["remote", "remove", "origin"], around.checkout);
     const nested = path.join(around.checkout, "app");
     fs.renameSync(checkout, nested);
     await ctx.repos.setCheckout(repo.remote, nested);
     await codeLink.scan(project.id);
     fs.rmSync(path.join(nested, ".git"), { recursive: true });
-    const refs = () => [around.checkout, around.remote].map((dir) => git(["for-each-ref"], dir));
-    const was = refs();
+    const exclude = path.join(around.checkout, ".git", "info", "exclude");
+    const state = () => [git(["for-each-ref"], around.checkout), git(["for-each-ref"], around.remote), fs.existsSync(exclude) && fs.readFileSync(exclude, "utf8"), fs.readdirSync(nested).sort()];
+    const was = state();
     await expect(codeLink.connect(project.id, repo.id)).rejects.toThrow(`${nested} is no longer a checkout of`);
-    expect(refs()).toEqual(was);
+    ctx.agent.engine(installed("claude-code"));
+    await codeLink.autoConnectRepo(project.id, repo.id);
+    expect(state()).toEqual(was);
+    expect((await codeLink.scan(project.id)).skipped).toEqual([{ repoId: repo.id, reason: expect.stringContaining(nested) }]);
   });
 
   it("reports committed default-branch connection, pending work, another instance and retries", async () => {

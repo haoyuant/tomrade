@@ -148,7 +148,7 @@ export class CheckoutUnsetError extends Error {
     public readonly remote: string,
     broken?: string
   ) {
-    super(broken ? `The checkout of ${remote} on this machine, ${broken}, is no longer a git repository — bring its .git back, or point Tomrade at the right folder` : `No local checkout for ${remote} on this machine — point Tomrade at yours, or let it clone one`);
+    super(broken ? `The checkout of ${remote} on this machine, ${broken}, has no working .git of its own — bring it back if it was lost, or point Tomrade at the repository's own folder` : `No local checkout for ${remote} on this machine — point Tomrade at yours, or let it clone one`);
     this.name = "CheckoutUnsetError";
   }
 }
@@ -419,18 +419,46 @@ export class Repos extends Service implements ReposReader {
 
   /**
    * Whether git run in the checkout works on another repository, the one around a checkout that lost its `.git`. A
-   * checkout may also be set to a folder inside its repository, which has no `.git` either: the origin tells them apart.
+   * checkout may also be set to a folder inside its repository, which has no `.git` either: the origin tells them apart,
+   * and without one nothing says the repository around is this one.
    */
   async checkoutAstray(remote: string): Promise<boolean> {
     const { checkout, problem } = this.checkout(remote);
     if (!checkout || problem !== "not-git") return false;
+    if ((await this.runGit(["rev-parse", "--git-dir"], { cwd: checkout, ok: true })).code !== 0) return false;
     const origin = await new GitFolder(this.runGit, checkout).remoteUrl();
-    return !!origin && !(await sameRepository(origin, normalizeRemote(remote)));
+    return !origin || !(await sameRepository(origin, normalizeRemote(remote)));
   }
 
-  /** Whether git still works in a worktree `workdirFor` gave: one that lost its `.git` would send an agent's commits to the repository around it. */
-  worktreeWorks(worktree: string): Promise<boolean> {
-    return isWorktreeRoot(this.runGit, worktree);
+  /**
+   * The worktree of Tomrade's, or the checkout, that `dir` lies in when git no longer works there: an agent would reach
+   * the repository around it. Null when nothing is known to be wrong, as for a folder that is neither.
+   */
+  async brokenFolder(dir: string): Promise<string | null> {
+    const real = (folder: string) => {
+      try {
+        return fs.realpathSync(folder);
+      } catch {
+        return path.resolve(folder);
+      }
+    };
+    const within = (folder: string): string | null => {
+      const rest = path.relative(real(folder), real(dir));
+      return rest === ".." || rest.startsWith(`..${path.sep}`) || path.isAbsolute(rest) ? null : rest;
+    };
+    const root = this.worktreesDir();
+    const [repo, thread] = (root ? within(root) : null)?.split(path.sep) ?? [];
+    if (root && repo && thread) {
+      const worktree = path.join(root, repo, thread);
+      return (await isWorktreeRoot(this.runGit, worktree)) ? null : worktree;
+    }
+    for (const [remote, { checkout }] of Object.entries(this.hub.catalog.repos())) {
+      if (!checkout || within(checkout) === null || !(await this.checkoutAstray(remote))) continue;
+      // A repository of its own inside the checkout is not broken with it.
+      const top = await new GitFolder(this.runGit, dir).toplevel();
+      if (!top || path.relative(real(checkout), top).startsWith("..")) return checkout;
+    }
+    return null;
   }
 
   /** The folder must be a checkout of that very repository: its origin is compared, not trusted. */

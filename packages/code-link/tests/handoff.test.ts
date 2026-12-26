@@ -3,6 +3,7 @@
  * resuming the same session in the folder the SDK runs use, nothing starting here meanwhile, and the next message
  * here resuming the session the CLI's hooks reported once it exited.
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -326,6 +327,35 @@ it("cancels the real active turn before releasing its runtime and resuming in a 
     expect(await codeLink.toTerminal(project.id, thread.id)).toMatchObject({ ok: true, launched: true });
     expect(agent.store.run(project.id, run.runId)?.status).toBe("cancelled");
     expect(released).toEqual([{ projectId: project.id, threadId: thread.id }]);
+  } finally {
+    fake.close();
+    await ctx.fiber.dispose();
+  }
+});
+
+it.skipIf(herdrUnsupported)("starts no agent in a terminal where git no longer works, taken up again or on the person's words", { timeout: 30_000 }, async () => {
+  const { ctx, project, codeLink, fake } = await machine();
+  try {
+    const git = (args: string[], cwd: string) => execFileSync("git", ["-c", "user.email=dev@localhost", "-c", "user.name=Dev", ...args], { cwd });
+    const around = path.join(root, "notes");
+    const checkout = path.join(around, "app");
+    fs.mkdirSync(checkout, { recursive: true });
+    git(["init", "-q"], around);
+    git(["init", "-q"], checkout);
+    git(["commit", "-q", "--allow-empty", "-m", "first"], checkout);
+    await ctx.repos.addFromFolder(project.id, checkout);
+    const session = codeLink.store.createSession(project.id, { repoId: "", branch: "", itemIds: [], mode: "terminal", agent: "fake-cli", threadId: null, device: "here", externalId: "cli-9" });
+    codeLink.store.patchSession(project.id, session.id, { cwd: checkout, state: "ended", endedAt: Date.now() });
+    fs.renameSync(path.join(checkout, ".git"), path.join(root, "kept.git"));
+    const refused = { ok: false, gate: "workdir", message: expect.stringContaining(checkout) };
+    expect(await codeLink.resumeSession(project.id, session.id)).toMatchObject(refused);
+    expect(await codeLink.startLoose(project.id, { engine: "fake-cli", prompt: "Tidy up" })).toMatchObject(refused);
+    expect(codeLink.store.session(project.id, session.id)?.state).toBe("ended");
+    expect(codeLink.store.sessions(project.id, {})).toHaveLength(1);
+    expect([...fake.of("workspace.create"), ...fake.of("tab.create")]).toEqual([]);
+
+    fs.renameSync(path.join(root, "kept.git"), path.join(checkout, ".git"));
+    expect(await codeLink.resumeSession(project.id, session.id)).toMatchObject({ ok: true });
   } finally {
     fake.close();
     await ctx.fiber.dispose();

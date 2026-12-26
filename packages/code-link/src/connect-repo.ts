@@ -256,7 +256,7 @@ export class RepoConnect {
     // A port taken at startup changes address at every restart: a file naming it would point nowhere.
     if (!mcp?.url || !mcp.eventUrl || mcp.clash) return null;
     const checkout = this.ctx.repos.checkout(repo.remote).checkout;
-    if (!checkout || !fs.existsSync(checkout)) return null;
+    if (!checkout || !fs.existsSync(checkout) || (await this.ctx.repos.checkoutAstray(repo.remote))) return null;
     const input = this.inputFor(projectId, repoId, mcp.urlFor(projectId)!, mcp.eventUrl);
     return { files: (await this.writeLocal(checkout, input, [...agents])).files };
   }

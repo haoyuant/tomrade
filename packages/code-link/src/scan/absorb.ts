@@ -161,7 +161,7 @@ export class GitScan {
   async migrateCredentialHelpers(projectId: string): Promise<void> {
     for (const repo of this.ctx.repos.list(projectId)) {
       const checkout = this.ctx.repos.checkout(repo.remote).checkout;
-      if (!checkout || !fs.existsSync(checkout)) continue;
+      if (!checkout || !fs.existsSync(checkout) || (await this.ctx.repos.checkoutAstray(repo.remote))) continue;
       try {
         await this.ctx.github.migrateHelper(this.git, checkout);
       } catch (err) {
