@@ -807,9 +807,9 @@ export class Inbox extends Service implements InboxReader, InboxWriter {
       fields,
       by
     });
-    this.markOutside(item);
     this.ensureView(projectId, by);
     const done = this.triage(projectId, entry, { status: "accepted", item_id: item.id, kind }, { state: "accepted", ticket: { key: item.key, title: item.title } });
+    this.markAccepted(projectId);
     return { entry: done, item };
   }
 
@@ -1132,10 +1132,18 @@ export class Inbox extends Service implements InboxReader, InboxWriter {
     this.db(item.projectId).prepare("INSERT OR IGNORE INTO plugin_outside_tickets (item_id, project_id) VALUES (?, ?)").run(item.id, item.projectId);
   }
 
-  /** Tickets accepted before accepting marked them, here or by an older Tomrade the project is shared with: a copy without the inbox has only the mark. */
+  /**
+   * Marks the tickets entries became: a copy of the project without the inbox has only the mark. Also run as a project
+   * opens or comes in, for those accepted before accepting marked them, here or by an older Tomrade.
+   */
   private markAccepted(projectId: string): void {
     if (!this.has(projectId)) return;
-    this.db(projectId).prepare("INSERT OR IGNORE INTO plugin_outside_tickets (item_id, project_id) SELECT item_id, project_id FROM plugin_inbox_entries WHERE status = 'accepted' AND item_id IN (SELECT id FROM items)").run();
+    try {
+      this.db(projectId).prepare("INSERT OR IGNORE INTO plugin_outside_tickets (item_id, project_id) SELECT item_id, project_id FROM plugin_inbox_entries WHERE status = 'accepted' AND item_id IN (SELECT id FROM items)").run();
+    } catch (error) {
+      // One project's broken table must not keep the inbox, and with it every project's marks, from loading.
+      this.home.logger.warn(`marking the accepted tickets of ${projectId} failed: ${errorMessage(error)}`);
+    }
   }
 
   /**

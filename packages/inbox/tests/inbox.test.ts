@@ -183,6 +183,21 @@ describe("triage", () => {
     }
   });
 
+  it("loads, opens projects and accepts entries where one project's marks cannot be written", async () => {
+    const f = await fresh({ plugins: [Contributions] });
+    // Its migration fails on this file: a view stands where the table should.
+    f.ctx.db.for(f.project.id).exec("CREATE VIEW plugin_outside_tickets AS SELECT id AS item_id, project_id FROM items WHERE 0");
+    await f.ctx.plugin(Inbox, { pullMs: 3_600_000 });
+    const inbox = f.ctx.inbox;
+    f.ctx.emit("db/opened", f.project.id);
+    f.ctx.emit("storage/imported", f.project.id);
+    inbox.source({ id: "app", title: "In-app", pull: async () => [report("R-AAAAAA", 1 * DAY)] });
+    await inbox.setSource(f.project.id, "app", true);
+    const { entry, item } = await inbox.accept(f.project.id, entryId("app", "R-AAAAAA"));
+    expect(entry).toMatchObject({ status: "accepted", itemId: item.id });
+    expect(inbox.fromOutside(item)).toBe(true);
+  });
+
   it("accepts an entry as a ticket that says where it came from, with Source and Kind fields and a view of such tickets", async () => {
     const t = await boot();
     t.feed.push(report("R-AAAAAA", Date.UTC(2026, 9, 14), { url: "https://example.com/r/1" }));
