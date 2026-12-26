@@ -232,6 +232,10 @@ describe("taking over a repository", () => {
     git(["worktree", "add", "-q", "--detach", idle, "main"], checkout);
     git(["worktree", "add", "-q", "--detach", busy, "main"], checkout);
     for (const dir of [idle, busy]) fs.writeFileSync(path.join(dir, "wip.ts"), "wip\n");
+    // Locked, so git does not call it prunable though its folder is gone.
+    const gone = path.join(path.dirname(checkout), "gone");
+    git(["worktree", "add", "-q", "--lock", "--detach", gone, "main"], checkout);
+    fs.rmSync(gone, { recursive: true });
     const old = new Date(Date.now() - 3 * 86_400_000);
     fs.utimesSync(path.join(idle, "wip.ts"), old, old);
     git(["-c", "user.email=d@l", "-c", "user.name=D", "commit", "-q", "--allow-empty", "-m", "old", "--date", old.toISOString()], idle);

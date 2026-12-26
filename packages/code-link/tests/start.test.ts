@@ -1209,6 +1209,16 @@ describe("starting a ticket", () => {
       expect(ctx.items.get(project.id, item.id)!.status).toBe("done");
     });
 
+    it("says which folder holds the default branch when that worktree was deleted by hand", async () => {
+      const { codeLink, project, item, folder, main, before } = await handed("Held by a gone folder");
+      git(["checkout", "-q", "-b", "side", "main"], folder);
+      const gone = `${folder}-gone`;
+      git(["worktree", "add", "-q", gone, "main"], folder);
+      fs.rmSync(gone, { recursive: true });
+      expect(await codeLink.mergeLocal(project.id, item.id)).toMatchObject({ merged: false, message: expect.stringContaining(path.basename(gone)) });
+      expect(main()).toBe(before);
+    });
+
     it("refuses a default branch with uncommitted changes, and aborts a conflict, changing nothing", async () => {
       const { codeLink, ctx, project, item, folder, main, before } = await handed("Not now");
       fs.writeFileSync(path.join(folder, "package.json"), '{ "name": "changed" }\n');
