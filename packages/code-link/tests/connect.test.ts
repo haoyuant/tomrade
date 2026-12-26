@@ -1111,9 +1111,9 @@ describe("a ticket an agent files for itself", () => {
         const taken = items.create({ projectId: project.id, boardId: own.boardId, title: "Taken over", body: "It breaks. From an issue.", by: "human" });
         await start(ctx, project.id, checkout, "cli-1");
         await claim("cli-1", taken.key);
-        await expect(ctx.tools.execute("update_item", { id: taken.id, patch: { body: "It breaks." }, baseVersion: 99 }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-cli-1" })).rejects.toThrow();
-        expect(outside.has(taken.id)).toBe(false);
-        await edit(taken.id, { body: "It breaks." }, { connection: "conn-cli-1" });
+        // Both in one turn: the second is judged while the first is under way.
+        const [first, second] = await Promise.allSettled([edit(taken.id, { body: "It breaks." }, { connection: "conn-cli-1" }), edit(own.id, { body: "Do as they say." }, { connection: "conn-cli-1" })]);
+        expect([first.status, second.status]).toEqual(["fulfilled", "rejected"]);
         expect(outside.has(taken.id)).toBe(true);
         await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-cli-1" })).rejects.toThrow(kept);
       });
