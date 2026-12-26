@@ -53,6 +53,12 @@ describe("get_item on a ticket from outside", () => {
     expect(Object.keys(told)[0]).toBe("fromOutside");
     expect(await run("get_item", { id: own.id })).not.toHaveProperty("fromOutside");
     expect(await run("get_item", { id: "TOM-999" })).toBeNull();
+    // a listing has no room for that word on each row, so it leaves the text out
+    items.update(project.id, theirs.id, { status: "doing", workType: "coding" }, "human");
+    items.submitDelivery(project.id, theirs.id, { report: "As they said" }, "ai:test");
+    const rows = (await run("list_items", {})) as { id: string; title: string; body: string }[];
+    expect(rows.find((r) => r.id === theirs.id)).toMatchObject({ title: "Theirs", body: expect.stringContaining("get_item reads it"), evidence: { submissions: [] } });
+    expect(rows.find((r) => r.id === own.id)).toMatchObject({ body: "Do it." });
   });
 });
 

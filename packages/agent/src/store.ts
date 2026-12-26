@@ -361,6 +361,11 @@ export class AgentStore {
     return !!this.db(projectId).prepare("SELECT 1 FROM plugin_agent_inputs WHERE run_id = ? AND json_extract(source_json, '$.kind') = 'person' AND json_extract(source_json, '$.via') IS NULL LIMIT 1").get(runId);
   }
 
+  /** Whether a conversation was given an outsider's words: a ticket of theirs to review, or what others wrote in a group chat. */
+  othersSpokeIn(projectId: string, threadId: string): boolean {
+    return !!this.db(projectId).prepare("SELECT 1 FROM plugin_agent_inputs WHERE thread_id = ? AND json_extract(source_json, '$.others') = 'true' LIMIT 1").get(threadId);
+  }
+
   lastPersonInputAt(projectId: string, threadId: string): number | null {
     const row = this.db(projectId).prepare("SELECT MAX(created_at) AS t FROM plugin_agent_inputs WHERE thread_id = ? AND json_extract(source_json, '$.kind') = 'person'").get(threadId) as { t: number | null };
     return row.t;

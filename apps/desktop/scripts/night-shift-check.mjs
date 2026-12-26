@@ -486,11 +486,37 @@ const run = async () => {
   await press(test("plan-asked-start"));
   check("Start starts exactly what was shown", await (async () => { for (let i = 0; i < 40 && !ctx.nightShift.current(project.id); i++) await sleep(50); return ctx.nightShift.current(project.id)?.tickets[0]?.itemId === wanted.id && ctx.nightShift.current(project.id)?.settings.autoMerge === true; })());
   check("and the dialog follows it", await waitFor(`!!${test("night-shift-going")}`));
+
+  // ── a session changes the plan while it goes ──────────────────────────
+  const asksChange = (args) => ctx.tools.execute("edit_night_shift", args, { by: "ai:mcp", projectId: project.id });
+  const planKeys = () => (ctx.nightShift.current(project.id)?.tickets ?? []).map((t) => t.title);
+  const tagline = { create: [{ ref: "tagline", title: "Rewrite the tagline", body: "One line, no jargon." }] };
+  const unknown = await asksChange(tagline);
+  check("a call nothing tells the session of changes nothing", unknown.changed === false && unknown.awaiting === "the person" && !ctx.items.listAll(project.id).some((i) => i.title === "Rewrite the tagline"), unknown);
+  check("the dialog shows what it would do, over the plan", await waitFor(`${text("plan-change-lines")}.includes('+ Rewrite the tagline (new ticket)') && ${text("plan-change-lines")}.includes('cannot tell which session') && !!${test("night-shift-going")}`), await $(text("plan-change-asked")));
+  check("and the title bar waits on the person for it", await waitFor(`${test("titlebar-night-shift")}.title.includes('asks to change')`), await $(`${test("titlebar-night-shift")}.title`));
+  await sleep(300);
+  await shot("plan-change-asked");
+  await press(test("plan-change-decline"));
+  check("Keep it as it is leaves the plan alone", (await waitFor(`!${test("plan-change-asked")}`)) && planKeys().length === 1, planKeys());
+  await asksChange(tagline);
+  await waitFor(`!!${test("plan-change-asked")}`);
+  await press(test("plan-change-accept"));
+  check("Change the plan files the ticket and puts it in the run", await (async () => { for (let i = 0; i < 80 && !planKeys().includes("Rewrite the tagline"); i++) await sleep(50); return planKeys().includes("Rewrite the tagline"); })(), planKeys());
+  const callerOf = ctx.codeLink.callerOf;
+  ctx.codeLink.callerOf = () => ({ working: [], started: false, asked: true, outside: false });
+  const direct = await asksChange({ create: [{ ref: "press", title: "Send the press note", body: "To the usual list." }], waits: [{ ticket: "press", on: keyOf(wanted) }] });
+  ctx.codeLink.callerOf = callerOf;
+  check("the person's own session changes it at once", direct.changed === true && !ctx.nightShift.proposal(project.id), direct);
+  check("and the graph draws the new ticket", await waitFor(`!!document.querySelector('[data-testid="plan-node"][data-key="${direct.created?.[0]?.key}"]')`), planKeys());
+  await sleep(500);
+  await shot("plan-changed");
+  await asksChange({ remove: [direct.created[0].key] });
   ctx.nightShift.stop(project.id, ctx.nightShift.current(project.id).id);
 
   // ── where a ticket would run ──────────────────────────────────────────
-  // The run that was just stopped ends once its one ticket is through.
-  ctx.items.update(project.id, wanted.id, { status: "done" }, "human");
+  // The run that was just stopped ends once its tickets are through.
+  for (const item of ctx.items.listAll(project.id).filter((i) => i.id === wanted.id || i.title === "Rewrite the tagline")) ctx.items.update(project.id, item.id, { status: "done" }, "human");
   for (let i = 0; i < 40 && ctx.nightShift.current(project.id); i++) {
     await ctx.nightShift.tick();
     await sleep(100);

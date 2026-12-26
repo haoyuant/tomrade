@@ -28,9 +28,11 @@ function NightShiftButton({ projectId, onOpen }: { projectId: string; onOpen: ()
   const shift = going.data;
   const toast = useToast();
   const { select } = useWorkspace();
+  // One run a project: while it goes, all an agent can ask for is a change to it.
+  const askedToast = t(shift ? "nightShift.changeAskedToast" : "nightShift.askedToast");
   useEffect(() => subscribe("nightShift.proposed", (id) => {
-    if (id === projectId) toast({ body: t("nightShift.askedToast"), actions: [{ label: t("nightShift.askedReview"), run: onOpen }] });
-  }), [projectId, toast, t, onOpen]);
+    if (id === projectId) toast({ body: askedToast, actions: [{ label: t("nightShift.askedReview"), run: onOpen }] });
+  }), [projectId, toast, t, askedToast, onOpen]);
   useEffect(() => subscribe("nightShift.step", (id, notices) => {
     const last = notices.at(-1);
     // at a review gate the way on is the ticket's pull request
@@ -39,13 +41,13 @@ function NightShiftButton({ projectId, onOpen }: { projectId: string; onOpen: ()
   if (!offered) return null;
   const delivered = shift ? shift.counts.delivered + shift.counts.done : 0;
   const waiting = shift ? shift.counts["needs-you"] + shift.awaitsYou : 0;
-  const label = asked ? t("nightShift.askedToast") : !shift ? t("nightShift.start") : [t("nightShift.going", { done: delivered, total: shift.tickets.length }), ...(waiting ? [t("nightShift.needsYou", { n: waiting })] : [])].join(" · ");
+  const label = asked ? askedToast : !shift ? t("nightShift.start") : [t("nightShift.going", { done: delivered, total: shift.tickets.length }), ...(waiting ? [t("nightShift.needsYou", { n: waiting })] : [])].join(" · ");
   return (
     <button type="button" className={`btn btn-ghost no-drag titlebar-night-shift${shift ? " is-going" : ""}`} aria-haspopup="dialog" onClick={onOpen} title={label} aria-label={label} data-testid="titlebar-night-shift">
       <Icon name="i-moon" size={15} />
       <span className="lbl">{t("nightShift.title")}</span>
       {shift && <span className="num">{delivered}/{shift.tickets.length}</span>}
-      {(waiting > 0 || asked) && <span className="titlebar-night-shift-waiting num" data-testid="titlebar-night-shift-waiting">{waiting || 1}</span>}
+      {(waiting > 0 || asked) && <span className="titlebar-night-shift-waiting num" data-testid="titlebar-night-shift-waiting">{waiting + (asked ? 1 : 0)}</span>}
     </button>
   );
 }
