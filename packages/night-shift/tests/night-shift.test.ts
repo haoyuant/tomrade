@@ -168,6 +168,74 @@ it("a Stop pressed while the checks are read leaves the pull request unmerged", 
   }
 });
 
+it("Stop now ends the agents at work and the run with them, after a Stop too, and its report says so", async () => {
+  const t = await boot();
+  try {
+    const [a, b, c, d] = [t.make("A"), t.make("B"), t.make("C"), t.make("D")];
+    const run = t.s.start(t.project.id, { itemIds: [a.id, b.id, c.id, d.id], concurrency: 3 });
+    await t.s.tick();
+    t.items.update(t.project.id, c.id, { status: "verifying" }, "human");
+    const of = (id: string) => t.code.sessionsList.find((s) => s.itemIds.includes(id))!;
+    of(c.id).state = "idle";
+    of(b.id).state = "waiting";
+    t.s.stop(t.project.id, run.id);
+    await t.s.tick();
+    expect(t.s.current(t.project.id)).toMatchObject({ halt: "stopped", waitsFor: [a.key] });
+    expect(t.code.stopped).toEqual([]);
+    const unpark = vi.spyOn(t.ctx.agent, "unpark");
+    t.s.stop(t.project.id, run.id, true);
+    await t.s.tick();
+    // the one that delivered and rests is left open
+    expect(t.code.stopped).toEqual([`s-${a.id}`, `s-${b.id}`]);
+    expect(unpark).toHaveBeenCalledWith(t.project.id, `th-${a.id}`);
+    const last = t.s.list(t.project.id, 1)[0]!;
+    expect(last).toMatchObject({ status: "ended", halt: "stopped", tickets: [{ state: "needs-you", why: { kind: "cut" } }, { state: "needs-you" }, { state: "delivered" }, { state: "skipped" }] });
+    expect(last.tickets[0]!.note).toMatch(/stays on its branch/);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("Stop now pressed while a ticket starts ends that agent as well", async () => {
+  const t = await boot();
+  try {
+    const [a, b] = [t.make("A"), t.make("B")];
+    const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2 });
+    t.code.meanwhile = () => void t.s.stop(t.project.id, run.id, true);
+    await t.s.tick();
+    t.code.meanwhile = null;
+    expect(t.s.current(t.project.id)).toMatchObject({ halt: "stopped", cut: true });
+    await t.s.tick();
+    expect(t.code.starts.map((s) => s.itemId)).toEqual([a.id]);
+    expect(t.code.stopped).toEqual([`s-${a.id}`]);
+    expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", tickets: [{ why: { kind: "cut" } }, { state: "skipped", startedAt: null }] });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("a stopped run lets go of a ticket on a usage limit, and its thread does not go on by itself", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    const run = t.s.start(t.project.id, { itemIds: [a.id], mode: "run" });
+    await t.s.tick();
+    const until = Date.now() + 3_600_000;
+    vi.spyOn(t.ctx.agent, "parked").mockReturnValue({ threadId: `th-${a.id}`, runId: null, until, known: true, resume: true, attempt: 1 });
+    const unpark = vi.spyOn(t.ctx.agent, "unpark");
+    t.code.sessionsList[0]!.state = "idle";
+    await t.s.tick();
+    expect(unpark).not.toHaveBeenCalled();
+    t.s.stop(t.project.id, run.id);
+    await t.s.tick();
+    expect(unpark).toHaveBeenCalledWith(t.project.id, `th-${a.id}`);
+    expect(t.code.stopped).toEqual([]);
+    expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", tickets: [{ state: "needs-you", why: { kind: "limit-left" } }] });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
 it("looks again at a pull request that could not be read, and refuses at once on an answer", async () => {
   const t = await boot();
   try {
@@ -695,6 +763,7 @@ it("the tools start, read and stop a shift", async () => {
     expect(shift).toMatchObject({ settings: { mode: "terminal", maxMinutes: 120 } });
     expect(await t.ctx.tools.execute("night_shift_status", {}, { by, projectId: t.project.id })).toMatchObject({ id: shift.id, status: "running" });
     expect(await t.ctx.tools.execute("stop_night_shift", {}, { by, projectId: t.project.id })).toMatchObject({ halt: "stopped" });
+    expect(await t.ctx.tools.execute("stop_night_shift", { now: true }, { by, projectId: t.project.id })).toMatchObject({ halt: "stopped", cut: true });
   } finally {
     await t.ctx.fiber.dispose();
   }

@@ -174,7 +174,8 @@ declare module "@tomradex/ipc" {
     /** Which rule each open ticket falls under, by ticket id. */
     "nightShift.ruleMatches": (projectId: string) => Record<string, string>;
     "nightShift.start": (projectId: string, input: NightShiftInput) => NightShiftView;
-    "nightShift.stop": (projectId: string, id: string) => NightShiftView;
+    /** `now` ends the agents at work as well. */
+    "nightShift.stop": (projectId: string, id: string, now?: boolean) => NightShiftView;
     "nightShift.edit": (projectId: string, id: string, edit: NightShiftEdit) => NightShiftView;
     "nightShift.proposal": (projectId: string) => ShiftProposal | null;
     /** The person's answer. It is never a tool: an agent must not be able to give it. */
@@ -312,7 +313,7 @@ export class NightShifts extends Service {
       ctx.ipc.handle("nightShift.setRules", (projectId, rules) => ctx.nightShift.setRules(projectId, rules));
       ctx.ipc.handle("nightShift.ruleMatches", (projectId) => ctx.nightShift.ruleMatches(projectId));
       ctx.ipc.handle("nightShift.start", (projectId, input) => ctx.nightShift.start(projectId, input));
-      ctx.ipc.handle("nightShift.stop", (projectId, id) => ctx.nightShift.stop(projectId, id));
+      ctx.ipc.handle("nightShift.stop", (projectId, id, now) => ctx.nightShift.stop(projectId, id, now));
       ctx.ipc.handle("nightShift.edit", (projectId, id, edit) => ctx.nightShift.edit(projectId, id, edit));
       ctx.ipc.handle("nightShift.proposal", (projectId) => ctx.nightShift.proposal(projectId));
       ctx.ipc.handle("nightShift.decide", (projectId, id, yes) => ctx.nightShift.decide(projectId, id, yes));
@@ -399,6 +400,8 @@ export class NightShifts extends Service {
       case "merge-conflict": return w("mergeConflict", { text: why.text });
       case "stopped": return w("stopped");
       case "removed": return w("removed");
+      case "cut": return w("cut");
+      case "limit-left": return w("limitLeft");
       case "edit-late": return w("editLate");
       case "ended": return w("ended");
       case "never-started": return w("neverStarted");
@@ -907,19 +910,25 @@ export class NightShifts extends Service {
   }
 
   /** It ends with what it did: the worktree and the branch stay as they are. */
-  private stopAgent(projectId: string, ticket: ShiftTicket): void {
+  private stopAgent(projectId: string, ticket: ShiftTicket, onlyAtWork = false): void {
     // A thread parked on a limit would go on by itself when the limit lifts.
     if (ticket.threadId) this.home.agent.unpark(projectId, ticket.threadId);
     for (const session of this.home.codeLink.store.sessions(projectId, { itemId: ticket.itemId, live: true })) {
+      if (onlyAtWork && session.state !== "running") continue;
       void this.home.codeLink.stopSession(projectId, session.id).catch((err: unknown) => this.home.logger.warn(`auto run could not stop ${ticket.key}: ${errorMessage(err)}`));
     }
   }
 
-  /** No new ticket starts; what is at work finishes. */
-  stop(projectId: string, id: string): NightShiftView {
+  /** The agents of a run stopped at once. One that has delivered is ended only if it is still at work. */
+  private endAgents(shift: NightShift): void {
+    for (const ticket of shift.tickets) if (["running", "limited", "needs-you", "delivered"].includes(ticket.state)) this.stopAgent(shift.projectId, ticket, ticket.state === "delivered");
+  }
+
+  /** No new ticket starts; what is at work finishes, or with `now` is ended by the next pass, once a start under way has its session. */
+  stop(projectId: string, id: string, now = false): NightShiftView {
     const shift = this.running(projectId);
     if (!shift || shift.id !== id) throw new Error("That night shift is not going");
-    const stopped = { ...shift, halt: "stopped" as const };
+    const stopped = { ...shift, halt: "stopped" as const, ...(now ? { cut: true } : {}) };
     this.save(stopped);
     this.kick(0);
     return this.view(stopped);
@@ -1006,15 +1015,18 @@ export class NightShifts extends Service {
     }
     const shift = this.arrive(running, now);
     const spent = this.home.agent.spentOn(projectId, shift.tickets.map((t) => t.itemId), shift.startedAt);
+    if (shift.cut) this.endAgents(shift);
     const { shift: next, actions } = advance({ ...shift, spentUsd: spent.usd }, this.factsOf(shift, now), now);
     if (JSON.stringify(next) !== JSON.stringify(shift)) this.save(next);
+    // Its thread would go on by itself when the limit lifts, in a run that has stopped.
+    for (const t of next.tickets) if (t.why?.kind === "limit-left" && t.threadId) this.home.agent.unpark(projectId, t.threadId);
     let current = next;
     for (const action of actions) {
       const acted = this.stopped(shift) ? null : await this.act(current, action, now);
       // Not carried out after all: the ticket is as it was before this pass set it going.
       current = acted ?? { ...current, tickets: current.tickets.map((t) => (t.itemId === action.itemId ? (shift.tickets.find((was) => was.itemId === t.itemId) ?? t) : t)) };
     }
-    if (current !== next && this.stopped(shift)) current = { ...current, halt: "stopped" };
+    if (current !== next && this.stopped(shift)) current = { ...current, halt: "stopped", ...(this.running(projectId)?.cut ? { cut: true } : {}) };
     const steps = stepsBetween(shift, current, now);
     if (steps.length) current = { ...current, steps: [...(current.steps ?? []), ...steps].slice(-MAX_STEPS) };
     if (current !== next) this.save(current);
@@ -1466,13 +1478,16 @@ export class NightShifts extends Service {
         name: "stop_night_shift",
         kit: "night-shift",
         title: "Stop the night shift",
-        description: "Only on the user's word: no new ticket starts and nothing more is merged. What is at work finishes.",
-        input: z.object({ projectId: z.string().optional() }),
+        description: "Only on the user's word: no new ticket starts and nothing more is merged. What is at work finishes, unless `now` is set. A run already stopping can still be stopped now.",
+        input: z.object({
+          now: z.boolean().optional().describe("Only when the user said so: end the agents at work too. What they wrote stays on their branches"),
+          projectId: z.string().optional()
+        }),
         execute: (args, inv) => {
           const projectId = requireProjectId("stop_night_shift", args.projectId, inv);
           const shift = this.running(projectId);
           if (!shift) throw new Error("No night shift is going in this project");
-          return this.stop(projectId, shift.id);
+          return this.stop(projectId, shift.id, args.now);
         }
       })
     );

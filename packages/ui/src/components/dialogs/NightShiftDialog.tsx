@@ -364,8 +364,10 @@ function Going({ projectId, shift, onClose, onOpenIssue }: { projectId: string; 
     ...(added ? [t("nightShift.addedCount", { n: added })] : []),
     ...(shift.settings.autoReview ? [t("nightShift.reviewing")] : []),
     ...(shift.spentUsd > 0 ? [t(shift.costKnown ? "nightShift.spent" : "nightShift.spentPartly", { amount: usd(shift.spentUsd) })] : []),
-    ...(shift.halt ? [t("nightShift.stopping")] : shift.settings.maxMinutes <= 24 * 60 ? [t("nightShift.until", { at: until })] : [])
+    ...(shift.halt ? [shift.cut ? t("nightShift.stoppingNow") : shift.waitsFor?.length ? t("nightShift.stoppingFor", { keys: shift.waitsFor.join(", ") }) : t("nightShift.stopping")] : shift.settings.maxMinutes <= 24 * 60 ? [t("nightShift.until", { at: until })] : [])
   ];
+  const halt = (now: boolean) => stop.mutate({ id: shift.id, now }, { onError: (err) => toast(errorSpec(err)) });
+  const agentsOpen = !!shift.halt || shift.counts.running + shift.counts.limited + shift.counts["needs-you"] > 0;
   const graph = (
     <GoingGraph
       projectId={projectId}
@@ -400,13 +402,18 @@ function Going({ projectId, shift, onClose, onOpenIssue }: { projectId: string; 
       </DialogBody>
       <DialogFoot>
         <DialogClose asChild><button type="button" className="btn btn-secondary" onClick={onClose}>{t("common.close")}</button></DialogClose>
+        {agentsOpen && (
+          <button type="button" className="btn btn-secondary" data-testid="night-shift-stop-now" title={t("nightShift.stopNowHint")} disabled={!!shift.cut || stop.isPending} onClick={() => halt(true)}>
+            {t("nightShift.stopNow")}
+          </button>
+        )}
         <button
           type="button"
           className="btn btn-primary"
           data-testid="night-shift-stop"
           title={t("nightShift.stopHint")}
           disabled={!!shift.halt || stop.isPending}
-          onClick={() => stop.mutate(shift.id, { onError: (err) => toast(errorSpec(err)) })}
+          onClick={() => halt(false)}
         >
           {t("nightShift.stop")}
         </button>

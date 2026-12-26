@@ -83,7 +83,7 @@ export function useNightShiftActions(projectId: string) {
       }
     }),
     stop: useMutation({
-      mutationFn: (id: string) => invoke("nightShift.stop", projectId, id),
+      mutationFn: ({ id, now }: { id: string; now: boolean }) => invoke("nightShift.stop", projectId, id, now),
       onSuccess: () => {
         reportAction("agent.nightshift", "stop");
         done();

@@ -486,7 +486,14 @@ const run = async () => {
   await press(test("plan-asked-start"));
   check("Start starts exactly what was shown", await (async () => { for (let i = 0; i < 40 && !ctx.nightShift.current(project.id); i++) await sleep(50); return ctx.nightShift.current(project.id)?.tickets[0]?.itemId === wanted.id && ctx.nightShift.current(project.id)?.settings.autoMerge === true; })());
   check("and the dialog follows it", await waitFor(`!!${test("night-shift-going")}`));
-  ctx.nightShift.stop(project.id, ctx.nightShift.current(project.id).id);
+  check("with an agent at work, Stop now stands beside Stop", await waitFor(`!!${test("night-shift-stop-now")} && !${test("night-shift-stop")}.disabled`));
+  await press(test("night-shift-stop"));
+  check("a stopping run names what it waits for", await waitFor(`${text("night-shift-going")}.includes('waits for ${keyOf(wanted)} to finish')`), await $(text("night-shift-going")));
+  await sleep(300);
+  await shot("night-shift-stopping");
+  await press(test("night-shift-stop-now"));
+  check("Stop now ends it without waiting", await waitFor(`!${test("night-shift-going")}`) && !ctx.nightShift.current(project.id));
+  check("and the ticket says it was cut off", ctx.nightShift.list(project.id, 1)[0]?.tickets[0]?.why?.kind === "cut", ctx.nightShift.list(project.id, 1)[0]?.tickets);
 
   // ── where a ticket would run ──────────────────────────────────────────
   // The run that was just stopped ends once its one ticket is through.

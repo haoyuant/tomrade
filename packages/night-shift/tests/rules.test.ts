@@ -660,3 +660,50 @@ describe("when quota runs out", () => {
     expect(takeOverLine("Codex", "limit", undefined)).toMatch(/usage limit/);
   });
 });
+
+describe("a run the person stopped", () => {
+  const halted = (tickets: ShiftTicket[], over: Partial<NightShift> = {}) => shiftOf(tickets, { mode: "terminal", autoMerge: true, whenLimited: "switch" }, { halt: "stopped", ...over });
+
+  it("says which tickets it still waits for, and nothing once it has ended", () => {
+    const at = { A: { status: "doing" as const, session: session("running") }, B: { status: "verifying" as const, session: session("running") } };
+    const { shift } = advance(halted([started("A"), started("B"), ticket("C")]), world(at), T0 + 1000);
+    expect(shift).toMatchObject({ status: "running", waitsFor: ["A", "B"] });
+    const ended = advance(shift, world({ A: { status: "done" }, B: { status: "verifying", session: session("idle") } }), T0 + 2000).shift;
+    expect(ended.status).toBe("ended");
+    expect(ended.waitsFor).toBeUndefined();
+    expect(advance(shiftOf([started("A")]), world(at), T0 + 1000).shift.waitsFor).toBeUndefined();
+  });
+
+  it.each([
+    ["the limit still holds", { parkedUntil: T0 + 3_000_000, session: session("idle") }],
+    ["the limit has lifted and its session stands in an error", { session: session("error", { headless: false }) }]
+  ])("does not wait for a ticket on a usage limit: %s", (_, world1) => {
+    const limited = started("A", { state: "limited", limit: { cause: "limit" }, limitedUntil: T0 + 500 });
+    const before = halted([limited, started("B")]);
+    const at = { A: { status: "doing" as const, ...world1 }, B: { status: "doing" as const, session: session("running") } };
+    const { shift, actions } = advance(before, world(at), T0 + 1000);
+    expect(actions).toEqual([]);
+    expect(shift).toMatchObject({ failStreak: 0, waitsFor: ["B"], tickets: [{ state: "needs-you", why: { kind: "limit-left" }, limitedUntil: null }, {}] });
+    expect(stepsBetween(before, shift, T0).map((s) => s.kind)).toEqual(["cut"]);
+    // its thread let go, an errored session does not turn it into a failure
+    const later = advance(shift, world({ A: { status: "doing", session: session("error") }, B: { status: "done" } }), T0 + 2000).shift;
+    expect(later).toMatchObject({ status: "ended", failStreak: 0, tickets: [{ state: "needs-you", why: { kind: "limit-left" } }, {}] });
+  });
+
+  it("still waits a limit out when only the time is up", () => {
+    const limited = started("A", { state: "limited", limit: { cause: "limit" }, limitedUntil: T0 + 90_000 });
+    expect(advance(halted([limited], { halt: "deadline" }), world({ A: { status: "doing", parkedUntil: T0 + 90_000 } }), T0 + 1000).shift).toMatchObject({ status: "running", tickets: [{ state: "limited" }], waitsFor: ["A"] });
+  });
+
+  it("ends at once when the agents are ended too: what was at work is the person's, what was settled stays as it was", () => {
+    const failed = started("F", { state: "failed", why: { kind: "never-started" } });
+    const asks = started("Q", { state: "needs-you", why: { kind: "asked", text: "Which?" } });
+    const before = halted([started("A"), asks, failed, started("D", { state: "delivered" }), ticket("W")], { cut: true });
+    const { shift, actions } = advance(before, world({ A: { status: "doing", session: session("running") }, Q: { status: "doing", session: session("ended") }, F: { status: "doing" }, D: { status: "verifying", session: session("running") } }), T0 + 1000);
+    expect(actions).toEqual([]);
+    expect(shift.status).toBe("ended");
+    expect(shift.failStreak).toBe(0);
+    expect(shift.tickets.map((t) => [t.key, t.state, t.why?.kind])).toEqual([["A", "needs-you", "cut"], ["Q", "needs-you", "asked"], ["F", "failed", "never-started"], ["D", "delivered", undefined], ["W", "skipped", "halted"]]);
+    expect(stepsBetween(before, shift, T0).map((s) => [s.key, s.kind])).toEqual([["A", "cut"], ["W", "skipped"]]);
+  });
+});
