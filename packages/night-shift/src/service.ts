@@ -604,10 +604,10 @@ export class NightShifts extends Service {
     const found = this.home.items.get(projectId, from.itemId);
     if (!found) throw new Error(`${from.key} is no longer on the backlog: file it with create_item instead`);
     const workType = input.workType ?? "coding";
-    // What an agent says it found may be what an outsider's ticket told it to say, `from` included: any ticket of the run may be the one it works on, and of one deleted meanwhile nobody can tell.
+    // What an agent says it found may be what an outsider's ticket told it to say, `from` included: any ticket the run holds or held may be the one it worked on, and of one deleted meanwhile nobody can tell.
     const inbox = contract(this.home, "inbox");
-    const outside = !!inbox && shift.tickets.some((t) => {
-      const item = this.home.items.get(projectId, t.itemId);
+    const outside = !!inbox && [...shift.tickets.map((t) => t.itemId), ...(shift.removed ?? [])].some((itemId) => {
+      const item = this.home.items.get(projectId, itemId);
       return !item || inbox.fromOutside(item);
     });
     const body = `${input.body.trim()}\n\n${w("foundBody", { key: from.key })}`;

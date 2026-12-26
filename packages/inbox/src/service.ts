@@ -10,6 +10,7 @@ import type {} from "@tomradex/fields";
 import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/items";
 import type {} from "@tomradex/settings";
+import type {} from "@tomradex/storage";
 import { INBOX_WORDS, type InboxWords } from "./words.js";
 import { bestEffort, errorMessage, localeOf, type InboxReader, type InboxWriter } from "@tomradex/contracts";
 
@@ -358,8 +359,8 @@ export const TABLES = {
 } as const;
 
 /**
- * Tickets that carry an outsider's text without having been an entry. A namespace of its own, so the mark goes wherever
- * its ticket goes, whether or not the project carries its inbox, and an older Tomrade leaves the file alone.
+ * Tickets that carry an outsider's text, the ones entries became included. A namespace of its own, so the mark goes
+ * wherever its ticket goes, whether or not the project carries its inbox, and an older Tomrade leaves the file alone.
  */
 const OUTSIDE_MIGRATIONS = [
   {
@@ -531,6 +532,9 @@ export class Inbox extends Service implements InboxReader, InboxWriter {
     const ctx = this.home;
     ctx.db.migrate("inbox", MIGRATIONS, { tables: TABLES });
     ctx.db.migrate("outside", OUTSIDE_MIGRATIONS, { tables: OUTSIDE_TABLES });
+    for (const projectId of ctx.db.openIds()) this.markAccepted(projectId);
+    ctx.on("db/opened", (projectId) => this.markAccepted(projectId));
+    ctx.on("storage/imported", (projectId) => this.markAccepted(projectId));
     ctx.fields.derive({ id: "feedback", name: INBOX_WORDS("en")("feedbackField"), names: { zh: INBOX_WORDS("zh")("feedbackField") }, values: FEEDBACK_VALUES_SQL, expr: FEEDBACK_EXPR_SQL });
     const timer = setInterval(() => void this.pullAll(), this.config.pullMs);
     timer.unref?.();
@@ -803,6 +807,7 @@ export class Inbox extends Service implements InboxReader, InboxWriter {
       fields,
       by
     });
+    this.markOutside(item);
     this.ensureView(projectId, by);
     const done = this.triage(projectId, entry, { status: "accepted", item_id: item.id, kind }, { state: "accepted", ticket: { key: item.key, title: item.title } });
     return { entry: done, item };
@@ -1127,10 +1132,16 @@ export class Inbox extends Service implements InboxReader, InboxWriter {
     this.db(item.projectId).prepare("INSERT OR IGNORE INTO plugin_outside_tickets (item_id, project_id) VALUES (?, ?)").run(item.id, item.projectId);
   }
 
+  /** Tickets accepted before accepting marked them, here or by an older Tomrade the project is shared with: a copy without the inbox has only the mark. */
+  private markAccepted(projectId: string): void {
+    if (!this.has(projectId)) return;
+    this.db(projectId).prepare("INSERT OR IGNORE INTO plugin_outside_tickets (item_id, project_id) SELECT item_id, project_id FROM plugin_inbox_entries WHERE status = 'accepted' AND item_id IN (SELECT id FROM items)").run();
+  }
+
   /**
    * One marked as such, or the ticket an entry became, however it was edited since: nothing tells a person's sentences from the outsider's.
-   * Once the entry was reopened only the quoted line `ticketBody` wrote still says so. Feedback merged into a ticket
-   * leaves its description alone.
+   * Of an entry reopened before accepting marked its ticket only the quoted line `ticketBody` wrote still says so.
+   * Feedback merged into a ticket leaves its description alone.
    */
   fromOutside(item: Item): boolean {
     if (!this.has(item.projectId)) return false;

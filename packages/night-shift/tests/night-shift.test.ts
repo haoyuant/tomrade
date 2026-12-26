@@ -1489,6 +1489,33 @@ describe("what an agent finds along the way", () => {
     }
   });
 
+  it("still counts an outsider's ticket that was at work and then taken off the plan", async () => {
+    const t = await scene(3, ["Theirs", "Busy", "Not begun"]);
+    try {
+      const marked: string[] = [];
+      let outside = "";
+      t.f.ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === outside, markOutside: (item: { key: string }) => marked.push(item.key) } as never);
+      const [theirs, , later] = t.others as [(typeof t.others)[number], unknown, (typeof t.others)[number]];
+      const p = t.f.project.id;
+      expect(t.s.wait(p, theirs.key, t.a.key, "It builds on the export").waiting).toBe(true);
+      await t.s.tick();
+      // Two changes, one after the other: the second does not forget the first.
+      for (const { id } of [theirs, later]) {
+        expect(t.s.current(p)!.tickets.find((x) => x.itemId === id)!.state).toBe("queued");
+        t.s.edit(p, t.shift.id, { remove: [{ itemId: id }] });
+        await t.s.tick();
+        expect(t.s.current(p)!.tickets.some((x) => x.itemId === id)).toBe(false);
+      }
+      await t.s.report(p, t.a.key, finding);
+      expect(marked).toEqual([]);
+      outside = theirs.id;
+      const told = await t.s.report(p, t.a.key, { ...finding, title: "Another problem entirely" });
+      expect(marked).toEqual([told.key]);
+    } finally {
+      await t.f.ctx.fiber.dispose();
+    }
+  });
+
   it("files it and leaves it when the model says later, keeps the reason, and starts nothing", async () => {
     const t = await scene();
     try {

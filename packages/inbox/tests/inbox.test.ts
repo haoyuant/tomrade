@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Contributions } from "@tomradex/contributions";
 import { Digest } from "@tomradex/digest";
+import { exportState, importState } from "@tomradex/storage";
 import { fresh, settle } from "@tomradex/testkit";
 import { Inbox, entryId, type InboxEntry, type InboxEntryInput, type InboxSource, type TriageChange, type TriageSuggestion } from "@tomradex/inbox";
 
@@ -143,6 +144,43 @@ describe("triage", () => {
     expect(t.inbox.fromOutside(ticket(`> ${issue.replace("Issue", "Issue ·")}\n\nIt times out`))).toBe(true);
     expect(t.inbox.fromOutside(ticket(`Mine\n\n## Related\n\n- ${issue}`))).toBe(false);
     expect(t.inbox.fromOutside(ticket("See Issue [o/app#4](https://github.com/o/app/issues/4) (app)"))).toBe(false);
+  });
+
+  it("keeps the mark of an accepted ticket in a copy that carries no inbox, however the ticket reads by then", async () => {
+    const t = await boot();
+    t.feed.push(report("R-AAAAAA", 1 * DAY), report("R-BBBBBB", 2 * DAY));
+    await t.inbox.setSource(t.p, "app", true);
+    const { item } = await t.inbox.accept(t.p, entryId("app", "R-AAAAAA"));
+    const own = t.ctx.items.create({ projectId: t.p, boardId: item.boardId, title: "Mine", body: "Mine.", by: "human" });
+    await t.inbox.merge(t.p, entryId("app", "R-BBBBBB"), own.id);
+    t.ctx.items.update(t.p, item.id, { body: "Retry the login once." }, "human");
+    const state = exportState(t.ctx.db.for(t.p), t.p, { registrations: t.ctx.db.registrations("project"), exports: [] });
+    expect(Object.keys(state.plugins)).toEqual(["outside"]);
+
+    const other = await boot();
+    other.ctx.db.open(t.p);
+    importState(other.ctx.db.for(t.p), state, { registrations: other.ctx.db.registrations("project") });
+    expect(other.inbox.list(t.p, "all")).toEqual([]);
+    const there = (id: string) => other.inbox.fromOutside(other.ctx.items.get(t.p, id)!);
+    expect(there(item.id)).toBe(true);
+    expect(there(own.id)).toBe(false);
+  });
+
+  it("marks the tickets accepted before accepting did, when the project opens and when another machine's come in", async () => {
+    const t = await boot();
+    t.feed.push(report("R-AAAAAA", 1 * DAY), report("R-BBBBBB", 2 * DAY), report("R-CCCCCC", 3 * DAY));
+    await t.inbox.setSource(t.p, "app", true);
+    const { item } = await t.inbox.accept(t.p, entryId("app", "R-AAAAAA"));
+    const gone = (await t.inbox.accept(t.p, entryId("app", "R-CCCCCC"))).item;
+    const own = t.ctx.items.create({ projectId: t.p, boardId: item.boardId, title: "Mine", body: "Mine.", by: "human" });
+    await t.inbox.merge(t.p, entryId("app", "R-BBBBBB"), own.id);
+    t.ctx.items.delete(t.p, gone.id, "human");
+    const marks = () => t.ctx.db.for(t.p).prepare("SELECT item_id, project_id FROM plugin_outside_tickets").all();
+    for (const event of ["db/opened", "storage/imported"] as const) {
+      t.ctx.db.for(t.p).prepare("DELETE FROM plugin_outside_tickets").run();
+      t.ctx.emit(event, t.p);
+      expect(marks()).toEqual([{ item_id: item.id, project_id: t.p }]);
+    }
   });
 
   it("accepts an entry as a ticket that says where it came from, with Source and Kind fields and a view of such tickets", async () => {

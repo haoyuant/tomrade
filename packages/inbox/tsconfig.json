@@ -40,6 +40,9 @@
     },
     {
       "path": "../settings"
+    },
+    {
+      "path": "../storage"
     }
   ]
 }
