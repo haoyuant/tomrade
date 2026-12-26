@@ -49,7 +49,7 @@ const waiting: string[] = [];
 
 /** From main.ts: a link the system handed over, held until the app has booted far enough to follow it. */
 export function deliverDeepLink(url: string): void {
-  if (!url.startsWith(`${SCHEME}://`)) return;
+  if (!parseDeepLink(url)) return;
   if (handler) handler(url);
   else waiting.push(url);
 }
