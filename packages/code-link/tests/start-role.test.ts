@@ -104,6 +104,8 @@ async function machine(opts: { roles?: boolean; down?: string[] } = {}) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     const turn = turns.find((t) => t.threadId === result.threadId)!;
+    // A test that disposes right after would take the services from under a run still finishing.
+    await expect.poll(() => ctx.agent.activeRuns().length, { timeout: 8000 }).toBe(0);
     return { result, turn, text: turn.input.kind === "text" ? turn.input.text : "", session: ctx.codeLink.sessionsOf(projectId).find((s) => s.id === result.sessionId)! };
   };
   return { ...bag, ctx, projectId, codeLink: ctx.codeLink, turns, ticket, started, down };
@@ -121,7 +123,8 @@ it("starts as it always did when no role says anything", async () => {
   await t.ctx.fiber.dispose();
 
   const bare = await machine({ roles: false });
-  expect(await bare.codeLink.start(bare.projectId, bare.ticket("No plugin").id, { mode: "run", role: "anything" })).toMatchObject({ ok: true, engine: "alpha" });
+  const without = await bare.started(await bare.codeLink.start(bare.projectId, bare.ticket("No plugin").id, { mode: "run", role: "anything" }));
+  expect(without.result).toMatchObject({ ok: true, engine: "alpha" });
   await bare.ctx.fiber.dispose();
 });
 
