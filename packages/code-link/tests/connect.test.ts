@@ -349,7 +349,9 @@ describe("connecting a repository", () => {
     ctx.agent.engine(installed("claude-code"));
     await codeLink.autoConnectRepo(project.id, repo.id);
     expect(state()).toEqual(was);
+    const migrated = vi.spyOn(ctx.github, "migrateHelper");
     expect((await codeLink.scan(project.id)).skipped).toEqual([{ repoId: repo.id, reason: expect.stringContaining(nested) }]);
+    expect(migrated).not.toHaveBeenCalled();
   });
 
   it("reports committed default-branch connection, pending work, another instance and retries", async () => {

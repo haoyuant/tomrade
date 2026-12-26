@@ -1811,6 +1811,10 @@ describe("starting a ticket", () => {
   it("still scans, and follows the remote in, a checkout set to a folder inside its repository", async () => {
     const source = codeRepo();
     fs.mkdirSync(path.join(source.checkout, "app"));
+    fs.writeFileSync(path.join(source.checkout, "app", "index.ts"), "export {};\n");
+    git(["add", "-A"], source.checkout);
+    git(["commit", "-q", "-m", "app"], source.checkout);
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], source.checkout);
     const { codeLink, ctx, project, repo } = await machine(source);
     await ctx.repos.setCheckout(repo!.remote, path.join(source.checkout, "app"));
     expect(ctx.repos.checkout(repo!.remote).problem).toBe("not-git");

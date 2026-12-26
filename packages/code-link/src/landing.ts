@@ -430,9 +430,8 @@ export class Landing {
     if (link.branch === repo.defaultBranch) return { pushed: false, url: null, created: false, message: "never the default branch" };
     const cwd = this.worktreeOf(projectId, itemId);
     if (!cwd) return { pushed: false, url: compareUrl(repo.remote, repo.defaultBranch, link.branch), created: false, message: `no Tomrade worktree for ${link.branch} on this machine — push it from where you work` };
-    // Pushing HEAD from a folder that lost its `.git` would push the repository around it. That can be another copy of this very repository, whose HEAD is not the ticket's.
-    const headAstray = async () => this.ctx.repos.checkout(repo.remote).problem === "not-git" && (await this.git(["symbolic-ref", "-q", "HEAD"], { cwd, ok: true })).stdout.trim() !== `refs/heads/${link.branch}`;
-    if ((await this.ctx.repos.brokenFolder(cwd)) || (await headAstray())) return { pushed: false, url: null, created: false, message: `nothing was pushed: git no longer works on ${repo.name} in ${cwd}, its .git is probably missing or broken` };
+    // Pushing HEAD from a folder that lost its `.git` would push the repository around it.
+    if (await this.ctx.repos.brokenFolder(cwd)) return { pushed: false, url: null, created: false, message: `nothing was pushed: git no longer works on ${repo.name} in ${cwd}, its .git is probably missing or broken` };
     if (!(await new GitFolder(this.git, cwd).remoteUrl())) return { pushed: false, url: null, created: false, message: `${repo.name} has no remote — merge ${link.branch} into ${repo.defaultBranch} in your checkout instead` };
 
     const pushed = await this.git(["push", "-q", "-u", "origin", `HEAD:refs/heads/${link.branch}`], { cwd, ok: true });

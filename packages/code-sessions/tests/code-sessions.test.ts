@@ -1004,7 +1004,7 @@ it.skipIf(herdrUnsupported)("opens plain terminals in herdr without code link, k
     constructor(ctx: Context) {
       super(ctx, "repos");
     }
-    brokenFolder = async (folder: string) => folder;
+    brokenFolder = async (dir: string) => ({ dir, kind: "worktree" as const });
   }
   const repos = await w.ctx.plugin(FakeRepos);
   const before = fake.of("tab.create").length + fake.of("workspace.create").length;

@@ -12,7 +12,7 @@ import { GitError, GitFolder, cloneInto, gitRunner, isWorktreeRoot, type Git } f
 import { slugOf } from "@tomradex/storage";
 import { defineTool, requireProjectId } from "@tomradex/tools";
 import { isLocalRemote, normalizeRemote, sameRepository } from "./remotes.js";
-import { contract, type ReposReader } from "@tomradex/contracts";
+import { contract, type BrokenFolder, type ReposReader } from "@tomradex/contracts";
 
 declare module "cordis" {
   interface Context {
@@ -140,6 +140,14 @@ const nameOf = (remote: string): string => normalizeRemote(remote).split(nameSep
 const checkoutFolderNameOf = (remote: string): string => {
   const name = nameOf(remote);
   return name !== "." && name !== ".." && /^[a-zA-Z0-9._-]+$/.test(name) ? name : slugOf(name);
+};
+
+const realOr = (dir: string): string => {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
 };
 
 /** The workstream has a repository but this machine has not said where its checkout is. */
@@ -419,44 +427,47 @@ export class Repos extends Service implements ReposReader {
 
   /**
    * Whether git run in the checkout works on another repository, the one around a checkout that lost its `.git`. A
-   * checkout may also be set to a folder inside its repository, which has no `.git` either: the origin tells them apart,
-   * and without one nothing says the repository around is this one.
+   * checkout may also be set to a folder inside its repository, which has no `.git` either: that one has the same
+   * origin and is in its commit, as a lost worktree inside its own repository is not.
    */
   async checkoutAstray(remote: string): Promise<boolean> {
     const { checkout, problem } = this.checkout(remote);
     if (!checkout || problem !== "not-git") return false;
-    if ((await this.runGit(["rev-parse", "--git-dir"], { cwd: checkout, ok: true })).code !== 0) return false;
+    const run = (args: string[]) => this.runGit(args, { cwd: checkout, ok: true });
+    if ((await run(["rev-parse", "--git-dir"])).code !== 0) return false;
     const origin = await new GitFolder(this.runGit, checkout).remoteUrl();
-    return !origin || !(await sameRepository(origin, normalizeRemote(remote)));
+    return !origin || !(await sameRepository(origin, normalizeRemote(remote))) || (await run(["rev-parse", "--verify", "--quiet", "HEAD:./"])).code !== 0;
   }
 
   /**
-   * The worktree of Tomrade's, or the checkout, that `dir` lies in when git no longer works there: an agent would reach
-   * the repository around it. Null when nothing is known to be wrong, as for a folder that is neither.
+   * The worktree of Tomrade's, or the checkout of a repository in some project, that `dir` lies in when git no longer
+   * works there: an agent would reach the repository around it. Null when nothing is known to be wrong, as for a folder
+   * that is neither, or that is gone.
    */
-  async brokenFolder(dir: string): Promise<string | null> {
-    const real = (folder: string) => {
-      try {
-        return fs.realpathSync(folder);
-      } catch {
-        return path.resolve(folder);
-      }
-    };
+  async brokenFolder(dir: string): Promise<BrokenFolder | null> {
+    if (!fs.existsSync(dir)) return null;
+    const at = realOr(dir);
     const within = (folder: string): string | null => {
-      const rest = path.relative(real(folder), real(dir));
+      const rest = path.relative(realOr(folder), at);
       return rest === ".." || rest.startsWith(`..${path.sep}`) || path.isAbsolute(rest) ? null : rest;
     };
     const root = this.worktreesDir();
-    const [repo, thread] = (root ? within(root) : null)?.split(path.sep) ?? [];
-    if (root && repo && thread) {
-      const worktree = path.join(root, repo, thread);
-      return (await isWorktreeRoot(this.runGit, worktree)) ? null : worktree;
+    // Repository by repository: any of these folders may be a link to another disk.
+    for (const name of root && fs.existsSync(root) ? fs.readdirSync(root) : []) {
+      const thread = within(path.join(root!, name))?.split(path.sep)[0];
+      if (!thread) continue;
+      const worktree = path.join(root!, name, thread);
+      return (await isWorktreeRoot(this.runGit, worktree)) ? null : { dir: worktree, kind: "worktree" };
     }
-    for (const [remote, { checkout }] of Object.entries(this.hub.catalog.repos())) {
+    // Not the catalog's own list: it keeps a checkout after its repository left every project.
+    const remotes = new Set(this.ctx.db.openIds().flatMap((id) => this.list(id).map((repo) => repo.remote)));
+    for (const remote of remotes) {
+      const { checkout } = this.checkout(remote);
       if (!checkout || within(checkout) === null || !(await this.checkoutAstray(remote))) continue;
       // A repository of its own inside the checkout is not broken with it.
       const top = await new GitFolder(this.runGit, dir).toplevel();
-      if (!top || path.relative(real(checkout), top).startsWith("..")) return checkout;
+      const own = top ? path.relative(realOr(checkout), top) : "..";
+      if (own === ".." || own.startsWith(`..${path.sep}`) || path.isAbsolute(own)) return { dir: checkout, kind: "checkout" };
     }
     return null;
   }

@@ -350,6 +350,8 @@ it.skipIf(herdrUnsupported)("starts no agent in a terminal where git no longer w
     const refused = { ok: false, gate: "workdir", message: expect.stringContaining(checkout) };
     expect(await codeLink.resumeSession(project.id, session.id)).toMatchObject(refused);
     expect(await codeLink.startLoose(project.id, { engine: "fake-cli", prompt: "Tidy up" })).toMatchObject(refused);
+    // A checkout may hold the only copy of its commits: nothing tells the person to delete what is left.
+    expect(await codeLink.resumeSession(project.id, session.id)).toMatchObject({ message: expect.stringMatching(/^(?!.*worktree repair).*Do not delete what is left/) });
     expect(codeLink.store.session(project.id, session.id)?.state).toBe("ended");
     expect(codeLink.store.sessions(project.id, {})).toHaveLength(1);
     expect([...fake.of("workspace.create"), ...fake.of("tab.create")]).toEqual([]);

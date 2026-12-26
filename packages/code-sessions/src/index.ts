@@ -1553,7 +1553,7 @@ function apply(ctx: Context, config: Config) {
     const talk = resume ? sessionOf(projectId, resume) : undefined;
     const command = talk ? resumeCommand(talk.agent, talk.externalId) : null;
     const broken = command ? await contract(ctx, "repos")?.brokenFolder(where) : null;
-    if (broken) return post(win, { type: "toast", text: words()("folderBroken", { dir: broken }) });
+    if (broken) return post(win, { type: "toast", text: words()(broken.kind === "worktree" ? "worktreeBroken" : "checkoutBroken", { dir: broken.dir }) });
     // it goes on in this cell: nothing starts it again in the app by itself
     if (command && talk?.threadId) ctx.get("agent")?.hold(projectId, talk.threadId);
     const row: StartingTerminal = { id, title: path.basename(where) || where, cwd: where, pane: null, startedAt: Date.now() };

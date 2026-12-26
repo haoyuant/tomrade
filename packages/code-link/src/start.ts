@@ -583,8 +583,8 @@ export class Starter {
 
   /** A start in a folder no thread's workdir answers for, refused when git no longer works there. */
   private async folderGate(cwd: string): Promise<StartResult | null> {
-    const dir = await this.host.ctx.repos.brokenFolder(cwd);
-    return dir ? { ok: false, gate: "workdir", message: CODE_WORDS(this.host.ctx.settings.locale?.())("folderBroken", { dir }) } : null;
+    const broken = await this.host.ctx.repos.brokenFolder(cwd);
+    return broken ? { ok: false, gate: "workdir", message: CODE_WORDS(this.host.ctx.settings.locale?.())(broken.kind === "worktree" ? "worktreeBroken" : "checkoutBroken", { dir: broken.dir }) } : null;
   }
 
   /** The thread's terminal session whose agent still runs, if any: one whose agent exited, its pane back at the shell, ends here. */
