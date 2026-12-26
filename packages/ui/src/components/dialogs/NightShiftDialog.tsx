@@ -32,7 +32,7 @@ export function NightShiftDialog({ projectId, onClose, onOpenIssue }: { projectI
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()} label={t("nightShift.title")} className="sheet-plan" resizable="plan">
       <DialogHead title={t("nightShift.title")} />
-      {current.data ? <Going projectId={projectId} shift={current.data} onClose={onClose} onOpenIssue={onOpenIssue} /> : current.isLoading ? null : proposal.data ? <Asked projectId={projectId} proposal={proposal.data} onOpenIssue={onOpenIssue} /> : <SetUp projectId={projectId} onClose={onClose} />}
+      {current.data ? <Going projectId={projectId} shift={current.data} asked={proposal.data?.change ? proposal.data : null} onClose={onClose} onOpenIssue={onOpenIssue} /> : current.isLoading ? null : proposal.data && !proposal.data.change ? <Asked projectId={projectId} proposal={proposal.data} onOpenIssue={onOpenIssue} /> : <SetUp projectId={projectId} onClose={onClose} />}
     </Dialog>
   );
 }
@@ -70,6 +70,28 @@ function Asked({ projectId, proposal, onOpenIssue }: { projectId: string; propos
         <button type="button" className="btn btn-primary" data-testid="plan-asked-start" disabled={decide.isPending} onClick={() => answer(true)}>{t("nightShift.askedStart")}</button>
       </DialogFoot>
     </>
+  );
+}
+
+/** A change to the run an agent asked for, over the plan it would change: the person's word on it, which nothing else can give. */
+function AskedChange({ projectId, proposal }: { projectId: string; proposal: ShiftProposal }) {
+  const { t, locale } = useI18n();
+  const toast = useToast();
+  const { decide } = useNightShiftActions(projectId);
+  const answer = (yes: boolean) => decide.mutate({ id: proposal.id, yes, change: true }, { onError: (err) => toast(errorSpec(err)) });
+  const until = new Date(proposal.expiresAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+  return (
+    <div className="plan-diff" role="group" aria-label={t("nightShift.changeAskedTitle")} data-testid="plan-change-asked">
+      <div className="plan-diff-head">
+        <span><strong>{t("nightShift.changeAskedTitle")}</strong> <span className="meta-txt">{t("nightShift.changeAskedHint", { at: until })}</span></span>
+        <Spacer />
+        <button type="button" className="btn btn-ghost" data-testid="plan-change-decline" disabled={decide.isPending} onClick={() => answer(false)}>{t("nightShift.changeAskedDecline")}</button>
+        <button type="button" className="btn btn-primary" data-testid="plan-change-accept" disabled={decide.isPending} onClick={() => answer(true)}>{t("nightShift.changeAskedApply")}</button>
+      </div>
+      <ul className="plan-asked-config" data-testid="plan-change-lines">
+        {proposal.change?.lines.map((line, i) => <li key={i}>{line}</li>)}
+      </ul>
+    </div>
   );
 }
 
@@ -255,7 +277,7 @@ function Timeline({ shift, onOpenIssue }: { shift: NightShiftView; onOpenIssue: 
   );
 }
 
-function Going({ projectId, shift, onClose, onOpenIssue }: { projectId: string; shift: NightShiftView; onClose: () => void; onOpenIssue: (id: string) => void }) {
+function Going({ projectId, shift, asked, onClose, onOpenIssue }: { projectId: string; shift: NightShiftView; asked: ShiftProposal | null; onClose: () => void; onOpenIssue: (id: string) => void }) {
   const { t, locale } = useI18n();
   const [view, setView] = useState<"graph" | "list">("graph");
   const toast = useToast();
@@ -384,6 +406,7 @@ function Going({ projectId, shift, onClose, onOpenIssue }: { projectId: string; 
       <DialogBody>
         <div className="stack-4">
           <p className="meta-txt" data-testid="night-shift-going">{facts.join(" · ")}</p>
+          {asked && <AskedChange projectId={projectId} proposal={asked} />}
           <div className="plan-tools">
             {!live && <PlanViewSwitch view={view} onChange={setView} />}
             {!live && (

@@ -29,8 +29,10 @@ export const END_AFTER_MS = 60 * 60 * 1000;
 const PANE_RECHECK_MS = 60_000;
 /** How long after a hook spoke herdr's reading of the screen is left unsaid. */
 export const HERDR_YIELD_MS = 30 * 1000;
-/** How long a PreToolUse for claim_ticket (or work_without_ticket, or create_item) vouches for the call that follows it. */
+/** How long a PreToolUse for claim_ticket (or work_without_ticket or create_item) vouches for the call that follows it. */
 const CLAIM_HEARD_MS = 10 * 1000;
+/** The same for edit_night_shift, whose whole input is matched: long enough to read it in the agent's own permission prompt first. */
+const PLAN_HEARD_MS = 10 * 60 * 1000;
 const CLAIM_TOOL = /(?:^|[_.:/])claim_ticket$/;
 const NO_TICKET_TOOL = /(?:^|[_.:/])work_without_ticket$/;
 /** `tomrade claim <KEY>` in a shell: the claim an agent makes when its MCP connection is missing. */
@@ -39,6 +41,10 @@ const FILE_TOOL = /(?:^|[_.:/])create_item$/;
 const EDIT_TOOL = /(?:^|[_.:/])update_item$/;
 /** The same for update_item: longer, for the agent may first ask the person for leave to call it. */
 const EDIT_HEARD_MS = 10 * 60 * 1000;
+/** The tools that hand over the ticket they name, its text with it, and the command that shows one. */
+const TICKET_TOOL = /(?:^|[_.:/])(?:get_item|update_item|change_status|claim_ticket|submit_delivery|review_delivery|add_delivery_resource)$/;
+const SHOW_COMMAND = /(?:^|[\s;&|(`/\\])tomrade(?:\.cmd)?["']?\s+(?:show|claim)\s+(?:--?\S+\s+)*["']?([A-Za-z][A-Za-z0-9]*-\d+)\b/g;
+const PLAN_TOOL = /(?:^|[_.:/])edit_night_shift$/;
 /** The tools that change files, under every agent's names; the shell tools; and the shell commands that write git history. */
 const WRITE_TOOL = /^(?:Edit|Write|MultiEdit|NotebookEdit|StrReplace|Delete|apply_patch|edit_file|write_file|create_file|str_replace_editor|str_replace_based_edit_tool)$/i;
 const SHELL_TOOL = /^(?:Bash|Shell|exec|exec_command|run_command|run_terminal_cmd|terminal)$/i;
@@ -121,6 +127,12 @@ export interface SessionMoment {
 /** What a change to a session touched: only what it is doing this moment, or where it stands (its state, ask, block, pane). */
 export type SessionChange = "doing" | "moved";
 
+/** Words for a session's agent, said once a session for each `key`. */
+export interface PromptNote {
+  key: string;
+  text: string;
+}
+
 export interface SessionsOptions {
   /** A hook that may begin or end a turn of an outside session, awaited before the hook is answered: what is in `cwd` is read as it is now. */
   onBoundary?(session: SessionView, event: "prompt" | "pre-tool" | "stop" | "session-end", cwd: string | null): Promise<void>;
@@ -135,6 +147,10 @@ export interface SessionsOptions {
   onEnded?(session: SessionView): void;
   /** The session just turned to the person for something — an approval, an answer — and says what. */
   onWaiting?(session: SessionView, ask: SessionAsk): void;
+  /** Its agent is about to read a ticket, by id or key, in the session's project unless another is named. */
+  onRead?: (session: SessionView, id: string, projectId?: string) => void;
+  /** What plugins want the agent of a session the person drives to know as they speak to it. */
+  promptNotes?(session: SessionView): PromptNote[];
   /** The person spoke to the session for the first time, and said this. */
   onFirstPrompt?(session: SessionView, prompt: string): void;
   /** The agent stopped on a usage limit, lifting at `until` when it said; returns what the session's summary should say. */
@@ -256,6 +272,10 @@ const fileOf = (input: Record<string, unknown> | undefined): string => {
   return "";
 };
 
+/** A tool's input as one text, whatever order its keys came in and whatever space surrounds its strings, which the tool trims: a hook and the call it announced are compared by it. */
+export const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, v: unknown) => (typeof v === "string" ? v.trim() : v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)) ?? "";
+
 const within = (file: string, root: string): boolean => file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 
 /** The branch a checkout (or a worktree) is on, read from .git without running git; null when it cannot be told. */
@@ -355,6 +375,10 @@ export class Sessions {
   private readonly filing = new Map<string, { projectId: string; title: string; at: number }>();
   /** Each update_item of a title or description the sessions' hooks announced: agents make several at once. */
   private editing: { projectId: string; sessionId: string; id: string; words: string; at: number }[] = [];
+  /** An edit_night_shift each session's hooks announced, by all it asks for. */
+  private readonly planning = new Map<string, { sessionId: string; projectId: string; input: string; at: number }>();
+  /** The notes each session has heard with a prompt, by key, so each is said once. */
+  private readonly noted = new Map<string, Set<string>>();
   /** The herdr panes each session's hooks spoke from and did not end in, the latest last: one conversation can run in two. */
   private readonly panes = new Map<string, Set<string>>();
   /**
@@ -548,6 +572,23 @@ export class Sessions {
     return { sessions, sure: same.length > 0 };
   }
 
+  /** The session whose hooks just announced this very edit_night_shift call, if one did; the announcement is used up. */
+  planner(projectId: string, input: unknown): string | null {
+    const wanted = canonical(input);
+    let best: { sessionId: string; at: number; key: string } | null = null;
+    for (const [key, c] of this.planning) {
+      if (Date.now() - c.at > PLAN_HEARD_MS) this.planning.delete(key);
+      else if (c.projectId === projectId && c.input === wanted && (!best || c.at > best.at)) best = { sessionId: c.sessionId, at: c.at, key };
+    }
+    if (best) this.planning.delete(best.key);
+    return best?.sessionId ?? null;
+  }
+
+  /** What a session announced and never called, refused in its own prompt say, vouches for nothing once its turn is over. */
+  private unplanned(sessionId: string): void {
+    for (const [key, c] of this.planning) if (c.sessionId === sessionId) this.planning.delete(key);
+  }
+
   /**
    * An outside session in a project repository changes code only on a ticket it claimed, or on the person's word
    * (work_without_ticket): an edit or a commit before either is refused, with the two ways on. A session Tomrade
@@ -731,6 +772,7 @@ export class Sessions {
         if (p.hook_event_name === "SessionStart" && session.threadId === null && session.repoId && !session.itemIds.length && !session.withoutTicket) {
           context = openingText(this.standing(session, p));
         }
+        if (p.hook_event_name === "UserPromptSubmit" && session.threadId === null && !p.herdr) context = this.promptNotes(session);
         break;
       case "PreToolUse":
         Object.assign(patch, { state: "running", activity: p.tool_name ? describeTool(p.tool_name, p.tool_input) : null });
@@ -744,6 +786,15 @@ export class Sessions {
           this.filing.set(sessionId, { projectId, title: p.tool_input.title.trim(), at: Date.now() });
         }
         this.hearEdit(projectId, sessionId, p);
+        if (p.tool_name && TICKET_TOOL.test(p.tool_name)) {
+          const named = p.tool_input?.id ?? p.tool_input?.key;
+          if (typeof named === "string") this.options.onRead?.(session, named, typeof p.tool_input?.projectId === "string" ? p.tool_input.projectId : undefined);
+        }
+        for (const [, key] of shellCommand(p).matchAll(SHOW_COMMAND)) this.options.onRead?.(session, key!);
+        if (p.tool_name && PLAN_TOOL.test(p.tool_name)) {
+          const input = canonical(p.tool_input ?? {});
+          this.planning.set(`${sessionId}\0${input}`, { sessionId, projectId, input, at: Date.now() });
+        }
         deny = this.ticketGate(session, p);
         break;
       case "PostToolUse":
@@ -788,6 +839,7 @@ export class Sessions {
       patch.state = "error";
       delete patch.summary;
     }
+    if (["UserPromptSubmit", "Stop", "StopFailure", "SessionEnd"].includes(p.hook_event_name ?? "")) this.unplanned(sessionId);
     const turned = patch.state === "waiting" && !!patch.ask && !(session.state === "waiting" && sameAsk(session.ask, patch.ask));
     this.touch(projectId, sessionId, patch);
     if (turned) this.options.onWaiting?.(this.store.session(projectId, sessionId) ?? session, patch.ask!);
@@ -796,6 +848,7 @@ export class Sessions {
       this.release(sessionId);
       this.panes.delete(sessionId);
       this.told.delete(sessionId);
+      this.noted.delete(sessionId);
       const ended = this.store.session(projectId, sessionId);
       if (ended) this.options.onEnded?.(ended);
       if (ended) this.options.onEnd?.(ended);
@@ -808,6 +861,18 @@ export class Sessions {
   /** Something for the session's agent from the person's side, said with its next answer that can carry words. */
   tell(sessionId: string, text: string): void {
     this.told.set(sessionId, text);
+  }
+
+  /** What plugins have for the agent of a session the person drives, beside their prompt: each note once a session. */
+  private promptNotes(session: SessionView): string | null {
+    // These drop what a prompt's hook answers; the MCP instructions tell them what a note would.
+    if (["cursor", "opencode", "pi"].includes(session.agent)) return null;
+    const heard = this.noted.get(session.id) ?? new Set<string>();
+    const fresh = (this.options.promptNotes?.(session) ?? []).filter((note) => !heard.has(note.key));
+    if (!fresh.length) return null;
+    for (const note of fresh) heard.add(note.key);
+    this.noted.set(session.id, heard);
+    return fresh.map((note) => note.text).join("\n\n");
   }
 
   /** What waits to be told, used up by an event whose answer carries context (a start, a prompt, after a tool). */

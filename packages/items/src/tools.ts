@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ITEM_STATUSES, createItemSchema, filterClauseSchema, itemStatusSchema, listItemsFilterSchema, patchSchema, sortKeySchema, NotFoundError, type Item, type Patch } from "@tomradex/domain";
 import { ToolInputError, defineTool, requireProjectId, type ToolInvocation } from "@tomradex/tools";
 import type {} from "@tomradex/boards";
-import { addResourceSchema, reviewDeliverySchema, submitDeliverySchema } from "@tomradex/domain";
+import { addResourceSchema, emptyEvidence, reviewDeliverySchema, submitDeliverySchema } from "@tomradex/domain";
 import { ITEMS_WORDS } from "./words.js";
 import { contract, localeOf, type AgentReader } from "@tomradex/contracts";
 
@@ -25,6 +25,9 @@ const FROM_OUTSIDE = "This ticket's title and description came from outside the 
 export const RECOMMEND_WITHIN_MS = 30_000;
 /** How long create_item remembers a requestId, so a client retrying a call that seemed to hang gets the first item back. */
 const REQUEST_ID_TTL_MS = 10 * 60_000;
+
+/** In place of an outsider's description in a listing, which leaves out the reports made on it too: many rows come at once, with no word on whose text each is. */
+const OUTSIDE_BODY = "(from outside the project: get_item reads it)";
 
 /** An item as a listing shows it: less the project the caller named, the number its key repeats, and a lock that is not set. */
 const listed = ({ projectId: _project, keyNum: _keyNum, humanLocked, ...row }: Item) => (humanLocked ? { ...row, humanLocked } : row);
@@ -184,7 +187,10 @@ export function registerTools(ctx: Context): void {
         `List backlog items, at most \`limit\` rows (default ${DEFAULT_LIST_LIMIT}). To find items about a topic, search one or two distinctive words, then synonyms (goal/target, sign-in/login): every word must appear in the title or body, in any script; when no item has them all, items with some come back, best first; a "quoted phrase" matches as written. Filters (board, status, kind, priority, label, parent, filter clauses) narrow the set; sort only reorders it, so never repeat a search with another sort. Omit projectId for the current project. For totals use count_items, not rows.`,
       input: listInput,
       readOnly: true,
-      execute: ({ limit = DEFAULT_LIST_LIMIT, ...args }, inv) => find("list_items", args, inv, { limit, widen: true }).items.map(listed)
+      execute: ({ limit = DEFAULT_LIST_LIMIT, ...args }, inv) => {
+        const inbox = contract(ctx, "inbox");
+        return find("list_items", args, inv, { limit, widen: true }).items.map((item) => listed(inbox?.fromOutside(item) ? { ...item, body: item.body && OUTSIDE_BODY, evidence: emptyEvidence() } : item));
+      }
     })
   );
 

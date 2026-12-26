@@ -1006,7 +1006,7 @@ describe("a ticket an agent files for itself", () => {
       };
 
       it("stay as the person wrote them, and everything else can be changed", async () => {
-        const { ctx, project, checkout, sent, own, claim, items, edit, now, outside } = await editing();
+        const { ctx, project, checkout, sent, own, claim, hook, items, edit, now, outside } = await editing();
         await start(ctx, project.id, checkout, "cli-1");
         await start(ctx, project.id, checkout, "cli-2", 2);
         await claim("cli-1", own.key);
@@ -1022,6 +1022,9 @@ describe("a ticket an agent files for itself", () => {
         // The outsider's own ticket is marked already, and so is one filed from it.
         await edit(sent.id, { body: "Steps to see it." }, theirs);
         expect(outside.has(sent.id)).toBe(true);
+        // Looking an outsider's ticket up is not working it.
+        await hook("cli-1", "get_item", { id: sent.key });
+        await ctx.tools.execute("get_item", { id: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-cli-1" });
         await edit(third.id, { body: "Better put." }, { connection: "conn-cli-1" });
         expect(now(third.id).body).toBe("Better put.");
         // It has read the outsider's words whatever it works next, its own next ticket included.
@@ -1231,7 +1234,8 @@ describe("a ticket an agent files for itself", () => {
       const other = ctx.projects.create({ name: "Other", keyPrefix: "OTH" });
       await ctx.tools.execute("claim_ticket", { key: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-z" });
       ctx.projects.remove(project.id);
-      expect(await files("After it closed", { connection: "conn-z", projectId: other.id })).toBe(false);
+      // the connection still says what it read, though the ticket cannot be looked up any more
+      expect(await files("After it closed", { connection: "conn-z", projectId: other.id })).toBe(true);
       const store = ctx.codeLink.store;
       const sessions = store.sessions;
       store.sessions = () => { throw new Error("broken"); };
@@ -2976,6 +2980,241 @@ describe("the last hook event this machine heard from each agent", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("who asks for a change past their own work", () => {
+  const scene = async () => {
+    const m = await machine();
+    const { ctx, project, board, items, checkout, codeLink } = m;
+    const hook = async (session_id: string, hook_event_name: string, more: Record<string, unknown> = {}) =>
+      (await (await fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name, session_id, cwd: checkout, ...more }) })).text());
+    const start = async (id: string, rows: number) => {
+      await hook(id, "SessionStart");
+      await until(() => codeLink.sessionsOf(project.id).length >= rows);
+    };
+    const asks = (id: string, tool_input: unknown) => hook(id, "PreToolUse", { tool_name: "mcp__tomrade__edit_night_shift", tool_input });
+    const make = (title: string) => items.create({ projectId: project.id, boardId: board.id, title, by: "human" });
+    const claim = async (id: string, key: string) => {
+      await hook(id, "PreToolUse", { tool_name: "mcp__tomrade__claim_ticket", tool_input: { key } });
+      await ctx.tools.execute("claim_ticket", { key }, { by: "ai:mcp" as const, projectId: project.id, connection: `conn-${id}` });
+    };
+    return { ...m, hook, start, asks, make, claim };
+  };
+
+  it("is the session whose hooks announced the very call, once, whatever order its input came in", async () => {
+    const { codeLink, project, start, asks, claim, make } = await scene();
+    await start("cli-1", 1);
+    await start("cli-2", 2);
+    const mine = make("Mine");
+    await claim("cli-2", mine.key);
+    const free = { working: [], started: false, asked: true, outside: false };
+    await asks("cli-1", { waits: [{ ticket: "a", on: "b" }], add: ["T-1"] });
+    expect(codeLink.callerOf(project.id, { connection: "new" }, { add: ["T-2"], waits: [] })).toBeNull();
+    expect(codeLink.callerOf(project.id, { connection: "new" }, { add: ["T-1"], waits: [{ on: "b", ticket: "a" }] })).toEqual(free);
+    expect(codeLink.callerOf(project.id, { connection: "new" }, { add: ["T-1"], waits: [{ on: "b", ticket: "a" }] })).toBeNull();
+    await asks("cli-2", { add: ["T-1"] });
+    expect(codeLink.callerOf(project.id, { connection: "new" }, { add: ["T-1"] })).toEqual({ ...free, working: [mine.id] });
+  });
+
+  it("is what its connection claimed where no hook spoke, until that ticket is over", async () => {
+    const { ctx, codeLink, project, items, make } = await scene();
+    const mine = make("Mine");
+    expect(codeLink.callerOf(project.id, { connection: "conn-z" }, {})).toBeNull();
+    await ctx.tools.execute("claim_ticket", { key: mine.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-z" });
+    // nothing of the person shows on a bare connection: any program on this machine can open one
+    expect(codeLink.callerOf(project.id, { connection: "conn-z" }, {})).toMatchObject({ working: [mine.id], started: false, asked: false });
+    items.update(project.id, mine.id, { status: "done" }, "human");
+    expect(codeLink.callerOf(project.id, { connection: "conn-z" }, {})?.working ?? []).toEqual([]);
+  });
+
+  it("says when the conversation has read an outsider's ticket", async () => {
+    const { ctx, codeLink, project, start, asks, claim, make } = await scene();
+    const sent = make("Sent in");
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: () => {} } as never);
+    await start("cli-1", 1);
+    await start("cli-2", 2);
+    await claim("cli-1", sent.key);
+    await asks("cli-1", { add: ["T-1"] });
+    expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toMatchObject({ outside: true });
+    await asks("cli-2", { add: ["T-1"] });
+    expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toMatchObject({ outside: false });
+  });
+
+  it("knows a conversation's own turn from the person's, and one on a ticket", async () => {
+    const { ctx, codeLink, project, make } = await scene();
+    const { agent } = ctx;
+    const mine = make("Mine");
+    const spoke = vi.spyOn(agent.store, "personSpokeIn").mockReturnValue(true);
+    const run = (threadId: string) => ({ run: { id: "r", threadId, projectId: project.id } as never });
+    const plain = agent.newThread(project.id);
+    expect(codeLink.callerOf(project.id, run(plain.id), {})).toEqual({ working: [], started: false, asked: true, outside: false });
+    spoke.mockReturnValue(false);
+    expect(codeLink.callerOf(project.id, run(plain.id), {})).toMatchObject({ asked: false });
+    // a reviewer given an outsider's ticket, a group chat's quotes; not a review of the person's own ticket
+    for (const [source, outside] of [[{ kind: "change-review", others: "true" }, true], [{ kind: "person", others: "true" }, true], [{ kind: "change-review" }, false]] as const) {
+      const given = agent.newThread(project.id);
+      agent.store.recordInput(project.id, `given:${given.id}`, given.id, "", "r", source);
+      expect(codeLink.callerOf(project.id, run(given.id), {})).toMatchObject({ outside });
+    }
+    vi.spyOn(agent.store, "thread").mockReturnValue({ ...plain, itemId: mine.id });
+    expect(codeLink.callerOf(project.id, run(plain.id), {})).toMatchObject({ working: [mine.id], started: true });
+  });
+
+  it("counts an outsider's ticket only read, by a conversation or over a connection, and marks what it files next", async () => {
+    const { ctx, codeLink, project, make, start, asks } = await scene();
+    const { agent } = ctx;
+    const [sent, own] = [make("Sent in"), make("Own")];
+    const marked: string[] = [];
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: (item: { title: string }) => marked.push(item.title) } as never);
+    vi.spyOn(agent.store, "personSpokeIn").mockReturnValue(true);
+    const read = (id: string, more: Record<string, unknown>) => ctx.tools.execute("get_item", { id }, { by: "ai:mcp" as const, projectId: project.id, ...more });
+    const plain = agent.newThread(project.id);
+    const inRun = { run: { id: "r", threadId: plain.id, projectId: project.id } as never };
+    await read(own.key, inRun);
+    expect(codeLink.callerOf(project.id, inRun, {})).toMatchObject({ outside: false });
+    await read(sent.key, inRun);
+    expect(codeLink.callerOf(project.id, inRun, {})).toMatchObject({ outside: true });
+    await ctx.tools.execute("create_item", { title: "As it told me" }, { by: "ai:test" as never, projectId: project.id, ...inRun });
+    expect(marked).toEqual(["As it told me"]);
+
+    // any tool that answers with the ticket hands its text over
+    const other = agent.newThread(project.id);
+    const inOther = { run: { id: "r2", threadId: other.id, projectId: project.id } as never };
+    await ctx.tools.execute("update_item", { id: sent.key, patch: { priority: 3 } }, { by: "ai:test" as never, projectId: project.id, ...inOther });
+    expect(codeLink.callerOf(project.id, inOther, {})).toMatchObject({ outside: true });
+
+    // no hooks to say who: the connection it came over stands for the conversation, until it closes
+    const marks = async (title: string, connection: string) => {
+      marked.length = 0;
+      await ctx.tools.execute("create_item", { title }, { by: "ai:mcp" as const, projectId: project.id, connection });
+      return marked.includes(title);
+    };
+    expect(await marks("Before it read any", "conn-1")).toBe(false);
+    await read(sent.key, { connection: "conn-1" });
+    expect(await marks("After it read one", "conn-1")).toBe(true);
+    expect(await marks("From another", "conn-2")).toBe(false);
+    ctx.emit("mcp/closed" as never, "conn-1" as never);
+    expect(await marks("Closed", "conn-1")).toBe(false);
+  });
+
+  it("keeps what a terminal read with the agent's own session, over any connection, by a tool or the command", async () => {
+    const { ctx, codeLink, project, make, hook, start, asks } = await scene();
+    const [sent, own] = [make("Sent in"), make("Own")];
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: () => {} } as never);
+    const outside = async (id: string) => {
+      await asks(id, { add: ["T-1"] });
+      return codeLink.callerOf(project.id, { connection: `new-${id}` }, { add: ["T-1"] })?.outside;
+    };
+    const uses = (id: string, tool_name: string, tool_input: unknown) => hook(id, "PreToolUse", { tool_name, tool_input });
+    const by: [string, string, unknown][] = [
+      ["cli-1", "mcp__tomrade__get_item", { id: sent.key.toLowerCase() }],
+      ["cli-2", "mcp__tomrade__change_status", { id: sent.id, status: "todo" }],
+      ["cli-3", "Bash", { command: `cd app && tomrade show ${sent.key}` }],
+      ["cli-4", "mcp__tomrade__claim_ticket", { key: sent.key }]
+    ];
+    for (const [i, [id, tool, input]] of by.entries()) {
+      await start(id, i + 1);
+      await uses(id, "mcp__tomrade__get_item", { id: own.key });
+      expect(await outside(id)).toBe(false);
+      await uses(id, tool, input);
+      expect(await outside(id)).toBe(true);
+    }
+    // the agent goes on under its own id in a new row, as after a restart or a resume
+    for (const s of codeLink.sessionsOf(project.id).filter((s) => s.externalId === "cli-1")) codeLink.store.patchSession(project.id, s.id, { state: "ended", endedAt: Date.now() });
+    const row = codeLink.store.sessions(project.id).find((s) => s.externalId === "cli-1")!;
+    const next = codeLink.store.createSession(project.id, { repoId: row.repoId, branch: "", itemIds: [], mode: "terminal", agent: "claude-code", threadId: null, device: row.device, externalId: "cli-1" });
+    expect(codeLink.store.hasReadOutside(project.id, [next.externalId!])).toBe(true);
+  });
+
+  it("follows a conversation between the panel, a terminal and the thread that goes on from it", async () => {
+    const { ctx, codeLink, project, make, start } = await scene();
+    const { agent } = ctx;
+    const sent = make("Sent in");
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: () => {} } as never);
+    vi.spyOn(agent.store, "personSpokeIn").mockReturnValue(true);
+    const outside = (threadId: string) => codeLink.callerOf(project.id, { run: { id: "r", threadId, projectId: project.id } as never }, {})?.outside;
+    const thread = agent.newThread(project.id);
+    await start("cli-1", 1);
+    const { id } = codeLink.sessionsOf(project.id)[0]!;
+    codeLink.store.patchSession(project.id, id, { threadId: thread.id });
+    expect(outside(thread.id)).toBe(false);
+    // a session with a thread reports through its own token
+    const { sessions } = codeLink as unknown as { sessions: { event(projectId: string, sessionId: string, payload: unknown): unknown } };
+    sessions.event(project.id, id, { hook_event_name: "PreToolUse", session_id: "cli-1", tool_name: "Bash", tool_input: { command: `/usr/local/bin/tomrade show "${sent.key}"` } });
+    expect(codeLink.store.hasReadOutside(project.id, [thread.id])).toBe(true);
+    expect(outside(thread.id)).toBe(true);
+    const child = agent.newThread(project.id);
+    const real = agent.store.thread.bind(agent.store);
+    vi.spyOn(agent.store, "thread").mockImplementation((p, id) => (id === child.id ? { ...real(p, id)!, parentId: thread.id } : real(p, id)));
+    expect(outside(child.id)).toBe(true);
+  });
+
+  it("does not call a tool failed because what it read could not be written down", async () => {
+    const { ctx, codeLink, project, make } = await scene();
+    const sent = make("Sent in");
+    ctx.provide("inbox", { fromOutside: () => true, markOutside: () => {} } as never);
+    vi.spyOn(codeLink.store, "readOutside").mockImplementation(() => { throw new Error("disk full"); });
+    const run = { id: "r", threadId: ctx.agent.newThread(project.id).id, projectId: project.id } as never;
+    expect(await ctx.tools.execute("get_item", { id: sent.key }, { by: "ai:test" as never, projectId: project.id, run })).toMatchObject({ id: sent.id });
+  });
+
+  it("takes a claim guessed onto an idle terminal for the caller's own ticket, and for no sign of the person", async () => {
+    const { ctx, codeLink, project, start, asks, make } = await scene();
+    const mine = make("Mine");
+    await start("idle", 1);
+    await ctx.tools.execute("claim_ticket", { key: mine.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-1" });
+    expect(codeLink.callerOf(project.id, { connection: "conn-1" }, {})).toMatchObject({ working: [mine.id], asked: false });
+    await start("cli-1", 2);
+    await asks("cli-1", { add: ["T-1"] });
+    expect(codeLink.callerOf(project.id, { connection: "conn-1" }, { add: ["T-1"] })).toMatchObject({ working: [mine.id], asked: true });
+  });
+
+  it("knows the ticket its connection claimed though the hooks announced the call", async () => {
+    const { ctx, codeLink, project, start, asks, make } = await scene();
+    const mine = make("Mine");
+    await ctx.tools.execute("claim_ticket", { key: mine.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-1" });
+    await start("cli-1", 2);
+    await asks("cli-1", { add: ["T-1"] });
+    expect(codeLink.callerOf(project.id, { connection: "conn-1" }, { add: ["T-1"] })).toMatchObject({ working: [mine.id], asked: true });
+  });
+
+  it("lets an announcement wait out the agent's own permission prompt, trims as the tool does, and drops one never called", async () => {
+    const { codeLink, project, start, asks, hook } = await scene();
+    await start("cli-1", 1);
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    try {
+      await asks("cli-1", { create: [{ ref: "a", title: " One", body: "Do it.\n" }] });
+      await asks("cli-1", { add: ["T-1"] });
+      vi.setSystemTime(now + 90_000);
+      expect(codeLink.callerOf(project.id, {}, { create: [{ ref: "a", title: "One", body: "Do it." }] })).toMatchObject({ asked: true });
+      expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toMatchObject({ asked: true });
+      await asks("cli-1", { add: ["T-1"] });
+      await hook("cli-1", "UserPromptSubmit", { prompt: "No, leave it" });
+      expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toBeNull();
+      await asks("cli-1", { add: ["T-1"] });
+      vi.setSystemTime(now + 60 * 60_000);
+      expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives a plugin's note to the agent with the person's words, once a session", async () => {
+    const { codeLink, start, hook } = await scene();
+    let key = "one";
+    const off = codeLink.promptNote(() => ({ key, text: `Note ${key}` }));
+    await start("cli-1", 1);
+    await start("cli-2", 2);
+    expect(await hook("cli-1", "UserPromptSubmit", { prompt: "Hi" })).toContain("Note one");
+    expect(await hook("cli-1", "UserPromptSubmit", { prompt: "Again" })).not.toContain("Note");
+    expect(await hook("cli-2", "UserPromptSubmit", { prompt: "Hi" })).toContain("Note one");
+    key = "two";
+    expect(await hook("cli-1", "UserPromptSubmit", { prompt: "Later" })).toContain("Note two");
+    off();
+    key = "three";
+    expect(await hook("cli-1", "UserPromptSubmit", { prompt: "Last" })).not.toContain("Note");
   });
 });
 
