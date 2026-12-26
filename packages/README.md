@@ -46,7 +46,7 @@ Every package keeps `"private": true`, so `npm publish` from a source folder fai
 | `fields` | The field registry: built-in fields plus user-defined ones. | `fields` | tools |
 | `items` | Issues, labels and relations, written through the write protocol. | `items` | boards, fields, oplog, settings, tools, write |
 | `deps-graph` | The Dependencies graph and the "blocked" badge over `Item.blocks`. | — | plugin-sdk |
-| `inbox` | A project's inbox: feedback waits here until triaged into tickets. In a digest: how many wait. | `inbox` | boards, contributions, digest, fields, items |
+| `inbox` | A project's inbox: feedback waits here until triaged into tickets. In a digest: how many wait. | `inbox` | boards, contributions, digest, fields, items, storage |
 | `inbox-github` | GitHub issues as an inbox source. | — | github, inbox, items, repos |
 | `inbox-tomrade` | Feedback sent from the app as an inbox source, for Tomrade's maintainers. | — | contributions, inbox |
 | `inbox-triage` | The worker model proposes a kind, duplicate and reply for each new inbox entry. | — | agent-backlog, inbox, items, llm |
