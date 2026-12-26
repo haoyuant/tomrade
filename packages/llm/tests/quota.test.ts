@@ -21,6 +21,7 @@ async function ask(saved: ModelProfile, reply: () => Response | Promise<Response
   const { ctx } = await fresh({ plugins: [[Settings, { path: file }], Llm] });
   const sent: { url: string; auth: string | null; redirect?: string }[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    new Headers(init.headers);
     // only the balance request counts: the service also lists models when it starts
     if (!/\/models(\?|$)/.test(String(url))) sent.push({ url: String(url), auth: new Headers(init.headers).get("authorization"), redirect: init.redirect });
     return /\/models(\?|$)/.test(String(url)) ? new Response("{}", { status: 404 }) : reply();
@@ -71,7 +72,17 @@ describe("the balance behind a key", () => {
     expect(none.sent).toEqual([]);
     expect((await ask(profile("deepseek"), json({}, 500))).view.reading).toMatchObject({ ok: false, why: "failed" });
     expect((await ask(profile("deepseek"), json({ balance: 3 }))).view.reading).toMatchObject({ ok: false, why: "failed" });
-    expect((await ask(profile("deepseek"), () => { throw new Error("offline"); })).view.reading).toEqual({ ok: false, why: "failed", detail: "offline" });
+    expect((await ask(profile("deepseek"), () => { throw new Error("offline"); })).view.reading).toEqual({ ok: false, why: "failed", detail: "the service could not be reached" });
+  });
+
+  it("never quotes the key or the answer in what it says went wrong", async () => {
+    // what fetch throws for a key with a line break in it
+    const broken = await ask(profile("deepseek", { apiKey: "sk-secret\nrest" }), json({}));
+    const page = await ask(profile("deepseek"), () => new Response("<html>account 42</html>"));
+    for (const { view } of [broken, page]) {
+      expect(view.reading).toMatchObject({ ok: false, why: "failed" });
+      expect(JSON.stringify(view.reading)).not.toMatch(/secret|html|account/);
+    }
   });
 
   it("asks nothing of a provider without a way to ask, and still names its page", async () => {

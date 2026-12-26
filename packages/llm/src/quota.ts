@@ -18,11 +18,13 @@ export function keyQuota(spec: { hosts: readonly string[]; path: string; parse(b
     if (!origin) return quotaProblem("address");
     const key = endpoint.apiKey.trim();
     if (!key) return quotaProblem("key");
+    // What fetch and the parser throw can quote the key or the answer, and a reading's detail is shown: neither goes on.
     // A redirect would take the key somewhere the check above did not see.
-    const res = await fetch(`${origin}${spec.path}`, { headers: { authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(15_000) });
+    const res = await fetch(`${origin}${spec.path}`, { headers: { authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    if (!res) return quotaProblem("failed", "the service could not be reached");
     if (res.status === 401 || res.status === 403) return quotaProblem("key", `HTTP ${res.status}`);
     if (!res.ok) return quotaProblem("failed", `HTTP ${res.status}`);
-    return spec.parse(await res.json(), origin);
+    return spec.parse(await res.json().catch(() => null), origin);
   };
 }
 
