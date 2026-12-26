@@ -38,6 +38,8 @@ describe("what is left of a Codex plan", () => {
 
   it("says an older Codex cannot be asked, and gives up on one that never answers", async () => {
     expect(await readCodexQuota(launch("old"))).toMatchObject({ ok: false, why: "unsupported" });
+    // the same words about the service's reply are a failure, not a missing method
+    expect(await readCodexQuota(launch("chatgpt-undecoded"))).toMatchObject({ ok: false, why: "failed" });
     expect(await readCodexQuota(launch("hang"), process.env, 300)).toMatchObject({ ok: false, why: "failed" });
   });
 

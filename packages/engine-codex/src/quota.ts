@@ -43,7 +43,7 @@ export async function readCodexQuota(launch: CliLaunch, env: NodeJS.ProcessEnv =
     } catch (err) {
       const detail = errorMessage(err);
       // Codex answers a method it does not have as an unknown variant of the request, not with JSON-RPC's own code.
-      if (err instanceof RpcError && (err.code === -32601 || /unknown variant/i.test(detail))) return quotaProblem("unsupported", detail);
+      if (err instanceof RpcError && (err.code === -32601 || (err.code === -32600 && /unknown variant/i.test(detail)))) return quotaProblem("unsupported", detail);
       // Codex counts a stored sign-in as signed in until the service turns it down, which happens here.
       return quotaProblem(/\b401\b|unauthorized/i.test(detail) ? "sign-in" : "failed", detail);
     }

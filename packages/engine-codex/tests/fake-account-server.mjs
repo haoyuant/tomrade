@@ -1,6 +1,6 @@
 import readline from "node:readline";
 import fs from "node:fs";
-// FAKE_MODE: custom | openai-none | openai-signed | chatgpt | chatgpt-expired | old | hang | stubborn; LOST_ROLLOUT=1 fails every thread/resume.
+// FAKE_MODE: custom | openai-none | openai-signed | chatgpt | chatgpt-expired | chatgpt-undecoded | old | hang | stubborn; LOST_ROLLOUT=1 fails every thread/resume.
 const mode = process.env.FAKE_MODE ?? "custom";
 const log = process.env.TOMRADE_TEST_LOG;
 if (log) fs.appendFileSync(log, JSON.stringify({ spawn: process.pid, argv: process.argv.slice(2) }) + "\n");
@@ -20,6 +20,7 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   if (m.method === "account/rateLimits/read") {
     // as Codex up to 0.153 answers parameters here
     if (m.params) send({ id: m.id, error: { code: -32600, message: "Invalid request: invalid type: map, expected unit" } });
+    else if (mode === "chatgpt-undecoded") send({ id: m.id, error: { code: -32603, message: "failed to fetch codex rate limits: unknown variant `new-plan`" } });
     else if (mode === "chatgpt-expired") send({ id: m.id, error: { code: -32603, message: "failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized" } });
     else send({ id: m.id, result: { rateLimits: { limitId: "codex", limitName: null, primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: 1798300000 }, secondary: { usedPercent: 81, windowDurationMins: 10080, resetsAt: 1798800000 }, credits: null } } });
   }
