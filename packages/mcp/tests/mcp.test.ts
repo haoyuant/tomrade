@@ -55,7 +55,7 @@ describe("the MCP surface", () => {
     const seen: { by: string; projectId?: string }[] = [];
     ctx.tools.register(defineTool({ name: "touch", title: "Touch", description: "test", input: z.object({}), execute: (_args, inv) => { seen.push({ by: inv.by, projectId: inv.projectId }); return "outside"; } }));
     ctx.tools.register(defineTool({ name: "own", title: "Own", description: "test", input: z.object({}), mcp: "run", execute: () => "never outside" }));
-    const unbind = ctx.mcp.bindRun("kept", { author: "ai:claude-code", projectId: "p1", outlive: true, execute: async (name) => `run:${name}` });
+    const unbind = ctx.mcp.bindRun("kept", { author: "ai:claude-code", projectId: "p1", outlive: (call) => call(), execute: async (name) => `run:${name}` });
     const client = new Client({ name: "kept", version: "0" });
     try {
       // The bare endpoint: the project comes from the run that ended.

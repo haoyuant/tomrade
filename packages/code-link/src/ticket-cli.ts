@@ -16,7 +16,8 @@ export interface TicketCliDeps {
   itemId(projectId: string, key: string): string | null;
   /** The command's calls on this ticket mean this session, as an MCP connection's would. */
   bind(projectId: string, connection: string, sessionId: string): void;
-  call(name: string, args: Record<string, unknown>, opts: { token?: string; projectId?: string; connection?: string }): Promise<unknown>;
+  /** `itemId`: the ticket the folder's branch names, for what is filed from there. */
+  call(name: string, args: Record<string, unknown>, opts: { token?: string; projectId?: string; connection?: string; itemId?: string }): Promise<unknown>;
   words(): CodeWords;
 }
 
@@ -108,7 +109,7 @@ export function serveTicketCli(deps: TicketCliDeps): CliHandler {
     const projectId = projectAt(cwd) ?? undefined;
     if (!token && !projectId) return { ok: false, text: w("cliNoProject") };
     const scoped = { ...(token ? { token } : {}), ...(projectId ? { projectId } : {}) };
-    const call = (name: string, args: Record<string, unknown>, connection?: string) => deps.call(name, args, { ...scoped, ...(connection ? { connection } : {}) });
+    const call = (name: string, args: Record<string, unknown>, connection?: string, itemId?: string | null) => deps.call(name, args, { ...scoped, ...(connection ? { connection } : {}), ...(itemId ? { itemId } : {}) });
     /** For note and link: the ticket by key, or the token's own; with a key, as the session that claimed it. */
     const ticketCall = async (name: string, args: Record<string, unknown>) => {
       if (token) return call(name, { ...args, ...(str(request.key) ? { key: str(request.key) } : {}) });
@@ -143,7 +144,8 @@ export function serveTicketCli(deps: TicketCliDeps): CliHandler {
           const title = str(request.title);
           if (!title) return { ok: false, text: w("cliNoTitle") };
           const workType = str(request.workType);
-          const result = (await call("create_item", { title, ...(str(request.body) ? { body: str(request.body) } : {}), ...(workType === "coding" || workType === "general" ? { workType } : {}) })) as Record<string, unknown>;
+          const key = projectId ? keyAt(projectId, undefined, cwd) : null;
+          const result = (await call("create_item", { title, ...(str(request.body) ? { body: str(request.body) } : {}), ...(workType === "coding" || workType === "general" ? { workType } : {}) }, undefined, key ? deps.itemId(projectId!, key) : null)) as Record<string, unknown>;
           return { ok: true, text: w("cliCreated", { key: String(result.key), title: String(result.title) }), result };
         }
         case "list": {

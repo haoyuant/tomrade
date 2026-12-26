@@ -13,7 +13,7 @@ import { errorMessage } from "@tomradex/contracts";
 const HOOK_HEARD_WRITE_MS = 60_000;
 
 /** A conversation resumed this soon after its session ended goes on in that session; later, it starts a new one. */
-const RESUME_WITHIN_MS = 24 * 3600_000;
+export const RESUME_WITHIN_MS = 24 * 3600_000;
 
 /** Sessions that ended this close together ended with one agent process: parallel tickets of one conversation. */
 const ENDED_TOGETHER_MS = 10_000;
@@ -60,6 +60,8 @@ export class Connections {
    * and the one a call without a key means; in memory, so a restart asks the client to name its ticket again.
    */
   private readonly connections = new Map<string, { projectId: string; sessionIds: string[]; current: string }>();
+  /** Every session a connection claimed for while it is open, ended ones too, with its project. */
+  private readonly claimedFor = new Map<string, Map<string, string>>();
 
   constructor(deps: ConnectionsDeps) {
     this.ctx = deps.ctx;
@@ -198,6 +200,18 @@ export class Connections {
     const held = this.connections.get(connection);
     const kept = held?.projectId === projectId ? held.sessionIds.filter((id) => id !== sessionId && id !== leaving) : [];
     this.connections.set(connection, { projectId, sessionIds: [...kept, sessionId], current: sessionId });
+    this.claimedFor.set(connection, (this.claimedFor.get(connection) ?? new Map<string, string>()).set(sessionId, projectId));
+  }
+
+  /** The sessions a connection ever claimed for, in any open project, the ones that ended included. */
+  everClaimed(connection: string): SessionView[] {
+    return [...(this.claimedFor.get(connection) ?? [])].flatMap(([id, projectId]) => (this.ctx.db.has(projectId) ? (this.store.session(projectId, id) ?? []) : []));
+  }
+
+  /** The rows of the conversation a session is of: its agent's own id says which, and without one the connection it was claimed over. */
+  conversationOf(s: SessionView): SessionView[] {
+    if (s.externalId) return this.store.sessions(s.projectId, { externalId: s.externalId });
+    return [s, ...[...this.claimedFor].filter(([, claimed]) => claimed.has(s.id)).flatMap(([connection]) => this.everClaimed(connection).filter((o) => !o.externalId))];
   }
 
   boundAnywhere(sessionId: string): boolean {
@@ -256,6 +270,7 @@ export class Connections {
   }
 
   disconnected(connection: string): void {
+    this.claimedFor.delete(connection);
     const bound = this.connections.get(connection);
     if (!bound) return;
     this.connections.delete(connection);

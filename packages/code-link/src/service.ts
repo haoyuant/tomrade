@@ -17,6 +17,7 @@ import type {} from "@tomradex/mcp";
 import type {} from "@tomradex/repos";
 import { normalizeRemote } from "@tomradex/repos";
 import type {} from "@tomradex/settings";
+import type { ToolCall } from "@tomradex/tools";
 import type {} from "@tomradex/write";
 import { repoSubfolder, type Item } from "@tomradex/domain";
 import { GitFolder, gitRunner, type Git } from "@tomradex/git";
@@ -24,7 +25,7 @@ import { readPull, type ForgePull } from "./forge.js";
 import { agentsNeedingFiles, type ConnectionView } from "./connection.js";
 import { CONNECT_AGENTS, type ConnectFileWriter, type ConnectorAgent, type Connectors } from "./connect.js";
 import { RepoConnect, type ConnectMode, type ConnectResult } from "./connect-repo.js";
-import { Connections, MCP_AGENT } from "./connections.js";
+import { Connections, MCP_AGENT, RESUME_WITHIN_MS } from "./connections.js";
 import { contribute } from "./contrib.js";
 import { StartDefaultsStore, type StartDefaultsView } from "./defaults.js";
 import { FollowOnStore, type FollowOn } from "./follow-ons.js";
@@ -44,7 +45,7 @@ import { githubHttps } from "@tomradex/github";
 import { PLAYBOOKS } from "./playbooks.js";
 import { classifyRemoteFailure, probeRemote, readRemoteIdentity, type RemoteIdentity } from "./remote.js";
 import { AUTHOR, currentLinks, deliveryMerged, GitScan, LANDED_ELSEWHERE, primaryOf, type ScanSummary, type UnlinkedBranch, type UnmergedBranch } from "./scan/absorb.js";
-import { Sessions, END_AFTER_MS, type SessionChange, type SessionMoment } from "./sessions.js";
+import { Sessions, END_AFTER_MS, endedContext, folderContext, sessionContext, type SessionChange, type SessionMoment } from "./sessions.js";
 import { firstWords, guessable, similarIds, type TicketGuess } from "./guess.js";
 import { CODE_WORDS, type CodeWords } from "./words.js";
 import { Starter, type StartGate, type StartOptions, type StartResult, type StartMode } from "./start.js";
@@ -692,9 +693,14 @@ export class CodeLink extends Service implements CodeLinkReader {
       // A ticket an agent files while it holds none is the one it works: the terminal it speaks from takes it, so
       // the sidebar names the ticket at once and the calls that name it later reach that session.
       ctx.on("tools/result", (call, outcome) => {
-        if (call.name !== "create_item" || !outcome.ok || call.by !== `ai:${MCP_AGENT}` || !call.projectId) return;
-        const id = (outcome.result as { id?: unknown } | null)?.id;
-        if (typeof id === "string") this.filed(call.projectId, id, call.connection);
+        if (call.name !== "create_item" || !outcome.ok || call.by === "human") return;
+        const made = outcome.result as { id?: unknown; projectId?: unknown } | null;
+        const item = typeof made?.id === "string" && typeof made.projectId === "string" ? this.ctx.items.get(made.projectId, made.id) : null;
+        if (!item) return;
+        const mcp = call.by === `ai:${MCP_AGENT}`;
+        const announced = mcp ? this.ctx.db.openIds().flatMap((projectId) => this.store.session(projectId, this.sessions.filer(projectId, item.title) ?? "") ?? []) : [];
+        this.markFiled(item, call, announced);
+        if (mcp && call.projectId === item.projectId) this.filed(item, call.connection, announced.find((s) => s.projectId === item.projectId) ?? null);
       });
       return registerTools(ctx, {
         store: this.store,
@@ -754,7 +760,7 @@ export class CodeLink extends Service implements CodeLinkReader {
           sessionsOn: (projectId, itemId) => this.store.sessions(projectId, { itemId, live: true }),
           itemId: (projectId, key) => this.ctx.items.getByKey(projectId, key)?.id ?? null,
           bind: (projectId, connection, sessionId) => this.bindConnection(projectId, connection, sessionId),
-          call: (name, args, opts) => ctx.mcp.call(name, args, opts),
+          call: (name, args, { itemId, ...opts }) => (itemId ? folderContext.run({ projectId: opts.projectId!, itemId }, () => ctx.mcp.call(name, args, opts)) : ctx.mcp.call(name, args, opts)),
           words: () => this.words()
         })
       );
@@ -1756,23 +1762,72 @@ export class CodeLink extends Service implements CodeLinkReader {
    * connection claimed for, else the one whose hooks announced this call; with neither, the only conversation on that
    * repository, if it is the only one — with two, nothing says whose the ticket is, and the agent's own claim decides.
    */
-  private filed(projectId: string, itemId: string, connection: string | undefined): void {
-    const item = this.ctx.items.get(projectId, itemId);
-    const repoId = item ? this.ctx.boards.get(projectId, item.boardId)?.repoId : null;
+  private filed(item: Item, connection: string | undefined, announced: SessionView | null): void {
+    const { projectId } = item;
+    const repoId = this.ctx.boards.get(projectId, item.boardId)?.repoId;
     // An epic is planned, never worked: no session claims or delivers it.
-    if (!item || item.kind !== "ticket" || !repoId) return;
+    if (item.kind !== "ticket" || !repoId) return;
     const conversation = (s: SessionView) => s.externalId ?? s.id;
     const live = this.store.sessions(projectId, { live: true }).filter((s) =>
       s.mode === "terminal" && s.agent !== MCP_AGENT && s.threadId === null && s.repoId === repoId && s.endedAt === null && s.state !== "lost");
-    const announced = this.sessions.filer(projectId, item.title);
     const bound = connection ? this.connections.connectedSessions(projectId, connection) : [];
-    const announcer = announced && !bound.length ? this.store.session(projectId, announced) : null;
+    const announcer = bound.length ? null : announced;
     const filer = bound.length ? new Set(bound.map(conversation)) : announcer ? new Set([conversation(announcer)]) : null;
     const theirs = filer ? live.filter((s) => filer.has(conversation(s))) : live;
     if (new Set(theirs.map(conversation)).size !== 1 || theirs.some((s) => s.itemIds.length)) return;
     // One conversation may have left several rows behind: the one its hooks reached last, not the earlier one a restart left standing.
     const latest = theirs.reduce((best, s) => ((s.lastEventAt ?? s.startedAt) > (best.lastEventAt ?? best.startedAt) ? s : best), theirs[0]!);
     this.attach(projectId, this.connections.freshest(projectId, latest).id, item.id, "", this.store.ensureActiveDelivery(projectId, item.id, item.updatedAt).sequence);
+  }
+
+  /**
+   * What an agent files after reading an outsider's ticket may be what that ticket told it to say, so it is marked as
+   * an outsider's text too. Every ticket the filer's conversation ever took on counts, for it has read them all; of one
+   * deleted since nobody can tell.
+   */
+  private markFiled(item: Item, call: ToolCall, announced: SessionView[]): void {
+    const inbox = contract(this.home, "inbox");
+    if (!inbox) return;
+    let outside = true;
+    try {
+      outside = this.readBefore(item, call, announced).some(({ projectId, itemId }) => {
+        const read = this.ctx.items.get(projectId, itemId);
+        return !read || inbox.fromOutside(read);
+      });
+    } catch (err) {
+      // The ticket is filed already: an error here must not say it is not, nor let it pass as the person's.
+      this.ctx.logger.warn(`${item.key} is taken for an outsider's text, who filed it could not be told: ${errorMessage(err)}`);
+    }
+    if (outside) inbox.markOutside(item);
+  }
+
+  /** The tickets the conversation a call came from has taken on, in whichever project. */
+  private readBefore(item: Item, call: ToolCall, announced: SessionView[]): { projectId: string; itemId: string }[] {
+    const ticketsOf = (sessions: SessionView[]) =>
+      sessions
+        .flatMap((s) => this.connections.conversationOf(s))
+        .flatMap((s) => [...s.marks, ...s.worked, ...s.itemIds.map((itemId) => ({ itemId }))].map(({ itemId }) => ({ projectId: s.projectId, itemId })));
+    if (call.run) {
+      const { projectId, threadId } = call.run;
+      const own = this.home.get("agent")?.store.thread(projectId, threadId)?.itemId;
+      return [...(own ? [{ projectId, itemId: own }] : []), ...ticketsOf(this.store.sessions(projectId, { threadId }))];
+    }
+    const folder = folderContext.getStore();
+    const claimed = call.connection ? this.connections.everClaimed(call.connection) : [];
+    const token = sessionContext.getStore() ?? endedContext.getStore();
+    const known = announced.length
+      // Its hooks name the conversation: of the rest its connection claimed, only what no other conversation's hooks hold.
+      ? [...announced, ...claimed.filter((s) => !s.externalId)]
+      : [...claimed, ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])].filter((s) => s !== null);
+    // A session a restart lost still counts as live in the store, and is nobody at work.
+    const atWork = (s: SessionView) => s.endedAt === null && s.state !== "ended" && s.state !== "lost";
+    if (folder) known.push(...[...this.store.sessions(folder.projectId, { itemId: folder.itemId }), ...this.store.movedOn(folder.projectId, folder.itemId)].filter(atWork));
+    // Nothing says who files: any session at work may, and so may an agent without hooks back on a new connection.
+    if (!known.length) {
+      known.push(...this.store.sessions(item.projectId, { live: true }).filter(atWork));
+      if (call.connection) known.push(...this.store.sessions(item.projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter((s) => s.agent === MCP_AGENT));
+    }
+    return [...(folder ? [folder] : []), ...ticketsOf(known)];
   }
 
   externalSession(projectId: string, repoId: string, key?: string): SessionView | null {
