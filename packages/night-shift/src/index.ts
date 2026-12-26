@@ -5,4 +5,5 @@ export { PlanReply, planCandidates, planSystem, planUser, readPlan, type PlanEdg
 export { WorkRule, WorkRules, ruleConfig, ruleFor } from "./work-rules.js";
 export { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser } from "./found.js";
 export { askFirst, waitProblems, type AskFirst, type ChangeRisk, type NewTicket, type PlanFacts, type Wait, type WaitProblem } from "./replan.js";
+export { DEFAULT_MAX_ROUNDS, GOAL_CHARS, GoalReply, goalMark, goalSystem, goalUser, type GoalCheck, type GoalPlan, type GoalVerdict, type ShiftGoal } from "./goal.js";
 export { cannotWait, type WaitOn, type WaitRefused } from "./wait.js";

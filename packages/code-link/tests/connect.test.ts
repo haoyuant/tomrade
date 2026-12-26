@@ -2880,6 +2880,14 @@ describe("who asks for a change past their own work", () => {
     expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toMatchObject({ outside: true });
     await asks("cli-2", { add: ["T-1"] });
     expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toMatchObject({ outside: false });
+    // and of a ticket, whether anyone at work on it has: its delivery may be that ticket's words
+    const own = make("Own");
+    await claim("cli-2", own.key);
+    expect(codeLink.heardOutsider(project.id, own.id)).toBe(false);
+    const [session] = codeLink.store.sessions(project.id, { itemId: own.id });
+    codeLink.store.readOutside(project.id, [session!.externalId!]);
+    expect(codeLink.heardOutsider(project.id, own.id)).toBe(true);
+    expect(codeLink.heardOutsider(project.id, make("Nobody on it").id)).toBe(false);
   });
 
   it("knows a conversation's own turn from the person's, and one on a ticket", async () => {
