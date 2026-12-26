@@ -326,6 +326,61 @@ describe("repositories", () => {
     boards.update(project.id, board.id, { repoId: null });
     repos.remove(project.id, repo.id);
     expect(await repos.brokenFolder(checkout)).toBeNull();
+  }, 30_000);
+
+  it("names a worktree made outside the Hub once git no longer works there, and leaves the healthy folders around it alone", async () => {
+    const { repos, project } = await machine();
+    const around = codeRepo();
+    const code = codeRepo();
+    await repos.addFromFolder(project.id, code.checkout);
+    const checkout = fs.realpathSync(code.checkout);
+    const inOwn = path.join(checkout, ".claude", "worktrees", "a");
+    const inOther = path.join(fs.realpathSync(around.checkout), "b");
+    const healthy = path.join(checkout, ".claude", "worktrees", "c");
+    for (const [dir, branch] of [[inOwn, "a"], [inOther, "b"], [healthy, "c"]] as const) git(["worktree", "add", "-q", "-b", branch, dir], checkout);
+    // Healthy ones inside a worktree that is about to break: another worktree, and a repository of its own.
+    const nested = path.join(inOwn, "nested");
+    git(["worktree", "add", "-q", "-b", "nested", nested], checkout);
+    const own = path.join(inOwn, "vendor");
+    fs.mkdirSync(own);
+    git(["init", "-q"], own);
+    const fine = [checkout, path.join(checkout, "packages"), healthy, path.join(healthy, "packages", "ui"), nested, own, around.checkout, root];
+    for (const dir of [...fine, inOwn, inOther]) expect(await repos.brokenFolder(dir), dir).toBeNull();
+
+    for (const worktree of [inOwn, inOther]) {
+      const file = path.join(worktree, ".git");
+      const damage: [string, () => void][] = [["missing", () => {}], ["an empty folder", () => fs.mkdirSync(file)], ["a link to nowhere", () => fs.symlinkSync(path.join(root, "nowhere"), file, "junction")]];
+      for (const [how, damaged] of damage) {
+        fs.rmSync(file, { recursive: true, force: true });
+        damaged();
+        for (const dir of [worktree, path.join(worktree, "packages", "ui")]) expect(await repos.brokenFolder(dir), `${dir}: ${how}`).toEqual({ dir: worktree, kind: "worktree" });
+      }
+    }
+    for (const dir of fine) expect(await repos.brokenFolder(dir), dir).toBeNull();
+
+    // The one inside a healthy worktree is named, not the healthy one.
+    fs.rmSync(path.join(inOwn, ".git"), { recursive: true, force: true });
+    git(["worktree", "repair"], checkout);
+    fs.rmSync(path.join(nested, ".git"));
+    expect(await repos.brokenFolder(nested)).toEqual({ dir: nested, kind: "worktree" });
+    expect(await repos.brokenFolder(inOwn)).toBeNull();
+
+    for (const worktree of [inOwn, inOther]) fs.rmSync(path.join(worktree, ".git"), { recursive: true, force: true });
+    git(["worktree", "repair"], checkout);
+    for (const dir of [inOwn, inOther]) expect(await repos.brokenFolder(dir), dir).toBeNull();
+  }, 30_000);
+
+  it.skipIf(!fs.existsSync(root.toUpperCase()))("knows a worktree under another spelling of its path, healthy or lost", async () => {
+    const { repos, project } = await machine();
+    const code = codeRepo();
+    await repos.addFromFolder(project.id, code.checkout);
+    const made = path.join(code.checkout, "Trees", "a");
+    fs.mkdirSync(path.dirname(made));
+    const typed = path.join(code.checkout, "trees", "a");
+    git(["worktree", "add", "-q", "-b", "a", typed], code.checkout);
+    for (const dir of [made, typed]) expect(await repos.brokenFolder(dir), dir).toBeNull();
+    fs.rmSync(path.join(made, ".git"));
+    for (const dir of [made, typed]) expect(await repos.brokenFolder(dir), dir).toMatchObject({ kind: "worktree" });
   });
 
   it("tells a lost worktree inside its own repository from a folder of that repository", async () => {
