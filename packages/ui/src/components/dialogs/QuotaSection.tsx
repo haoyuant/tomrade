@@ -6,16 +6,17 @@ import { invoke } from "~/lib/api";
 import { clockLabel, intlTag } from "~/lib/domain";
 import { useI18n, type MessageKey } from "~/lib/i18n";
 import { keys, useSettings } from "~/lib/queries";
-import { keyLevel, money, quotaEngines, quotaLevel, shownPercent, windowSpan } from "~/lib/quota";
+import { balanceLevel, keyLevel, money, quotaEngines, quotaLevel, shownPercent, windowSpan, worthAskingAgain } from "~/lib/quota";
 import { openExternal } from "~/lib/shell";
 
-/** A reading holds this long; one that failed is asked again the next time the page opens. */
+/** A reading holds this long; one that another try could mend is asked again the next time the page opens. */
 const FRESH_MS = 5 * 60_000;
 
 const PROBLEMS: Record<QuotaProblem, MessageKey> = {
   unsupported: "usage.quotaUnsupported",
   "no-plan": "usage.quotaNoPlan",
   "sign-in": "usage.quotaSignIn",
+  withheld: "usage.quotaWithheld",
   key: "usage.quotaKey",
   address: "usage.quotaAddress",
   failed: "usage.quotaFailed"
@@ -49,7 +50,7 @@ function Said({ view }: { view: QuotaView }) {
     <>
       {windows.map((w, i) => <WindowRow key={i} window={w} />)}
       {balances.map((b) => (
-        <p key={b.currency} data-level={b.amount > 0 ? "ok" : "out"}>
+        <p key={b.currency} data-level={balanceLevel(balances)}>
           <span className="quota-value">{b.currency === "credits" ? t("usage.quotaCredits", { amount: b.amount.toLocaleString(locale) }) : t("usage.quotaBalance", { amount: money(b.amount, b.currency, locale) })}</span>
         </p>
       ))}
@@ -70,7 +71,7 @@ function Said({ view }: { view: QuotaView }) {
 /** One service, asked on its own so that a slow or broken one holds up no other. */
 function QuotaRow({ id, name, queryKey, ask }: { id: string; name: string; queryKey: readonly unknown[]; ask: () => Promise<QuotaView> }) {
   const { t } = useI18n();
-  const quota = useQuery({ queryKey, queryFn: ask, staleTime: (query) => (query.state.data?.reading.ok ? FRESH_MS : 0), gcTime: FRESH_MS, retry: false });
+  const quota = useQuery({ queryKey, queryFn: ask, staleTime: (query) => (query.state.data && !worthAskingAgain(query.state.data.reading) ? FRESH_MS : 0), gcTime: FRESH_MS, retry: false });
   const page = quota.data?.page;
   return (
     <div className="quota-row" data-quota={id} aria-busy={quota.isFetching}>

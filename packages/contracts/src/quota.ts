@@ -27,11 +27,12 @@ export interface QuotaKeyCap {
 }
 
 /**
- * Why nothing can be said. `unsupported`: no way to ask this service. `no-plan`: signed in in a way no plan limits.
- * `sign-in`: the sign-in no longer works. `key`: there is no key, or it is refused. `address`: the profile talks to
+ * Why nothing can be said. `unsupported`: no way to ask this service. `no-plan`: signed in in a way that has no plan
+ * limit to show, such as an API key. `sign-in`: there is no sign-in, or it no longer works. `withheld`: the service
+ * gave the agent no limits and no reason, which an ended sign-in looks like too. `key`: there is no key, or it is refused. `address`: the profile talks to
  * an address that is not the provider's own, which is never sent a balance request.
  */
-export type QuotaProblem = "unsupported" | "no-plan" | "sign-in" | "key" | "address" | "failed";
+export type QuotaProblem = "unsupported" | "no-plan" | "sign-in" | "withheld" | "key" | "address" | "failed";
 
 export type QuotaReading =
   | { ok: true; windows: QuotaWindow[]; balances: QuotaBalance[]; key?: QuotaKeyCap }

@@ -1,15 +1,25 @@
 import type { EngineView } from "@tomradex/agent";
-import type { QuotaKeyCap, QuotaWindow } from "@tomradex/llm";
+import type { QuotaBalance, QuotaKeyCap, QuotaReading, QuotaWindow } from "@tomradex/llm";
 
 export type QuotaLevel = "ok" | "low" | "out";
 
 /** From here on an allowance is nearly gone. */
 const LOW_FROM = 80;
 
-export const quotaLevel = (usedPercent: number): QuotaLevel => (usedPercent >= 100 ? "out" : usedPercent >= LOW_FROM ? "low" : "ok");
-
 /** Whole percent, where 100 is said only of an allowance that is really gone. */
 export const shownPercent = (usedPercent: number): number => (usedPercent >= 100 ? 100 : Math.min(99, Math.max(0, Math.round(usedPercent))));
+
+/** Goes by the percent as shown, so the colour never disagrees with the number beside it. */
+export const quotaLevel = (usedPercent: number): QuotaLevel => {
+  const shown = shownPercent(usedPercent);
+  return shown >= 100 ? "out" : shown >= LOW_FROM ? "low" : "ok";
+};
+
+/** An account is out of money when no currency it holds has any left. */
+export const balanceLevel = (balances: QuotaBalance[]): QuotaLevel => (balances.some((b) => b.amount > 0) ? "ok" : "out");
+
+/** Whether asking again soon could end differently: not where there is nothing to ask, or no limit to be told. */
+export const worthAskingAgain = (reading: QuotaReading): boolean => !reading.ok && !["unsupported", "no-plan", "address"].includes(reading.why);
 
 /** How full a key's cap is. Its spend counts from the day it was made while its cap may start over, so only what remains can tell. */
 export const keyLevel = (key: QuotaKeyCap): QuotaLevel =>

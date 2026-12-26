@@ -24,20 +24,22 @@ const Usage = z.object({
 export function claudeQuotaOf(usage: unknown): QuotaReading {
   const parsed = Usage.safeParse(usage);
   if (!parsed.success) return quotaProblem("failed", "Claude Code answered in a form Tomrade does not know");
-  // An API key, Bedrock or Vertex: no plan, so nothing that fills up.
+  // An API key, Bedrock, Vertex, or a token that may not read the plan.
   if (!parsed.data.rate_limits_available) return quotaProblem("no-plan");
   const limits = parsed.data.rate_limits;
+  // What the CLI says whenever its own request failed, a refused sign-in included.
+  if (!limits) return quotaProblem("withheld");
   const windows: QuotaWindow[] = [];
   const add = (window: z.infer<typeof Window>, minutes: number, scope?: string) => {
     if (typeof window?.utilization !== "number") return;
     const resetsAt = window.resets_at ? Date.parse(window.resets_at) : NaN;
     windows.push({ minutes, ...(scope ? { scope } : {}), usedPercent: window.utilization, resetsAt: Number.isFinite(resetsAt) ? resetsAt : null });
   };
-  add(limits?.five_hour, HOURS_5);
-  add(limits?.seven_day, WEEK);
-  add(limits?.seven_day_opus, WEEK, "Opus");
-  add(limits?.seven_day_sonnet, WEEK, "Sonnet");
-  for (const model of limits?.model_scoped ?? []) if (!windows.some((w) => w.scope === model.display_name)) add(model, WEEK, model.display_name);
+  add(limits.five_hour, HOURS_5);
+  add(limits.seven_day, WEEK);
+  add(limits.seven_day_opus, WEEK, "Opus");
+  add(limits.seven_day_sonnet, WEEK, "Sonnet");
+  for (const model of limits.model_scoped ?? []) if (!windows.some((w) => w.scope === model.display_name)) add(model, WEEK, model.display_name);
   return windows.length ? { ok: true, windows, balances: [] } : quotaProblem("failed", "Claude Code named no limits");
 }
 

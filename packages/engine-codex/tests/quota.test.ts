@@ -52,5 +52,10 @@ describe("what is left of a Codex plan", () => {
 
   it("does not guess at an answer in another shape", () => {
     expect(codexQuotaOf({ limits: [] })).toMatchObject({ ok: false, why: "failed" });
+    expect(codexQuotaOf({ rateLimits: { primary: { percentUsed: 97 }, secondary: null } })).toMatchObject({ ok: false, why: "failed" });
+  });
+
+  it("has no limit to show for a sign-in that names none", () => {
+    expect(codexQuotaOf({ rateLimits: { primary: null, secondary: null, credits: { hasCredits: true, unlimited: true, balance: null } } })).toEqual({ ok: false, why: "no-plan" });
   });
 });

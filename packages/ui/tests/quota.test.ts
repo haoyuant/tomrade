@@ -1,16 +1,27 @@
 import { describe, expect, it } from "vitest";
 import type { EngineView } from "@tomradex/agent";
-import { keyLevel, money, quotaEngines, quotaLevel, shownPercent, windowSpan } from "../src/lib/quota";
+import { balanceLevel, keyLevel, money, quotaEngines, quotaLevel, shownPercent, windowSpan, worthAskingAgain } from "../src/lib/quota";
 
 describe("how full an allowance reads", () => {
   it("warns from 80% and says gone only at 100%", () => {
-    expect([0, 79.9, 80, 99.9, 100, 130].map(quotaLevel)).toEqual(["ok", "ok", "low", "low", "out", "out"]);
+    expect([0, 79.4, 79.6, 80, 99.9, 100, 130].map(quotaLevel)).toEqual(["ok", "ok", "low", "low", "low", "out", "out"]);
     expect([12.4, 99.7, 100, 130, -1].map(shownPercent)).toEqual([12, 99, 100, 100, 0]);
   });
 
   it("goes by what a key may still spend, not by what it ever spent", () => {
     const key = (limit: number | null, remaining: number | null) => keyLevel({ used: 500, limit, remaining, currency: "USD" });
     expect([key(10, 9), key(10, 2), key(10, 0), key(null, null)]).toEqual(["ok", "low", "out", "ok"]);
+  });
+
+  it("calls an account empty only when every currency is", () => {
+    const held = (...amounts: number[]) => balanceLevel(amounts.map((amount, i) => ({ amount, currency: ["CNY", "USD"][i]! })));
+    expect([held(110, 0), held(0, 0), held(-2)]).toEqual(["ok", "out", "out"]);
+  });
+
+  it("asks again soon only where the answer could change", () => {
+    const why = (["failed", "sign-in", "withheld", "key", "unsupported", "no-plan", "address"] as const).filter((w) => worthAskingAgain({ ok: false, why: w }));
+    expect(why).toEqual(["failed", "sign-in", "withheld", "key"]);
+    expect(worthAskingAgain({ ok: true, windows: [], balances: [] })).toBe(false);
   });
 
   it("names a limit by the unit it is spoken of in", () => {

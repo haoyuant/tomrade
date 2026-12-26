@@ -72,6 +72,7 @@ describe("the balance behind a key", () => {
     expect(none.sent).toEqual([]);
     expect((await ask(profile("deepseek"), json({}, 500))).view.reading).toMatchObject({ ok: false, why: "failed" });
     expect((await ask(profile("deepseek"), json({ balance: 3 }))).view.reading).toMatchObject({ ok: false, why: "failed" });
+    for (const total_balance of [null, ""]) expect((await ask(profile("deepseek"), json({ balance_infos: [{ currency: "CNY", total_balance }] }))).view.reading).toMatchObject({ ok: false, why: "failed" });
     expect((await ask(profile("deepseek"), () => { throw new Error("offline"); })).view.reading).toEqual({ ok: false, why: "failed", detail: "the service could not be reached" });
   });
 

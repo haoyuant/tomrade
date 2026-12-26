@@ -46,6 +46,7 @@ describe("what is left of a Claude Code plan", () => {
 
   it("has no plan to read on an API key, and does not guess at another shape", () => {
     expect(claudeQuotaOf({ rate_limits_available: false, rate_limits: null })).toEqual({ ok: false, why: "no-plan" });
+    expect(claudeQuotaOf({ rate_limits_available: true, rate_limits: null })).toEqual({ ok: false, why: "withheld" });
     expect(claudeQuotaOf({ limits: 3 })).toMatchObject({ ok: false, why: "failed" });
     expect(claudeQuotaOf({ rate_limits_available: true, rate_limits: { five_hour: "soon" } })).toMatchObject({ ok: false, why: "failed" });
   });

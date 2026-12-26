@@ -30,7 +30,9 @@ export function keyQuota(spec: { hosts: readonly string[]; path: string; parse(b
 
 const unread = (): QuotaReading => quotaProblem("failed", "the answer was not in the expected form");
 
-const DeepSeekBalance = z.object({ balance_infos: z.array(z.object({ currency: z.string(), total_balance: z.coerce.number() })) });
+// Not coerced: an empty or missing amount would read as a zero balance.
+const Amount = z.string().regex(/^-?\d+(\.\d+)?$/).transform(Number);
+const DeepSeekBalance = z.object({ balance_infos: z.array(z.object({ currency: z.string(), total_balance: Amount })) });
 
 export function deepseekBalance(body: unknown): QuotaReading {
   const parsed = DeepSeekBalance.safeParse(body);

@@ -22,7 +22,7 @@ type Json = Record<string, any>;
  * ends with the answer. Null when Codex did not start, did not take the
  * connection, or was still silent at the deadline.
  */
-export function askCodex<T>(launch: CliLaunch, env: NodeJS.ProcessEnv, timeoutMs: number, question: (request: (method: string, params: Json) => Promise<Json>) => Promise<T | null>): Promise<T | null> {
+export function askCodex<T>(launch: CliLaunch, env: NodeJS.ProcessEnv, timeoutMs: number, question: (request: (method: string, params: Json | null) => Promise<Json>) => Promise<T | null>): Promise<T | null> {
   let child: ChildProcessWithoutNullStreams;
   try {
     child = spawnCli(launch, ["app-server"], { env, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
@@ -35,7 +35,7 @@ export function askCodex<T>(launch: CliLaunch, env: NodeJS.ProcessEnv, timeoutMs
   const ask = async (): Promise<T | null> => {
     await peer.request("initialize", { clientInfo: { name: "tomrade", version: "0.0.0" } });
     peer.notify("initialized", {});
-    return question((method, params) => peer.request(method, params));
+    return question((method, params) => peer.request(method, params as Json));
   };
 
   let timer: NodeJS.Timeout | undefined;
