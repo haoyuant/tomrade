@@ -7,7 +7,7 @@ import { rulesSection } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/hub";
 import type {} from "@tomradex/items";
-import type { CheckoutProblem } from "@tomradex/repos";
+import { cutOff, type CheckoutProblem } from "@tomradex/repos";
 import { roleSection, type Role } from "@tomradex/roles";
 import type {} from "@tomradex/settings";
 import { normalizeRepoPath, repoSubfolder, type Author, type Board, type Item, type Repo } from "@tomradex/domain";
@@ -651,8 +651,8 @@ export class Starter {
     const there = (s: (typeof sessions)[number]) => (s.worktree ? real(s.worktree) === at : false) || (!!s.threadId && path.basename(at) === s.threadId);
     const ours = sessions.some((s) => s.itemIds.includes(itemId) && there(s));
     if (sessions.some((s) => s.state === "running" && there(s))) return { releasable: false, ours };
-    // Deleted by hand: git keeps the branch there until it prunes the worktree, and there is no folder to let go in.
-    if (!fs.existsSync(heldAt)) return { releasable: false, ours };
+    // Deleted by hand, or without its `.git`: git keeps the branch there until it prunes the worktree, and run there would let go of another's.
+    if (cutOff(heldAt)) return { releasable: false, ours };
     const dirs = await git(["rev-parse", "--git-dir", "--git-common-dir"], { cwd: heldAt, ok: true });
     const [own, common] = dirs.stdout.trim().split("\n").map((d) => path.resolve(heldAt, d.trim()));
     if (dirs.code !== 0 || !own || own === common) return { releasable: false, ours };
@@ -668,6 +668,7 @@ export class Starter {
   /** A carried conversation's worktree onto the new delivery's branch, from the default branch; the reason it cannot, or null. */
   private async moveWorktree(worktree: string, branch: string, defaultBranch: string, carry = false): Promise<string | null> {
     const git = this.host.git;
+    if (cutOff(worktree)) return `could not move ${worktree} onto ${branch}: git no longer works there, its .git is missing or broken`;
     const head = (await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: worktree, ok: true })).stdout.trim();
     if (head === branch) return null;
     const dirty = !!(await git(["status", "--porcelain"], { cwd: worktree, ok: true })).stdout.trim();

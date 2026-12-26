@@ -1,0 +1,18 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Git } from "@tomradex/git";
+
+/**
+ * Whether git run in `dir`, which the checkout lists as holding `branch`, works on that repository with that branch.
+ * A worktree that lost its `.git` is still listed, and git run there takes the repository around it, if there is one,
+ * for the one meant. git is asked rather than the `.git` looked for: a submodule's or a `core.worktree` repository's
+ * own folder is listed without one.
+ */
+export async function holdsBranch(git: Git, checkout: string, dir: string, branch: string): Promise<boolean> {
+  const store = async (cwd: string) => {
+    const said = await git(["rev-parse", "--git-common-dir"], { cwd, ok: true });
+    return said.code === 0 ? fs.realpathSync.native(path.resolve(cwd, said.stdout.trim())) : null;
+  };
+  const [head, there, ours] = await Promise.all([git(["symbolic-ref", "-q", "HEAD"], { cwd: dir, ok: true }), store(dir), store(checkout)]);
+  return head.stdout.trim() === `refs/heads/${branch}` && there !== null && there === ours;
+}

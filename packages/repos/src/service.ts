@@ -640,7 +640,7 @@ export class Repos extends Service implements ReposReader {
 }
 
 /** Whether git can no longer work in a worktree's folder: it has no `.git`, or one naming a git folder that is not there. A `.git` that is a folder is a repository of its own, which is not judged. */
-function cutOff(dir: string): boolean {
+export function cutOff(dir: string): boolean {
   const link = path.join(dir, ".git");
   try {
     if (!fs.lstatSync(link).isFile()) return false;

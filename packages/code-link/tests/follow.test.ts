@@ -150,6 +150,54 @@ it("moves only the branch when it is checked out nowhere, and follows it in the 
   expect(head("main")).toBe(next);
 });
 
+it("moves nothing when the worktree that holds the branch lost its .git, inside the checkout or inside another repository", async () => {
+  const { checkout, fetched, head } = repos();
+  git(["switch", "-q", "-c", "feature"], checkout);
+  const nested = path.join(checkout, "wt", "main");
+  git(["worktree", "add", "-q", nested, "main"], checkout);
+  const link = path.join(nested, ".git");
+  const kept = fs.readFileSync(link);
+  const was = head();
+  const sha = fetched("export const v = 2;\n");
+  fs.rmSync(link);
+  await expect(followDefault(run, checkout, "main", nobody)).rejects.toThrow(path.join("wt", "main"));
+  expect([head("feature"), head("main")]).toEqual([was, was]);
+  fs.writeFileSync(link, kept);
+  expect(await followDefault(run, checkout, "main", nobody)).toBe("moved");
+  expect([head("feature"), head("main")]).toEqual([was, sha]);
+
+  // Around it is somebody else's checkout, itself behind on a branch of the same name.
+  const around = repos();
+  const inOther = path.join(around.checkout, "wt");
+  git(["worktree", "remove", "--force", nested], checkout);
+  git(["worktree", "add", "-q", inOther, "main"], checkout);
+  const theirs = around.head();
+  around.fetched("export const v = 5;\n");
+  fetched("export const v = 3;\n");
+  fs.rmSync(path.join(inOther, ".git"));
+  await expect(followDefault(run, checkout, "main", nobody)).rejects.toThrow("its .git is missing or broken");
+  expect([around.head(), head("main")]).toEqual([theirs, sha]);
+});
+
+it("follows in a submodule and through a link to the checkout, whose folders git lists by another path", async () => {
+  const { remote, checkout, land, fetched, head } = repos();
+  const parent = path.join(root, `parent-${n++}`);
+  git(["init", "-q", "-b", "main", parent], root);
+  git(["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", remote, "sub"], parent);
+  const sub = path.join(parent, "sub");
+  const linked = path.join(root, `linked-${n++}`);
+  fs.symlinkSync(checkout, linked, "junction");
+  const sha = fetched("export const v = 2;\n");
+  expect(await followDefault(run, linked, "main", nobody)).toBe("moved");
+  expect(head()).toBe(sha);
+
+  const next = land("export const v = 3;\n");
+  git(["fetch", "-q", "origin"], sub);
+  expect(await followDefault(run, sub, "main", nobody)).toBe("moved");
+  expect(git(["rev-parse", "main"], sub)).toBe(next);
+  expect(fs.readFileSync(path.join(sub, "app.ts"), "utf8")).toBe("export const v = 3;\n");
+});
+
 it("follows after a scan's fetch, unless the checkout's switch is off or an agent is running there", async () => {
   const { remote, checkout, land, head, file } = repos();
   const hubDir = path.join(root, `hub-${n++}`);

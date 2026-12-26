@@ -8,8 +8,10 @@ import type { CodeWords } from "./words.js";
 import type { StartDefaultsStore } from "./defaults.js";
 import type { CodeLinkStore, CodeLinkView } from "./store.js";
 import { commandOk, exec } from "./terminal.js";
+import { holdsBranch } from "./held.js";
 import { currentLinks, primaryOf, type ScanSummary } from "./scan/absorb.js";
 import { bestEffort, errorMessage } from "@tomradex/contracts";
+import { cutOff } from "@tomradex/repos";
 
 export interface OpenPrResult {
   pushed: boolean;
@@ -214,6 +216,7 @@ export class Landing {
     let cwd = holder && fs.existsSync(holder) ? holder : undefined;
     let temporary: string | null = null;
     if (cwd) {
+      if (!(await holdsBranch(this.git, checkout, cwd, base))) return no(w("mergeBroken", { base, where: cwd, checkout }), "refused");
       const dirty = await this.git(["status", "--porcelain", "--untracked-files=no"], { cwd, ok: true });
       if (dirty.code !== 0 || dirty.stdout.trim()) return no(w("mergeDirty", { base, where: cwd }), "dirty");
     } else {
@@ -428,6 +431,8 @@ export class Landing {
     if (link.branch === repo.defaultBranch) return { pushed: false, url: null, created: false, message: "never the default branch" };
     const cwd = this.worktreeOf(projectId, itemId);
     if (!cwd) return { pushed: false, url: compareUrl(repo.remote, repo.defaultBranch, link.branch), created: false, message: `no Tomrade worktree for ${link.branch} on this machine — push it from where you work` };
+    // Tomrade's own worktree is named by its thread; pushing HEAD from one git no longer works in would push the repository around it.
+    if (path.basename(cwd) === link.threadId && cutOff(cwd)) return { pushed: false, url: null, created: false, message: `nothing was pushed: git no longer works in ${cwd}, its .git is missing or broken` };
     if (!(await new GitFolder(this.git, cwd).remoteUrl())) return { pushed: false, url: null, created: false, message: `${repo.name} has no remote — merge ${link.branch} into ${repo.defaultBranch} in your checkout instead` };
 
     const pushed = await this.git(["push", "-q", "-u", "origin", `HEAD:refs/heads/${link.branch}`], { cwd, ok: true });
