@@ -1368,6 +1368,25 @@ describe("the tomrade command, for an agent whose MCP connection is missing", ()
     expect(marked).toEqual(["Beside theirs", "Before switching branch"]);
   });
 
+  it("does not take a session a restart lost for the one that files from its branch", async () => {
+    const { ctx, codeLink, project, repo, items, board, checkout } = await machine();
+    const make = (title: string) => items.create({ projectId: project.id, boardId: board.id, title, by: "human" });
+    const [own, sent] = [make("Mine"), make("Sent in")];
+    const marked: string[] = [];
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: (item: { title: string }) => marked.push(item.title) } as never);
+    const lost = codeLink.store.createSession(project.id, { repoId: repo.id, branch: "", itemIds: [own.id], mode: "headless", agent: "claude-code", threadId: "a-thread", device: "d" });
+    git(["checkout", "-q", "-b", `${own.key.toLowerCase()}/work`], checkout);
+    await ctx.tools.execute("claim_ticket", { key: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-a" });
+    await command(ctx, { op: "create", title: "While it was at work", cwd: checkout });
+    expect(marked).toEqual([]);
+    codeLink.store.patchSession(project.id, lost.id, { state: "lost" });
+    await command(ctx, { op: "create", title: "Once it was lost", cwd: checkout });
+    // Moved on from the branch's ticket, and lost since.
+    codeLink.store.patchSession(project.id, lost.id, { itemIds: [], worked: [{ itemId: own.id, delivery: 1 }] });
+    await command(ctx, { op: "create", title: "Once it had moved on", cwd: checkout });
+    expect(marked).toEqual(["Once it was lost", "Once it had moved on"]);
+  });
+
   it("leaves the session with the agent's own connection when it files", async () => {
     const { ctx, project, items, board, checkout } = await machine();
     const item = items.create({ projectId: project.id, boardId: board.id, title: "Mine", by: "human" });

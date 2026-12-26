@@ -1819,10 +1819,12 @@ export class CodeLink extends Service implements CodeLinkReader {
       // Its hooks name the conversation: of the rest its connection claimed, only what no other conversation's hooks hold.
       ? [...announced, ...claimed.filter((s) => !s.externalId)]
       : [...claimed, ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])].filter((s) => s !== null);
-    if (folder) known.push(...this.store.sessions(folder.projectId, { itemId: folder.itemId, live: true }), ...this.store.movedOn(folder.projectId, folder.itemId).filter((s) => s.endedAt === null));
+    // A session a restart lost still counts as live in the store, and is nobody at work.
+    const atWork = (s: SessionView) => s.endedAt === null && s.state !== "ended" && s.state !== "lost";
+    if (folder) known.push(...[...this.store.sessions(folder.projectId, { itemId: folder.itemId }), ...this.store.movedOn(folder.projectId, folder.itemId)].filter(atWork));
     // Nothing says who files: any session at work may, and so may an agent without hooks back on a new connection.
     if (!known.length) {
-      known.push(...this.store.sessions(item.projectId, { live: true }).filter((s) => s.state !== "lost"));
+      known.push(...this.store.sessions(item.projectId, { live: true }).filter(atWork));
       if (call.connection) known.push(...this.store.sessions(item.projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter((s) => s.agent === MCP_AGENT));
     }
     return [...(folder ? [folder] : []), ...ticketsOf(known)];
