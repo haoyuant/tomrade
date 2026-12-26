@@ -126,6 +126,8 @@ const run = async () => {
   await $(`document.querySelector('[data-testid="quota"]')?.scrollIntoView({ block: 'center' });true`);
   await sleep(300);
   await shot("usage-06-quota");
+  const spills = await $(`[...document.querySelectorAll('[data-testid="quota"] .quota-reset, [data-testid="quota"] .quota-value')].filter((n) => n.scrollWidth > n.clientWidth + 1 && getComputedStyle(n).display !== 'inline').map((n) => n.textContent)`);
+  check("no figure runs out of its column", spills.length === 0, spills);
   const before = asked;
   await press(`[...document.querySelectorAll('.dlg-nav button')].find((b) => b.textContent?.trim() !== 'Usage')`);
   await sleep(300);

@@ -74,11 +74,13 @@ function QuotaRow({ id, name, queryKey, ask }: { id: string; name: string; query
   const page = quota.data?.page;
   return (
     <div className="quota-row" data-quota={id} aria-busy={quota.isFetching}>
-      <span className="quota-name" title={name}>{name}</span>
+      <div className="quota-service">
+        <span className="quota-name" title={name}>{name}</span>
+        {page && <button type="button" className="link-btn" aria-label={t("usage.quotaPageAria", { name })} onClick={() => openExternal(page)}>{t("usage.quotaPage")}</button>}
+      </div>
       <div className="quota-said">
         {quota.data ? <Said view={quota.data} /> : <p className="meta-txt">{t(quota.isError ? "usage.quotaFailed" : "usage.quotaAsking")}</p>}
       </div>
-      {page ? <button type="button" className="link-btn" aria-label={t("usage.quotaPageAria", { name })} onClick={() => openExternal(page)}>{t("usage.quotaPage")}</button> : <span />}
     </div>
   );
 }
