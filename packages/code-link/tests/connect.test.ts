@@ -1143,8 +1143,11 @@ describe("a ticket an agent files for itself", () => {
 
       it("stay when it cannot be told who calls", async () => {
         const { codeLink, own, edit } = await editing();
-        vi.spyOn(codeLink.store, "sessions").mockImplementation(() => { throw new Error("no table"); });
-        await expect(edit(own.id, { title: "Who knows" }, { connection: "conn-x" })).rejects.toThrow(kept);
+        const broken = vi.spyOn(codeLink.store, "sessions").mockImplementation(() => { throw new Error("no table"); });
+        const edited = edit(own.id, { title: "Who knows" }, { connection: "conn-x" });
+        // Judged by now; what runs in the background reads the sessions too.
+        broken.mockRestore();
+        await expect(edited).rejects.toThrow(kept);
       });
     });
 
