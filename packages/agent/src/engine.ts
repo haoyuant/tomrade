@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { Author } from "@tomradex/domain";
+import type { QuotaSource } from "@tomradex/contracts";
 import type { TurnInput, TurnIO, TurnResult } from "./turn.js";
 
 /**
@@ -330,6 +331,8 @@ export interface EngineLocal {
   ask?(prompt: string, signal?: AbortSignal): Promise<string>;
   /** How Tomrade reads its CLI's own record of a session; absent, an ended session shows no conversation. */
   record?: EngineRecord;
+  /** What is left of the plan its CLI is signed in to. */
+  quota?: QuotaSource;
   /** How its CLI's permission prompt is answered from the keyboard; absent, the panel only points at the terminal. */
   approval?: EngineApproval;
 }

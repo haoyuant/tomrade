@@ -8,6 +8,7 @@ import { codexHome } from "./account.js";
 import { codexEngineInfo, migrateLegacyModel } from "./engine.js";
 import { CodexRuntime } from "./app-server.js";
 import { codexLentModel } from "./lend.js";
+import { codexQuota } from "./quota.js";
 import { codexRecord } from "./record.js";
 
 export function createCodexEngine(ctx: Context): Engine {
@@ -36,6 +37,7 @@ export function createCodexEngine(ctx: Context): Engine {
         }
       },
       record: codexRecord,
+      quota: { page: "https://chatgpt.com/settings/usage", read: () => codexQuota(ctx) },
       // its approval is a pick that opens on "Yes, proceed" (Enter takes it); Esc leaves it as "No, and tell Codex what to do differently"
       approval: { allow: ["enter"], deny: ["esc"] }
     },
@@ -54,6 +56,7 @@ export default {
 };
 export { CodexOptions, codexCanRun, codexEngineInfo, codexInstall, codexModel, codexSignedIn } from "./engine.js";
 export { codexHome, readCodexAccount, type CodexAccount } from "./account.js";
+export { codexQuotaOf, readCodexQuota } from "./quota.js";
 export { codexLentModel } from "./lend.js";
 export { codexMcpLink, codexUserFile } from "./mcp-link.js";
 export { codexRecord, codexRolloutTitle, codexSessions, findCodexRollout } from "./record.js";

@@ -7,6 +7,7 @@ import { openRouterSignIn } from "./openrouter-auth.js";
 import { deepseekKey, deepseekProvider } from "./search/deepseek.js";
 import { kimiKey, kimiProvider } from "./search/kimi.js";
 import type { ModelProviderSpec } from "./provider.js";
+import { deepseekBalance, keyQuota, kimiBalance, openRouterKeyCap } from "./quota.js";
 import { guessFrom, listModels, usableModels, type ProviderPreset } from "./providers.js";
 
 // a catch-all profile without an address talks here, as profiles always have
@@ -45,11 +46,12 @@ const hostOf = (url: string): string => {
  * compatible adapter at its address, and the catch-all profiles saved at one
  * of its hosts, which move to it with their address kept.
  */
-function compatibleService(spec: Pick<ModelProviderSpec, "id" | "title" | "presets" | "signIn"> & { baseURL: string; hosts: string[] }): ModelProviderSpec {
+function compatibleService(spec: Pick<ModelProviderSpec, "id" | "title" | "presets" | "signIn" | "quota"> & { baseURL: string; hosts: string[] }): ModelProviderSpec {
   return {
     id: spec.id,
     title: spec.title,
     ...(spec.signIn ? { signIn: spec.signIn } : {}),
+    ...(spec.quota ? { quota: spec.quota } : {}),
     keyRequired: true,
     baseURL: { default: spec.baseURL, editable: true },
     chat: true,
@@ -69,6 +71,7 @@ export const DEEPSEEK = compatibleService({
   title: { en: "DeepSeek", zh: "DeepSeek" },
   baseURL: "https://api.deepseek.com",
   hosts: ["api.deepseek.com"],
+  quota: { page: "https://platform.deepseek.com/usage", read: keyQuota({ hosts: ["api.deepseek.com"], path: "/user/balance", parse: deepseekBalance }) },
   presets: [
     {
       id: "deepseek", title: "DeepSeek", baseURL: "https://api.deepseek.com", model: "deepseek-flash", prefer: [/flash/, /^deepseek-v\d/],
@@ -79,12 +82,15 @@ export const DEEPSEEK = compatibleService({
   ]
 });
 
+const KIMI_HOSTS = ["api.moonshot.cn", "api.moonshot.ai"];
+
 /** Moonshot's Kimi models, with Kimi's search service. */
 export const KIMI = compatibleService({
   id: "kimi",
   title: { en: "Kimi", zh: "Kimi" },
   baseURL: "https://api.moonshot.cn/v1",
-  hosts: ["api.moonshot.cn", "api.moonshot.ai"],
+  hosts: KIMI_HOSTS,
+  quota: { read: keyQuota({ hosts: KIMI_HOSTS, path: "/v1/users/me/balance", parse: kimiBalance }) },
   presets: [
     {
       id: "kimi", title: "Kimi", baseURL: "https://api.moonshot.cn/v1", model: "", prefer: [/^kimi-k\d/],
@@ -101,6 +107,7 @@ export const OPENAI = compatibleService({
   title: { en: "OpenAI", zh: "OpenAI" },
   baseURL: "https://api.openai.com/v1",
   hosts: ["api.openai.com"],
+  quota: { page: "https://platform.openai.com/usage" },
   presets: [
     {
       id: "openai", title: "OpenAI", baseURL: "https://api.openai.com/v1", model: "", prefer: [/^gpt-\d+(\.\d+)?$/],
@@ -117,6 +124,7 @@ export const OPENROUTER = compatibleService({
   signIn: { title: { en: "Sign in with OpenRouter", zh: "用 OpenRouter 账号登录" }, run: openRouterSignIn },
   baseURL: "https://openrouter.ai/api/v1",
   hosts: ["openrouter.ai"],
+  quota: { page: "https://openrouter.ai/settings/credits", read: keyQuota({ hosts: ["openrouter.ai"], path: "/api/v1/key", parse: openRouterKeyCap }) },
   presets: [
     {
       id: "openrouter", title: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "", prefer: [/^anthropic\/claude-sonnet-/, /^deepseek\/deepseek-chat/],
@@ -132,6 +140,7 @@ export const ANTHROPIC: ModelProviderSpec = {
   title: { en: "Anthropic", zh: "Anthropic" },
   keyRequired: true,
   baseURL: { default: "https://api.anthropic.com", editable: false },
+  quota: { page: "https://console.anthropic.com/settings/billing" },
   chat: true,
   presets: [
     {
@@ -172,6 +181,7 @@ export const GEMINI: ModelProviderSpec = {
   title: { en: "Google Gemini", zh: "Google Gemini" },
   keyRequired: true,
   baseURL: { default: GEMINI_BASE, editable: false },
+  quota: { page: "https://aistudio.google.com/rate-limit" },
   chat: true,
   presets: [
     {

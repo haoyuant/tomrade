@@ -91,6 +91,26 @@
 .usage-purpose-fill, .usage-purpose-fail { height: 100%; }
 .usage-purpose-count { text-align: right; color: var(--fg); }
 
+/* What is left on each service: its name, then a bar per limit or a line of words. */
+.quota-rows { display: flex; flex-direction: column; }
+.quota-row { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) max-content; align-items: baseline; gap: var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--border-soft); font-size: var(--text-xs); color: var(--fg-2); }
+.quota-row:first-child { padding-top: 0; }
+.quota-row:last-child { padding-bottom: 0; border-bottom: 0; }
+.quota-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: var(--fg); }
+.quota-said { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.quota-row[aria-busy="true"] .quota-said { opacity: 0.6; }
+.quota-said p { margin: 0; }
+.quota-said .meta-txt { font-size: var(--text-xs); }
+.quota-window { display: grid; grid-template-columns: 8rem minmax(3rem, 1fr) 5.5rem 9rem; align-items: center; gap: var(--space-3); font-variant-numeric: tabular-nums; }
+.quota-window-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quota-track { height: 8px; border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-warm); }
+.quota-fill { display: block; height: 100%; background: var(--chart-2); }
+.quota-reset { color: var(--meta); }
+[data-level="low"] .quota-fill { background: var(--warn); }
+[data-level="out"] .quota-fill { background: var(--danger); }
+.quota-said [data-level="low"] .quota-value { color: var(--warn); }
+.quota-said [data-level="out"] .quota-value { color: var(--danger); }
+
 /* Settings → Worktrees: the same marks, for what Tomrade's worktrees take of the disk. */
 .worktree-overview .usage-kpi { padding: var(--space-3) var(--space-4); }
 /* Files that are not Tomrade's recede; free space is the empty track. */

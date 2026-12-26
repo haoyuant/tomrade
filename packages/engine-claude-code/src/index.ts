@@ -6,6 +6,7 @@ import type {} from "@tomradex/mcp";
 import { claudeCodeEngineInfo } from "./engine.js";
 import { claudeLentModel } from "./lend.js";
 import { claudeCommands } from "./permissions.js";
+import { claudeQuota } from "./quota.js";
 import { ClaudeRuntime } from "./sdk.js";
 
 export function createClaudeCodeEngine(ctx: Context): Engine {
@@ -17,7 +18,7 @@ export function createClaudeCodeEngine(ctx: Context): Engine {
     // the SDK session switches its permission mode mid-turn
     liveModes: true,
     local: {
-      ...info.local, commands: claudeCommands, record: claudeRecord({ variable: "CLAUDE_CONFIG_DIR", dir: ".claude" }),
+      ...info.local, commands: claudeCommands, quota: { page: "https://claude.ai/settings/usage", read: () => claudeQuota(ctx) }, record: claudeRecord({ variable: "CLAUDE_CONFIG_DIR", dir: ".claude" }),
       // its prompt is a numbered pick that opens on "Yes": Enter takes it, and the "No" row itself says "(esc)"
       approval: { allow: ["enter"], deny: ["esc"] }
     },
@@ -49,4 +50,5 @@ export { ClaudeCodeOptions, claudeCodeEngineInfo, retryReason } from "./engine.j
 export { claudeSignedIn } from "./cli.js";
 export { claudeLentModel, LENT_IDLE_MS } from "./lend.js";
 export { claudeConfigDirOf, claudeConfigDirs, claudeMcpLink, claudeProfileEnv, claudeProjectServerApproval, claudeUserFile } from "./mcp-link.js";
+export { claudeQuota, claudeQuotaOf } from "./quota.js";
 export { bashRuleMatches, claudeCommands, userSettingsFile } from "./permissions.js";
