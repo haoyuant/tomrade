@@ -175,7 +175,7 @@ it("moves nothing when the worktree that holds the branch lost its .git, inside 
   around.fetched("export const v = 5;\n");
   fetched("export const v = 3;\n");
   fs.rmSync(path.join(inOther, ".git"));
-  await expect(followDefault(run, checkout, "main", nobody)).rejects.toThrow("its .git is missing or broken");
+  await expect(followDefault(run, checkout, "main", nobody)).rejects.toThrow("its .git is probably missing");
   expect([around.head(), head("main")]).toEqual([theirs, sha]);
 });
 

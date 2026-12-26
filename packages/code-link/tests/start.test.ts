@@ -1226,7 +1226,7 @@ describe("starting a ticket", () => {
       const broken = path.join(folder, "wt-main");
       git(["worktree", "add", "-q", broken, "main"], folder);
       fs.rmSync(path.join(broken, ".git"));
-      expect(await codeLink.mergeLocal(project.id, item.id)).toMatchObject({ merged: false, cause: "refused", message: expect.stringMatching(/wt-main.*\.git is missing/) });
+      expect(await codeLink.mergeLocal(project.id, item.id)).toMatchObject({ merged: false, cause: "refused", message: expect.stringMatching(/wt-main.*\.git is probably missing/) });
       expect([main(), git(["rev-parse", "side"], folder)]).toEqual([before, before]);
       expect(ctx.items.get(project.id, item.id)!.status).toBe("verifying");
       // What the message suggests brings it back.
@@ -1708,13 +1708,15 @@ describe("starting a ticket", () => {
     git(["-c", "user.email=dev@localhost", "-c", "user.name=Dev", "commit", "-q", "--allow-empty", "-m", "mine"], hubDir);
     git(["remote", "add", "origin", around], hubDir);
     fs.rmSync(path.join(started.worktree!, ".git"));
+    // An empty one is passed over by git just the same.
+    fs.mkdirSync(path.join(started.worktree!, ".git"));
 
     expect(await codeLink.openPr(project.id, item.id)).toMatchObject({ pushed: false, message: expect.stringContaining(started.worktree!) });
     expect(git(["for-each-ref"], around)).toBe("");
 
     await ctx.tools.execute("link_code", { key: item.key, branch: started.branch, prState: "merged" }, { by: "human", projectId: project.id });
     ctx.items.update(project.id, item.id, { status: "todo" }, "human");
-    expect(await codeLink.start(project.id, item.id, { mode: "run", threadId: started.threadId })).toMatchObject({ ok: false, gate: "workdir", message: expect.stringContaining("its .git is missing or broken") });
+    expect(await codeLink.start(project.id, item.id, { mode: "run", threadId: started.threadId })).toMatchObject({ ok: false, gate: "workdir", message: expect.stringContaining("its .git is probably missing") });
     expect(git(["for-each-ref", "--format=%(refname)", "refs/heads"], hubDir)).toBe("refs/heads/mine");
     expect(git(["symbolic-ref", "HEAD"], hubDir)).toBe("refs/heads/mine");
   });

@@ -6,6 +6,7 @@ import { contract } from "@tomradex/contracts";
 import { execGit, type Git } from "@tomradex/git";
 import type { ChangeCommit, ChangedFile, ChangeFileOptions, ChangeReviewed, ChangeScope, ChangeScopeKind, ChangesOptions, ChangesSummary, ChangesView } from "./changes.js";
 import { addedFileHunks, parseFileList, parsePatch, type ListedFile, type PatchFile } from "./changes-parse.js";
+import { holdsBranch } from "./held.js";
 import { currentLinks, primaryOf } from "./scan/absorb.js";
 import type { CodeLinkStore, CodeLinkView } from "./store.js";
 
@@ -300,7 +301,7 @@ export class Changes {
         for (const block of list.stdout.split(/\r?\n\r?\n/)) {
           const lines = block.split(/\r?\n/);
           const dir = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
-          if (dir && lines.includes(`branch refs/heads/${branch}`) && fs.existsSync(dir)) return dir;
+          if (dir && lines.includes(`branch refs/heads/${branch}`) && fs.existsSync(dir) && (await holdsBranch(this.git, checkout, dir, branch))) return dir;
         }
       }
     }

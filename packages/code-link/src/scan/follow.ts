@@ -29,7 +29,7 @@ export async function followDefault(git: Git, checkout: string, branch: string, 
   // Its folder was deleted by hand: until git prunes the worktree, it refuses to move the branch.
   if (!fs.existsSync(holder)) return "refused";
   if (busy(holder)) return "busy";
-  if (!(await holdsBranch(git, checkout, holder, branch))) throw new Error(`git no longer works in ${holder}, which has ${branch} checked out: its .git is missing or broken. "git worktree repair" in ${checkout} may restore it`);
+  if (!(await holdsBranch(git, checkout, holder, branch))) throw new Error(`git no longer reads ${holder}, which has ${branch} checked out, as that worktree: its .git is probably missing or broken. "git worktree repair" in ${checkout} may restore it`);
   const status = await run(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], holder);
   if (status.code !== 0 || status.stdout.trim()) return "dirty";
   return (await run(["merge", "-q", "--ff-only", remote], holder)).code === 0 ? "moved" : "refused";
