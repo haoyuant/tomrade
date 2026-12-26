@@ -93,6 +93,8 @@ export interface ShiftTicket {
   state: TicketState;
   why: Why | null;
   threadId: string | null;
+  /** The session it was typed into, one the person had open: there is no thread of the run's then. */
+  sessionId?: string;
   branch: string | null;
   startedAt: number | null;
   /** The last time Tomrade set its agent going: a session that has not spoken since is not yet judged. */

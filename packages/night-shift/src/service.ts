@@ -6,7 +6,7 @@ import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
 import type {} from "@tomradex/contributions";
-import type { Caller, StartOptions, StartResult } from "@tomradex/code-link";
+import type { Caller, SessionView, StartOptions, StartResult } from "@tomradex/code-link";
 import type {} from "@tomradex/change-review";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/files";
@@ -250,7 +250,7 @@ const OPEN_TO_START = new Set(["backlog", "todo", "doing", "verifying"]);
 const RETRYABLE = new Set(["backlog", "todo", "doing"]);
 
 /** What a report came to, waiting for the run's next pass: only a pass writes a run, so a report never races one. */
-type Arrival = { ticket: ShiftTicket; why: string; fromKey: string } | { finding: ShiftFinding } | { edit: ShiftEdit } | { verdict: Verdict } | { wait: { itemId: string; on: WaitOn; text: string; refused: WaitRefused | null } };
+type Arrival = { ticket: ShiftTicket; why: string; fromKey: string } | { finding: ShiftFinding } | { edit: ShiftEdit } | { verdict: Verdict } | { late: { itemId: string; threadId: string | null; sessionId: string; branch: string } } | { wait: { itemId: string; on: WaitOn; text: string; refused: WaitRefused | null } };
 /** What the run's model made of a delivery with no pull request; null when no model answered. */
 interface Verdict { itemId: string; submission: string; judgement: Judgement | null }
 
@@ -749,6 +749,9 @@ export class NightShifts extends Service {
         const ruled = this.rule(next, arrival.verdict);
         steps.push(...stepsBetween(next, ruled, now));
         next = ruled;
+      } else if ("late" in arrival) {
+        const { itemId, threadId, sessionId, branch } = arrival.late;
+        next = { ...next, tickets: next.tickets.map((t) => (t.itemId === itemId && t.state !== "skipped" ? { ...t, threadId: threadId ?? t.threadId, ...(threadId ? {} : { sessionId }), branch: branch || t.branch } : t)) };
       } else if ("wait" in arrival) {
         const { itemId, on, text } = arrival.wait;
         const ticket = next.tickets.find((t) => t.itemId === itemId);
@@ -1129,6 +1132,11 @@ export class NightShifts extends Service {
     void this.home.codeLink.stopSession(projectId, sessionId).catch((err: unknown) => this.home.logger.warn(`auto run could not stop ${key}: ${errorMessage(err)}`));
   }
 
+  /** Whether ending the session ends its agent: not in a terminal with no pane to close, nor in one the person had open. */
+  private closes(session: SessionView): boolean {
+    return session.mode !== "terminal" || (!!session.herdrPane && !!session.threadId);
+  }
+
   /**
    * Ends the sessions of a run stopped at once, and says whose agent was at work. It goes by the sessions, since a
    * ticket's state may be from before its agent took up work again; one that delivered and rests is left, and so is any
@@ -1138,19 +1146,21 @@ export class NightShifts extends Service {
     const cut = new Map<string, "ended" | "open">();
     const { projectId } = shift;
     for (const ticket of shift.tickets) {
-      if (!ticket.threadId && ticket.startedAt === null) continue;
+      // Off the run, it is the person's, and so is a session they have started on it since.
+      if (ticket.why?.kind === "removed") continue;
       if (ticket.threadId) this.home.agent.unpark(projectId, ticket.threadId);
       const delivered = ["verifying", "done"].includes(this.home.items.get(projectId, ticket.itemId)?.status ?? "");
       for (const session of this.home.codeLink.store.sessions(projectId, { itemId: ticket.itemId, live: true })) {
-        // A start that timed out, or was typed into a session the person had open, left no thread to know its session by.
-        if (ticket.threadId ? session.threadId !== ticket.threadId : session.threadId !== null && session.startedAt < ticket.startedAt!) continue;
-        const theirs = !ticket.threadId && session.startedAt < ticket.startedAt!;
+        if (ticket.threadId ? session.threadId !== ticket.threadId : session.id !== ticket.sessionId) continue;
+        if (!this.closes(session)) {
+          // Silent for a while it reads as idle, and may still be at work; saying it ended would only hide that.
+          if (session.state === "running" || session.state === "idle") cut.set(ticket.itemId, "open");
+          continue;
+        }
         const atWork = session.state === "running";
-        if ((delivered || theirs) && !atWork) continue;
-        // With no pane to close, ending the session here would only hide an agent that goes on.
-        const open = atWork && (theirs || (session.mode === "terminal" && !session.herdrPane));
-        if (atWork) cut.set(ticket.itemId, open ? "open" : "ended");
-        if (!open) this.endSession(projectId, session.id, ticket.key);
+        if (delivered && !atWork) continue;
+        if (atWork) cut.set(ticket.itemId, "ended");
+        this.endSession(projectId, session.id, ticket.key);
       }
     }
     return cut;
@@ -1409,7 +1419,7 @@ export class NightShifts extends Service {
     };
     try {
       const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, late: (late) => this.cameLate(shift, ticket, late) });
-      if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, branch: result.branch || ticket.branch, ...fields });
+      if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, ...(result.threadId ? {} : { sessionId: result.sessionId }), branch: result.branch || ticket.branch, ...fields });
       // Something filed a dependency since the look: it waits like any other blocked ticket.
       if (result.gate === "blocked") return patch({ state: "queued", startedAt: null, nudgedAt: null });
       return refused(result.message);
@@ -1418,9 +1428,17 @@ export class NightShifts extends Service {
     }
   }
 
-  /** A start given up on brought its agent up after all: in a run stopped at once meanwhile, nothing else would end it. */
+  /** A start given up on brought its agent up after all. The run takes note of it; one stopped at once meanwhile has nothing else to end it. */
   private cameLate(shift: NightShift, ticket: ShiftTicket, late: StartResult): void {
-    if (late.ok && this.list(shift.projectId).find((s) => s.id === shift.id)?.cut) this.endSession(shift.projectId, late.sessionId, ticket.key);
+    if (!late.ok) return;
+    const { projectId } = shift;
+    if (this.running(projectId)?.id === shift.id) {
+      this.arrivals.set(projectId, [...(this.arrivals.get(projectId) ?? []), { late: { itemId: ticket.itemId, threadId: late.threadId, sessionId: late.sessionId, branch: late.branch } }]);
+      this.kick(0);
+      return;
+    }
+    const session = this.home.codeLink.store.session(projectId, late.sessionId);
+    if (session && this.closes(session) && this.list(projectId).find((s) => s.id === shift.id)?.cut) this.endSession(projectId, session.id, ticket.key);
   }
 
   /** How to start or go on with a ticket. An agent its config names that cannot run costs the node its config, not the ticket. */
@@ -1541,7 +1559,7 @@ export class NightShifts extends Service {
     const { how } = await this.how(shift, ticket);
     // A shift past its limits spends nothing more on it.
     if (shift.halt || this.stopped(shift)) return { ...shift, tickets: patch({ merge: "refused", mergeAt: null, why: { kind: "merge-conflict", text: message } }) };
-    const entry = await this.home.codeLink.resolveMerge(shift.projectId, ticket.itemId, null, how).catch(() => null);
+    const entry = await this.home.codeLink.resolveMerge(shift.projectId, ticket.itemId, null, how, { late: (late) => this.cameLate(shift, ticket, late) }).catch(() => null);
     if (!entry?.ok) return unresolved();
     return { ...shift, tickets: patch({ state: "running", why: null, merge: "none", mergeAt: null, mergeWaits: 0, reviewWaits: 0, reviewQueued: 0, conflictRetried: true, nudgedAt: now, threadId: entry.threadId ?? ticket.threadId }) };
   }
@@ -1741,7 +1759,10 @@ export class NightShifts extends Service {
           const lines = [w("askFirst_stops"), w("stopsAll")];
           const now = () => (this.running(projectId)?.id === shift.id ? this.stop(projectId, shift.id, true) : stopped);
           if (!inv.ask) {
-            const proposal = this.proposeChange(projectId, shift.id, lines, () => void now());
+            const proposal = this.proposeChange(projectId, shift.id, lines, () => {
+              if (this.running(projectId)?.id !== shift.id) throw new Error(w("editEnded"));
+              now();
+            });
             return { ...stopped, awaiting: "the person", asked: proposal.text, note: "The run is stopping: nothing new starts. Its agents still work, and you cannot end them: tell the person it waits for their word, in the app or in their direct chat." };
           }
           return (await inv.ask([w("askEdit"), ...lines].join("\n"), [w("editYes"), w("askNo")])) === w("editYes") ? now() : { ...stopped, why: "The person said no. The run is stopping, and what is at work finishes." };

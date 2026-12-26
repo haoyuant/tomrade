@@ -2381,7 +2381,7 @@ export class CodeLink extends Service implements CodeLinkReader {
    * the merge wish the session had, so a merge the person asked for up front still happens by itself.
    * `how` says how it runs, for a caller whose tickets do not run in the background: a terminal agent goes on in its pane.
    */
-  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean } = {}): Promise<StartBatchEntry> {
+  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean; late?: StartOptions["late"] } = {}): Promise<StartBatchEntry> {
     const item = this.ctx.items.get(projectId, itemId);
     if (!item) throw new Error(`unknown item ${itemId}`);
     const link = primaryOf(this.currentLinks(projectId, itemId).filter((l) => l.branch));
@@ -2400,7 +2400,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const talked = this.mergeThreadsOf(projectId, itemId);
     const resolving = talked && this.mergeCard(projectId, item, "resolving");
     if (talked && resolving) this.placeMergeCard(projectId, item, talked, resolving, true);
-    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how });
+    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
     if (!entry!.ok) {
       const refused = talked && this.mergeCard(projectId, item, "refused", entry!.message ?? `${item.key} could not be started`, "refused");
       if (talked && refused) this.placeMergeCard(projectId, item, talked, refused, true);
@@ -2432,20 +2432,20 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /** Start each ticket with the one configuration, headless unless the request says, one after another, and show each outcome on the asking card, when there is one, as it comes. */
-  async startTickets(projectId: string, request: StartBatchRequest): Promise<StartBatchEntry[]> {
+  async startTickets(projectId: string, request: StartBatchRequest, late?: StartOptions["late"]): Promise<StartBatchEntry[]> {
     const results: StartBatchEntry[] = [];
     const seen = new Set<string>();
     for (const itemId of request.itemIds) {
       if (seen.has(itemId)) continue;
       seen.add(itemId);
-      results.push(await this.startFromBatch(projectId, itemId, request));
+      results.push(await this.startFromBatch(projectId, itemId, request, late));
       // The card shows a ticket's outcome before the next one starts: that one's progress is shown from here.
       this.showStarted(projectId, request, results);
     }
     return results;
   }
 
-  private async startFromBatch(projectId: string, itemId: string, request: StartBatchRequest): Promise<StartBatchEntry> {
+  private async startFromBatch(projectId: string, itemId: string, request: StartBatchRequest, late?: StartOptions["late"]): Promise<StartBatchEntry> {
     const item = this.ctx.items.get(projectId, itemId);
     if (!item) return { itemId, key: itemId, title: "", ok: false, message: `unknown item ${itemId}` };
     const opts: StartOptions = {
@@ -2456,7 +2456,8 @@ export class CodeLink extends Service implements CodeLinkReader {
       ...(request.allowBlocked ? { allowBlocked: true } : {}),
       ...(request.task?.trim() ? { message: request.task.trim() } : {}),
       ...(request.autoMerge ? { autoMerge: true } : {}),
-      ...(request.requestedBy ? { requestedBy: request.requestedBy } : {})
+      ...(request.requestedBy ? { requestedBy: request.requestedBy } : {}),
+      ...(late ? { late } : {})
     };
     try {
       const started = await this.start(projectId, item.id, opts);
