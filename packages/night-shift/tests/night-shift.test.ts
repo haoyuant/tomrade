@@ -870,6 +870,58 @@ describe("Stop now goes by the sessions the run started", () => {
     }
   });
 
+  it("ends agents whose start the app closed under, and keeps each start's session at once", async () => {
+    const t = await boot();
+    try {
+      const [a, b] = [t.make("A"), t.make("B")];
+      const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2 });
+      const real = t.code.start.bind(t.code);
+      let closed = () => {};
+      vi.spyOn(t.code, "start").mockImplementation(async (p, itemId, opts) => {
+        const result = await real(p, itemId, opts);
+        if (itemId === b.id) await new Promise<void>((resolve) => { closed = resolve; });
+        return result;
+      });
+      const pass = t.s.tick();
+      await vi.waitFor(() => expect(t.code.starts).toHaveLength(2));
+      const saved = t.s.current(t.project.id)!;
+      expect(saved.tickets.map((x) => x.threadId)).toEqual([`th-${a.id}`, null]);
+      closed();
+      await pass;
+      // as the row was when the app closed under the second start
+      const { cut: _cut, ...row } = saved;
+      t.ctx.db.for(t.project.id).prepare("UPDATE plugin_nightshift_shifts SET doc_json = ? WHERE id = ?").run(JSON.stringify(row), run.id);
+      const last = await end(t, run.id);
+      expect(t.code.stopped).toEqual([`s-${a.id}`, `s-${b.id}`]);
+      expect(last.tickets).toMatchObject([{ why: { kind: "cut" } }, { why: { kind: "cut" } }]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("says a session of the person's goes on, on a ticket refused at a gate or typed into it", async () => {
+    const t = await boot();
+    try {
+      const [a, b] = [t.make("A"), t.make("B")];
+      const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2, maxFailures: 5 });
+      const theirs = (id: string, itemId: string): FakeSession => ({ id, itemIds: [itemId], state: "running", mode: "terminal", startedAt: Date.now() + 1, threadId: null, blocked: null, ask: null, summary: null, herdrPane: "w9:p9" });
+      vi.spyOn(t.code, "start").mockImplementation(async (_p, itemId) => {
+        if (itemId === a.id) return { ok: false, gate: "agent", message: "no agent" } as never;
+        t.code.sessionsList.push(theirs("typed", itemId));
+        return { ok: true, threadId: null, sessionId: "typed", branch: "b" } as never;
+      });
+      await t.s.tick();
+      t.code.sessionsList.push(theirs("own", a.id));
+      await t.s.tick();
+      expect(t.s.current(t.project.id)!.tickets[0]!.state).toBe("running");
+      const last = await end(t, run.id);
+      expect(t.code.stopped).toEqual([]);
+      expect(last.tickets).toMatchObject([{ why: { kind: "cut-open" } }, { why: { kind: "cut-open" } }]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
   it("leaves a ticket the person took off the run and started again", async () => {
     const t = await boot();
     try {

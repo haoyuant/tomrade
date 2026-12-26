@@ -95,6 +95,8 @@ export interface ShiftTicket {
   threadId: string | null;
   /** The session it was typed into, one the person had open: there is no thread of the run's then. */
   sessionId?: string;
+  /** Its start is under way: still set after the app has opened again, nobody heard which session came of it. */
+  starting?: boolean;
   branch: string | null;
   startedAt: number | null;
   /** The last time Tomrade set its agent going: a session that has not spoken since is not yet judged. */
@@ -458,7 +460,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     if (halt || held || busy >= settings.concurrency || factsOf(t.itemId).blockers.length) return { ...t, why: whyWaiting(t) };
     busy += 1;
     actions.push({ kind: "start", itemId: t.itemId });
-    return { ...t, state: "running" as const, why: null, startedAt: now, nudgedAt: now };
+    return { ...t, state: "running" as const, why: null, startedAt: now, nudgedAt: now, starting: true };
   });
 
   for (const t of tickets) byId.set(t.itemId, t);

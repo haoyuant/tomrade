@@ -751,7 +751,7 @@ export class NightShifts extends Service {
         next = ruled;
       } else if ("late" in arrival) {
         const { itemId, threadId, sessionId, branch } = arrival.late;
-        next = { ...next, tickets: next.tickets.map((t) => (t.itemId === itemId && t.state !== "skipped" ? { ...t, threadId: threadId ?? t.threadId, ...(threadId ? {} : { sessionId }), branch: branch || t.branch } : t)) };
+        next = { ...next, tickets: next.tickets.map((t) => (t.itemId === itemId && t.state !== "skipped" ? { ...t, threadId: threadId ?? t.threadId, sessionId: threadId ? undefined : sessionId, branch: branch || t.branch } : t)) };
       } else if ("wait" in arrival) {
         const { itemId, on, text } = arrival.wait;
         const ticket = next.tickets.find((t) => t.itemId === itemId);
@@ -1151,10 +1151,15 @@ export class NightShifts extends Service {
       if (ticket.threadId) this.home.agent.unpark(projectId, ticket.threadId);
       const delivered = ["verifying", "done"].includes(this.home.items.get(projectId, ticket.itemId)?.status ?? "");
       for (const session of this.home.codeLink.store.sessions(projectId, { itemId: ticket.itemId, live: true })) {
-        if (ticket.threadId ? session.threadId !== ticket.threadId : session.id !== ticket.sessionId) continue;
+        const own = ticket.sessionId ? session.id === ticket.sessionId : ticket.threadId ? session.threadId === ticket.threadId : !!ticket.starting && ticket.startedAt !== null && session.startedAt >= ticket.startedAt;
+        if (!own) {
+          // The person's own, which the run was only waiting on: it goes on.
+          if (ticket.state === "running" && session.state === "running" && !cut.has(ticket.itemId)) cut.set(ticket.itemId, "open");
+          continue;
+        }
         if (!this.closes(session)) {
           // Silent for a while it reads as idle, and may still be at work; saying it ended would only hide that.
-          if (session.state === "running" || session.state === "idle") cut.set(ticket.itemId, "open");
+          if (session.state === "running" || (session.state === "idle" && !delivered)) cut.set(ticket.itemId, "open");
           continue;
         }
         const atWork = session.state === "running";
@@ -1268,8 +1273,11 @@ export class NightShifts extends Service {
       const acted = this.stopped(shift) ? null : await this.act(current, action, now);
       // Not carried out after all: the ticket is as it was before this pass set it going.
       current = acted ?? { ...current, tickets: current.tickets.map((t) => (t.itemId === action.itemId ? (shift.tickets.find((was) => was.itemId === t.itemId) ?? t) : t)) };
+      // Pressed meanwhile, Stop has written the row, and what is written over it keeps that word.
+      if (this.stopped(shift)) current = { ...current, halt: "stopped", ...(this.running(projectId)?.cut ? { cut: true } : {}) };
+      // Which session each came to is kept at once: the next start may take minutes, and the app may close under it.
+      if (action.kind === "start") this.save(current);
     }
-    if (current !== next && this.stopped(shift)) current = { ...current, halt: "stopped", ...(this.running(projectId)?.cut ? { cut: true } : {}) };
     const steps = stepsBetween(shift, current, now);
     if (steps.length) current = { ...current, steps: [...(current.steps ?? []), ...steps].slice(-MAX_STEPS) };
     if (current !== next) this.save(current);
@@ -1412,14 +1420,15 @@ export class NightShifts extends Service {
   }
 
   private async launch(shift: NightShift, ticket: ShiftTicket, opts: StartOptions, now: number, fields: Partial<ShiftTicket> = {}): Promise<NightShift> {
-    const patch = (more: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...more } : t)) });
+    const heard = ({ starting: _starting, ...t }: ShiftTicket): ShiftTicket => t;
+    const patch = (more: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...heard(t), ...more } : t)) });
     const refused = (text: string): NightShift => {
-      const down = looksLikeOutage(text) ? outage(ticket, text, now) : null;
-      return down?.state === "limited" ? patch(down) : failTicket(shift, ticket.itemId, { kind: "gate", text });
+      const down = looksLikeOutage(text) ? outage(heard(ticket), text, now) : null;
+      return down?.state === "limited" ? patch(down) : failTicket(patch({}), ticket.itemId, { kind: "gate", text });
     };
     try {
       const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, late: (late) => this.cameLate(shift, ticket, late) });
-      if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, ...(result.threadId ? {} : { sessionId: result.sessionId }), branch: result.branch || ticket.branch, ...fields });
+      if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, sessionId: result.threadId ? undefined : result.sessionId, branch: result.branch || ticket.branch, ...fields });
       // Something filed a dependency since the look: it waits like any other blocked ticket.
       if (result.gate === "blocked") return patch({ state: "queued", startedAt: null, nudgedAt: null });
       return refused(result.message);
