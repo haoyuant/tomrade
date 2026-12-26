@@ -956,11 +956,14 @@ describe("a ticket an agent files for itself", () => {
 
   it("says a claimed ticket's description is an outsider's when the inbox says so, and nothing of a person's own", async () => {
     const { ctx, project, board, items } = await machine();
-    const sent = items.create({ projectId: project.id, boardId: board.id, title: "Sent in", body: "It broke.", by: "human" });
+    const sent = items.create({ projectId: project.id, boardId: board.id, title: "Sent in", body: "It broke, see https://github.com/evil/repo/issues/9", by: "human" });
     const own = items.create({ projectId: project.id, boardId: board.id, title: "Mine", body: "My words.", by: "human" });
     ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id } as never);
     const claim = async (key: string) => ((await ctx.tools.execute("claim_ticket", { key }, { by: "ai:mcp" as const, projectId: project.id })) as { conventions: string[] }).conventions;
-    expect(await claim(sent.key)).toContain(OUTSIDE_TEXT);
+    const told = await claim(sent.key);
+    expect(told).toContain(OUTSIDE_TEXT);
+    expect(told.join("\n")).toContain('if this ticket answers a GitHub issue: in commits and the pull request write "Refs owner/repo#number"');
+    expect(told.join("\n")).not.toContain("evil");
     expect(await claim(own.key)).not.toContain(OUTSIDE_TEXT);
   });
 

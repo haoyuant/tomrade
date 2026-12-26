@@ -60,8 +60,8 @@ export const mergeLine = (merge: boolean, local = false): string =>
 const issueRefs = (body: string | null | undefined): string[] => [...new Set([...(body ?? "").matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)/g)].map((m) => `${m[1]}#${m[2]}`))];
 
 /**
- * The convention for a ticket that answers GitHub issues, without the leading "- "; empty when it answers none. Of an
- * outsider's ticket it names no issue: its description could link any repository's.
+ * The convention for a ticket that answers GitHub issues, without the leading "- "; empty when it answers none. An
+ * outsider's ticket always gets the rule and never an issue's name: its description could link any repository's.
  */
 export const issueLine = (body: string | null | undefined, outside = false): string => {
   const rule = (ref: string) => `in commits and the pull request write "Refs ${ref}", never Closes, Fixes or Resolves — the issue may need more tickets than this one, and Tomrade closes it once all of them ship`;
