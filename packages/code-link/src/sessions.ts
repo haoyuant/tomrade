@@ -29,13 +29,14 @@ export const END_AFTER_MS = 60 * 60 * 1000;
 const PANE_RECHECK_MS = 60_000;
 /** How long after a hook spoke herdr's reading of the screen is left unsaid. */
 export const HERDR_YIELD_MS = 30 * 1000;
-/** How long a PreToolUse for claim_ticket (or work_without_ticket, or create_item) vouches for the call that follows it. */
+/** How long a PreToolUse for claim_ticket (or work_without_ticket, create_item or edit_night_shift) vouches for the call that follows it. */
 const CLAIM_HEARD_MS = 10 * 1000;
 const CLAIM_TOOL = /(?:^|[_.:/])claim_ticket$/;
 const NO_TICKET_TOOL = /(?:^|[_.:/])work_without_ticket$/;
 /** `tomrade claim <KEY>` in a shell: the claim an agent makes when its MCP connection is missing. */
 const CLAIM_COMMAND = /(?:^|[\s;&|(`])tomrade(?:\.cmd)?\s+claim\s+(?:--?\S+\s+)*([A-Za-z][A-Za-z0-9]*-\d+)\b/;
 const FILE_TOOL = /(?:^|[_.:/])create_item$/;
+const PLAN_TOOL = /(?:^|[_.:/])edit_night_shift$/;
 /** The tools that change files, under every agent's names; the shell tools; and the shell commands that write git history. */
 const WRITE_TOOL = /^(?:Edit|Write|MultiEdit|NotebookEdit|StrReplace|Delete|apply_patch|edit_file|write_file|create_file|str_replace_editor|str_replace_based_edit_tool)$/i;
 const SHELL_TOOL = /^(?:Bash|Shell|exec|exec_command|run_command|run_terminal_cmd|terminal)$/i;
@@ -118,6 +119,12 @@ export interface SessionMoment {
 /** What a change to a session touched: only what it is doing this moment, or where it stands (its state, ask, block, pane). */
 export type SessionChange = "doing" | "moved";
 
+/** Words for a session's agent, said once a session for each `key`. */
+export interface PromptNote {
+  key: string;
+  text: string;
+}
+
 export interface SessionsOptions {
   /** A hook that may begin or end a turn of an outside session, awaited before the hook is answered: what is in `cwd` is read as it is now. */
   onBoundary?(session: SessionView, event: "prompt" | "pre-tool" | "stop" | "session-end", cwd: string | null): Promise<void>;
@@ -132,6 +139,8 @@ export interface SessionsOptions {
   onEnded?(session: SessionView): void;
   /** The session just turned to the person for something — an approval, an answer — and says what. */
   onWaiting?(session: SessionView, ask: SessionAsk): void;
+  /** What plugins want the agent of a session the person drives to know as they speak to it. */
+  promptNotes?(session: SessionView): PromptNote[];
   /** The person spoke to the session for the first time, and said this. */
   onFirstPrompt?(session: SessionView, prompt: string): void;
   /** The agent stopped on a usage limit, lifting at `until` when it said; returns what the session's summary should say. */
@@ -247,6 +256,10 @@ const fileOf = (input: Record<string, unknown> | undefined): string => {
   return "";
 };
 
+/** A tool's input as one text, whatever order its keys came in: a hook and the call it announced are compared by it. */
+export const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)) ?? "";
+
 const within = (file: string, root: string): boolean => file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 
 /** The branch a checkout (or a worktree) is on, read from .git without running git; null when it cannot be told. */
@@ -344,6 +357,10 @@ export class Sessions {
   private readonly excusing = new Map<string, { projectId: string; at: number }>();
   /** A create_item each session's hooks announced, by the title it files. */
   private readonly filing = new Map<string, { projectId: string; title: string; at: number }>();
+  /** An edit_night_shift each session's hooks announced, by all it asks for. */
+  private readonly planning = new Map<string, { projectId: string; input: string; at: number }>();
+  /** The notes each session has heard with a prompt, by key, so each is said once. */
+  private readonly noted = new Map<string, Set<string>>();
   /** The herdr panes each session's hooks spoke from and did not end in, the latest last: one conversation can run in two. */
   private readonly panes = new Map<string, Set<string>>();
   /**
@@ -510,6 +527,18 @@ export class Sessions {
       else if (c.projectId === projectId && c.title === wanted && (!best || c.at > best.at)) best = { sessionId, at: c.at };
     }
     if (best) this.filing.delete(best.sessionId);
+    return best?.sessionId ?? null;
+  }
+
+  /** The session whose hooks just announced this very edit_night_shift call, if one did; the announcement is used up. */
+  planner(projectId: string, input: unknown): string | null {
+    const wanted = canonical(input);
+    let best: { sessionId: string; at: number } | null = null;
+    for (const [sessionId, c] of this.planning) {
+      if (Date.now() - c.at > CLAIM_HEARD_MS) this.planning.delete(sessionId);
+      else if (c.projectId === projectId && c.input === wanted && (!best || c.at > best.at)) best = { sessionId, at: c.at };
+    }
+    if (best) this.planning.delete(best.sessionId);
     return best?.sessionId ?? null;
   }
 
@@ -696,6 +725,7 @@ export class Sessions {
         if (p.hook_event_name === "SessionStart" && session.threadId === null && session.repoId && !session.itemIds.length && !session.withoutTicket) {
           context = openingText(this.standing(session, p));
         }
+        if (p.hook_event_name === "UserPromptSubmit" && session.threadId === null && !p.herdr) context = this.promptNotes(session);
         break;
       case "PreToolUse":
         Object.assign(patch, { state: "running", activity: p.tool_name ? describeTool(p.tool_name, p.tool_input) : null });
@@ -708,6 +738,7 @@ export class Sessions {
         if (p.tool_name && FILE_TOOL.test(p.tool_name) && typeof p.tool_input?.title === "string") {
           this.filing.set(sessionId, { projectId, title: p.tool_input.title.trim(), at: Date.now() });
         }
+        if (p.tool_name && PLAN_TOOL.test(p.tool_name)) this.planning.set(sessionId, { projectId, input: canonical(p.tool_input ?? {}), at: Date.now() });
         deny = this.ticketGate(session, p);
         break;
       case "PostToolUse":
@@ -760,6 +791,7 @@ export class Sessions {
       this.release(sessionId);
       this.panes.delete(sessionId);
       this.told.delete(sessionId);
+      this.noted.delete(sessionId);
       const ended = this.store.session(projectId, sessionId);
       if (ended) this.options.onEnded?.(ended);
       if (ended) this.options.onEnd?.(ended);
@@ -772,6 +804,16 @@ export class Sessions {
   /** Something for the session's agent from the person's side, said with its next answer that can carry words. */
   tell(sessionId: string, text: string): void {
     this.told.set(sessionId, text);
+  }
+
+  /** What plugins have for the agent of a session the person drives, beside their prompt: each note once a session. */
+  private promptNotes(session: SessionView): string | null {
+    const heard = this.noted.get(session.id) ?? new Set<string>();
+    const fresh = (this.options.promptNotes?.(session) ?? []).filter((note) => !heard.has(note.key));
+    if (!fresh.length) return null;
+    for (const note of fresh) heard.add(note.key);
+    this.noted.set(session.id, heard);
+    return fresh.map((note) => note.text).join("\n\n");
   }
 
   /** What waits to be told, used up by an event whose answer carries context (a start, a prompt, after a tool). */

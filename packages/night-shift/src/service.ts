@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Context, Service } from "cordis";
 import { z } from "zod";
-import { languageName, languageTag, type DeliverySubmission, type Item, type LanguageTag } from "@tomradex/domain";
+import { languageName, languageTag, type Author, type DeliverySubmission, type Item, type LanguageTag } from "@tomradex/domain";
 import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
 import type {} from "@tomradex/contributions";
-import type { StartOptions } from "@tomradex/code-link";
+import type { Caller, StartOptions } from "@tomradex/code-link";
 import type {} from "@tomradex/change-review";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/files";
@@ -20,6 +20,7 @@ import { HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, jud
 import { aheadFacts } from "./digest.js";
 import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js";
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
+import { askFirst, waitProblems, type AskFirst, type NewTicket, type Wait } from "./replan.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
 import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
@@ -93,7 +94,7 @@ export const NightShiftEdit = z.object({
 export type NightShiftEdit = z.input<typeof NightShiftEdit>;
 
 /**
- * A run an agent asked for, waiting on the person. It holds exactly what was shown to them, so a yes
+ * A run an agent asked for, or a change to the one going, waiting on the person. It holds exactly what was shown to them, so a yes
  * can start nothing else; another ask replaces it, and it lapses by itself. Nothing an agent can call answers it.
  */
 export interface ShiftProposal {
@@ -102,10 +103,27 @@ export interface ShiftProposal {
   tickets: { itemId: string; key: string; title: string }[];
   /** Where it runs, the agent, its permissions and its limits, in the person's language. */
   config: string[];
+  /** Set when it changes the run going instead of starting one: what it would do, a line each, in the person's language. */
+  change?: { shiftId: string; lines: string[] };
   /** All of it as one message, for a chat. */
   text: string;
   expiresAt: number;
 }
+
+/** A change to the run going as a session asks for it, its tickets named by id, or by `ref` where the change files them. */
+interface Replan {
+  create: NewTicket[];
+  add: string[];
+  waits: Wait[];
+  remove: { itemId: string; stop: boolean }[];
+  retry: string[];
+}
+
+/** What the agent of the person's own session hears with their next words while a run goes. */
+const RUN_GOING =
+  "Tomrade: an auto run is going in this project. When the person asks for something new that agents can do on their own, it goes into that run, unless they want it done in this session: look for tickets that cover it (find_similar) and for what it depends on (night_shift_status, get_item), then make one edit_night_shift call with the tickets to create, the ones to add and what waits on what, and tell them what changed. More of what this session already works on stays here, and so do questions.";
+
+const EDIT_NOTE = "It reaches the run at its next pass; night_shift_status shows the plan as it stands. Tell the person what changed.";
 
 /** A ticket the run is through with, however it went. */
 const SETTLED: ReadonlySet<TicketState> = new Set(["delivered", "done", "failed", "skipped"]);
@@ -264,7 +282,7 @@ export class NightShifts extends Service {
   private readonly arrivals = new Map<string, Arrival[]>();
   /** Submissions the run's model is reading now, so each is asked about once. */
   private readonly judging = new Set<string>();
-  private readonly proposals = new Map<string, { view: ShiftProposal; input: NightShiftInput; timer: ReturnType<typeof setTimeout> }>();
+  private readonly proposals = new Map<string, { view: ShiftProposal; go: (now: number) => NightShiftView | null; timer: ReturnType<typeof setTimeout> }>();
   /** Each project's last plan and what the model was shown for it; a failed one is not kept. */
   private readonly plans = new Map<string, { asked: string; answer: Promise<PlanAnswer> }>();
 
@@ -304,6 +322,12 @@ export class NightShifts extends Service {
     });
     // The run's settings already said what to do, and nobody is there to answer.
     this.home.on("agent/before-switch-offer", (thread) => (this.going.has(thread.projectId) && this.running(thread.projectId)?.tickets.some((t) => t.itemId === thread.itemId) ? true : undefined));
+    // The person's own sessions hear that a run is going, so new work they ask for can join it.
+    this.home.codeLink.promptNote(({ projectId, itemIds }) => {
+      const shift = this.going.has(projectId) ? this.running(projectId) : null;
+      if (!shift || shift.halt || shift.tickets.some((t) => itemIds.includes(t.itemId))) return null;
+      return { key: `night-shift:${shift.id}`, text: RUN_GOING };
+    });
     this.home.inject(["ipc"], (ctx) => {
       ctx.ipc.handle("nightShift.current", (projectId) => ctx.nightShift.current(projectId));
       ctx.ipc.handle("nightShift.list", (projectId, limit) => ctx.nightShift.list(projectId, limit));
@@ -799,21 +823,38 @@ export class NightShifts extends Service {
     const { parsed, tickets } = this.checked(projectId, input);
     this.dropProposal(projectId);
     const view: ShiftProposal = { id: randomUUID(), projectId, tickets: tickets.map(({ itemId, key, title }) => ({ itemId, key, title })), ...this.describe(projectId, parsed, tickets), expiresAt: now + PROPOSAL_MS };
-    const timer = setTimeout(() => this.dropProposal(projectId, view.id), PROPOSAL_MS);
-    timer.unref?.();
-    this.proposals.set(projectId, { view, input, timer });
-    this.home.emit("nightShift/changed", projectId);
     const w = NIGHT_SHIFT_WORDS(this.locale());
-    const answer = (yes: boolean) => {
-      this.decide(projectId, view.id, yes);
-      return w(yes ? "proposalStarted" : "proposalDeclined");
-    };
-    this.home.emit("nightShift/proposed", view, { title: w("proposalTitle"), yes: w("askYes"), no: w("askNo"), answer });
+    this.put(view, (at) => this.start(projectId, input, at), { title: w("proposalTitle"), yes: w("askYes"), started: w("proposalStarted"), declined: w("proposalDeclined") });
     return view;
   }
 
+  /** A session's change to the run going, put to the person because their word on it cannot be taken as given. */
+  private proposeChange(projectId: string, shiftId: string, lines: string[], make: () => void, now = Date.now()): ShiftProposal {
+    this.dropProposal(projectId);
+    const w = NIGHT_SHIFT_WORDS(this.locale());
+    const view: ShiftProposal = { id: randomUUID(), projectId, tickets: [], config: [], change: { shiftId, lines }, text: [w("askEdit"), ...lines].join("\n"), expiresAt: now + PROPOSAL_MS };
+    this.put(view, () => (make(), this.current(projectId)), { title: w("changeTitle"), yes: w("editYes"), started: w("changeMade"), declined: w("changeDeclined") });
+    return view;
+  }
+
+  /** Holds what the person was shown until they answer it, and lets it be answered wherever they are. */
+  private put(view: ShiftProposal, go: (now: number) => NightShiftView | null, say: { title: string; yes: string; started: string; declined: string }): void {
+    const { projectId } = view;
+    const timer = setTimeout(() => this.dropProposal(projectId, view.id), PROPOSAL_MS);
+    timer.unref?.();
+    this.proposals.set(projectId, { view, go, timer });
+    this.home.emit("nightShift/changed", projectId);
+    const answer = (yes: boolean) => {
+      this.decide(projectId, view.id, yes);
+      return yes ? say.started : say.declined;
+    };
+    this.home.emit("nightShift/proposed", view, { title: say.title, yes: say.yes, no: NIGHT_SHIFT_WORDS(this.locale())("askNo"), answer });
+  }
+
+  /** A change to a run that has ended since is no longer anyone's to answer. */
   proposal(projectId: string): ShiftProposal | null {
-    return this.proposals.get(projectId)?.view ?? null;
+    const view = this.proposals.get(projectId)?.view ?? null;
+    return view?.change && this.running(projectId)?.id !== view.change.shiftId ? null : view;
   }
 
   private dropProposal(projectId: string, id?: string): void {
@@ -829,7 +870,7 @@ export class NightShifts extends Service {
     const held = this.proposals.get(projectId);
     if (!held || held.view.id !== id || held.view.expiresAt <= now) throw new Error(NIGHT_SHIFT_WORDS(this.locale())("proposalGone"));
     this.dropProposal(projectId);
-    return yes ? this.start(projectId, held.input, now) : null;
+    return yes ? held.go(now) : null;
   }
 
   /** A ticket as a run takes it, or why it cannot, in the person's language. */
@@ -889,6 +930,137 @@ export class NightShifts extends Service {
     for (const itemId of Object.keys(nodes)) if (inRun.get(itemId)!.state !== "queued") problems.push(w("nodeBegun", { key: inRun.get(itemId)!.key }));
     if (problems.length) throw new Error(w("editRefused", { problems: problems.join("; ") }));
     return { shift, change: { add, remove: parsed.remove, nodes, retry } };
+  }
+
+  /**
+   * All a session's change asks for, checked against the run and the backlog as they stand, with nothing written: the
+   * change in the person's words, and why they are asked first, if they are. Throws with every problem at once.
+   */
+  private checkedReplan(projectId: string, id: string, change: Replan, caller: Caller | null): { lines: string[]; reasons: AskFirst[] } {
+    const w = NIGHT_SHIFT_WORDS(this.locale());
+    const { shift, change: edit } = this.checkedEdit(projectId, id, change);
+    const made = new Map(change.create.map((ticket) => [ticket.ref, ticket]));
+    const inRun = new Map(shift.tickets.map((t) => [t.itemId, t]));
+    const items = new Map<string, Item | null>();
+    const itemOf = (itemId: string) => {
+      if (!items.has(itemId)) items.set(itemId, this.home.items.get(projectId, itemId));
+      return items.get(itemId) ?? null;
+    };
+    const named = (one: string) => (made.has(one) ? `“${made.get(one)!.title}”` : (itemOf(one)?.key ?? one));
+    const problems: string[] = [];
+    if (made.size !== change.create.length) problems.push(w("refTwice"));
+    const titles = change.create.map((ticket) => ticket.title.toLowerCase());
+    if (new Set(titles).size !== titles.length) problems.push(w("titleTwice"));
+    for (const ticket of change.create) if (ticket.boardId && !contract(this.home, "boards")?.get(projectId, ticket.boardId)) problems.push(w("boardGone", { id: ticket.boardId }));
+    const leaving = new Set(change.remove.map((r) => r.itemId));
+    const joining = new Set([...made.keys(), ...change.add, ...change.retry]);
+    problems.push(...waitProblems(change.waits, {
+      blockedBy: (one) => itemOf(one)?.blockedBy ?? [],
+      open: (one) => made.has(one) || !["done", "cancelled"].includes(itemOf(one)?.status ?? "done"),
+      standing: (one) => (joining.has(one) ? "queued" : leaving.has(one) || !inRun.has(one) ? "out" : inRun.get(one)!.state === "queued" ? "queued" : "begun")
+    }).map(({ wait, problem }) => w(`wait_${problem}`, { ticket: named(wait.ticket), on: named(wait.on) })));
+    for (const on of new Set(change.waits.filter((wait) => !itemOf(wait.ticket)?.blockedBy.includes(wait.on)).map((wait) => wait.on))) {
+      const item = itemOf(on);
+      if (item?.kind === "epic") problems.push(w("takeEpic", { key: item.key }));
+      // The dependency is written on the ticket that comes first, and an agent may not write on one the person locked.
+      else if (item?.humanLocked) problems.push(w("waitLocked", { key: item.key }));
+    }
+    if (problems.length) throw new Error(w("editRefused", { problems: problems.join("; ") }));
+
+    const inbox = contract(this.home, "inbox");
+    const going = [...change.add, ...change.retry];
+    const stopped = change.remove.filter((r) => inRun.get(r.itemId)?.state !== "queued");
+    const reasons = askFirst({
+      outside: (change.create.length > 0 && !!caller?.outside) || going.some((itemId) => { const item = itemOf(itemId); return !!item && !!inbox?.fromOutside(item); }),
+      stops: stopped.length > 0,
+      starts: change.create.length + going.length > 0,
+      unknown: !caller,
+      unasked: !!caller && !caller.asked
+    });
+    const lines = [
+      ...change.create.map((ticket) => w("editCreates", { title: ticket.title })),
+      ...edit.add.map((t) => w("editAdds", { key: t.key, title: t.title })),
+      ...change.retry.map((itemId) => w("editRetries", { key: inRun.get(itemId)!.key, title: inRun.get(itemId)!.title })),
+      ...change.waits.map((wait) => w("editWaits", { ticket: named(wait.ticket), on: named(wait.on) })),
+      ...change.remove.map((r) => { const t = inRun.get(r.itemId)!; return w(t.state === "queued" ? "editRemoves" : "editStops", { key: t.key, title: t.title }); })
+    ];
+    return { lines, reasons };
+  }
+
+  /** The backlog has it already: that ticket joins, not a second one. */
+  private async refuseDuplicates(projectId: string, create: readonly NewTicket[]): Promise<void> {
+    const w = NIGHT_SHIFT_WORDS(this.locale());
+    const known = await Promise.all(create.map(async (ticket) => ({ ticket, same: await this.duplicateOf(projectId, ticket) })));
+    const problems = known.flatMap(({ ticket, same }) => (same ? [w("createKnown", { title: ticket.title, key: same.key, known: same.title })] : []));
+    if (problems.length) throw new Error(w("editRefused", { problems: problems.join("; ") }));
+  }
+
+  /** The kind of work and the playbook an agent's new ticket gets, as `create_item` picks them; the pick is only advice. */
+  private async recommended(projectId: string, change: Replan): Promise<Replan & { create: (NewTicket & { playbookId?: string | null })[] }> {
+    const create = await Promise.all(change.create.map(async (ticket) => {
+      const pick = await this.home.agent.recommendPlaybook(projectId, ticket, { keywordsOnly: true }).catch(() => null);
+      return { ...ticket, ...(pick ? { playbookId: pick.playbookId, workType: ticket.workType ?? pick.workType } : {}) };
+    }));
+    return { ...change, create };
+  }
+
+  /**
+   * Makes a session's change: the new tickets, the dependencies and the edit land together or not at all. Checked again
+   * here, since the run and the backlog may have moved on since it was asked for; `asked` is what the person was asked
+   * about, and a change that has come to need more of their word than that is not made.
+   */
+  private replan(projectId: string, id: string, change: Replan & { create: (NewTicket & { playbookId?: string | null })[] }, by: Author, caller: Caller | null, asked: readonly AskFirst[]) {
+    const { items } = this.home;
+    const { reasons } = this.checkedReplan(projectId, id, change, caller);
+    if (reasons.some((reason) => !asked.includes(reason))) throw new Error(NIGHT_SHIFT_WORDS(this.locale())("editMoved"));
+    const shift = this.running(projectId)!;
+    const keyOf = (itemId: string) => items.get(projectId, itemId)?.key ?? itemId;
+    return this.home.db.for(projectId).transaction(() => {
+      const home = shift.tickets.map((t) => items.get(projectId, t.itemId)?.boardId).find((boardId) => !!boardId);
+      const ids = new Map<string, string>();
+      const created = change.create.map(({ ref, boardId, body, ...ticket }) => {
+        const board = boardId ?? home;
+        if (!board) throw new Error("edit_night_shift: say which workstream a new ticket goes in (boardId): the run's own tickets are gone");
+        const item = items.create({ ...ticket, body, projectId, boardId: board, status: "todo", by });
+        // Who asked could not be told, so neither can what they had read.
+        if (caller?.outside ?? true) contract(this.home, "inbox")?.markOutside(item);
+        ids.set(ref, item.id);
+        return { ref, key: item.key, title: item.title };
+      });
+      const idOf = (one: string) => ids.get(one) ?? one;
+      const waits = change.waits.map((wait) => ({ ticket: idOf(wait.ticket), on: idOf(wait.on) }));
+      for (const on of new Set(waits.map((wait) => wait.on))) {
+        const { blocks } = items.get(projectId, on)!;
+        const fresh = waits.filter((wait) => wait.on === on && !blocks.includes(wait.ticket)).map((wait) => wait.ticket);
+        if (fresh.length) items.update(projectId, on, { blocks: [...blocks, ...new Set(fresh)] }, by);
+      }
+      const joining = [...ids.values(), ...change.add];
+      if (joining.length + change.remove.length + change.retry.length) this.edit(projectId, id, { add: joining, remove: change.remove, retry: change.retry });
+      else this.kick(0);
+      const waiting = [...new Set([...joining, ...change.retry, ...waits.map((wait) => wait.ticket)])];
+      const stillWaitsOn = this.unworked(shift, waiting, new Set([...joining, ...change.retry]), new Set(change.remove.map((r) => r.itemId)));
+      return {
+        ...(created.length ? { created } : {}),
+        added: change.add.map(keyOf),
+        removed: change.remove.map((r) => keyOf(r.itemId)),
+        ...(change.retry.length ? { retried: change.retry.map(keyOf) } : {}),
+        ...(waits.length ? { waits: waits.map((wait) => ({ ticket: keyOf(wait.ticket), on: keyOf(wait.on) })) } : {}),
+        ...(stillWaitsOn.length ? { stillWaitsOn } : {})
+      };
+    });
+  }
+
+  /** What tickets of the plan wait on that nobody works on, so the wait would not end by itself. */
+  private unworked(shift: NightShift, waiting: readonly string[], joining: ReadonlySet<string>, leaving: ReadonlySet<string>): { ticket: string; on: string; title: string; why: string }[] {
+    return waiting.flatMap((itemId) => {
+      const item = this.home.items.get(shift.projectId, itemId);
+      return this.openBlockers(shift, item).flatMap((blocker) => {
+        const inRun = shift.tickets.find((t) => t.itemId === blocker.itemId);
+        const stopped = !!inRun && (inRun.state === "failed" || inRun.state === "skipped" || inRun.state === "needs-you");
+        if (joining.has(blocker.itemId) || blocker.elsewhere || (inRun && !stopped && !leaving.has(blocker.itemId))) return [];
+        return [{ ticket: item!.key, on: blocker.key, title: this.home.items.get(shift.projectId, blocker.itemId)?.title ?? "", why: stopped ? "it stopped in this run: retry it, or the person takes it" : "it is outside the run and nobody works on it: add it if an agent can do it, else tell the person it is theirs" }];
+      });
+    });
   }
 
   /** Why a ticket of the run cannot go back in its queue, in the person's language; null when it can. */
@@ -1372,9 +1544,21 @@ export class NightShifts extends Service {
         kit: "night-shift",
         title: "Change the auto run's plan",
         description:
-          "Changes the plan of the auto run going now: tickets join it or leave it, one that stopped goes back in its queue, and the run goes on with the rest. This is how a changed goal reaches a run. Stop it and ask for a new one only when an edit would serve worse: hardly a ticket of the plan stays, or the run's own settings (where it runs, the agent, the limits, merging) must change, which an edit cannot do. Add with a ticket every open ticket it waits on that an agent can do, as for start_night_shift. The person is asked first and you cannot answer for them; where nobody can be asked, tickets can only leave, and only on the user's word. A ticket not begun leaves quietly; one at work leaves only with stop, which ends its agent and keeps its branch; one already settled stays as the run's record. retry puts a ticket of the run that stopped short of a delivery (failed, taken off, or waiting on the person with no question open) back in the queue: it keeps its branch and its conversation, waits while anything it depends on is open, and goes on by itself after that. Use it when what should happen later is already known, such as \"restart A once B is done\": update_item on B, with blocks set to everything B already blocks plus A (the list is replaced); then, in one edit_night_shift call, retry A and add B unless it is in the run or already at work. Nothing then has to remember to come back.",
+          "Changes the plan of the auto run going now, in one call and all or nothing: files new tickets (create) and puts them in the run, adds ones that exist (add), records what waits on what (waits), takes tickets off (remove), puts stopped ones back in the queue (retry). This is how something new the person wants reaches a run. First look: find_similar for tickets that cover it, get_item and night_shift_status for what they depend on. Then pass everything the goal needs, with each open ticket it waits on that an agent can do; order alone holds nothing back, only waits does. The change is made at once; tell the person what changed, and which tickets need them (stillWaitsOn names those outside the run). The person is asked first, and you cannot answer for them, when a ticket carries an outsider's text, when an agent at work would stop, or when their word cannot be seen. A ticket not begun leaves quietly; one at work leaves only with stop, which keeps its branch; a settled one stays as the run's record. retry is for a ticket that stopped short of a delivery: it keeps its branch and conversation and goes on once nothing it waits on is open, so \"restart A once B is done\" is one call: retry A, add B unless it is in the run, waits A on B. Stop the run and ask for a new one only when hardly a ticket of the plan stays, or the run's own settings (where it runs, the agent, the limits, merging) must change.",
         input: z.object({
+          create: z.array(z.object({
+            ref: z.string().trim().min(1).max(40).describe('A name for it within this call, for waits, e.g. "api"'),
+            title: z.string().trim().min(1).max(200),
+            body: z.string().trim().min(1).max(20_000).describe("The outcome and its acceptance criteria: all its agent has to go on"),
+            workType: z.enum(["coding", "general"]).optional(),
+            priority: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional(),
+            boardId: z.string().min(1).optional().describe("Its workstream; absent, that of the run's first ticket")
+          })).max(20).optional().describe("Tickets to file and put in the run; none that the backlog already has"),
           add: z.array(z.string().min(1)).max(50).optional().describe('Keys of tickets to join the run, e.g. ["TOM-44"]'),
+          waits: z.array(z.object({
+            ticket: z.string().trim().min(1).describe("The one that waits: a ref, or the key of a ticket of the run not begun"),
+            on: z.string().trim().min(1).describe("The one that must land first: a ref or a key")
+          })).max(100).optional().describe("Dependencies to record, beside those the tickets have"),
           remove: z.array(z.string().min(1)).max(50).optional().describe("Keys of tickets to take off the plan"),
           retry: z.array(z.string().min(1)).max(50).optional().describe("Keys of tickets of this run that stopped, to put back in its queue"),
           stop: z.boolean().optional().describe("Only when the user said so: end the agent at work on a ticket being removed"),
@@ -1384,34 +1568,32 @@ export class NightShifts extends Service {
           const projectId = requireProjectId("edit_night_shift", args.projectId, inv);
           const shift = this.running(projectId);
           if (!shift) throw new Error("No auto run is going in this project: ask to start one with start_night_shift");
-          const change = { add: (args.add ?? []).map((key) => keyToId(projectId, key)), remove: (args.remove ?? []).map((key) => ({ itemId: keyToId(projectId, key), stop: args.stop ?? false })), retry: (args.retry ?? []).map((key) => keyToId(projectId, key)) };
-          if (!change.add.length && !change.remove.length && !change.retry.length) throw new Error("edit_night_shift: name a ticket to add, to remove or to retry");
-          const checked = this.checkedEdit(projectId, shift.id, change).change;
-          const keyOf = (itemId: string) => shift.tickets.find((t) => t.itemId === itemId)!.key;
-          const retried = (checked.retry ?? []).map(keyOf);
-          const result = { added: checked.add.map((t) => t.key), removed: change.remove.map((r) => keyOf(r.itemId)), ...(retried.length ? { retried } : {}) };
-          if (!inv.ask) {
-            // Joining or going on starts agents, which is the person's to allow; leaving only narrows what they allowed.
-            if (checked.add.length || retried.length) return { changed: false, why: "Nobody can be asked here, so tickets cannot join the run or go back in its queue from this session: the person does that in the Auto run window. Taking tickets off works here, on their word." };
-            this.edit(projectId, shift.id, change);
-            return { changed: true, ...result };
-          }
+          const caller = this.home.codeLink.callerOf(projectId, inv, args);
+          const own = caller?.working.find((itemId) => caller.started || shift.tickets.some((t) => t.itemId === itemId));
+          if (own) throw new Error(`edit_night_shift: this session works on ${this.home.items.get(projectId, own)?.key ?? "a ticket"}, so it does not change the run. When its own ticket has to wait, it calls wait_for_ticket; other work it finds goes in with report_finding.`);
+          const refs = new Set((args.create ?? []).map((made) => made.ref));
+          const change: Replan = {
+            create: args.create ?? [],
+            add: (args.add ?? []).map((key) => keyToId(projectId, key)),
+            waits: (args.waits ?? []).map((wait) => ({ ticket: refs.has(wait.ticket) ? wait.ticket : keyToId(projectId, wait.ticket), on: refs.has(wait.on) ? wait.on : keyToId(projectId, wait.on) })),
+            remove: (args.remove ?? []).map((key) => ({ itemId: keyToId(projectId, key), stop: args.stop ?? false })),
+            retry: (args.retry ?? []).map((key) => keyToId(projectId, key))
+          };
+          if (!Object.values(change).some((part) => part.length)) throw new Error("edit_night_shift: name a ticket to create, to add, to remove or to retry, or what waits on what");
+          const { lines, reasons } = this.checkedReplan(projectId, shift.id, change, caller);
+          await this.refuseDuplicates(projectId, change.create);
+          const filed = await this.recommended(projectId, change);
+          const make = () => this.replan(projectId, shift.id, filed, inv.by, caller, reasons);
+          if (!reasons.length) return { changed: true, ...make(), note: EDIT_NOTE };
           const w = NIGHT_SHIFT_WORDS(this.locale());
-          const lines = [
-            ...checked.add.map((t) => w("editAdds", { key: t.key, title: t.title })),
-            ...(checked.retry ?? []).map((itemId) => {
-              const t = shift.tickets.find((x) => x.itemId === itemId)!;
-              return w("editRetries", { key: t.key, title: t.title });
-            }),
-            ...change.remove.map((r) => {
-              const t = shift.tickets.find((x) => x.itemId === r.itemId)!;
-              return w(t.state === "queued" ? "editRemoves" : "editStops", { key: t.key, title: t.title });
-            })
-          ];
-          if ((await inv.ask([w("askEdit"), ...lines].join("\n"), [w("editYes"), w("askNo")])) !== w("editYes")) return { changed: false, why: "The person said no. The plan stays as it was." };
+          const why = reasons.map((reason) => w(`askFirst_${reason}`));
+          if (!inv.ask) {
+            const proposal = this.proposeChange(projectId, shift.id, [...lines, ...why], () => void make());
+            return { changed: false, awaiting: "the person", asked: proposal.text, expiresAt: new Date(proposal.expiresAt).toISOString(), note: "Nothing has changed and you cannot make it so: tell the person it waits for their word, in the app or in their direct chat. If they want anything different, call this again; that replaces what they were asked." };
+          }
+          if ((await inv.ask([w("askEdit"), ...lines, "", ...why].join("\n"), [w("editYes"), w("askNo")])) !== w("editYes")) return { changed: false, why: "The person said no. The plan stays as it was." };
           // The run moved on while they read: the change is checked again as it is made.
-          this.edit(projectId, shift.id, change);
-          return { changed: true, ...result, note: "It reaches the run at its next pass; night_shift_status shows the plan as it stands." };
+          return { changed: true, ...make(), note: EDIT_NOTE };
         }
       })
     );
