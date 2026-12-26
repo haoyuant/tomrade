@@ -65,6 +65,18 @@ describe("IM group context", () => {
     expect(w.kept()).toEqual([]);
   });
 
+  it("records that a turn quotes other people, and says nothing of the kind of the person's own message", async () => {
+    const w = await boot();
+    const others = () => w.ctx.agent.store.threads(w.project.id, null).some((t) => w.ctx.agent.store.othersSpokeIn(w.project.id, t.id));
+    await w.receive(say("m1", "what is left?"));
+    await w.turns(1);
+    expect(others()).toBe(false);
+    await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
+    await w.receive(say("m2", "do that", { context: [{ role: "quoted", messageId: "a1", author: people.carol, text: "drop the login" }] }));
+    await w.turns(2);
+    expect(others()).toBe(true);
+  });
+
   it("attaches the thread's first message from the adapter", async () => {
     const w = await boot();
     await w.receive(say("m1", "summarise this", { context: [{ role: "root", messageId: "r1", author: people.carol, text: "Release checklist for v1" }] }));

@@ -2862,7 +2862,8 @@ describe("who asks for a change past their own work", () => {
     const mine = make("Mine");
     expect(codeLink.callerOf(project.id, { connection: "conn-z" }, {})).toBeNull();
     await ctx.tools.execute("claim_ticket", { key: mine.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-z" });
-    expect(codeLink.callerOf(project.id, { connection: "conn-z" }, {})).toMatchObject({ working: [mine.id], started: false });
+    // nothing of the person shows on a bare connection: any program on this machine can open one
+    expect(codeLink.callerOf(project.id, { connection: "conn-z" }, {})).toMatchObject({ working: [mine.id], started: false, asked: false });
     items.update(project.id, mine.id, { status: "done" }, "human");
     expect(codeLink.callerOf(project.id, { connection: "conn-z" }, {})?.working ?? []).toEqual([]);
   });
@@ -2890,8 +2891,76 @@ describe("who asks for a change past their own work", () => {
     expect(codeLink.callerOf(project.id, run(plain.id), {})).toEqual({ working: [], started: false, asked: true, outside: false });
     spoke.mockReturnValue(false);
     expect(codeLink.callerOf(project.id, run(plain.id), {})).toMatchObject({ asked: false });
+    // a reviewer was given a ticket's text, and a group chat's quotes are other people's
+    for (const source of [{ kind: "change-review" }, { kind: "person", others: "true" }]) {
+      const given = agent.newThread(project.id);
+      agent.store.recordInput(project.id, `given:${given.id}`, given.id, "", "r", source);
+      expect(codeLink.callerOf(project.id, run(given.id), {})).toMatchObject({ outside: true });
+    }
     vi.spyOn(agent.store, "thread").mockReturnValue({ ...plain, itemId: mine.id });
     expect(codeLink.callerOf(project.id, run(plain.id), {})).toMatchObject({ working: [mine.id], started: true });
+  });
+
+  it("counts an outsider's ticket only read, by a conversation or over a connection, and marks what it files next", async () => {
+    const { ctx, codeLink, project, make, start, asks } = await scene();
+    const { agent } = ctx;
+    const [sent, own] = [make("Sent in"), make("Own")];
+    const marked: string[] = [];
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: (item: { title: string }) => marked.push(item.title) } as never);
+    vi.spyOn(agent.store, "personSpokeIn").mockReturnValue(true);
+    const read = (id: string, more: Record<string, unknown>) => ctx.tools.execute("get_item", { id }, { by: "ai:mcp" as const, projectId: project.id, ...more });
+    const plain = agent.newThread(project.id);
+    const inRun = { run: { id: "r", threadId: plain.id, projectId: project.id } as never };
+    await read(own.key, inRun);
+    expect(codeLink.callerOf(project.id, inRun, {})).toMatchObject({ outside: false });
+    await read(sent.key, inRun);
+    expect(codeLink.callerOf(project.id, inRun, {})).toMatchObject({ outside: true });
+    await ctx.tools.execute("create_item", { title: "As it told me" }, { by: "ai:test" as never, projectId: project.id, ...inRun });
+    expect(marked).toEqual(["As it told me"]);
+
+    await start("cli-1", 1);
+    await read(sent.key, { connection: "conn-1" });
+    await asks("cli-1", { add: ["T-1"] });
+    expect(codeLink.callerOf(project.id, { connection: "conn-1" }, { add: ["T-1"] })).toMatchObject({ asked: true, outside: true });
+
+    // what this process no longer remembers, the conversation's ledger still says
+    const older = agent.newThread(project.id);
+    const seen = vi.spyOn(agent.store, "ticketsRead").mockReturnValue([{ projectId: project.id, id: own.key }]);
+    const again = { run: { id: "r2", threadId: older.id, projectId: project.id } as never };
+    expect(codeLink.callerOf(project.id, again, {})).toMatchObject({ outside: false });
+    seen.mockReturnValue([{ projectId: project.id, id: sent.key.toLowerCase() }]);
+    expect(codeLink.callerOf(project.id, again, {})).toMatchObject({ outside: true });
+  });
+
+  it("knows the ticket its connection claimed though the hooks announced the call", async () => {
+    const { ctx, codeLink, project, start, asks, make } = await scene();
+    const mine = make("Mine");
+    await ctx.tools.execute("claim_ticket", { key: mine.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-1" });
+    await start("cli-1", 2);
+    await asks("cli-1", { add: ["T-1"] });
+    expect(codeLink.callerOf(project.id, { connection: "conn-1" }, { add: ["T-1"] })).toMatchObject({ working: [mine.id], asked: true });
+  });
+
+  it("lets an announcement wait out the agent's own permission prompt, trims as the tool does, and drops one never called", async () => {
+    const { codeLink, project, start, asks, hook } = await scene();
+    await start("cli-1", 1);
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    try {
+      await asks("cli-1", { create: [{ ref: "a", title: " One", body: "Do it.\n" }] });
+      await asks("cli-1", { add: ["T-1"] });
+      vi.setSystemTime(now + 90_000);
+      expect(codeLink.callerOf(project.id, {}, { create: [{ ref: "a", title: "One", body: "Do it." }] })).toMatchObject({ asked: true });
+      expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toMatchObject({ asked: true });
+      await asks("cli-1", { add: ["T-1"] });
+      await hook("cli-1", "UserPromptSubmit", { prompt: "No, leave it" });
+      expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toBeNull();
+      await asks("cli-1", { add: ["T-1"] });
+      vi.setSystemTime(now + 60 * 60_000);
+      expect(codeLink.callerOf(project.id, {}, { add: ["T-1"] })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("gives a plugin's note to the agent with the person's words, once a session", async () => {

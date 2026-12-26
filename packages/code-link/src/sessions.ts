@@ -29,8 +29,10 @@ export const END_AFTER_MS = 60 * 60 * 1000;
 const PANE_RECHECK_MS = 60_000;
 /** How long after a hook spoke herdr's reading of the screen is left unsaid. */
 export const HERDR_YIELD_MS = 30 * 1000;
-/** How long a PreToolUse for claim_ticket (or work_without_ticket, create_item or edit_night_shift) vouches for the call that follows it. */
+/** How long a PreToolUse for claim_ticket (or work_without_ticket or create_item) vouches for the call that follows it. */
 const CLAIM_HEARD_MS = 10 * 1000;
+/** The same for edit_night_shift, whose whole input is matched: long enough to read it in the agent's own permission prompt first. */
+const PLAN_HEARD_MS = 10 * 60 * 1000;
 const CLAIM_TOOL = /(?:^|[_.:/])claim_ticket$/;
 const NO_TICKET_TOOL = /(?:^|[_.:/])work_without_ticket$/;
 /** `tomrade claim <KEY>` in a shell: the claim an agent makes when its MCP connection is missing. */
@@ -256,9 +258,9 @@ const fileOf = (input: Record<string, unknown> | undefined): string => {
   return "";
 };
 
-/** A tool's input as one text, whatever order its keys came in: a hook and the call it announced are compared by it. */
+/** A tool's input as one text, whatever order its keys came in and whatever space surrounds its strings, which the tool trims: a hook and the call it announced are compared by it. */
 export const canonical = (value: unknown): string =>
-  JSON.stringify(value, (_key, v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)) ?? "";
+  JSON.stringify(value, (_key, v: unknown) => (typeof v === "string" ? v.trim() : v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)) ?? "";
 
 const within = (file: string, root: string): boolean => file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 
@@ -358,7 +360,7 @@ export class Sessions {
   /** A create_item each session's hooks announced, by the title it files. */
   private readonly filing = new Map<string, { projectId: string; title: string; at: number }>();
   /** An edit_night_shift each session's hooks announced, by all it asks for. */
-  private readonly planning = new Map<string, { projectId: string; input: string; at: number }>();
+  private readonly planning = new Map<string, { sessionId: string; projectId: string; input: string; at: number }>();
   /** The notes each session has heard with a prompt, by key, so each is said once. */
   private readonly noted = new Map<string, Set<string>>();
   /** The herdr panes each session's hooks spoke from and did not end in, the latest last: one conversation can run in two. */
@@ -533,13 +535,18 @@ export class Sessions {
   /** The session whose hooks just announced this very edit_night_shift call, if one did; the announcement is used up. */
   planner(projectId: string, input: unknown): string | null {
     const wanted = canonical(input);
-    let best: { sessionId: string; at: number } | null = null;
-    for (const [sessionId, c] of this.planning) {
-      if (Date.now() - c.at > CLAIM_HEARD_MS) this.planning.delete(sessionId);
-      else if (c.projectId === projectId && c.input === wanted && (!best || c.at > best.at)) best = { sessionId, at: c.at };
+    let best: { sessionId: string; at: number; key: string } | null = null;
+    for (const [key, c] of this.planning) {
+      if (Date.now() - c.at > PLAN_HEARD_MS) this.planning.delete(key);
+      else if (c.projectId === projectId && c.input === wanted && (!best || c.at > best.at)) best = { sessionId: c.sessionId, at: c.at, key };
     }
-    if (best) this.planning.delete(best.sessionId);
+    if (best) this.planning.delete(best.key);
     return best?.sessionId ?? null;
+  }
+
+  /** What a session announced and never called, refused in its own prompt say, vouches for nothing once its turn is over. */
+  private unplanned(sessionId: string): void {
+    for (const [key, c] of this.planning) if (c.sessionId === sessionId) this.planning.delete(key);
   }
 
   /**
@@ -738,7 +745,10 @@ export class Sessions {
         if (p.tool_name && FILE_TOOL.test(p.tool_name) && typeof p.tool_input?.title === "string") {
           this.filing.set(sessionId, { projectId, title: p.tool_input.title.trim(), at: Date.now() });
         }
-        if (p.tool_name && PLAN_TOOL.test(p.tool_name)) this.planning.set(sessionId, { projectId, input: canonical(p.tool_input ?? {}), at: Date.now() });
+        if (p.tool_name && PLAN_TOOL.test(p.tool_name)) {
+          const input = canonical(p.tool_input ?? {});
+          this.planning.set(`${sessionId}\0${input}`, { sessionId, projectId, input, at: Date.now() });
+        }
         deny = this.ticketGate(session, p);
         break;
       case "PostToolUse":
@@ -783,6 +793,7 @@ export class Sessions {
       patch.state = "error";
       delete patch.summary;
     }
+    if (["UserPromptSubmit", "Stop", "StopFailure", "SessionEnd"].includes(p.hook_event_name ?? "")) this.unplanned(sessionId);
     const turned = patch.state === "waiting" && !!patch.ask && !(session.state === "waiting" && sameAsk(session.ask, patch.ask));
     this.touch(projectId, sessionId, patch);
     if (turned) this.options.onWaiting?.(this.store.session(projectId, sessionId) ?? session, patch.ask!);
@@ -808,6 +819,8 @@ export class Sessions {
 
   /** What plugins have for the agent of a session the person drives, beside their prompt: each note once a session. */
   private promptNotes(session: SessionView): string | null {
+    // These drop what a prompt's hook answers; the MCP instructions tell them what a note would.
+    if (["cursor", "opencode", "pi"].includes(session.agent)) return null;
     const heard = this.noted.get(session.id) ?? new Set<string>();
     const fresh = (this.options.promptNotes?.(session) ?? []).filter((note) => !heard.has(note.key));
     if (!fresh.length) return null;

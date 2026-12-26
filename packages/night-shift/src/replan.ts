@@ -44,6 +44,7 @@ export function waitProblems(waits: readonly Wait[], facts: PlanFacts): { wait: 
     return false;
   };
   return waits.flatMap((wait) => {
+    if (facts.blockedBy(wait.ticket).includes(wait.on)) return [];
     const standing = facts.standing(wait.ticket);
     const problem: WaitProblem | null = standing === "out" ? "elsewhere" : standing === "begun" ? "begun" : !facts.open(wait.on) ? "closed" : reaches(wait.on, wait.ticket) ? "cycle" : null;
     if (problem) return [{ wait, problem }];
@@ -56,12 +57,12 @@ export function waitProblems(waits: readonly Wait[], facts: PlanFacts): { wait: 
 export type AskFirst = "outside" | "stops" | "unknown" | "unasked";
 
 export interface ChangeRisk {
-  /** An outsider's words would reach an agent: a ticket of theirs joins or goes on, or one is filed by an agent that has read them. */
+  /** An outsider's words would reach an agent: a ticket of theirs joins or goes on, or the one who asks has read them, and any ticket it files or names may carry them by now. */
   outside: boolean;
   /** It ends an agent at work. */
   stops: boolean;
-  /** It sets agents going: a ticket joins, or goes back in the queue. */
-  starts: boolean;
+  /** It does more than take tickets off: one joins, goes back in the queue, or is made to wait. */
+  reaches: boolean;
   /** Who asks could not be told. */
   unknown: boolean;
   /** The turn that asks is not the person's: a wake-up or a schedule began it. */
@@ -72,7 +73,19 @@ export function askFirst(risk: ChangeRisk): AskFirst[] {
   return [
     ...(risk.outside ? ["outside" as const] : []),
     ...(risk.stops ? ["stops" as const] : []),
-    ...(risk.unknown && risk.starts ? ["unknown" as const] : []),
+    ...(risk.unknown && risk.reaches ? ["unknown" as const] : []),
     ...(risk.unasked ? ["unasked" as const] : [])
   ];
+}
+
+/** An agent's text on one line of what the person is asked, where it can neither pass for a line of its own nor hide where a link goes. */
+export const plain = (text: string): string =>
+  text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().replaceAll("](", "] (");
+
+const EXCERPT = 300;
+
+/** The start of a new ticket's description, and how much more of it there is: the person cannot open a ticket that is not filed. */
+export function excerpt(body: string): { text: string; more: number } {
+  const all = [...plain(body)];
+  return all.length > EXCERPT ? { text: `${all.slice(0, EXCERPT).join("")}…`, more: all.length - EXCERPT } : { text: all.join(""), more: 0 };
 }
