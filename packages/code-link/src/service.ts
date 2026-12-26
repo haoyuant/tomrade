@@ -691,8 +691,11 @@ export class CodeLink extends Service implements CodeLinkReader {
 
     this.home.inject(["tools"], (ctx) => {
       ctx.on("tools/pre-execute", async (call, next) => {
-        if (call.name === "update_item") this.keepWords(call);
-        return next();
+        const theirs = call.name === "update_item" ? this.keepWords(call) : null;
+        const result = await next();
+        // Some are known by a line of their description alone, which may be the one that went.
+        if (theirs) contract(this.home, "inbox")?.markOutside(theirs);
+        return result;
       });
       // A ticket an agent files while it holds none is the one it works: the terminal it speaks from takes it, so
       // the sidebar names the ticket at once and the calls that name it later reach that session.
@@ -1797,19 +1800,20 @@ export class CodeLink extends Service implements CodeLinkReader {
   /**
    * An agent that read an outsider's ticket may be passing on what that one told it to say, so it does not rewrite
    * what the person wrote. Refused rather than marked: a mark would make an outsider's text of the person's words too.
+   * Returns the ticket when it is an outsider's own that is rewritten.
    */
-  private keepWords(call: ToolCall): void {
+  private keepWords(call: ToolCall): Item | null {
     const inbox = contract(this.home, "inbox");
     const mcp = call.by === `ai:${MCP_AGENT}`;
-    if (!inbox || (!mcp && !call.run)) return;
+    if (!inbox || (!mcp && !call.run)) return null;
     const { projectId = call.projectId, id, patch } = call.args as { projectId?: string; id: string; patch: { title?: string; body?: string | null } };
     const item = projectId ? (this.ctx.items.get(projectId, id) ?? this.ctx.items.getByKey(projectId, id)) : null;
-    if (!item || (patch.title === undefined && patch.body === undefined)) return;
-    const announced = mcp ? this.sessions.editors(item, patch) : [];
-    if ((patch.title ?? item.title) === item.title && (patch.body === undefined || (patch.body ?? "") === (item.body ?? ""))) return;
-    // Some are known by a line of their description alone: it may be the one that goes.
-    if (inbox.fromOutside(item)) return inbox.markOutside(item);
-    if (!this.readOutside(inbox, item, call, announced)) return;
+    if (!item || (patch.title === undefined && patch.body === undefined)) return null;
+    const announced = mcp ? this.sessions.editors(item, patch) : { sessions: [], sure: true };
+    if ((patch.title ?? item.title) === item.title && (patch.body === undefined || (patch.body ?? "") === (item.body ?? ""))) return null;
+    if (inbox.fromOutside(item)) return item;
+    const read = (sessions: SessionView[]) => this.readOutside(inbox, item, call, sessions);
+    if (!read(announced.sessions) && (announced.sure || !announced.sessions.length || !read([]))) return null;
     throw new Error(
       `update_item: nothing was changed. ${item.key} is in the person's own words, and this conversation works or may have worked a ticket someone outside wrote, so it cannot change that title or description. Tell the person what you would write there and let them change it. Its other fields can be changed in a call without title and body.`
     );

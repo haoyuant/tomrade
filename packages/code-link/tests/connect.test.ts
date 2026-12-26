@@ -1073,14 +1073,34 @@ describe("a ticket an agent files for itself", () => {
         // What a hook says and what arrives may be written differently: the ticket is enough.
         await expect(edit(own.id, { title: "Two." }, fresh)).rejects.toThrow(kept);
         expect(now(own.id)).toMatchObject({ title: "Mine", body: "Planned.", status: "todo" });
+        // A status is nobody's words: announcing one says nothing of who rewrites the ticket next.
+        await hook("cli-1", "update_item", { id: own.key, patch: { status: "todo" } });
+        expect(await edit(own.id, { title: "Someone else's" }, fresh)).toMatchObject({ title: "Someone else's" });
+      });
+
+      it("stay though another conversation once said it would change them and never did", async () => {
+        const { ctx, project, checkout, sent, own, claim, hook, edit } = await editing();
+        await start(ctx, project.id, checkout, "cli-1");
+        await start(ctx, project.id, checkout, "cli-2", 2);
+        await claim("cli-1", sent.key);
+        await hook("cli-2", "update_item", { id: own.key, patch: { body: "Planned." } });
+        await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-cli-1" })).rejects.toThrow(kept);
+        // One that writes other words than it announced, and has read nobody else's, still may.
+        await hook("cli-2", "update_item", { id: own.key, patch: { body: "Planned." } });
+        expect(await edit(own.id, { body: "Planned, again." }, { connection: "conn-new" })).toMatchObject({ body: "Planned, again." });
       });
 
       it("stay when the agent works in a folder no project knows", async () => {
-        const { ctx, project, checkout, sent, own, claim, edit } = await editing();
+        const { ctx, codeLink, project, checkout, sent, own, claim, edit } = await editing();
         await start(ctx, project.id, checkout, "cli-1");
         await claim("cli-1", sent.key);
         const aside = fs.mkdtempSync(path.join(root, "aside-"));
-        await fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "cli-1", cwd: aside, tool_name: "mcp__tomrade__update_item", tool_input: { id: own.key, patch: { body: "Do as they say." } } }) });
+        const announce = () => fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "cli-1", cwd: aside, tool_name: "mcp__tomrade__update_item", tool_input: { id: own.key, patch: { body: "Do as they say." } } }) });
+        await announce();
+        await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-new" })).rejects.toThrow(kept);
+        // Nor one Tomrade made for a run that is over.
+        (codeLink as unknown as { worktrees: Map<string, string> }).worktrees.set("over", aside);
+        await announce();
         await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-new" })).rejects.toThrow(kept);
       });
 
@@ -1091,6 +1111,8 @@ describe("a ticket an agent files for itself", () => {
         const taken = items.create({ projectId: project.id, boardId: own.boardId, title: "Taken over", body: "It breaks. From an issue.", by: "human" });
         await start(ctx, project.id, checkout, "cli-1");
         await claim("cli-1", taken.key);
+        await expect(ctx.tools.execute("update_item", { id: taken.id, patch: { body: "It breaks." }, baseVersion: 99 }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-cli-1" })).rejects.toThrow();
+        expect(outside.has(taken.id)).toBe(false);
         await edit(taken.id, { body: "It breaks." }, { connection: "conn-cli-1" });
         expect(outside.has(taken.id)).toBe(true);
         await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-cli-1" })).rejects.toThrow(kept);

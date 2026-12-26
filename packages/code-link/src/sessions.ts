@@ -534,16 +534,18 @@ export class Sessions {
   }
 
   /**
-   * The sessions whose hooks announced giving this ticket this title or description, else any on this ticket. One
-   * announcement of each is used up: a conversation may have two calls on a ticket under way.
+   * The sessions whose hooks announced giving this ticket this title or description, else any on this ticket, which
+   * is not `sure`: it may be left over from a call that never came. One announcement of each is used up: a
+   * conversation may have two calls on a ticket under way.
    */
-  editors(item: { id: string; key: string }, patch: unknown): SessionView[] {
+  editors(item: { id: string; key: string }, patch: unknown): { sessions: SessionView[]; sure: boolean } {
     const heard = this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS);
     const named = heard.filter((e) => e.id === item.id || e.id.toUpperCase() === item.key.toUpperCase());
     const same = named.filter((e) => e.words === wordsOf(patch));
     const used = (same.length ? same : named).filter((e, i, all) => all.findIndex((o) => o.sessionId === e.sessionId) === i);
     this.editing = heard.filter((e) => !used.includes(e));
-    return used.flatMap((e) => (this.ctx.db.has(e.projectId) ? (this.store.session(e.projectId, e.sessionId) ?? []) : []));
+    const sessions = used.flatMap((e) => (this.ctx.db.has(e.projectId) ? (this.store.session(e.projectId, e.sessionId) ?? []) : []));
+    return { sessions, sure: same.length > 0 };
   }
 
   /**

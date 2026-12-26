@@ -306,6 +306,14 @@ export class Connections {
     // Resumed, by hand or by herdr after its server restarted, or still going after another process of it ended
     // (`claude --continue` elsewhere): the conversation goes on in the session it had.
     if (p.hook_event_name !== "SessionEnd") this.continueEnded(agent, p.session_id);
+    const mine = (projectId: string) => this.store.sessions(projectId, { live: true }).filter((s) => s.threadId === null && s.agent === agent && s.externalId === p.session_id);
+    // From a folder of no session or project, a worktree nobody named say: only what it is about to rewrite is taken in.
+    const announce = () => {
+      for (const projectId of this.ctx.db.openIds()) {
+        const known = mine(projectId)[0];
+        if (known) this.sessions.hearEdit(projectId, known.id, payload);
+      }
+    };
     for (const [threadId, dir] of this.worktrees) {
       if (!within(path.resolve(dir))) continue;
       for (const projectId of this.ctx.db.openIds()) {
@@ -315,9 +323,9 @@ export class Connections {
           return this.heard(projectId, session.id, payload);
         }
       }
+      announce();
       return undefined;
     }
-    const mine = (projectId: string) => this.store.sessions(projectId, { live: true }).filter((s) => s.threadId === null && s.agent === agent && s.externalId === p.session_id);
     // The agent itself is gone: every session it had, parallel or not, ends with it.
     const deliver = async (projectId: string, sessions: SessionView[]) => {
       const replies = await Promise.all((p.hook_event_name === "SessionEnd" ? sessions : sessions.slice(0, 1)).map((s) => this.heard(projectId, s.id, payload)));
@@ -351,11 +359,7 @@ export class Connections {
         return this.heard(projectId, created.id, payload);
       }
     }
-    // From a folder of no project, a worktree nobody named say: only what it is about to rewrite is taken in.
-    for (const projectId of this.ctx.db.openIds()) {
-      const known = mine(projectId)[0];
-      if (known) this.sessions.hearEdit(projectId, known.id, payload);
-    }
+    announce();
     void this.placeFrom(cwd).catch((err) => this.ctx.logger.warn(`placing a checkout from ${cwd} failed: ${errorMessage(err)}`));
     return undefined;
   }
