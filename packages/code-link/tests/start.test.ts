@@ -1693,6 +1693,18 @@ describe("starting a ticket", () => {
     expect(git(["rev-parse", "--abbrev-ref", "HEAD"], outer)).toBe("outer");
   });
 
+  it("lets go of no branch in another repository's worktree made where the ticket's was", async () => {
+    const { codeLink, ctx, project, repo, checkout, ticket } = await machine(codeRepo());
+    await ctx.repos.setCheckout(repo!.remote, checkout!);
+    const item = ticket("Branch held by a replaced folder");
+    const at = path.join(root, `replaced-${n++}`);
+    git(["worktree", "add", "-q", "-b", branchFor("{key}/{slug}", item.key, item.title), at, "main"], checkout!);
+    fs.rmSync(at, { recursive: true });
+    git(["worktree", "add", "-q", "-b", "theirs", at, "main"], localRepo());
+    expect(await codeLink.start(project.id, item.id, { mode: "run", releaseBranch: true })).toMatchObject({ ok: false, gate: "workdir", cause: { code: "branch-in-use", releasable: false } });
+    expect(git(["symbolic-ref", "HEAD"], at)).toBe("refs/heads/theirs");
+  });
+
   it("neither pushes nor moves the repository around Tomrade's own worktree when that lost its .git", async () => {
     const { codeLink, ctx, agent, project, repo, checkout, ticket, hubDir } = await machine(codeRepo());
     await ctx.repos.setCheckout(repo!.remote, checkout!);

@@ -17,7 +17,11 @@ export async function holdsBranch(git: Git, checkout: string, dir: string, branc
   return head.stdout.trim() === `refs/heads/${branch}` && there !== null && there === ours;
 }
 
-/** Whether a linked worktree's own folder is still one to git: without a usable `.git`, git fails there or finds itself deep inside the repository around it. */
+/**
+ * Whether the folder of a worktree Tomrade made is still one to git, whatever branch it is on: without a usable `.git`,
+ * git fails there or finds itself deep inside the repository around it. Not for a folder within a bare repository or a
+ * `.git`, where git has no working tree to be deep inside of.
+ */
 export async function isWorktreeRoot(git: Git, dir: string): Promise<boolean> {
   if (!fs.existsSync(dir)) return false;
   const said = await git(["rev-parse", "--show-prefix"], { cwd: dir, ok: true });
