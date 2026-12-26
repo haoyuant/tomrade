@@ -180,6 +180,8 @@ export interface NightShift {
   /** Oldest first; absent on a run from before there were any. */
   steps?: ShiftStep[];
   found?: ShiftFinding[];
+  /** Tickets taken off the plan, by id: their agents may have read them before. The steps, which say so too, are cut off. */
+  removed?: string[];
 }
 
 export interface SessionFacts {

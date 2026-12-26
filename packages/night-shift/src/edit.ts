@@ -39,6 +39,7 @@ export function requeued(ticket: ShiftTicket, now: number): ShiftTicket {
 export function applyEdit(shift: NightShift, edit: ShiftEdit, now: number): { shift: NightShift; steps: ShiftStep[]; stopping: ShiftTicket[] } {
   const steps: ShiftStep[] = [];
   const stopping: ShiftTicket[] = [];
+  const removed: string[] = [];
   const say = (kind: ShiftStep["kind"], t: ShiftTicket, why: ShiftStep["why"] = null) => steps.push({ at: now, kind, itemId: t.itemId, key: t.key, title: t.title, why });
   const leaving = new Map(edit.remove.map((r) => [r.itemId, r.stop]));
   const retrying = new Set(edit.retry ?? []);
@@ -58,7 +59,10 @@ export function applyEdit(shift: NightShift, edit: ShiftEdit, now: number): { sh
         return [t];
       }
       say("removed", t);
-      if (t.state === "queued") return [];
+      if (t.state === "queued") {
+        removed.push(t.itemId);
+        return [];
+      }
       stopping.push(t);
       const { limit: _limit, ...rest } = t;
       return [{ ...rest, state: "skipped", why: { kind: "removed" }, limitedUntil: null }];
@@ -80,5 +84,5 @@ export function applyEdit(shift: NightShift, edit: ShiftEdit, now: number): { sh
     tickets.push({ ...t, joinedAt: now });
     say("joined", t);
   }
-  return { shift: { ...shift, tickets }, steps, stopping };
+  return { shift: { ...shift, tickets, ...(removed.length ? { removed: [...new Set([...(shift.removed ?? []), ...removed])] } : {}) }, steps, stopping };
 }
