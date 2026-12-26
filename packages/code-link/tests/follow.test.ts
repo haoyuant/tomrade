@@ -142,6 +142,12 @@ it("moves only the branch when it is checked out nowhere, and follows it in the 
   expect(await followDefault(run, checkout, "main", nobody)).toBe("moved");
   expect(head("main")).toBe(next);
   expect(fs.readFileSync(path.join(side, "app.ts"), "utf8")).toBe("export const v = 3;\n");
+
+  // That folder deleted by hand: to git it still holds the branch, which stays where it is.
+  fs.rmSync(side, { recursive: true });
+  fetched("export const v = 4;\n");
+  expect(await followDefault(run, checkout, "main", nobody)).toBe("refused");
+  expect(head("main")).toBe(next);
 });
 
 it("follows after a scan's fetch, unless the checkout's switch is off or an agent is running there", async () => {

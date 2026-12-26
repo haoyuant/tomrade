@@ -16,6 +16,7 @@ import { Agent, type Engine, type TurnInput } from "@tomradex/agent";
 import { fakeLlm } from "@tomradex/llm";
 import { CodeLink, BOOTSTRAP_LABEL, sessionContext, terminalApp, type StartBatchCard, type StartResult } from "@tomradex/code-link";
 import { geminiHooks } from "../src/gemini-hooks.js";
+import { branchFor } from "../src/keys.js";
 import { Contributions } from "@tomradex/contributions";
 import { Repos, normalizeRemote } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
@@ -1209,6 +1210,16 @@ describe("starting a ticket", () => {
       expect(ctx.items.get(project.id, item.id)!.status).toBe("done");
     });
 
+    it("says which folder holds the default branch when that worktree was deleted by hand", async () => {
+      const { codeLink, project, item, folder, main, before } = await handed("Held by a gone folder");
+      git(["checkout", "-q", "-b", "side", "main"], folder);
+      const gone = `${folder}-gone`;
+      git(["worktree", "add", "-q", gone, "main"], folder);
+      fs.rmSync(gone, { recursive: true });
+      expect(await codeLink.mergeLocal(project.id, item.id)).toMatchObject({ merged: false, message: expect.stringContaining(path.basename(gone)) });
+      expect(main()).toBe(before);
+    });
+
     it("refuses a default branch with uncommitted changes, and aborts a conflict, changing nothing", async () => {
       const { codeLink, ctx, project, item, folder, main, before } = await handed("Not now");
       fs.writeFileSync(path.join(folder, "package.json"), '{ "name": "changed" }\n');
@@ -1640,6 +1651,17 @@ describe("starting a ticket", () => {
     expect(git(["rev-parse", "--abbrev-ref", "HEAD"], elsewhere)).toBe("HEAD");
     expect(git(["rev-parse", "HEAD"], elsewhere)).toBe(head);
     await untilRunsSettle(agent);
+  });
+
+  it("names the folder that has the ticket's branch when it was deleted by hand", async () => {
+    const { codeLink, ctx, project, repo, checkout, ticket } = await machine(codeRepo());
+    await ctx.repos.setCheckout(repo!.remote, checkout!);
+    const item = ticket("Branch held by a gone folder");
+    const branch = branchFor("{key}/{slug}", item.key, item.title);
+    const gone = path.join(root, `gone-${n++}`);
+    git(["worktree", "add", "-q", "-b", branch, gone, "main"], checkout!);
+    fs.rmSync(gone, { recursive: true });
+    expect(await codeLink.start(project.id, item.id, { mode: "run" })).toMatchObject({ ok: false, gate: "workdir", cause: { code: "branch-in-use", releasable: false }, message: expect.stringContaining(path.basename(gone)) });
   });
 
   it("continues where this ticket's earlier session left its branch, and never takes it from uncommitted work or a running session", async () => {

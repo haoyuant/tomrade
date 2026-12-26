@@ -1793,6 +1793,25 @@ describe("outside clients, told apart by their connection", () => {
     expect(items.get(project.id, item.id)?.status).not.toBe("done");
   });
 
+  it("scans on past a worktree whose folder was deleted by hand, and waits on nothing there", async () => {
+    const { codeLink, ctx, items, project, board, checkout } = await machine();
+    ctx.repos.create({ projectId: project.id, remote: "git@github.com:acme/plugins.git" });
+    const [item, beside] = ["Its folder is gone", "Beside it"].map((title) => {
+      const it = items.create({ projectId: project.id, boardId: board.id, title, status: "todo", by: "human" });
+      const dir = path.join(root, `wt-${n++}`);
+      git(["worktree", "add", "-q", "-b", `tom-${it.keyNum}/work`, dir, "main"], checkout);
+      return { ...it, branch: `tom-${it.keyNum}/work`, dir };
+    });
+    git(["commit", "-q", "--allow-empty", "-m", "work"], beside!.dir);
+    fs.rmSync(item!.dir, { recursive: true });
+    await codeLink.scan(project.id);
+    expect(items.get(project.id, beside!.id)?.status).toBe("doing");
+
+    await ctx.tools.execute("link_code", { key: item!.key, branch: item!.branch, prUrl: "https://github.com/acme/plugins/pull/8", prState: "merged" }, { by: "human", projectId: project.id });
+    await codeLink.scan(project.id);
+    expect(items.get(project.id, item!.id)?.status).toBe("done");
+  });
+
   it("follows a client with no hooks through its connection until it closes", async () => {
     const { codeLink, ctx, items, project, board, repo } = await machine();
     const item = items.create({ projectId: project.id, boardId: board.id, title: "Cursor work", status: "todo", by: "human" });

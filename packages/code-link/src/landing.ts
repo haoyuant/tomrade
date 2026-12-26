@@ -210,7 +210,8 @@ export class Landing {
     const from = opts.head ?? link.branch;
     const list = await this.git(["worktree", "list", "--porcelain"], { cwd: checkout, ok: true });
     const holder = list.stdout.split("\n\n").map((block) => ({ path: /^worktree (.+)$/m.exec(block)?.[1], branch: /^branch (.+)$/m.exec(block)?.[1] })).find((b) => b.branch === `refs/heads/${base}`)?.path;
-    let cwd = holder;
+    // A folder deleted by hand still holds the branch to git, whose refusal below names it.
+    let cwd = holder && fs.existsSync(holder) ? holder : undefined;
     let temporary: string | null = null;
     if (cwd) {
       const dirty = await this.git(["status", "--porcelain", "--untracked-files=no"], { cwd, ok: true });

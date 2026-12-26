@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { Git } from "@tomradex/git";
 
 /** What became of the checkout's default branch: moved to the remote's, nothing to move, or left alone with the reason. */
@@ -23,6 +24,8 @@ export async function followDefault(git: Git, checkout: string, branch: string, 
   const list = await run(["worktree", "list", "--porcelain"]);
   const holder = list.stdout.split(/\r?\n\r?\n+/).map((block) => block.split(/\r?\n/)).find((lines) => lines.includes(`branch ${local}`))?.find((line) => line.startsWith("worktree "))?.slice("worktree ".length);
   if (!holder) return (await run(["fetch", "-q", ".", `${remote}:${local}`])).code === 0 ? "moved" : "refused";
+  // Its folder was deleted by hand: until git prunes the worktree, it refuses to move the branch.
+  if (!fs.existsSync(holder)) return "refused";
   if (busy(holder)) return "busy";
   const status = await run(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], holder);
   if (status.code !== 0 || status.stdout.trim()) return "dirty";

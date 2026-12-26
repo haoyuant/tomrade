@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { Git } from "@tomradex/git";
 import { deliveredKeys, keysInText, parseBranch, subjectKey } from "./keys.js";
 import { remoteFailureDetail, remoteFailureMessage } from "./remote.js";
@@ -297,7 +298,8 @@ export async function uncommittedBranches(git: Git, checkout: string, wanted: (b
   for (const entry of list.stdout.split("\n\n")) {
     const dir = /^worktree (.+)$/m.exec(entry)?.[1];
     const branch = /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1];
-    if (!dir || !branch || !wanted(branch)) continue;
+    // One whose folder was deleted by hand stays listed until git prunes it.
+    if (!dir || !branch || !wanted(branch) || !fs.existsSync(dir)) continue;
     const status = await git(["status", "--porcelain"], { cwd: dir, ok: true });
     if (status.code === 0 && status.stdout.trim()) out.add(branch);
   }
