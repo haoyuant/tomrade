@@ -995,13 +995,13 @@ export class NightShifts extends Service {
       unknown: !caller,
       unasked: !!caller && !caller.asked
     });
-    // Whoever read an outsider's text may have rewritten the ticket they name, so what an agent would work from is shown.
+    // Whoever read an outsider's text, or may have, may also have rewritten the ticket they name, so what an agent would work from is shown.
     const text = (body: string | null | undefined) => {
       if (!body?.trim()) return "";
       const { text: start, more } = excerpt(body);
       return w("editText", { text: start }) + (more ? ` ${w("editTextMore", { n: more })}` : "");
     };
-    const theirs = (itemId: string) => (reasons.includes("outside") ? text(itemOf(itemId)?.body) : "");
+    const theirs = (itemId: string) => (reasons.includes("outside") || reasons.includes("unknown") ? text(itemOf(itemId)?.body) : "");
     const lines = [
       ...change.create.map((ticket) => w("editCreates", { title: plain(ticket.title) }) + text(ticket.body)),
       ...edit.add.map((t) => w("editAdds", { key: t.key, title: plain(t.title) }) + theirs(t.itemId)),

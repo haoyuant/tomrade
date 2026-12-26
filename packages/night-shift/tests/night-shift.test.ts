@@ -1507,7 +1507,9 @@ describe("changing a run while it goes", () => {
       try {
         const { a, b, c } = await started(t);
         t.code.caller = null;
+        t.items.update(t.project.id, c.id, { body: "What an agent would do" }, "human");
         expect(await edit(t, { add: [c.key] })).toMatchObject({ changed: false, awaiting: "the person" });
+        expect(t.s.proposal(t.project.id)!.change!.lines).toContain(`+ ${c.key} C: What an agent would do`);
         expect(await edit(t, { waits: [{ ticket: b.key, on: c.key }] })).toMatchObject({ changed: false });
         // leaving only narrows what they allowed
         expect(await edit(t, { remove: [b.key] })).toMatchObject({ changed: true, removed: [b.key] });

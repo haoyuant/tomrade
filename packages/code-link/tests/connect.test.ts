@@ -2968,6 +2968,38 @@ describe("who asks for a change past their own work", () => {
     expect(codeLink.store.hasReadOutside(project.id, [next.externalId!])).toBe(true);
   });
 
+  it("follows a conversation between the panel, a terminal and the thread that goes on from it", async () => {
+    const { ctx, codeLink, project, make, start } = await scene();
+    const { agent } = ctx;
+    const sent = make("Sent in");
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: () => {} } as never);
+    vi.spyOn(agent.store, "personSpokeIn").mockReturnValue(true);
+    const outside = (threadId: string) => codeLink.callerOf(project.id, { run: { id: "r", threadId, projectId: project.id } as never }, {})?.outside;
+    const thread = agent.newThread(project.id);
+    await start("cli-1", 1);
+    const { id } = codeLink.sessionsOf(project.id)[0]!;
+    codeLink.store.patchSession(project.id, id, { threadId: thread.id });
+    expect(outside(thread.id)).toBe(false);
+    // a session with a thread reports through its own token
+    const { sessions } = codeLink as unknown as { sessions: { event(projectId: string, sessionId: string, payload: unknown): unknown } };
+    sessions.event(project.id, id, { hook_event_name: "PreToolUse", session_id: "cli-1", tool_name: "Bash", tool_input: { command: `/usr/local/bin/tomrade show "${sent.key}"` } });
+    expect(codeLink.store.hasReadOutside(project.id, [thread.id])).toBe(true);
+    expect(outside(thread.id)).toBe(true);
+    const child = agent.newThread(project.id);
+    const real = agent.store.thread.bind(agent.store);
+    vi.spyOn(agent.store, "thread").mockImplementation((p, id) => (id === child.id ? { ...real(p, id)!, parentId: thread.id } : real(p, id)));
+    expect(outside(child.id)).toBe(true);
+  });
+
+  it("does not call a tool failed because what it read could not be written down", async () => {
+    const { ctx, codeLink, project, make } = await scene();
+    const sent = make("Sent in");
+    ctx.provide("inbox", { fromOutside: () => true, markOutside: () => {} } as never);
+    vi.spyOn(codeLink.store, "readOutside").mockImplementation(() => { throw new Error("disk full"); });
+    const run = { id: "r", threadId: ctx.agent.newThread(project.id).id, projectId: project.id } as never;
+    expect(await ctx.tools.execute("get_item", { id: sent.key }, { by: "ai:test" as never, projectId: project.id, run })).toMatchObject({ id: sent.id });
+  });
+
   it("takes a claim guessed onto an idle terminal for the caller's own ticket, and for no sign of the person", async () => {
     const { ctx, codeLink, project, start, asks, make } = await scene();
     const mine = make("Mine");
