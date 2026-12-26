@@ -60,14 +60,14 @@ export const mergeLine = (merge: boolean, local = false): string =>
 const issueRefs = (body: string | null | undefined): string[] => [...new Set([...(body ?? "").matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)/g)].map((m) => `${m[1]}#${m[2]}`))];
 
 /**
- * The convention for a ticket that answers GitHub issues, without the leading "- "; empty when it answers none. Of an
- * outsider's description only the first quoted line, the inbox's own, counts: the rest could name any repository.
+ * The convention for a ticket that answers GitHub issues, without the leading "- "; empty when it answers none. An
+ * outsider's ticket always gets the rule and never an issue's name: its description could link any repository's.
  */
 export const issueLine = (body: string | null | undefined, outside = false): string => {
-  const refs = issueRefs(outside ? /^>.*/m.exec(body ?? "")?.[0] : body);
-  return refs.length
-    ? `this ticket answers ${refs.join(", ")}: in commits and the pull request write "Refs ${refs[0]}", never Closes, Fixes or Resolves — the issue may need more tickets than this one, and Tomrade closes it once all of them ship`
-    : "";
+  const rule = (ref: string) => `in commits and the pull request write "Refs ${ref}", never Closes, Fixes or Resolves — the issue may need more tickets than this one, and Tomrade closes it once all of them ship`;
+  if (outside) return `if this ticket answers a GitHub issue: ${rule("owner/repo#number")}`;
+  const refs = issueRefs(body);
+  return refs.length ? `this ticket answers ${refs.join(", ")}: ${rule(refs[0]!)}` : "";
 };
 
 const conventions = (key: string, defaultBranch: string, completionPolicy: "merge" | "human" = "human", local = false, merge = false, body: string | null = null, outside = false) =>

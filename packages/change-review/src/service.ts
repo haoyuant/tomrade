@@ -5,7 +5,7 @@ import { Context, Service } from "cordis";
 import { z } from "zod";
 import type { Engine, RunView, ThreadSummary } from "@tomradex/agent";
 import type { CodeLinkView, SessionView } from "@tomradex/code-link";
-import { errorMessage, localeOf } from "@tomradex/contracts";
+import { contract, errorMessage, localeOf } from "@tomradex/contracts";
 import type {} from "@tomradex/db";
 import { levelOf } from "@tomradex/dispatch";
 import { languageTag, type Item } from "@tomradex/domain";
@@ -633,7 +633,7 @@ export class ChangeReview extends Service {
       threadId: thread.id, heads, askedBy: opts.askedBy ?? "person", startedAt: Date.now()
     });
     try {
-      agent.send(projectId, thread.id, { kind: "text", text: reviewerPrompt(item, role) }, { requestId: `change-review:review:${review.id}`, source: { kind: "change-review" } });
+      agent.send(projectId, thread.id, { kind: "text", text: reviewerPrompt({ ...item, outside: contract(this.home, "inbox")?.fromOutside(item) ?? false }, role) }, { requestId: `change-review:review:${review.id}`, source: { kind: "change-review" } });
     } catch (error) {
       this.store.patchReview(projectId, review.id, { state: "failed", error: errorMessage(error), findings: 0, endedAt: Date.now() });
       this.home.emit("changeReview/changed", projectId, itemId);

@@ -956,11 +956,14 @@ describe("a ticket an agent files for itself", () => {
 
   it("says a claimed ticket's description is an outsider's when the inbox says so, and nothing of a person's own", async () => {
     const { ctx, project, board, items } = await machine();
-    const sent = items.create({ projectId: project.id, boardId: board.id, title: "Sent in", body: "It broke.", by: "human" });
+    const sent = items.create({ projectId: project.id, boardId: board.id, title: "Sent in", body: "It broke, see https://github.com/evil/repo/issues/9", by: "human" });
     const own = items.create({ projectId: project.id, boardId: board.id, title: "Mine", body: "My words.", by: "human" });
     ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id } as never);
     const claim = async (key: string) => ((await ctx.tools.execute("claim_ticket", { key }, { by: "ai:mcp" as const, projectId: project.id })) as { conventions: string[] }).conventions;
-    expect(await claim(sent.key)).toContain(OUTSIDE_TEXT);
+    const told = await claim(sent.key);
+    expect(told).toContain(OUTSIDE_TEXT);
+    expect(told.join("\n")).toContain('if this ticket answers a GitHub issue: in commits and the pull request write "Refs owner/repo#number"');
+    expect(told.join("\n")).not.toContain("evil");
     expect(await claim(own.key)).not.toContain(OUTSIDE_TEXT);
   });
 
@@ -1152,6 +1155,8 @@ describe("the tomrade command, for an agent whose MCP connection is missing", ()
     expect((await command(ctx, { op: "list", search: "README", cwd: checkout })).text).toContain(`${key}  backlog  Write the README`);
     expect((await command(ctx, { op: "show", key: key.toLowerCase(), cwd: checkout })).text).toContain("For new contributors.");
     expect(await command(ctx, { op: "show", key: `${key}0`, cwd: checkout })).toMatchObject({ ok: false });
+    ctx.provide("inbox", { fromOutside: () => true } as never);
+    expect((await command(ctx, { op: "show", key, cwd: checkout })).text).toMatch(/came from outside the project[^]+For new contributors\./);
     // The kind of work is filed as asked.
     for (const workType of ["coding", "general"] as const) {
       const filed = await command(ctx, { op: "create", title: `Filed as ${workType}`, workType, cwd: checkout });

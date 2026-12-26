@@ -604,7 +604,15 @@ export class NightShifts extends Service {
     const found = this.home.items.get(projectId, from.itemId);
     if (!found) throw new Error(`${from.key} is no longer on the backlog: file it with create_item instead`);
     const workType = input.workType ?? "coding";
-    const item = this.home.items.create({ projectId, boardId: found.boardId, parentId: found.parentId, title: input.title, body: `${input.body.trim()}\n\n${w("foundBody", { key: from.key })}`, status: "backlog", workType, by: "ai:night-shift" });
+    // What an agent says it found may be what an outsider's ticket told it to say, `from` included: any ticket of the run may be the one it works on, and of one deleted meanwhile nobody can tell.
+    const inbox = contract(this.home, "inbox");
+    const outside = !!inbox && shift.tickets.some((t) => {
+      const item = this.home.items.get(projectId, t.itemId);
+      return !item || inbox.fromOutside(item);
+    });
+    const body = `${input.body.trim()}\n\n${w("foundBody", { key: from.key })}`;
+    const item = this.home.items.create({ projectId, boardId: found.boardId, parentId: found.parentId, title: input.title, body, status: "backlog", workType, by: "ai:night-shift" });
+    if (outside) inbox.markOutside(item);
     const later = (why: string) => {
       arrive({ finding: { itemId: item.id, key: item.key, title: item.title, fromKey: from.key, why, duplicate: false } });
       return { outcome: "later" as const, key: item.key, why };

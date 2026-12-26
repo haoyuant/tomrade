@@ -158,7 +158,7 @@ export function serveTicketCli(deps: TicketCliDeps): CliHandler {
           const result = (await call("get_item", { id: key.toUpperCase() })) as Record<string, unknown> | null;
           if (!result) return { ok: false, text: w("cliNoTicket", { key: key.toUpperCase() }), result };
           const head = `${result.key}  ${result.status}  ${result.title}`;
-          return { ok: true, text: typeof result.body === "string" && result.body.trim() ? `${head}\n\n${result.body.trim()}` : head, result };
+          return { ok: true, text: [str(result.fromOutside), head, str(result.body)].filter(Boolean).join("\n\n"), result };
         }
         default:
           return { ok: false, text: w("cliUnknownOp", { op }) };

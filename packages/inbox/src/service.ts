@@ -11,7 +11,7 @@ import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/items";
 import type {} from "@tomradex/settings";
 import { INBOX_WORDS, type InboxWords } from "./words.js";
-import { bestEffort, errorMessage, localeOf, type InboxReader } from "@tomradex/contracts";
+import { bestEffort, errorMessage, localeOf, type InboxReader, type InboxWriter } from "@tomradex/contracts";
 
 export const INBOX_KINDS = ["bug", "feedback", "idea"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
@@ -357,6 +357,23 @@ export const TABLES = {
   plugin_inbox_outbox: { project: { via: "entry_id", table: "plugin_inbox_entries" }, export: false }
 } as const;
 
+/**
+ * Tickets that carry an outsider's text without having been an entry. A namespace of its own, so the mark goes wherever
+ * its ticket goes, whether or not the project carries its inbox, and an older Tomrade leaves the file alone.
+ */
+const OUTSIDE_MIGRATIONS = [
+  {
+    version: 1,
+    up: `
+CREATE TABLE IF NOT EXISTS plugin_outside_tickets (
+  item_id    TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL
+);
+`
+  }
+];
+const OUTSIDE_TABLES = { plugin_outside_tickets: { project: "project_id", export: { order: "item_id", always: true } } } as const;
+
 interface EntryRow {
   id: string;
   project_id: string;
@@ -473,6 +490,12 @@ function rowToEntry(r: EntryRow): InboxEntry {
   };
 }
 
+/**
+ * The line a takeover's ticket names its GitHub issue in: quoted on top, or, in the ones made before that, first under
+ * the heading of its sources. A branch's ticket names the issue it closes further down, and its words are the person's.
+ */
+const TAKEN_OVER_ISSUE = /^(?:> Issue · |## (?:Where this came from|来源)\n\n- Issue )\[[\w.-]+\/[\w.-]+#\d+\]\(https?:\/\/[^)\s]+\/issues\/\d+\) \(/m;
+
 /** A title is one line, whatever its source sent. */
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
@@ -483,7 +506,7 @@ const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
  * reach the backlog. Tickets that came from here carry Source and Kind fields
  * and a count of how many times the same thing came in.
  */
-export class Inbox extends Service implements InboxReader {
+export class Inbox extends Service implements InboxReader, InboxWriter {
   static provide = "inbox";
   static inject = ["db", "items", "fields", "boards", "views"];
   static Config = InboxConfig;
@@ -507,6 +530,7 @@ export class Inbox extends Service implements InboxReader {
   [Service.init]() {
     const ctx = this.home;
     ctx.db.migrate("inbox", MIGRATIONS, { tables: TABLES });
+    ctx.db.migrate("outside", OUTSIDE_MIGRATIONS, { tables: OUTSIDE_TABLES });
     ctx.fields.derive({ id: "feedback", name: INBOX_WORDS("en")("feedbackField"), names: { zh: INBOX_WORDS("zh")("feedbackField") }, values: FEEDBACK_VALUES_SQL, expr: FEEDBACK_EXPR_SQL });
     const timer = setInterval(() => void this.pullAll(), this.config.pullMs);
     timer.unref?.();
@@ -1099,8 +1123,12 @@ export class Inbox extends Service implements InboxReader {
     this.db(projectId).prepare("UPDATE plugin_inbox_projects SET view_id = ?, updated_at = ? WHERE project_id = ?").run(view.id, Date.now(), projectId);
   }
 
+  markOutside(item: Item): void {
+    this.db(item.projectId).prepare("INSERT OR IGNORE INTO plugin_outside_tickets (item_id, project_id) VALUES (?, ?)").run(item.id, item.projectId);
+  }
+
   /**
-   * The ticket an entry became, however it was edited since: nothing tells a person's sentences from the outsider's.
+   * One marked as such, or the ticket an entry became, however it was edited since: nothing tells a person's sentences from the outsider's.
    * Once the entry was reopened only the quoted line `ticketBody` wrote still says so. Feedback merged into a ticket
    * leaves its description alone.
    */
@@ -1108,6 +1136,7 @@ export class Inbox extends Service implements InboxReader {
     if (!this.has(item.projectId)) return false;
     const db = this.db(item.projectId);
     if (db.prepare("SELECT 1 FROM plugin_inbox_entries WHERE item_id = ? AND status = 'accepted'").get(item.id)) return true;
+    if (db.prepare("SELECT 1 FROM plugin_outside_tickets WHERE item_id = ?").get(item.id) || TAKEN_OVER_ISSUE.test(item.body ?? "")) return true;
     const quotes = (item.body ?? "").match(/^>.*$/gm)?.join("\n");
     if (!quotes) return false;
     const refs = db.prepare("SELECT external_id FROM plugin_inbox_entries WHERE project_id = ?").all(item.projectId) as Pick<EntryRow, "external_id">[];

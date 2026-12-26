@@ -1411,15 +1411,16 @@ describe("changing a run while it goes", () => {
 });
 
 describe("what an agent finds along the way", () => {
-  const scene = async (maxInserts = 3) => {
+  const scene = async (maxInserts = 3, beside: string[] = []) => {
     const { f, llm } = await bootWithReport();
     const code = f.ctx.codeLink as unknown as FakeCodeLink;
     const boardId = f.ctx.boards.list(f.project.id)[0]!.id;
     const make = (title: string) => f.items.create({ projectId: f.project.id, boardId, title, status: "todo", workType: "coding", by: "human" });
     const a = make("Build the export");
-    const shift = f.ctx.nightShift.start(f.project.id, { itemIds: [a.id], maxInserts, concurrency: 2 });
+    const others = beside.map(make);
+    const shift = f.ctx.nightShift.start(f.project.id, { itemIds: [a.id, ...others.map((o) => o.id)], maxInserts, concurrency: 2 });
     await f.ctx.nightShift.tick();
-    return { f, llm, code, a, shift, s: f.ctx.nightShift, make };
+    return { f, llm, code, a, others, shift, s: f.ctx.nightShift, make };
   };
   const finding = { title: "Saving crashes on empty names", body: "src/save.ts throws" };
 
@@ -1447,6 +1448,42 @@ describe("what an agent finds along the way", () => {
       expect(t.f.items.get(t.f.project.id, added.itemId)).toMatchObject({ title: finding.title, status: expect.any(String) });
       expect(t.f.items.get(t.f.project.id, t.a.id)!.title).toBe("Build the export");
       expect(t.llm.seen[0]).toContain(finding.title);
+    } finally {
+      await t.f.ctx.fiber.dispose();
+    }
+  });
+
+  it("counts what was found on an outsider's ticket as an outsider's text too, and only that", async () => {
+    const t = await scene();
+    try {
+      const outside = new Set<string>();
+      t.f.ctx.provide("inbox", { fromOutside: (item: { id: string }) => outside.has(item.id), markOutside: (item: { id: string }) => outside.add(item.id) } as never);
+      const idOf = (key: string) => t.f.items.getByKey(t.f.project.id, key)!.id;
+      const own = await t.s.report(t.f.project.id, t.a.key, finding);
+      expect(outside.has(idOf(own.key))).toBe(false);
+      outside.add(t.a.id);
+      const told = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another problem entirely" });
+      expect(outside.has(idOf(told.key))).toBe(true);
+    } finally {
+      await t.f.ctx.fiber.dispose();
+    }
+  });
+
+  it("does not take an agent's word for the ticket it works on: an outsider's one anywhere in the run is enough", async () => {
+    const t = await scene(3, ["Other", "Theirs"]);
+    try {
+      const marked: string[] = [];
+      let outside = "";
+      t.f.ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === outside, markOutside: (item: { key: string }) => marked.push(item.key) } as never);
+      await t.s.report(t.f.project.id, t.a.key, finding);
+      expect(marked).toEqual([]);
+      outside = t.others[1]!.id;
+      expect(t.s.current(t.f.project.id)!.tickets.find((x) => x.itemId === outside)!.state).toBe("queued");
+      const told = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another problem entirely" });
+      expect(marked).toEqual([told.key]);
+      t.f.items.delete(t.f.project.id, outside, "human");
+      const after = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Something else once it is gone" });
+      expect(marked).toEqual([told.key, after.key]);
     } finally {
       await t.f.ctx.fiber.dispose();
     }

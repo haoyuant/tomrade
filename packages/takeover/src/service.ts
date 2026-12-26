@@ -4,7 +4,7 @@ import { Context, Service } from "cordis";
 import type { Agent, EngineRecord } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/code-link";
-import { errorMessage, localeOf } from "@tomradex/contracts";
+import { contract, errorMessage, localeOf } from "@tomradex/contracts";
 import { languageTag, type Item, type Repo } from "@tomradex/domain";
 import { gitRunner, type Git } from "@tomradex/git";
 import type { GitHubAccount } from "@tomradex/github";
@@ -15,7 +15,7 @@ import type {} from "@tomradex/items";
 import type { LlmService } from "@tomradex/llm";
 import type {} from "@tomradex/repos";
 import type {} from "@tomradex/settings";
-import { buildEntries, markCovered, markSimilar, organize, ticketBody, type Facts, type TakeoverEntry } from "./draft.js";
+import { buildEntries, fromIssue, markCovered, markSimilar, organize, ticketBody, type Facts, type TakeoverEntry } from "./draft.js";
 import { baseRef, IDLE_MS, MAX_BRANCHES, quiet, readBranches, readSession, readWorktree, worktreeFolders, type IssueFact, type SessionFact, type WorktreeFact } from "./facts.js";
 import { TAKEOVER_WORDS, type TakeoverWords } from "./words.js";
 
@@ -293,6 +293,8 @@ export class Takeover extends Service {
   private create(projectId: string, entry: TakeoverEntry, w: TakeoverWords): Item {
     const body = ticketBody(entry, w);
     if (entry.repoId && entry.branch) return this.home.codeLink.adoptBranch(projectId, entry.repoId, entry.branch, { title: entry.title, body, rescan: false });
-    return this.home.items.create({ projectId, boardId: this.home.boards.defaultFor(projectId).id, title: entry.title, body, by: "human" });
+    const item = this.home.items.create({ projectId, boardId: this.home.boards.defaultFor(projectId).id, title: entry.title, body, by: "human" });
+    if (fromIssue(entry)) contract(this.home, "inbox")?.markOutside(item);
+    return item;
   }
 }
