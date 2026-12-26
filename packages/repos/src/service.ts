@@ -464,8 +464,9 @@ export class Repos extends Service implements ReposReader {
       const thread = within(path.join(root!, name))?.split(path.sep)[0];
       if (!thread) continue;
       const worktree = path.join(root!, name, thread);
-      if (!(await isWorktreeRoot(this.runGit, worktree))) return (await worksWithin(worktree)) ? null : { dir: worktree, kind: "worktree" };
-      if (realOr(worktree) === at) return null;
+      if (!(await isWorktreeRoot(this.runGit, worktree))) {
+        if (!(await worksWithin(worktree))) return { dir: worktree, kind: "worktree" };
+      } else if (realOr(worktree) === at) return null;
       // Deeper in, an agent may have made a worktree of its own.
       break;
     }

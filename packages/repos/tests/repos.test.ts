@@ -389,6 +389,18 @@ describe("repositories", () => {
     fs.rmSync(path.join(outer, ".git"));
     for (const dir of deep(inner)) expect(await repos.brokenFolder(dir), dir).toBeNull();
     for (const dir of deep(outer)) expect(fs.realpathSync((await repos.brokenFolder(dir))!.dir), dir).toBe(outer);
+
+    // A lost one in the healthy one in the lost one.
+    const innermost = path.join(inner, "y");
+    git(["worktree", "add", "-q", "-b", "y", innermost], inner);
+    expect(await repos.brokenFolder(innermost)).toBeNull();
+    fs.rmSync(path.join(innermost, ".git"));
+    expect(await repos.brokenFolder(innermost)).toEqual({ dir: innermost, kind: "worktree" });
+
+    // Moved elsewhere, as the message says, it is a folder like any other, though git still has the old place on record.
+    const moved = path.join(root, `moved-${n++}`);
+    fs.renameSync(innermost, moved);
+    expect(await repos.brokenFolder(moved)).toBeNull();
   }, 30_000);
 
   it.skipIf(!fs.existsSync(root.toUpperCase()))("knows a worktree under another spelling of its path, healthy or lost", async () => {
