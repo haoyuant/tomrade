@@ -370,6 +370,27 @@ describe("repositories", () => {
     for (const dir of [inOwn, inOther]) expect(await repos.brokenFolder(dir), dir).toBeNull();
   }, 30_000);
 
+  it("tells a worktree made inside one of Tomrade's from the one it is in, whichever is lost", async () => {
+    const { repos, project, board, boards } = await machine();
+    const code = codeRepo();
+    const { repo } = await repos.addFromFolder(project.id, code.checkout);
+    boards.update(project.id, board.id, { repoId: repo.id });
+    const outer = fs.realpathSync((await repos.workdirFor(project.id, board.id, "t1"))!.worktree!);
+    const inner = path.join(outer, ".claude", "worktrees", "x");
+    git(["worktree", "add", "-q", "-b", "x", inner], outer);
+    const deep = (dir: string) => [dir, path.join(dir, "packages", "ui")];
+    for (const dir of [...deep(outer), ...deep(inner)]) expect(await repos.brokenFolder(dir), dir).toBeNull();
+
+    fs.rmSync(path.join(inner, ".git"));
+    for (const dir of deep(outer)) expect(await repos.brokenFolder(dir), dir).toBeNull();
+    for (const dir of deep(inner)) expect(await repos.brokenFolder(dir), dir).toEqual({ dir: inner, kind: "worktree" });
+
+    git(["worktree", "repair"], code.checkout);
+    fs.rmSync(path.join(outer, ".git"));
+    for (const dir of deep(inner)) expect(await repos.brokenFolder(dir), dir).toBeNull();
+    for (const dir of deep(outer)) expect(fs.realpathSync((await repos.brokenFolder(dir))!.dir), dir).toBe(outer);
+  }, 30_000);
+
   it.skipIf(!fs.existsSync(root.toUpperCase()))("knows a worktree under another spelling of its path, healthy or lost", async () => {
     const { repos, project } = await machine();
     const code = codeRepo();

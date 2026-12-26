@@ -452,22 +452,25 @@ export class Repos extends Service implements ReposReader {
       const rest = path.relative(realOr(folder), at);
       return rest === ".." || rest.startsWith(`..${path.sep}`) || path.isAbsolute(rest) ? null : rest;
     };
-    const root = this.worktreesDir();
-    // Repository by repository: any of these folders may be a link to another disk.
-    for (const name of root && fs.existsSync(root) ? fs.readdirSync(root) : []) {
-      const thread = within(path.join(root!, name))?.split(path.sep)[0];
-      if (!thread) continue;
-      const worktree = path.join(root!, name, thread);
-      return (await isWorktreeRoot(this.runGit, worktree)) ? null : { dir: worktree, kind: "worktree" };
-    }
-    // Not the catalog's own list: it keeps a checkout after its repository left every project.
-    const remotes = new Set(this.ctx.db.openIds().flatMap((id) => this.list(id).map((repo) => repo.remote)));
     // Git's own root for `dir` is the folder, or a repository of its own inside it, which is not broken with it.
     const worksWithin = async (folder: string) => {
       const top = await new GitFolder(this.runGit, dir).toplevel();
       const rest = top ? path.relative(realOr(folder), realOr(top)) : "..";
       return rest !== ".." && !rest.startsWith(`..${path.sep}`) && !path.isAbsolute(rest);
     };
+    const root = this.worktreesDir();
+    // Repository by repository: any of these folders may be a link to another disk.
+    for (const name of root && fs.existsSync(root) ? fs.readdirSync(root) : []) {
+      const thread = within(path.join(root!, name))?.split(path.sep)[0];
+      if (!thread) continue;
+      const worktree = path.join(root!, name, thread);
+      if (!(await isWorktreeRoot(this.runGit, worktree))) return (await worksWithin(worktree)) ? null : { dir: worktree, kind: "worktree" };
+      if (realOr(worktree) === at) return null;
+      // Deeper in, an agent may have made a worktree of its own.
+      break;
+    }
+    // Not the catalog's own list: it keeps a checkout after its repository left every project.
+    const remotes = new Set(this.ctx.db.openIds().flatMap((id) => this.list(id).map((repo) => repo.remote)));
     const linked: string[] = [];
     for (const remote of remotes) {
       const { checkout, problem } = this.checkout(remote);
