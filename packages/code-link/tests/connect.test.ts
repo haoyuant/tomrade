@@ -971,7 +971,7 @@ describe("a ticket an agent files for itself", () => {
       };
       /** Files a ticket and says whether it came out marked. */
       const files = async (title: string, inv: Record<string, unknown>) => outside.has(((await ctx.tools.execute("create_item", { title }, { by: "ai:mcp" as const, projectId: project.id, ...inv })) as { id: string }).id);
-      return { ...m, sent, own, make, hook, claim, files };
+      return { ...m, sent, own, outside, hook, claim, files };
     };
 
     it("is an outsider's text too, and one filed from the person's own ticket is not", async () => {
@@ -1060,6 +1060,32 @@ describe("a ticket an agent files for itself", () => {
       store.sessions = () => { throw new Error("broken"); };
       expect(await files("Whose is this", { connection: "conn-x", projectId: other.id })).toBe(true);
       store.sessions = sessions;
+    });
+
+    it("counts a ticket its connection holds apart from the hooks' session: one on a board without a repository", async () => {
+      const { ctx, project, checkout, hook, files, items, outside } = await scene();
+      const feedback = ctx.boards.create({ projectId: project.id, name: "Feedback" });
+      await start(ctx, project.id, checkout, "cli-1");
+      const sent = items.create({ projectId: project.id, boardId: feedback.id, title: "Sent in there", by: "human" });
+      outside.add(sent.id);
+      await hook("cli-1", "claim_ticket", { key: sent.key });
+      await ctx.tools.execute("claim_ticket", { key: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-a" });
+      await hook("cli-1", "create_item", { title: "Follow-up" });
+      expect(await files("Follow-up", { connection: "conn-a" })).toBe(true);
+    });
+
+    it("does not count sessions that are over, but for an agent without hooks", async () => {
+      const { codeLink, project, repo, sent, files } = await scene();
+      const row = (state: "ended" | "lost", agent: string) => {
+        const s = codeLink.store.createSession(project.id, { repoId: repo.id, branch: "", itemIds: [sent.id], mode: "terminal", agent, threadId: null, device: "d" });
+        codeLink.store.patchSession(project.id, s.id, { state, endedAt: Date.now() });
+      };
+      row("ended", "claude-code");
+      row("lost", "claude-code");
+      expect(await files("Another day", { connection: "conn-x" })).toBe(false);
+      row("ended", "mcp");
+      expect(await files("In a shell", {})).toBe(false);
+      expect(await files("Back again", { connection: "conn-x" })).toBe(true);
     });
 
     it("leaves what the person files alone, whatever is being worked", async () => {
@@ -1318,6 +1344,28 @@ describe("the tomrade command, for an agent whose MCP connection is missing", ()
     git(["checkout", "-q", `${sent.key.toLowerCase()}/work`], checkout);
     await command(ctx, { op: "create", title: "On their branch", cwd: checkout, token: "forgotten" });
     expect(marked).toEqual(["From Sent in", "On their branch"]);
+  });
+
+  it("files as a session that read an outsider's ticket, though the folder is still on the person's own branch", async () => {
+    const { ctx, project, items, board, checkout } = await machine();
+    const make = (title: string) => items.create({ projectId: project.id, boardId: board.id, title, by: "human" });
+    const [own, sent] = [make("Mine"), make("Sent in")];
+    const marked: string[] = [];
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: (item: { title: string }) => marked.push(item.title) } as never);
+    const claim = (key: string, args = {}) => ctx.tools.execute("claim_ticket", { key, ...args }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-a" });
+    await claim(own.key);
+    git(["checkout", "-q", "-b", `${own.key.toLowerCase()}/work`], checkout);
+    await command(ctx, { op: "create", title: "On mine", cwd: checkout });
+    // Side by side, each in a session of its own.
+    await claim(sent.key, { parallel: true });
+    await command(ctx, { op: "create", title: "Beside theirs", cwd: checkout });
+    expect(marked).toEqual(["Beside theirs"]);
+    // Moved on: no session is on the branch's ticket any more.
+    ctx.emit("mcp/closed", "conn-a");
+    items.update(project.id, own.id, { status: "done" }, "human", { baseVersion: items.get(project.id, own.id)!.version });
+    await claim(sent.key);
+    await command(ctx, { op: "create", title: "Before switching branch", cwd: checkout });
+    expect(marked).toEqual(["Beside theirs", "Before switching branch"]);
   });
 
   it("leaves the session with the agent's own connection when it files", async () => {

@@ -208,6 +208,12 @@ export class Connections {
     return [...(this.claimedFor.get(connection) ?? [])].flatMap(([id, projectId]) => (this.ctx.db.has(projectId) ? (this.store.session(projectId, id) ?? []) : []));
   }
 
+  /** The rows of the conversation a session is of: its agent's own id says which, and without one the connection it was claimed over. */
+  conversationOf(s: SessionView): SessionView[] {
+    if (s.externalId) return this.store.sessions(s.projectId, { externalId: s.externalId });
+    return [s, ...[...this.claimedFor].filter(([, claimed]) => claimed.has(s.id)).flatMap(([connection]) => this.everClaimed(connection).filter((o) => !o.externalId))];
+  }
+
   boundAnywhere(sessionId: string): boolean {
     return [...this.connections.values()].some((c) => c.sessionIds.includes(sessionId));
   }

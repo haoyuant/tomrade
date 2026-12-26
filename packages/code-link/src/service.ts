@@ -1805,7 +1805,7 @@ export class CodeLink extends Service implements CodeLinkReader {
   private readBefore(item: Item, call: ToolCall, announced: SessionView[]): { projectId: string; itemId: string }[] {
     const ticketsOf = (sessions: SessionView[]) =>
       sessions
-        .flatMap((s) => (s.externalId ? this.store.sessions(s.projectId, { externalId: s.externalId }) : [s]))
+        .flatMap((s) => this.connections.conversationOf(s))
         .flatMap((s) => [...s.marks, ...s.worked, ...s.itemIds.map((itemId) => ({ itemId }))].map(({ itemId }) => ({ projectId: s.projectId, itemId })));
     if (call.run) {
       const { projectId, threadId } = call.run;
@@ -1813,22 +1813,19 @@ export class CodeLink extends Service implements CodeLinkReader {
       return [...(own ? [{ projectId, itemId: own }] : []), ...ticketsOf(this.store.sessions(projectId, { threadId }))];
     }
     const folder = folderContext.getStore();
-    const here = folder ? [folder, ...ticketsOf(this.store.sessions(folder.projectId, { itemId: folder.itemId, live: true }))] : [];
-    // Its own hooks name the conversation for certain; one process may carry several over one connection.
-    if (announced.length) return [...here, ...ticketsOf(announced)];
+    const claimed = call.connection ? this.connections.everClaimed(call.connection) : [];
     const token = sessionContext.getStore() ?? endedContext.getStore();
-    const known = [
-      ...(token && this.ctx.db.has(token.projectId) ? [this.store.session(token.projectId, token.sessionId)] : []),
-      ...(call.connection ? this.connections.everClaimed(call.connection) : [])
-    ].filter((s) => s !== null);
-    if (known.length || folder) return [...here, ...ticketsOf(known)];
+    const known = announced.length
+      // Its hooks name the conversation: of the rest its connection claimed, only what no other conversation's hooks hold.
+      ? [...announced, ...claimed.filter((s) => !s.externalId)]
+      : [...claimed, ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])].filter((s) => s !== null);
+    if (folder) known.push(...this.store.sessions(folder.projectId, { itemId: folder.itemId, live: true }), ...this.store.movedOn(folder.projectId, folder.itemId).filter((s) => s.endedAt === null));
     // Nothing says who files: any session at work may, and so may an agent without hooks back on a new connection.
-    return [...new Set([item.projectId, call.projectId ?? item.projectId])].flatMap((projectId) =>
-      ticketsOf([
-        ...this.store.sessions(projectId, { live: true }).filter((s) => s.state !== "lost"),
-        ...(call.connection ? this.store.sessions(projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter((s) => s.agent === MCP_AGENT) : [])
-      ])
-    );
+    if (!known.length) {
+      known.push(...this.store.sessions(item.projectId, { live: true }).filter((s) => s.state !== "lost"));
+      if (call.connection) known.push(...this.store.sessions(item.projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter((s) => s.agent === MCP_AGENT));
+    }
+    return [...(folder ? [folder] : []), ...ticketsOf(known)];
   }
 
   externalSession(projectId: string, repoId: string, key?: string): SessionView | null {
