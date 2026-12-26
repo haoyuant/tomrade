@@ -2323,7 +2323,7 @@ describe("a ticket that stopped goes back in the queue", () => {
       expect(await t.ctx.tools.execute("edit_night_shift", { retry: [a.key] }, inRun("Change it"))).toMatchObject({ changed: true, retried: [a.key] });
       await t.s.tick();
       expect(ticketOf(t, a.id)).toMatchObject({ state: "running" });
-      for (const session of t.code.sessionsList) session.state = "error";
+      for (const session of t.code.sessionsList) if (session.itemIds.includes(a.id)) session.state = "error";
       await t.s.tick();
       t.code.caller = { ...t.code.caller!, asked: true };
       const fix = { create: [{ ref: "fix", title: "Mend the build", body: "It is broken." }], retry: [a.key], waits: [{ ticket: a.key, on: "fix" }] };
