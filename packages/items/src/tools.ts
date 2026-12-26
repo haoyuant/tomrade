@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ITEM_STATUSES, createItemSchema, filterClauseSchema, itemStatusSchema, listItemsFilterSchema, patchSchema, sortKeySchema, NotFoundError, type Item, type Patch } from "@tomradex/domain";
 import { ToolInputError, defineTool, requireProjectId, type ToolInvocation } from "@tomradex/tools";
 import type {} from "@tomradex/boards";
-import { addResourceSchema, reviewDeliverySchema, submitDeliverySchema } from "@tomradex/domain";
+import { addResourceSchema, emptyEvidence, reviewDeliverySchema, submitDeliverySchema } from "@tomradex/domain";
 import { ITEMS_WORDS } from "./words.js";
 import { contract, localeOf, type AgentReader } from "@tomradex/contracts";
 
@@ -26,7 +26,7 @@ export const RECOMMEND_WITHIN_MS = 30_000;
 /** How long create_item remembers a requestId, so a client retrying a call that seemed to hang gets the first item back. */
 const REQUEST_ID_TTL_MS = 10 * 60_000;
 
-/** In place of an outsider's description in a listing: many rows come at once, with no word on whose text each is. */
+/** In place of an outsider's description in a listing, which leaves out the reports made on it too: many rows come at once, with no word on whose text each is. */
 const OUTSIDE_BODY = "(from outside the project: get_item reads it)";
 
 /** An item as a listing shows it: less the project the caller named, the number its key repeats, and a lock that is not set. */
@@ -189,7 +189,7 @@ export function registerTools(ctx: Context): void {
       readOnly: true,
       execute: ({ limit = DEFAULT_LIST_LIMIT, ...args }, inv) => {
         const inbox = contract(ctx, "inbox");
-        return find("list_items", args, inv, { limit, widen: true }).items.map((item) => listed(item.body && inbox?.fromOutside(item) ? { ...item, body: OUTSIDE_BODY } : item));
+        return find("list_items", args, inv, { limit, widen: true }).items.map((item) => listed(inbox?.fromOutside(item) ? { ...item, body: item.body && OUTSIDE_BODY, evidence: emptyEvidence() } : item));
       }
     })
   );

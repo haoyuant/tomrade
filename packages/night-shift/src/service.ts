@@ -929,8 +929,10 @@ export class NightShifts extends Service {
     }
     for (const { itemId, stop } of parsed.remove) {
       const ticket = inRun.get(itemId);
+      // On its way out already.
+      if (!ticket && going.tickets.some((t) => t.itemId === itemId)) continue;
       const refused = ticket ? cannotRemove(ticket, stop) : "settled";
-      if (refused) problems.push(w(refused === "working" ? "removeWorking" : "removeSettled", { key: ticket?.key ?? itemId }));
+      if (refused) problems.push(w(refused === "working" ? "removeWorking" : "removeSettled", { key: ticket?.key ?? this.home.items.get(projectId, itemId)?.key ?? itemId }));
     }
     const retry = [...new Set(parsed.retry)];
     const leaving = new Set(parsed.remove.map((r) => r.itemId));
@@ -942,7 +944,7 @@ export class NightShifts extends Service {
     const nodes = Object.fromEntries(Object.entries(parsed.nodes).filter(([itemId]) => inRun.has(itemId)));
     for (const itemId of Object.keys(nodes)) if (inRun.get(itemId)!.state !== "queued") problems.push(w("nodeBegun", { key: inRun.get(itemId)!.key }));
     if (problems.length) throw new Error(w("editRefused", { problems: problems.join("; ") }));
-    return { shift, change: { add, remove: parsed.remove, nodes, retry } };
+    return { shift, change: { add, remove: parsed.remove.filter((r) => inRun.has(r.itemId)), nodes, retry } };
   }
 
   /**
@@ -985,7 +987,7 @@ export class NightShifts extends Service {
 
     const inbox = contract(this.home, "inbox");
     const going = [...change.add, ...change.retry];
-    const stopped = change.remove.filter((r) => inRun.get(r.itemId)?.state !== "queued");
+    const stopped = edit.remove.filter((r) => inRun.get(r.itemId)?.state !== "queued");
     const reasons = askFirst({
       outside: (change.create.length + going.length > 0 && !!caller?.outside) || going.some((itemId) => { const item = itemOf(itemId); return !!item && !!inbox?.fromOutside(item); }),
       stops: stopped.length > 0,
@@ -993,15 +995,19 @@ export class NightShifts extends Service {
       unknown: !caller,
       unasked: !!caller && !caller.asked
     });
+    // Whoever read an outsider's text may have rewritten the ticket they name, so what an agent would work from is shown.
+    const text = (body: string | null | undefined) => {
+      if (!body?.trim()) return "";
+      const { text: start, more } = excerpt(body);
+      return w("editText", { text: start }) + (more ? ` ${w("editTextMore", { n: more })}` : "");
+    };
+    const theirs = (itemId: string) => (reasons.includes("outside") ? text(itemOf(itemId)?.body) : "");
     const lines = [
-      ...change.create.map((ticket) => {
-        const { text, more } = excerpt(ticket.body);
-        return `${w("editCreates", { title: plain(ticket.title), body: text })}${more ? ` ${w("editCreatesMore", { n: more })}` : ""}`;
-      }),
-      ...edit.add.map((t) => w("editAdds", { key: t.key, title: plain(t.title) })),
-      ...change.retry.map((itemId) => w("editRetries", { key: inRun.get(itemId)!.key, title: plain(inRun.get(itemId)!.title) })),
+      ...change.create.map((ticket) => w("editCreates", { title: plain(ticket.title) }) + text(ticket.body)),
+      ...edit.add.map((t) => w("editAdds", { key: t.key, title: plain(t.title) }) + theirs(t.itemId)),
+      ...change.retry.map((itemId) => w("editRetries", { key: inRun.get(itemId)!.key, title: plain(inRun.get(itemId)!.title) }) + theirs(itemId)),
       ...change.waits.map((wait) => w("editWaits", { ticket: named(wait.ticket), on: named(wait.on) })),
-      ...change.remove.map((r) => { const t = inRun.get(r.itemId)!; return w(t.state === "queued" ? "editRemoves" : "editStops", { key: t.key, title: plain(t.title) }); })
+      ...edit.remove.map((r) => { const t = inRun.get(r.itemId)!; return w(t.state === "queued" ? "editRemoves" : "editStops", { key: t.key, title: plain(t.title) }); })
     ];
     return { shift, lines, reasons };
   }
@@ -1031,13 +1037,13 @@ export class NightShifts extends Service {
 
   /**
    * Makes a session's change: the new tickets, the dependencies and the edit land together or not at all. Checked again
-   * here, since the run and the backlog may have moved on since it was asked for; `asked` is what the person was asked
-   * about, and a change that has come to need more of their word than that is not made.
+   * here, since the run and the backlog may have moved on since it was asked for; `asked` is what the person was shown,
+   * and one that needs their word is made only as they read it.
    */
-  private replan(projectId: string, id: string, change: Replan & { create: (NewTicket & { playbookId?: string | null })[] }, by: Author, caller: Caller | null, asked: readonly AskFirst[]) {
+  private replan(projectId: string, id: string, change: Replan & { create: (NewTicket & { playbookId?: string | null })[] }, by: Author, caller: Caller | null, asked: { lines: readonly string[]; reasons: readonly AskFirst[] }) {
     const { items } = this.home;
-    const { shift, reasons } = this.checkedReplan(projectId, id, change, caller);
-    if (reasons.some((reason) => !asked.includes(reason))) throw new Error(NIGHT_SHIFT_WORDS(this.locale())("editMoved"));
+    const { shift, lines, reasons } = this.checkedReplan(projectId, id, change, caller);
+    if (reasons.length && (!asked.reasons.length || lines.join("\n") !== asked.lines.join("\n"))) throw new Error(NIGHT_SHIFT_WORDS(this.locale())("editMoved"));
     const keyOf = (itemId: string) => items.get(projectId, itemId)?.key ?? itemId;
     const queued = new Set(shift.tickets.filter((t) => t.state === "queued").map((t) => t.itemId));
     // One that begins before the pass reaches this is left at work: the person was not asked about stopping it.
@@ -1613,7 +1619,7 @@ export class NightShifts extends Service {
           const { lines, reasons } = this.checkedReplan(projectId, shift.id, change, caller);
           await this.refuseDuplicates(projectId, change.create);
           const filed = await this.recommended(projectId, change);
-          const make = () => this.replan(projectId, shift.id, filed, inv.by, caller, reasons);
+          const make = () => this.replan(projectId, shift.id, filed, inv.by, caller, { lines, reasons });
           if (!reasons.length) return { changed: true, ...make(), note: EDIT_NOTE };
           const w = NIGHT_SHIFT_WORDS(this.locale());
           const why = reasons.map((reason) => w(`askFirst_${reason}`));

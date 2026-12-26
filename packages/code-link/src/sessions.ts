@@ -38,6 +38,9 @@ const NO_TICKET_TOOL = /(?:^|[_.:/])work_without_ticket$/;
 /** `tomrade claim <KEY>` in a shell: the claim an agent makes when its MCP connection is missing. */
 const CLAIM_COMMAND = /(?:^|[\s;&|(`])tomrade(?:\.cmd)?\s+claim\s+(?:--?\S+\s+)*([A-Za-z][A-Za-z0-9]*-\d+)\b/;
 const FILE_TOOL = /(?:^|[_.:/])create_item$/;
+/** The tools that hand over the ticket they name, its text with it, and the command that shows one. */
+const TICKET_TOOL = /(?:^|[_.:/])(?:get_item|update_item|change_status|claim_ticket|submit_delivery|review_delivery|add_delivery_resource)$/;
+const SHOW_COMMAND = /(?:^|[\s;&|(`])tomrade(?:\.cmd)?\s+(?:show|claim)\s+(?:--?\S+\s+)*([A-Za-z][A-Za-z0-9]*-\d+)\b/g;
 const PLAN_TOOL = /(?:^|[_.:/])edit_night_shift$/;
 /** The tools that change files, under every agent's names; the shell tools; and the shell commands that write git history. */
 const WRITE_TOOL = /^(?:Edit|Write|MultiEdit|NotebookEdit|StrReplace|Delete|apply_patch|edit_file|write_file|create_file|str_replace_editor|str_replace_based_edit_tool)$/i;
@@ -142,6 +145,8 @@ export interface SessionsOptions {
   /** The session just turned to the person for something — an approval, an answer — and says what. */
   onWaiting?(session: SessionView, ask: SessionAsk): void;
   /** What plugins want the agent of a session the person drives to know as they speak to it. */
+  /** Its agent is about to read a ticket, by id or key, in the session's project unless another is named. */
+  onRead?: (session: SessionView, id: string, projectId?: string) => void;
   promptNotes?(session: SessionView): PromptNote[];
   /** The person spoke to the session for the first time, and said this. */
   onFirstPrompt?(session: SessionView, prompt: string): void;
@@ -745,6 +750,11 @@ export class Sessions {
         if (p.tool_name && FILE_TOOL.test(p.tool_name) && typeof p.tool_input?.title === "string") {
           this.filing.set(sessionId, { projectId, title: p.tool_input.title.trim(), at: Date.now() });
         }
+        if (p.tool_name && TICKET_TOOL.test(p.tool_name)) {
+          const named = p.tool_input?.id ?? p.tool_input?.key;
+          if (typeof named === "string") this.options.onRead?.(session, named, typeof p.tool_input?.projectId === "string" ? p.tool_input.projectId : undefined);
+        }
+        for (const [, key] of shellCommand(p).matchAll(SHOW_COMMAND)) this.options.onRead?.(session, key!);
         if (p.tool_name && PLAN_TOOL.test(p.tool_name)) {
           const input = canonical(p.tool_input ?? {});
           this.planning.set(`${sessionId}\0${input}`, { sessionId, projectId, input, at: Date.now() });

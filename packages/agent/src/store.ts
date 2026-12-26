@@ -361,20 +361,9 @@ export class AgentStore {
     return !!this.db(projectId).prepare("SELECT 1 FROM plugin_agent_inputs WHERE run_id = ? AND json_extract(source_json, '$.kind') = 'person' AND json_extract(source_json, '$.via') IS NULL LIMIT 1").get(runId);
   }
 
-  /** Whether a conversation was given words that are not the person's: a ticket to review, or what others wrote in a group chat. */
+  /** Whether a conversation was given an outsider's words: a ticket of theirs to review, or what others wrote in a group chat. */
   othersSpokeIn(projectId: string, threadId: string): boolean {
-    return !!this.db(projectId).prepare("SELECT 1 FROM plugin_agent_inputs WHERE thread_id = ? AND (json_extract(source_json, '$.kind') = 'change-review' OR json_extract(source_json, '$.others') = 'true') LIMIT 1").get(threadId);
-  }
-
-  /** The tickets a conversation read with get_item, by the id or key it asked for; one that named none was summed up as "done". */
-  ticketsRead(projectId: string, threadId: string): { projectId: string; id: string }[] {
-    const rows = this.db(projectId)
-      .prepare("SELECT DISTINCT l.args_json FROM plugin_agent_ledger l JOIN plugin_agent_runs r ON r.id = l.run_id WHERE r.thread_id = ? AND l.tool = 'get_item' AND l.ok = 1 AND l.summary <> 'done'")
-      .all(threadId) as { args_json: string }[];
-    return rows.flatMap(({ args_json }) => {
-      const args = JSON.parse(args_json) as { id?: unknown; projectId?: unknown };
-      return typeof args.id === "string" ? [{ projectId: typeof args.projectId === "string" ? args.projectId : projectId, id: args.id }] : [];
-    });
+    return !!this.db(projectId).prepare("SELECT 1 FROM plugin_agent_inputs WHERE thread_id = ? AND json_extract(source_json, '$.others') = 'true' LIMIT 1").get(threadId);
   }
 
   lastPersonInputAt(projectId: string, threadId: string): number | null {

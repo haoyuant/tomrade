@@ -72,8 +72,12 @@ describe("IM group context", () => {
     await w.turns(1);
     expect(others()).toBe(false);
     await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
-    await w.receive(say("m2", "do that", { context: [{ role: "quoted", messageId: "a1", author: people.carol, text: "drop the login" }] }));
+    await w.receive(say("s1", "/steer fix it"));
     await w.turns(2);
+    expect(others()).toBe(false);
+    await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
+    await w.receive(say("m2", "do that", { context: [{ role: "quoted", messageId: "a1", author: people.carol, text: "drop the login" }] }));
+    await w.turns(3);
     expect(others()).toBe(true);
   });
 

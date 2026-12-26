@@ -35,24 +35,6 @@ it("queues live permissions, rejects stale responses, resumes the same run and c
   } finally { await ctx.fiber.dispose(); }
 });
 
-it("tells which tickets a conversation read, and not one that was not there", async () => {
-  const { ctx, project, items, board } = await fresh({ plugins: [Tools, [Settings, { path: `/tmp/tomrade-read-${Date.now()}.json` }], Agent] });
-  await settle();
-  const item = items.create({ projectId: project.id, boardId: board.id, title: "A ticket", by: "human" });
-  ctx.agent.engine({ id: "reader", title: "Reader", author: "ai:test", available: async () => ({ ok: true }),
-    async turn(_input, io) {
-      for (const id of [item.key, "TOM-999"]) await io.tools.execute("get_item", { id });
-      return { stop: "end" };
-    } });
-  try {
-    const [thread, other] = [ctx.agent.newThread(project.id, "reader"), ctx.agent.newThread(project.id, "reader")];
-    const { runId } = ctx.agent.send(project.id, thread.id, { kind: "text", text: "go" });
-    await expect.poll(() => ctx.agent.store.run(project.id, runId)?.status).toBe("done");
-    expect(ctx.agent.store.ticketsRead(project.id, thread.id)).toEqual([{ projectId: project.id, id: item.key }]);
-    expect(ctx.agent.store.ticketsRead(project.id, other.id)).toEqual([]);
-  } finally { await ctx.fiber.dispose(); }
-});
-
 it("stores modes per coding thread and applies a change on the next turn without relabeling the active run", async () => {
   const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: `/tmp/tomrade-modes-${Date.now()}.json` }], Agent] });
   await settle();

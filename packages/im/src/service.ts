@@ -1329,7 +1329,7 @@ export class Im extends Service {
         return;
       }
       // What the message quotes from a group is other people's words, though the person sent it.
-      const others = event.kind === "message" && event.activation !== "dm" && input.kind === "text" && input.text !== event.text.trim();
+      const others = event.kind === "message" && event.activation !== "dm" && input.kind === "text" && input.text !== event.text && input.text.startsWith("> ");
       // Identity is provenance, never a forged human author or a policy bypass.
       const { runId } = this.home.agent.send(b.project_id, b.thread_id, input, { requestId: `im:${row.id}`, source: {
         kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId,

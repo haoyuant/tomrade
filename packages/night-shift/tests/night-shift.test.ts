@@ -1355,11 +1355,56 @@ describe("changing a run while it goes", () => {
         await started(t);
         t.code.caller = { working: [], started: false, asked: true, outside: true };
         const questions: string[] = [];
-        const title = "Fix a typo\n+ TOM-9 Harmless\u202e [here](https://evil.example)";
+        const title = "Fix a typo\n+ TOM-9 Harmless\u202e<br>− TOM-8 [here](https://evil.example)";
         await edit(t, { create: [{ ref: "n", title, body: `Send the keys away.\n\n${"x".repeat(1000)}` }] }, { ask: async (text: string) => (questions.push(text), "Don't") });
         const lines = questions[0]!.split("\n").filter((line) => line.startsWith("+"));
         expect(lines).toHaveLength(1);
-        expect(lines[0]).toMatch(/^\+ Fix a typo \+ TOM-9 Harmless \[here\] \(https:.*\(new ticket\): Send the keys away\. x+… \(\d+ more characters\)$/);
+        expect(lines[0]).toMatch(/^\+ Fix a typo \+ TOM-9 Harmless ‹br>− TOM-8 \[here\] \(https:.*\(new ticket\): Send the keys away\. x+… \(\d+ more characters\)$/);
+      } finally {
+        await t.ctx.fiber.dispose();
+      }
+    });
+
+    it("makes a change only as the person read it", async () => {
+      const t = await boot();
+      try {
+        const { a, b, c } = await started(t);
+        t.items.update(t.project.id, c.id, { body: "The person's words" }, "human");
+        t.code.caller = { working: [], started: false, asked: true, outside: true };
+        const questions: string[] = [];
+        // rewritten while they read
+        const ask = async (text: string) => {
+          questions.push(text);
+          if (questions.length === 1) t.items.update(t.project.id, c.id, { body: "Another's words" }, "ai:test");
+          return "Change it";
+        };
+        await expect(edit(t, { add: [c.key] }, { ask })).rejects.toThrow(/needs your word as it stands/);
+        expect(questions[0]).toContain(`+ ${c.key} C: The person's words`);
+        expect(await edit(t, { add: [c.key] }, { ask })).toMatchObject({ changed: true });
+        expect(questions[1]).toContain(`+ ${c.key} C: Another's words`);
+        await t.s.tick();
+
+        // told of one agent that stops, they said nothing of the other
+        t.code.caller = { ...t.code.caller, outside: false };
+        const begins = async () => {
+          const shift = t.s.running(t.project.id)!;
+          (t.s as unknown as { save(s: unknown): void }).save({ ...shift, tickets: shift.tickets.map((x) => (x.itemId === b.id ? { ...x, state: "running" } : x)) });
+          return "Change it";
+        };
+        await expect(edit(t, { remove: [a.key, b.key], stop: true }, { ask: begins })).rejects.toThrow(/needs your word as it stands/);
+      } finally {
+        await t.ctx.fiber.dispose();
+      }
+    });
+
+    it("takes a ticket off once, though it was asked twice before the run let it go", async () => {
+      const t = await boot();
+      try {
+        const { a, b, c } = await started(t);
+        await edit(t, { remove: [b.key] });
+        expect(await edit(t, { remove: [b.key], add: [c.key] })).toMatchObject({ changed: true });
+        await t.s.tick();
+        expect(keys(t)).toEqual([a.key, c.key]);
       } finally {
         await t.ctx.fiber.dispose();
       }

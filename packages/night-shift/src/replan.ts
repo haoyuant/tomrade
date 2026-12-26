@@ -78,9 +78,9 @@ export function askFirst(risk: ChangeRisk): AskFirst[] {
   ];
 }
 
-/** An agent's text on one line of what the person is asked, where it can neither pass for a line of its own nor hide where a link goes. */
+/** An agent's text on one line of what the person is asked, where neither a line break, markdown nor HTML of its own can pass for another line or hide where a link goes. */
 export const plain = (text: string): string =>
-  text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().replaceAll("](", "] (");
+  text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().replaceAll("](", "] (").replaceAll("<", "‹");
 
 const EXCERPT = 300;
 
