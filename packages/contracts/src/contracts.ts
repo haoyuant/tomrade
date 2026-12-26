@@ -89,7 +89,9 @@ export interface ReposReader {
     boardId: string,
     threadId: string,
     opts?: { branch?: string | null; create?: boolean }
-  ): Promise<{ cwd: string | null; worktree: string | null; branch: string; repo: { remote: string } } | null>;
+  ): Promise<{ cwd: string | null; worktree: string | null; checkout: string; branch: string; repo: { remote: string } } | null>;
+  /** Whether git still works in that worktree, or an agent there would reach the repository around it. */
+  worktreeWorks(worktree: string): Promise<boolean>;
 }
 
 export interface FilesReader {

@@ -14,7 +14,7 @@ import { normalizeRepoPath, repoSubfolder, type Author, type Board, type Item, t
 import { GitFolder, type Git } from "@tomradex/git";
 import { fitsCommandLine, promptAsArgument } from "./command-line.js";
 import { listDecisions } from "./decisions.js";
-import { holdsBranch, isWorktreeRoot } from "./held.js";
+import { holdsBranch } from "./held.js";
 import { branchFor, titleSlug } from "./keys.js";
 import { BOOTSTRAP_LABEL, bootstrapBody, continuePrompt, firstPrompt, languageLine, loosePrompt } from "./prompts.js";
 import { classifyRemoteFailure, probeRemote, remoteFailureDetail, remoteFailureMessage, scrubRemoteOutput } from "./remote.js";
@@ -669,7 +669,6 @@ export class Starter {
   /** A carried conversation's worktree onto the new delivery's branch, from the default branch; the reason it cannot, or null. */
   private async moveWorktree(worktree: string, branch: string, defaultBranch: string, carry = false): Promise<string | null> {
     const git = this.host.git;
-    if (!(await isWorktreeRoot(git, worktree))) return `could not move ${worktree} onto ${branch}: git no longer reads it as a worktree, its .git is probably missing or broken`;
     const head = (await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: worktree, ok: true })).stdout.trim();
     if (head === branch) return null;
     const dirty = !!(await git(["status", "--porcelain"], { cwd: worktree, ok: true })).stdout.trim();

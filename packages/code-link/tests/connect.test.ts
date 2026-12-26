@@ -333,6 +333,20 @@ describe("connecting a repository", () => {
     expect(parseToml(reconnected).notify).toEqual(["notify-me"]);
   });
 
+  it("connects nothing in the repository around a checkout that lost its .git", async () => {
+    const { codeLink, ctx, project, repo, checkout } = await machine();
+    const around = codeRepo();
+    const nested = path.join(around.checkout, "app");
+    fs.renameSync(checkout, nested);
+    await ctx.repos.setCheckout(repo.remote, nested);
+    await codeLink.scan(project.id);
+    fs.rmSync(path.join(nested, ".git"), { recursive: true });
+    const refs = () => [around.checkout, around.remote].map((dir) => git(["for-each-ref"], dir));
+    const was = refs();
+    await expect(codeLink.connect(project.id, repo.id)).rejects.toThrow(`${nested} is no longer a checkout of`);
+    expect(refs()).toEqual(was);
+  });
+
   it("reports committed default-branch connection, pending work, another instance and retries", async () => {
     const { codeLink, ctx, project, repo, checkout, board, boards } = await machine();
     expect(await codeLink.connection(project.id, repo.id)).toMatchObject({ state: "unconnected", mcpUrl: ctx.mcp.urlFor(project.id) });

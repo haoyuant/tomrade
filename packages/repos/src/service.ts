@@ -8,7 +8,7 @@ import type { Hub } from "@tomradex/hub";
 import type {} from "@tomradex/boards";
 import { InUseError, NotFoundError, repoSubfolder, type CreateRepoInput, type Repo, type RepoPatch } from "@tomradex/domain";
 import type {} from "@tomradex/ipc";
-import { GitError, GitFolder, cloneInto, gitRunner, type Git } from "@tomradex/git";
+import { GitError, GitFolder, cloneInto, gitRunner, isWorktreeRoot, type Git } from "@tomradex/git";
 import { slugOf } from "@tomradex/storage";
 import { defineTool, requireProjectId } from "@tomradex/tools";
 import { isLocalRemote, normalizeRemote, sameRepository } from "./remotes.js";
@@ -44,7 +44,10 @@ function checkoutProblem(dir: string): CheckoutProblem | null {
   } catch {
     return "missing";
   }
-  return fs.existsSync(path.join(dir, ".git")) ? null : "not-git";
+  const own = path.join(dir, ".git");
+  // An empty `.git` folder is as good as none: git passes over it to the repository around.
+  if (!fs.existsSync(own) || (fs.statSync(own).isDirectory() && !fs.existsSync(path.join(own, "HEAD")))) return "not-git";
+  return null;
 }
 
 const withProblem = (view: CheckoutView): CheckoutView => {
@@ -141,8 +144,11 @@ const checkoutFolderNameOf = (remote: string): string => {
 
 /** The workstream has a repository but this machine has not said where its checkout is. */
 export class CheckoutUnsetError extends Error {
-  constructor(public readonly remote: string) {
-    super(`No local checkout for ${remote} on this machine — point Tomrade at yours, or let it clone one`);
+  constructor(
+    public readonly remote: string,
+    broken?: string
+  ) {
+    super(broken ? `The checkout of ${remote} on this machine, ${broken}, is no longer a git repository — bring its .git back, or point Tomrade at the right folder` : `No local checkout for ${remote} on this machine — point Tomrade at yours, or let it clone one`);
     this.name = "CheckoutUnsetError";
   }
 }
@@ -351,7 +357,8 @@ export class Repos extends Service implements ReposReader {
     for (const repo of rows) {
       if (!isLocalRemote(repo.remote)) continue;
       const placement = this.checkout(repo.remote);
-      if (!placement.checkout || !fs.existsSync(placement.checkout)) continue;
+      // Without its own `.git`, the origin git names is that of a repository around it.
+      if (!placement.checkout || placement.problem) continue;
       const origin = await new GitFolder(this.runGit, placement.checkout).remoteUrl();
       if (!origin || (await sameRepository(origin, repo.remote))) continue;
       // Another row already stands for that origin: two rows for one repository would split its workstreams.
@@ -408,6 +415,22 @@ export class Repos extends Service implements ReposReader {
     const key = normalizeRemote(remote);
     const r = this.hub.catalog.repo(key);
     return withProblem({ remote: key, checkout: r?.checkout ?? null, runInCheckout: r?.runInCheckout ?? false, pullDefault: r?.pullDefault ?? true });
+  }
+
+  /**
+   * Whether git run in the checkout works on another repository, the one around a checkout that lost its `.git`. A
+   * checkout may also be set to a folder inside its repository, which has no `.git` either: the origin tells them apart.
+   */
+  async checkoutAstray(remote: string): Promise<boolean> {
+    const { checkout, problem } = this.checkout(remote);
+    if (!checkout || problem !== "not-git") return false;
+    const origin = await new GitFolder(this.runGit, checkout).remoteUrl();
+    return !!origin && !(await sameRepository(origin, normalizeRemote(remote)));
+  }
+
+  /** Whether git still works in a worktree `workdirFor` gave: one that lost its `.git` would send an agent's commits to the repository around it. */
+  worktreeWorks(worktree: string): Promise<boolean> {
+    return isWorktreeRoot(this.runGit, worktree);
   }
 
   /** The folder must be a checkout of that very repository: its origin is compared, not trusted. */
@@ -503,7 +526,7 @@ export class Repos extends Service implements ReposReader {
     const repo = this.get(projectId, board.repo_id);
     if (!repo) return null;
     const placement = this.checkout(repo.remote);
-    if (!placement.checkout || placement.problem) throw new CheckoutUnsetError(repo.remote);
+    if (!placement.checkout || placement.problem) throw new CheckoutUnsetError(repo.remote, placement.problem === "not-git" ? placement.checkout! : undefined);
     // Stored with forward slashes, relative to the repository; an absolute path from before that rule still resolves here.
     const sub = repoSubfolder(board.repo_path, placement.checkout);
     if (sub === null) throw new RepoPathOutsideError(board.repo_path, placement.checkout);

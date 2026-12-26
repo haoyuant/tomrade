@@ -166,6 +166,7 @@ export class RepoConnect {
     if (mcp.clash) throw new Error(mcp.clash.reserved ? this.words()("connectPortReserved", { port: mcp.clash.port }) : this.words()("connectPortClash", { port: mcp.clash.port, holder: mcp.holderText() }));
     const placement = this.ctx.repos.checkout(repo.remote);
     if (!placement.checkout || !fs.existsSync(placement.checkout)) throw new Error(`no checkout of ${repo.name} on this machine`);
+    if (await this.ctx.repos.checkoutAstray(repo.remote)) throw new Error(`${placement.checkout} is no longer a checkout of ${repo.name}: its .git is probably missing or broken`);
 
     const branch = "tomrade/connect";
     const w = this.words();

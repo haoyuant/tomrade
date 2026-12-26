@@ -266,6 +266,29 @@ describe("repositories", () => {
     expect(await repos.adoptOrigins(project.id)).toEqual([]);
   });
 
+  it("takes no origin from the repository around a folder that lost its .git, and names that folder", async () => {
+    const { repos, project, board, boards } = await machine();
+    const around = codeRepo();
+    const folder = path.join(around.checkout, "local");
+    fs.mkdirSync(folder);
+    git(["init", "-q", "-b", "main"], folder);
+    git(["config", "user.email", "dev@localhost"], folder);
+    git(["config", "user.name", "Dev"], folder);
+    fs.writeFileSync(path.join(folder, "a.ts"), "export {};\n");
+    const { repo } = await repos.addFromFolder(project.id, folder);
+    boards.update(project.id, board.id, { repoId: repo.id });
+    expect(repos.checkout(repo.remote).problem).toBeUndefined();
+    fs.rmSync(path.join(folder, ".git"), { recursive: true });
+    for (const damaged of [() => {}, () => fs.mkdirSync(path.join(folder, ".git"))]) {
+      damaged();
+      expect(repos.checkout(repo.remote).problem).toBe("not-git");
+      expect(await repos.checkoutAstray(repo.remote)).toBe(true);
+      expect(await repos.adoptOrigins(project.id)).toEqual([]);
+      await expect(repos.workdirFor(project.id, board.id, "t1")).rejects.toThrow(`${folder}, is no longer a git repository`);
+    }
+    expect(repos.get(project.id, repo.id)!.remote).toBe(repo.remote);
+  });
+
   it("initialises git in a plain folder and commits what is there, keeping dependency folders out", async () => {
     const { repos, boards, project, board } = await machine();
     const plain = path.join(root, `plain-${n++}`);
