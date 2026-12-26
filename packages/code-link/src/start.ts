@@ -651,6 +651,8 @@ export class Starter {
     const there = (s: (typeof sessions)[number]) => (s.worktree ? real(s.worktree) === at : false) || (!!s.threadId && path.basename(at) === s.threadId);
     const ours = sessions.some((s) => s.itemIds.includes(itemId) && there(s));
     if (sessions.some((s) => s.state === "running" && there(s))) return { releasable: false, ours };
+    // Deleted by hand: git keeps the branch there until it prunes the worktree, and there is no folder to let go in.
+    if (!fs.existsSync(heldAt)) return { releasable: false, ours };
     const dirs = await git(["rev-parse", "--git-dir", "--git-common-dir"], { cwd: heldAt, ok: true });
     const [own, common] = dirs.stdout.trim().split("\n").map((d) => path.resolve(heldAt, d.trim()));
     if (dirs.code !== 0 || !own || own === common) return { releasable: false, ours };
