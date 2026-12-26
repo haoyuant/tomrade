@@ -162,12 +162,13 @@ const spendText = (line: SpendLine, w: BriefWords): string => {
 /** Whether the goal was reached and on what grounds, what was added for it, and what is the person's. */
 function goalSection(shift: NightShiftView, w: BriefWords): string[] {
   const { text, checks, outcome } = shift.goal!;
+  const added = shift.tickets.filter((t) => t.forGoal);
   const last = checks.at(-1);
-  const lines = [`## ${w("goalSection")}`, "", ...text.split("\n").map((line) => `> ${line}`.trimEnd()), "", `**${w(outcome ? `goal_${outcome}` : "goalHalted")}**${outcome && last?.why ? ` ${last.why}` : ""}`, ""];
+  const lines = [`## ${w("goalSection")}`, "", ...text.split("\n").map((line) => `> ${line}`.trimEnd()), "", `**${w(outcome ? `goal_${outcome}` : last ? "goalHaltedLater" : "goalHalted")}**${last?.why ? ` ${last.why}` : ""}`, ""];
   const list = (title: string, entries: string[]) => {
     if (entries.length) lines.push(`**${title}**`, "", ...entries.map((entry) => `- ${entry}`), "");
   };
-  list(w("goalAdded"), checks.flatMap((check, i) => check.added.map((t) => `${t.key} ${t.title}: ${w("goalRound", { n: checks.slice(0, i + 1).filter((c) => c.added.length).length })}, ${check.why}`)));
+  list(w("goalAdded"), added.map((t) => `${t.key} ${t.title}: ${w("goalRound", { n: t.forGoal!.round })}, ${t.forGoal!.why}`));
   list(w("goalPerson"), last?.person ?? []);
   list(w("goalLeft"), last?.left ?? []);
   return lines;

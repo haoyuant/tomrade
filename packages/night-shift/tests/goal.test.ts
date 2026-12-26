@@ -9,7 +9,7 @@ it("reads what it can of an answer, and takes none that does not say whether the
 
 it("keeps every ticket of a long run in view, its delivery ahead of its own words", () => {
   const tickets = Array.from({ length: 80 }, (_, i) => ({ key: `T-${i}`, title: "x", state: "done" as const, note: null, merged: true, round: null, body: "b".repeat(5000), said: "s".repeat(5000), delivery: { prUrl: null, stat: null, lines: null, judgement: { criteria: [{ text: "Works", met: "yes" as const, evidence: "e" }], outOfScope: [], unverified: [], risk: "low" as const } } }));
-  const text = goalUser({ text: "G", rounds: 0, checks: [] }, tickets, [], null);
+  const text = goalUser({ text: "G", rounds: 0, looks: 0, checks: [] }, tickets, [], [], null);
   expect(text.length).toBeLessThan(70_000);
   for (const t of tickets) expect(text).toContain(`- ${t.key} (merged): x\n  Seen in its delivery: [yes] Works (e)`);
 });
@@ -17,7 +17,7 @@ it("keeps every ticket of a long run in view, its delivery ahead of its own word
 it("is checked at rest only: not while there is work, and not once a limit or a Stop has ended the run", () => {
   const facts: TicketFacts = { status: "done", blockers: [], session: null, parkedUntil: null, interrupted: false, outOfBalance: false, outage: false };
   const run = (over: Partial<NightShift> = {}): NightShift => ({
-    id: "s", projectId: "p", status: "running", halt: null, startedAt: 0, deadlineAt: 1000, endedAt: null, failStreak: 0, spentUsd: 0, briefPath: null, goal: { text: "G", rounds: 0, checks: [] },
+    id: "s", projectId: "p", status: "running", halt: null, startedAt: 0, deadlineAt: 1000, endedAt: null, failStreak: 0, spentUsd: 0, briefPath: null, goal: { text: "G", rounds: 0, looks: 0, checks: [] },
     settings: { mode: "run", concurrency: 1, maxMinutes: 60, maxUsd: 5, maxFailures: 3, autoMerge: true, keepAwake: true, judge: true },
     tickets: [{ itemId: "A", key: "A", title: "A", state: "running", why: null, threadId: null, branch: null, startedAt: 0, nudgedAt: 0, resumes: 0, limitedUntil: null, merge: "none", mergeAt: null, mergeWaits: 0, conflictRetried: false }], ...over
   });
@@ -31,5 +31,6 @@ it("is checked at rest only: not while there is work, and not once a limit or a 
     expect(shift).toMatchObject({ status: "ended", halt, goal: { text: "G" } });
     expect(shift.goal).not.toHaveProperty("checking");
   }
+  expect(advance(run({ goal: { text: "G", rounds: 0, looks: 12, checks: [] } }), () => facts, 1).shift).toMatchObject({ status: "ended", halt: null, goal: { outcome: "spent" } });
   expect(advance(run({ goal: undefined }), () => facts, 1).shift).toMatchObject({ status: "ended", halt: null });
 });

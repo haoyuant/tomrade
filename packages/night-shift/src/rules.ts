@@ -1,6 +1,6 @@
 import type { ItemStatus } from "@tomradex/domain";
 import type { Judgement } from "./brief.js";
-import { atWork, settledGoal, type ShiftGoal } from "./goal.js";
+import { MAX_LOOKS, atWork, settledGoal, type ShiftGoal } from "./goal.js";
 import type { WaitRefused } from "./wait.js";
 
 /** Where a shift's agents work: a terminal pane the person can watch, or a background session in the assistant panel. */
@@ -457,7 +457,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   // Agents go on past this; only the shift stops waiting for them, so it cannot stay open for good.
   if (now >= shift.deadlineAt + OVERTIME_MS) {
     const closed = tickets.map((t): ShiftTicket => (WORKING.has(t.state) || (t.state === "delivered" && t.merge === "waiting") ? { ...t, state: "needs-you", why: { kind: "overtime" }, limitedUntil: null } : t.state === "queued" ? { ...t, state: "skipped", why: t.why ?? { kind: "halted", halt: "deadline" } } : t));
-    return { shift: { ...shift, ...(shift.goal ? { goal: settledGoal(shift.goal) } : {}), tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
+    return { shift: { ...shift, ...(shift.goal ? { goal: settledGoal(shift.goal, now) } : {}), tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
   }
   // A delivery waiting on the person keeps the run open only for what waits on it; one the model has yet to judge keeps it open itself.
   const landing = (t: ShiftTicket) => (factsOf(t.itemId).handover ? t.approval === "model" : merging(t) ? willLand(t, new Set()) : factsOf(t.itemId).session?.state === "running");
@@ -466,9 +466,10 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   const { goal } = shift;
   if (active) return { shift: goal ? { ...next, goal: atWork(goal) } : next, actions };
   // Nothing is left to do: a run with a goal ends on what the check of it says, never on its list running out. One that may start nothing more has nothing to check it for.
-  if (goal && !goal.outcome && !halt) return { shift: { ...next, goal: goal.asked ? goal : { ...goal, checking: true } }, actions };
+  const spent = !!goal && !goal.outcome && !goal.asked && !halt && goal.looks >= MAX_LOOKS;
+  if (goal && !goal.outcome && !halt && !spent) return { shift: { ...next, goal: goal.asked ? goal : { ...goal, checking: true } }, actions };
   const closed = tickets.map((t) => (t.state === "queued" ? { ...t, state: "skipped" as const, why: t.why ?? (halt ? { kind: "halted" as const, halt } : null) } : t));
-  return { shift: { ...next, ...(goal ? { goal: settledGoal(goal) } : {}), tickets: closed, status: "ended", endedAt: now }, actions };
+  return { shift: { ...next, ...(goal ? { goal: { ...settledGoal(goal, now), ...(spent ? { outcome: "spent" as const } : {}) } } : {}), tickets: closed, status: "ended", endedAt: now }, actions };
 }
 
 /** A run keeps its last steps: enough to read back, and no more than its row should carry. */
