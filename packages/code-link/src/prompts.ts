@@ -59,29 +59,15 @@ export const mergeLine = (merge: boolean, local = false): string =>
  */
 const issueRefs = (body: string | null | undefined): string[] => [...new Set([...(body ?? "").matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)/g)].map((m) => `${m[1]}#${m[2]}`))];
 
-/** The issue in the line the inbox and a takeover quote on top. */
-const QUOTED_ISSUE = /^> [^·[`]* · \[[^\]]*\]\([^)\s]*\)/;
-/** How a takeover's tickets named their issue before they quoted it: under the outsider's text. */
-const LISTED_ISSUE = /^## (?:Where this came from|来源)\n\n- Issue \[[^\]\n]*\]\([^)\s]*\)/gm;
-
-/**
- * Where Tomrade itself names the issue an outsider's ticket came from. The first quoted line is Tomrade's, unless it
- * was made before that: a quote that names no issue leaves none, so an outsider can hide the issue but not swap it.
- */
-const ownIssue = (body: string): string | undefined => {
-  const quote = /^>.*/m.exec(body)?.[0];
-  return quote ? QUOTED_ISSUE.exec(quote)?.[0] : body.match(LISTED_ISSUE)?.at(-1);
-};
-
 /**
  * The convention for a ticket that answers GitHub issues, without the leading "- "; empty when it answers none. Of an
- * outsider's description only what Tomrade wrote counts: the rest could name any repository.
+ * outsider's ticket it names no issue: its description could link any repository's.
  */
 export const issueLine = (body: string | null | undefined, outside = false): string => {
-  const refs = issueRefs(outside ? ownIssue(body ?? "") : body);
-  return refs.length
-    ? `this ticket answers ${refs.join(", ")}: in commits and the pull request write "Refs ${refs[0]}", never Closes, Fixes or Resolves — the issue may need more tickets than this one, and Tomrade closes it once all of them ship`
-    : "";
+  const rule = (ref: string) => `in commits and the pull request write "Refs ${ref}", never Closes, Fixes or Resolves — the issue may need more tickets than this one, and Tomrade closes it once all of them ship`;
+  if (outside) return `if this ticket answers a GitHub issue: ${rule("owner/repo#number")}`;
+  const refs = issueRefs(body);
+  return refs.length ? `this ticket answers ${refs.join(", ")}: ${rule(refs[0]!)}` : "";
 };
 
 const conventions = (key: string, defaultBranch: string, completionPolicy: "merge" | "human" = "human", local = false, merge = false, body: string | null = null, outside = false) =>

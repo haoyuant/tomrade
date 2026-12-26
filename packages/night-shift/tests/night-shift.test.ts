@@ -1464,23 +1464,26 @@ describe("what an agent finds along the way", () => {
       outside.add(t.a.id);
       const told = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another problem entirely" });
       expect(outside.has(idOf(told.key))).toBe(true);
-      expect(t.f.items.getByKey(t.f.project.id, told.key)!.body).toBe(`> Found by the agent working on ${t.a.key} during an auto run.\n\n${finding.body}`);
     } finally {
       await t.f.ctx.fiber.dispose();
     }
   });
 
   it("does not take an agent's word for the ticket it works on: an outsider's one anywhere in the run is enough", async () => {
-    const t = await scene(3, ["Theirs"]);
+    const t = await scene(3, ["Other", "Theirs"]);
     try {
       const marked: string[] = [];
       let outside = "";
       t.f.ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === outside, markOutside: (item: { key: string }) => marked.push(item.key) } as never);
       await t.s.report(t.f.project.id, t.a.key, finding);
       expect(marked).toEqual([]);
-      outside = t.others[0]!.id;
+      outside = t.others[1]!.id;
+      expect(t.s.current(t.f.project.id)!.tickets.find((x) => x.itemId === outside)!.state).toBe("queued");
       const told = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another problem entirely" });
       expect(marked).toEqual([told.key]);
+      t.f.items.delete(t.f.project.id, outside, "human");
+      const after = await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Something else once it is gone" });
+      expect(marked).toEqual([told.key, after.key]);
     } finally {
       await t.f.ctx.fiber.dispose();
     }
