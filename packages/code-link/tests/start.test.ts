@@ -1951,8 +1951,11 @@ describe("starting a ticket", () => {
         execute: ({ title }) => (title === "Already there" ? { verdict: "duplicate", matches: [{ key: item.key, title: item.title }] } : { verdict: "none", matches: [] })
       })
     );
+    const marked: string[] = [];
+    ctx.provide("inbox", { fromOutside: (read: { id: string }) => read.id === item.id, markOutside: (made: { title: string }) => marked.push(made.title) } as never);
     const filed = await client.callTool({ name: "create_item", arguments: { title: "Follow-up found on the way", body: "Seen while testing." } });
     expect(filed.isError).not.toBe(true);
+    expect(marked).toEqual(["Follow-up found on the way"]);
     const followUp = ctx.items.list({ projectId: project.id }).find((i) => i.title === "Follow-up found on the way")!;
     expect(followUp).toMatchObject({ status: "backlog", body: `Seen while testing.\n\nFiled from ${item.key}'s coding session.` });
     expect(codeLink.store.session(project.id, result.sessionId)!.itemIds).toEqual([item.id]);
@@ -2058,8 +2061,12 @@ describe("starting a ticket", () => {
         codeLink.sessions.sweep(project.id);
       }]
     ];
+    // What it files then may still come of the outsider's ticket it worked.
+    const outside = new Set<string>();
+    ctx.provide("inbox", { fromOutside: (read: { id: string }) => outside.has(read.id), markOutside: (made: { id: string }) => outside.add(made.id) } as never);
     for (const [how, end] of ends) {
       const item = ticket(`Ended when ${how}`);
+      if (how !== "code link ends it") outside.add(item.id);
       const started = await codeLink.start(project.id, item.id, { mode: "terminal" });
       if (!started.ok) throw new Error(started.message);
       const config = JSON.parse(fs.readFileSync(path.join(codeLink.sessionDir(started.sessionId), "mcp.json"), "utf8")) as { mcpServers: { tomrade: { url: string; headers: Record<string, string> } } };
@@ -2075,7 +2082,9 @@ describe("starting a ticket", () => {
       expect(JSON.stringify(listed.content)).toContain(item.key);
       const filed = await client.callTool({ name: "create_item", arguments: { title: `Filed after ${how}` } });
       expect(filed.isError, how).not.toBe(true);
-      expect(ctx.items.list({ projectId: project.id }).find((i) => i.title === `Filed after ${how}`)).toMatchObject({ updatedBy: "ai:mcp" });
+      const made = ctx.items.list({ projectId: project.id }).find((i) => i.title === `Filed after ${how}`)!;
+      expect(made).toMatchObject({ updatedBy: "ai:mcp" });
+      expect(outside.has(made.id), how).toBe(outside.has(item.id));
       await client.close();
     }
 

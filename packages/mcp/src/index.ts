@@ -164,9 +164,10 @@ export interface RunBinding {
   event?(payload: unknown): unknown | Promise<unknown>;
   /**
    * Once the run ends, a client still holding the token goes on as an outside client of the run's project, as the
-   * `tomrade` command does: a terminal the person keeps using after its ticket. Without it the token is refused.
+   * `tomrade` command does: a terminal the person keeps using after its ticket. Each such call is made inside this, so
+   * whoever bound the run still knows whose it is. Without it the token is refused.
    */
-  outlive?: boolean;
+  outlive?<T>(call: () => Promise<T>): Promise<T>;
 }
 
 /** What a client holding a token with no run hears: the cause and the ways on. */
@@ -253,7 +254,7 @@ export class Mcp extends Service implements McpReader {
   private tools: Tools | null = null;
   private bindings = new Map<string, RunBinding>();
   /** Tokens of ended runs whose binding asked to `outlive` them, with the run's project. */
-  private outlived = new Map<string, string | undefined>();
+  private outlived = new Map<string, { projectId?: string; within: NonNullable<RunBinding["outlive"]> }>();
   /** Hear a tokenless hook; the first answer with anything in it goes back to the agent. */
   private eventListeners = new Set<(payload: unknown) => unknown>();
   /**
@@ -539,7 +540,9 @@ export class Mcp extends Service implements McpReader {
     const binding = opts.token ? this.bindings.get(opts.token) : undefined;
     if (!tools.served(binding ? "run" : "public").some((tool) => tool.name === name)) throw new Error(`Unknown tool: ${name}`);
     if (binding) return binding.execute(name, args);
-    return tools.execute(name, args, { by: "ai:mcp", projectId: opts.projectId, ...(opts.connection ? { connection: opts.connection } : {}) });
+    const execute = () => tools.execute(name, args, { by: "ai:mcp", projectId: opts.projectId, ...(opts.connection ? { connection: opts.connection } : {}) });
+    const ended = opts.token ? this.outlived.get(opts.token) : undefined;
+    return ended ? ended.within(execute) : execute();
   }
 
   /** Offer a prompt to every session opened from now on. Reversible with the plugin that registered it. */
@@ -573,7 +576,7 @@ export class Mcp extends Service implements McpReader {
       return () => {
         if (this.bindings.get(token) !== binding) return;
         this.bindings.delete(token);
-        if (binding.outlive) this.outlived.set(token, binding.projectId);
+        if (binding.outlive) this.outlived.set(token, { projectId: binding.projectId, within: binding.outlive });
       };
     }, `mcp.bindRun`);
   }
@@ -595,13 +598,14 @@ export class Mcp extends Service implements McpReader {
         const client = server.server.getClientVersion()?.name;
         try {
           let scope = projectId;
+          const ended = token ? this.outlived.get(token) : undefined;
           if (token) {
             const binding = this.bindings.get(token);
             if (binding) return forClient(client, textResult(await binding.execute(tool.name, args, extra.signal), tool.whole));
             // Any other run's idle or revoked token never falls back to the unbound gateway.
-            if (!this.outlived.has(token)) throw new Error(RUN_GONE);
+            if (!ended) throw new Error(RUN_GONE);
             if (tool.mcp === "run") throw new Error(`${tool.name} is only for a run Tomrade started, and this session's run has ended; the other tools still answer it as any outside client.`);
-            scope ??= this.outlived.get(token);
+            scope ??= ended.projectId;
           }
           const storage = tool.readOnly ? undefined : (this.ctx.get("storage") as StorageLike | undefined);
           const target = (args as { projectId?: unknown }).projectId;
@@ -611,10 +615,8 @@ export class Mcp extends Service implements McpReader {
           const roots = server.server.getClientCapabilities()?.roots
             ? async () => (await server.server.listRoots(undefined, { signal: extra.signal })).roots.map((r) => fileURLToPath(r.uri))
             : undefined;
-          const result = textResult(
-            await tools.execute(tool.name, args, { by: "ai:mcp", projectId: scope, signal: extra.signal, ...(extra.sessionId ? { connection: extra.sessionId, ...this.places.get(extra.sessionId) } : {}), ...(roots ? { roots } : {}) }),
-            tool.whole
-          );
+          const execute = () => tools.execute(tool.name, args, { by: "ai:mcp", projectId: scope, signal: extra.signal, ...(extra.sessionId ? { connection: extra.sessionId, ...this.places.get(extra.sessionId) } : {}), ...(roots ? { roots } : {}) });
+          const result = textResult(await (ended ? ended.within(execute) : execute()), tool.whole);
           // Only after a call that wrote: the agent learns whether the write is still on this instance alone.
           if (storage && pid && mark !== null && storage.writeMark(pid) > mark) result.content.push(block(syncNote(storage.syncSummary(pid), this.config.instance)));
           return forClient(client, result);

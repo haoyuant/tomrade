@@ -143,7 +143,8 @@ export function serveTicketCli(deps: TicketCliDeps): CliHandler {
           const title = str(request.title);
           if (!title) return { ok: false, text: w("cliNoTitle") };
           const workType = str(request.workType);
-          const result = (await call("create_item", { title, ...(str(request.body) ? { body: str(request.body) } : {}), ...(workType === "coding" || workType === "general" ? { workType } : {}) })) as Record<string, unknown>;
+          const key = token ? null : keyAt(projectId!, undefined, cwd);
+          const result = (await call("create_item", { title, ...(str(request.body) ? { body: str(request.body) } : {}), ...(workType === "coding" || workType === "general" ? { workType } : {}) }, key ? connectionFor(projectId!, key) : undefined)) as Record<string, unknown>;
           return { ok: true, text: w("cliCreated", { key: String(result.key), title: String(result.title) }), result };
         }
         case "list": {

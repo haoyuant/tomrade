@@ -17,6 +17,7 @@ import type {} from "@tomradex/mcp";
 import type {} from "@tomradex/repos";
 import { normalizeRemote } from "@tomradex/repos";
 import type {} from "@tomradex/settings";
+import type { ToolCall } from "@tomradex/tools";
 import type {} from "@tomradex/write";
 import { repoSubfolder, type Item } from "@tomradex/domain";
 import { GitFolder, gitRunner, type Git } from "@tomradex/git";
@@ -44,7 +45,7 @@ import { githubHttps } from "@tomradex/github";
 import { PLAYBOOKS } from "./playbooks.js";
 import { classifyRemoteFailure, probeRemote, readRemoteIdentity, type RemoteIdentity } from "./remote.js";
 import { AUTHOR, currentLinks, deliveryMerged, GitScan, LANDED_ELSEWHERE, primaryOf, type ScanSummary, type UnlinkedBranch, type UnmergedBranch } from "./scan/absorb.js";
-import { Sessions, END_AFTER_MS, type SessionChange, type SessionMoment } from "./sessions.js";
+import { Sessions, END_AFTER_MS, endedContext, sessionContext, type SessionChange, type SessionMoment } from "./sessions.js";
 import { firstWords, guessable, similarIds, type TicketGuess } from "./guess.js";
 import { CODE_WORDS, type CodeWords } from "./words.js";
 import { Starter, type StartGate, type StartOptions, type StartResult, type StartMode } from "./start.js";
@@ -692,9 +693,14 @@ export class CodeLink extends Service implements CodeLinkReader {
       // A ticket an agent files while it holds none is the one it works: the terminal it speaks from takes it, so
       // the sidebar names the ticket at once and the calls that name it later reach that session.
       ctx.on("tools/result", (call, outcome) => {
-        if (call.name !== "create_item" || !outcome.ok || call.by !== `ai:${MCP_AGENT}` || !call.projectId) return;
-        const id = (outcome.result as { id?: unknown } | null)?.id;
-        if (typeof id === "string") this.filed(call.projectId, id, call.connection);
+        if (call.name !== "create_item" || !outcome.ok || call.by === "human") return;
+        const made = outcome.result as { id?: unknown; projectId?: unknown } | null;
+        const item = typeof made?.id === "string" && typeof made.projectId === "string" ? this.ctx.items.get(made.projectId, made.id) : null;
+        if (!item) return;
+        const mcp = call.by === `ai:${MCP_AGENT}`;
+        const announced = mcp ? this.ctx.db.openIds().flatMap((projectId) => this.sessions.filer(projectId, item.title) ?? []) : [];
+        this.markFiled(item, call, announced);
+        if (mcp && call.projectId === item.projectId) this.filed(item, call.connection, announced[0] ?? null);
       });
       return registerTools(ctx, {
         store: this.store,
@@ -1756,15 +1762,14 @@ export class CodeLink extends Service implements CodeLinkReader {
    * connection claimed for, else the one whose hooks announced this call; with neither, the only conversation on that
    * repository, if it is the only one — with two, nothing says whose the ticket is, and the agent's own claim decides.
    */
-  private filed(projectId: string, itemId: string, connection: string | undefined): void {
-    const item = this.ctx.items.get(projectId, itemId);
-    const repoId = item ? this.ctx.boards.get(projectId, item.boardId)?.repoId : null;
+  private filed(item: Item, connection: string | undefined, announced: string | null): void {
+    const { projectId } = item;
+    const repoId = this.ctx.boards.get(projectId, item.boardId)?.repoId;
     // An epic is planned, never worked: no session claims or delivers it.
-    if (!item || item.kind !== "ticket" || !repoId) return;
+    if (item.kind !== "ticket" || !repoId) return;
     const conversation = (s: SessionView) => s.externalId ?? s.id;
     const live = this.store.sessions(projectId, { live: true }).filter((s) =>
       s.mode === "terminal" && s.agent !== MCP_AGENT && s.threadId === null && s.repoId === repoId && s.endedAt === null && s.state !== "lost");
-    const announced = this.sessions.filer(projectId, item.title);
     const bound = connection ? this.connections.connectedSessions(projectId, connection) : [];
     const announcer = announced && !bound.length ? this.store.session(projectId, announced) : null;
     const filer = bound.length ? new Set(bound.map(conversation)) : announcer ? new Set([conversation(announcer)]) : null;
@@ -1773,6 +1778,37 @@ export class CodeLink extends Service implements CodeLinkReader {
     // One conversation may have left several rows behind: the one its hooks reached last, not the earlier one a restart left standing.
     const latest = theirs.reduce((best, s) => ((s.lastEventAt ?? s.startedAt) > (best.lastEventAt ?? best.startedAt) ? s : best), theirs[0]!);
     this.attach(projectId, this.connections.freshest(projectId, latest).id, item.id, "", this.store.ensureActiveDelivery(projectId, item.id, item.updatedAt).sequence);
+  }
+
+  /**
+   * What an agent files after reading an outsider's ticket may be what that ticket told it to say, so it is marked as
+   * an outsider's text too. Every ticket the filer's conversation ever worked counts, for it has read them all; of one
+   * deleted since nobody can tell.
+   */
+  private markFiled(item: Item, call: ToolCall, announced: string[]): void {
+    const inbox = contract(this.home, "inbox");
+    if (!inbox) return;
+    const thread = call.run ? this.home.get("agent")?.store.thread(call.run.projectId, call.run.threadId) : null;
+    const worked = this.filers(item, call, announced).flatMap((s) => [...s.itemIds, ...s.worked.map((w) => w.itemId)].map((id) => ({ projectId: s.projectId, id })));
+    if (thread?.itemId) worked.push({ projectId: call.run!.projectId, id: thread.itemId });
+    const outside = worked.some(({ projectId, id }) => {
+      const read = this.ctx.items.get(projectId, id);
+      return !read || inbox.fromOutside(read);
+    });
+    if (outside) inbox.markOutside(item);
+  }
+
+  /** The sessions of the conversation a call came from, in whichever project. When nothing says which that is, any outside session at work on the item's project may be the one. */
+  private filers(item: Item, call: ToolCall, announced: string[]): SessionView[] {
+    if (call.run) return this.store.sessions(call.run.projectId, { threadId: call.run.threadId });
+    const token = sessionContext.getStore() ?? endedContext.getStore();
+    const known = [
+      ...(token ? [this.store.session(token.projectId, token.sessionId)] : []),
+      ...this.ctx.db.openIds().flatMap((projectId) => announced.map((id) => this.store.session(projectId, id))),
+      ...(call.connection ? this.connections.everClaimed(call.connection) : [])
+    ].filter((s) => s !== null);
+    if (!known.length) return this.store.sessions(item.projectId, { live: true, threadId: null }).filter((s) => s.state !== "lost");
+    return known.flatMap((s) => (s.externalId ? this.store.sessions(s.projectId, { externalId: s.externalId }) : [s]));
   }
 
   externalSession(projectId: string, repoId: string, key?: string): SessionView | null {

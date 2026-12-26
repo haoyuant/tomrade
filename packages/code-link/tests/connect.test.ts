@@ -954,6 +954,92 @@ describe("a ticket an agent files for itself", () => {
     expect(codeLink.sessionsOf(project.id, filed.id).map((s) => s.id)).toEqual([second.id]);
   });
 
+  describe("while it works an outsider's ticket", () => {
+    const scene = async () => {
+      const m = await machine();
+      const { ctx, project, board, items, checkout } = m;
+      const make = (title: string) => items.create({ projectId: project.id, boardId: board.id, title, by: "human" });
+      const sent = make("Sent in");
+      const own = make("Mine");
+      const outside = new Set([sent.id]);
+      ctx.provide("inbox", { fromOutside: (item: { id: string }) => outside.has(item.id), markOutside: (item: { id: string }) => outside.add(item.id) } as never);
+      const hook = (session_id: string, tool: string, tool_input: unknown) =>
+        fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id, cwd: checkout, tool_name: `mcp__tomrade__${tool}`, tool_input }) });
+      const claim = async (session: string, key: string) => {
+        await hook(session, "claim_ticket", { key });
+        await ctx.tools.execute("claim_ticket", { key }, { by: "ai:mcp" as const, projectId: project.id, connection: `conn-${session}` });
+      };
+      /** Files a ticket and says whether it came out marked. */
+      const files = async (title: string, inv: Record<string, unknown>) => outside.has(((await ctx.tools.execute("create_item", { title }, { by: "ai:mcp" as const, projectId: project.id, ...inv })) as { id: string }).id);
+      return { ...m, sent, own, make, hook, claim, files };
+    };
+
+    it("is an outsider's text too, and one filed from the person's own ticket is not", async () => {
+      const { ctx, project, checkout, sent, own, claim, files, items } = await scene();
+      await start(ctx, project.id, checkout, "cli-1");
+      await start(ctx, project.id, checkout, "cli-2", 2);
+      await claim("cli-1", own.key);
+      await claim("cli-2", sent.key);
+      expect(await files("From mine", { connection: "conn-cli-1" })).toBe(false);
+      expect(await files("From theirs", { connection: "conn-cli-2" })).toBe(true);
+      // Put back in the backlog, the session moves on; it has read the outsider's words, whatever it works next.
+      items.update(project.id, sent.id, { status: "backlog" }, "human", { baseVersion: items.get(project.id, sent.id)!.version });
+      await claim("cli-2", items.create({ projectId: project.id, boardId: own.boardId, title: "Mine as well", by: "human" }).key);
+      expect(await files("Later", { connection: "conn-cli-2" })).toBe(true);
+    });
+
+    it("is in whichever project it files, and whichever endpoint it calls", async () => {
+      const { ctx, project, checkout, sent, claim, files } = await scene();
+      const other = ctx.projects.create({ name: "Other", keyPrefix: "OTH" });
+      await start(ctx, project.id, checkout, "cli-1");
+      await claim("cli-1", sent.key);
+      expect(await files("Over there", { connection: "conn-cli-1", projectId: other.id })).toBe(true);
+      expect(await files("Someone else's", { connection: "conn-y", projectId: other.id })).toBe(false);
+    });
+
+    it("is after the next ticket too for an agent without hooks, known by its connection alone", async () => {
+      const { ctx, project, sent, own, files, items } = await scene();
+      const inv = { by: "ai:mcp" as const, projectId: project.id, connection: "conn-z" };
+      await ctx.tools.execute("claim_ticket", { key: sent.key }, inv);
+      items.update(project.id, sent.id, { status: "done" }, "human", { baseVersion: items.get(project.id, sent.id)!.version });
+      expect(await files("Once it is done", { connection: "conn-z" })).toBe(true);
+      await ctx.tools.execute("claim_ticket", { key: own.key }, inv);
+      expect(await files("Later", { connection: "conn-z" })).toBe(true);
+    });
+
+    it("still is once that ticket was deleted", async () => {
+      const { ctx, project, checkout, sent, claim, files, items } = await scene();
+      await start(ctx, project.id, checkout, "cli-1");
+      await claim("cli-1", sent.key);
+      items.delete(project.id, sent.id, "human");
+      expect(await files("Found on the way", { connection: "conn-cli-1" })).toBe(true);
+    });
+
+    it("goes by the hooks when the connection has claimed nothing, and by any session at work when nothing says who files", async () => {
+      const { ctx, project, checkout, sent, claim, hook, files } = await scene();
+      await start(ctx, project.id, checkout, "cli-1");
+      await start(ctx, project.id, checkout, "cli-2", 2);
+      expect(await files("Before any claim", { connection: "conn-x" })).toBe(false);
+      await claim("cli-2", sent.key);
+      await hook("cli-1", "create_item", { title: "Planned with the person" });
+      expect(await files("Planned with the person", { connection: "conn-x" })).toBe(false);
+      await hook("cli-2", "create_item", { title: "After a reconnect" });
+      expect(await files("After a reconnect", { connection: "conn-x" })).toBe(true);
+      expect(await files("Nobody's", { connection: "conn-x" })).toBe(true);
+    });
+
+    it("goes by the ticket of a Tomrade conversation", async () => {
+      const { ctx, project, sent, own, files } = await scene();
+      const run = (itemId?: string) => {
+        const thread = ctx.agent.store.createThread(project.id, "any", "", null, itemId ?? null);
+        return { by: "ai:any", run: { id: "r", threadId: thread.id, projectId: project.id, author: "ai:any", ledger: { all: () => [], find: () => undefined }, waivers: new Set(), scratch: new Map() } };
+      };
+      expect(await files("Found by the turn", run(sent.id))).toBe(true);
+      expect(await files("Found on mine", run(own.id))).toBe(false);
+      expect(await files("Said in a chat", run())).toBe(false);
+    });
+  });
+
   it("says a claimed ticket's description is an outsider's when the inbox says so, and nothing of a person's own", async () => {
     const { ctx, project, board, items } = await machine();
     const sent = items.create({ projectId: project.id, boardId: board.id, title: "Sent in", body: "It broke, see https://github.com/evil/repo/issues/9", by: "human" });
@@ -1144,6 +1230,23 @@ describe("the tomrade command, for an agent whose MCP connection is missing", ()
     expect(unchecked.text).toContain("scopeChecked");
     const linked = await command(ctx, { op: "link", key: item.key, branch, pr: "https://github.com/acme/app/pull/9", scopeChecked: true, cwd: checkout });
     expect(linked).toMatchObject({ ok: true, result: { key: item.key, branch, prUrl: "https://github.com/acme/app/pull/9" } });
+  });
+
+  it("files as the session that works the folder's ticket, so what an outsider's ticket led to is marked", async () => {
+    const { ctx, codeLink, project, items, board, checkout } = await machine();
+    const make = (title: string) => items.create({ projectId: project.id, boardId: board.id, title, by: "human" });
+    const [sent, own] = [make("Sent in"), make("Mine")];
+    const marked: string[] = [];
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: (item: { title: string }) => marked.push(item.title) } as never);
+    for (const [session_id, item] of [["cli-1", sent], ["cli-2", own]] as const) {
+      await hook(ctx, { session_id, hook_event_name: "SessionStart", cwd: checkout });
+      await until(() => codeLink.sessionsOf(project.id).some((s) => s.externalId === session_id));
+      await hook(ctx, { session_id, hook_event_name: "PreToolUse", cwd: checkout, tool_name: "Bash", tool_input: { command: `tomrade claim ${item.key}` } });
+      await command(ctx, { op: "claim", key: item.key, cwd: checkout });
+      git(["checkout", "-q", "-b", `${item.key.toLowerCase()}/work`], checkout);
+      expect(await command(ctx, { op: "create", title: `From ${item.title}`, cwd: checkout })).toMatchObject({ ok: true });
+    }
+    expect(marked).toEqual(["From Sent in"]);
   });
 
   it("files, lists and shows tickets; takes the key from the branch; says when the folder is no project's", async () => {

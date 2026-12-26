@@ -43,6 +43,8 @@ const GIT_WRITE = /\bgit\s+(?:commit|push|merge|rebase|cherry-pick|revert|am|app
 
 /** The coding session a tool call belongs to, when it came in over a session's MCP token. */
 export const sessionContext = new AsyncLocalStorage<{ projectId: string; sessionId: string }>();
+/** The session whose terminal, kept open after its run ended, a call comes from. It owns no ticket any more; what it read it still knows. */
+export const endedContext = new AsyncLocalStorage<{ projectId: string; sessionId: string }>();
 
 /** What Claude Code's hooks post. Only the fields read here; the rest of the payload is the agent's business. */
 interface HookPayload {
@@ -372,7 +374,7 @@ export class Sessions {
       author,
       projectId: session.projectId,
       // The person often keeps talking to the agent after its run: it goes on as a session without a ticket.
-      outlive: true,
+      outlive: <T>(call: () => Promise<T>) => endedContext.run({ projectId: session.projectId, sessionId: session.id }, call),
       execute: async (name: string, args: unknown, signal?: AbortSignal) => {
         if (OUT_OF_SCOPE_TOOLS.has(name)) {
           throw new Error(`${name}: a coding session cannot edit the backlog or another ticket — finish the current ticket, then use a separate planning or coding session`);

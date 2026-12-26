@@ -60,6 +60,8 @@ export class Connections {
    * and the one a call without a key means; in memory, so a restart asks the client to name its ticket again.
    */
   private readonly connections = new Map<string, { projectId: string; sessionIds: string[]; current: string }>();
+  /** Every session a connection claimed for while it is open, ended ones too, with its project. */
+  private readonly claimedFor = new Map<string, Map<string, string>>();
 
   constructor(deps: ConnectionsDeps) {
     this.ctx = deps.ctx;
@@ -198,6 +200,12 @@ export class Connections {
     const held = this.connections.get(connection);
     const kept = held?.projectId === projectId ? held.sessionIds.filter((id) => id !== sessionId && id !== leaving) : [];
     this.connections.set(connection, { projectId, sessionIds: [...kept, sessionId], current: sessionId });
+    this.claimedFor.set(connection, (this.claimedFor.get(connection) ?? new Map<string, string>()).set(sessionId, projectId));
+  }
+
+  /** The sessions a connection ever claimed for, in any project, the ones that ended included. */
+  everClaimed(connection: string): SessionView[] {
+    return [...(this.claimedFor.get(connection) ?? [])].flatMap(([id, projectId]) => this.store.session(projectId, id) ?? []);
   }
 
   boundAnywhere(sessionId: string): boolean {
@@ -256,6 +264,7 @@ export class Connections {
   }
 
   disconnected(connection: string): void {
+    this.claimedFor.delete(connection);
     const bound = this.connections.get(connection);
     if (!bound) return;
     this.connections.delete(connection);
