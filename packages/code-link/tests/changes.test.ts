@@ -271,6 +271,25 @@ describe("a ticket's changes, read from git", () => {
     return { item, link, hook, read, runs, refs };
   }
 
+  it("keeps and shows nothing of the repository around the ticket's worktree once that lost its .git", async () => {
+    const m = await machine();
+    try {
+      const { item, link, hook, read, runs } = await turns(m, "Cut off");
+      git(["checkout", "-q", "main"], m.checkout);
+      const nested = path.join(m.checkout, "wt");
+      git(["worktree", "add", "-q", nested, link.branch], m.checkout);
+      fs.rmSync(path.join(nested, ".git"));
+      write(m.checkout, "README.md", "the person's own, uncommitted\n");
+      await hook("UserPromptSubmit", nested);
+      expect(await runs()).toEqual([]);
+      expect((await read())!.scopes).not.toContain("uncommitted");
+      const mark = (await m.codeLink.markReviewed(m.project.id, item.id))!;
+      expect(mark.sha).toBe(git(["rev-parse", link.branch], m.checkout));
+    } finally {
+      await m.ctx.fiber.dispose();
+    }
+  }, 30_000);
+
   it("keeps what one turn of an outside session changed, staged or not, and touches neither the index nor HEAD", async () => {
     const m = await machine();
     try {

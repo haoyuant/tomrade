@@ -14,6 +14,7 @@ import { normalizeRepoPath, repoSubfolder, type Author, type Board, type Item, t
 import { GitFolder, type Git } from "@tomradex/git";
 import { fitsCommandLine, promptAsArgument } from "./command-line.js";
 import { listDecisions } from "./decisions.js";
+import { holdsBranch, isWorktreeRoot } from "./held.js";
 import { branchFor, titleSlug } from "./keys.js";
 import { BOOTSTRAP_LABEL, bootstrapBody, continuePrompt, firstPrompt, languageLine, loosePrompt } from "./prompts.js";
 import { classifyRemoteFailure, probeRemote, remoteFailureDetail, remoteFailureMessage, scrubRemoteOutput } from "./remote.js";
@@ -353,7 +354,7 @@ export class Starter {
       // Start is the person asking for the work, so a finished ticket's worktree may come back here.
       where = await agent.workdir(projectId, thread.id, { create: true, revive: true });
       if (where.code === "branch-in-use" && where.heldAt) {
-        const held = await this.branchHolder(projectId, item.id, where.heldAt);
+        const held = await this.branchHolder(projectId, item.id, placement.checkout, where.branch ?? branch, where.heldAt);
         if (held.releasable && (held.ours || opts.releaseBranch) && (await this.releaseBranch(where.heldAt))) where = await agent.workdir(projectId, thread.id, { create: true, revive: true });
         else where = { ...where, releasable: held.releasable };
       }
@@ -643,7 +644,7 @@ export class Starter {
    * nothing — a linked worktree, not the person's checkout, with no uncommitted changes and no
    * session running in it — and whether it is where this ticket was worked before.
    */
-  private async branchHolder(projectId: string, itemId: string, heldAt: string): Promise<{ releasable: boolean; ours: boolean }> {
+  private async branchHolder(projectId: string, itemId: string, checkout: string, branch: string, heldAt: string): Promise<{ releasable: boolean; ours: boolean }> {
     const git = this.host.git;
     const real = (dir: string) => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } };
     const at = real(heldAt);
@@ -651,8 +652,8 @@ export class Starter {
     const there = (s: (typeof sessions)[number]) => (s.worktree ? real(s.worktree) === at : false) || (!!s.threadId && path.basename(at) === s.threadId);
     const ours = sessions.some((s) => s.itemIds.includes(itemId) && there(s));
     if (sessions.some((s) => s.state === "running" && there(s))) return { releasable: false, ours };
-    // Deleted by hand: git keeps the branch there until it prunes the worktree, and there is no folder to let go in.
-    if (!fs.existsSync(heldAt)) return { releasable: false, ours };
+    // Deleted by hand, without its `.git`, or another repository's by now: git keeps the branch there until it prunes the worktree, and run there would let go of another's.
+    if (!fs.existsSync(heldAt) || !(await holdsBranch(git, checkout, heldAt, branch))) return { releasable: false, ours };
     const dirs = await git(["rev-parse", "--git-dir", "--git-common-dir"], { cwd: heldAt, ok: true });
     const [own, common] = dirs.stdout.trim().split("\n").map((d) => path.resolve(heldAt, d.trim()));
     if (dirs.code !== 0 || !own || own === common) return { releasable: false, ours };
@@ -668,6 +669,7 @@ export class Starter {
   /** A carried conversation's worktree onto the new delivery's branch, from the default branch; the reason it cannot, or null. */
   private async moveWorktree(worktree: string, branch: string, defaultBranch: string, carry = false): Promise<string | null> {
     const git = this.host.git;
+    if (!(await isWorktreeRoot(git, worktree))) return `could not move ${worktree} onto ${branch}: git no longer reads it as a worktree, its .git is probably missing or broken`;
     const head = (await git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd: worktree, ok: true })).stdout.trim();
     if (head === branch) return null;
     const dirty = !!(await git(["status", "--porcelain"], { cwd: worktree, ok: true })).stdout.trim();

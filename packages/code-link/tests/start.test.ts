@@ -1220,6 +1220,21 @@ describe("starting a ticket", () => {
       expect(main()).toBe(before);
     });
 
+    it("merges nothing when the worktree on the default branch, inside the checkout, lost its .git", async () => {
+      const { codeLink, ctx, project, item, folder, main, before } = await handed("Held by a broken folder");
+      git(["checkout", "-q", "-b", "side", "main"], folder);
+      const broken = path.join(folder, "wt-main");
+      git(["worktree", "add", "-q", broken, "main"], folder);
+      fs.rmSync(path.join(broken, ".git"));
+      expect(await codeLink.mergeLocal(project.id, item.id)).toMatchObject({ merged: false, cause: "refused", message: expect.stringMatching(/wt-main.*\.git is probably missing/) });
+      expect([main(), git(["rev-parse", "side"], folder)]).toEqual([before, before]);
+      expect(ctx.items.get(project.id, item.id)!.status).toBe("verifying");
+      // What the message suggests brings it back.
+      git(["worktree", "repair"], folder);
+      expect(await codeLink.mergeLocal(project.id, item.id)).toMatchObject({ merged: true, sha: main() });
+      expect(git(["rev-parse", "side"], folder)).toBe(before);
+    });
+
     it("refuses a default branch with uncommitted changes, and aborts a conflict, changing nothing", async () => {
       const { codeLink, ctx, project, item, folder, main, before } = await handed("Not now");
       fs.writeFileSync(path.join(folder, "package.json"), '{ "name": "changed" }\n');
@@ -1662,6 +1677,60 @@ describe("starting a ticket", () => {
     git(["worktree", "add", "-q", "-b", branch, gone, "main"], checkout!);
     fs.rmSync(gone, { recursive: true });
     expect(await codeLink.start(project.id, item.id, { mode: "run" })).toMatchObject({ ok: false, gate: "workdir", cause: { code: "branch-in-use", releasable: false }, message: expect.stringContaining(path.basename(gone)) });
+  });
+
+  it("lets go of no branch around a worktree that lost its .git", async () => {
+    const { codeLink, ctx, project, repo, checkout, ticket } = await machine(codeRepo());
+    await ctx.repos.setCheckout(repo!.remote, checkout!);
+    const item = ticket("Branch held by a broken folder");
+    const branch = branchFor("{key}/{slug}", item.key, item.title);
+    const outer = path.join(root, `outer-${n++}`);
+    git(["worktree", "add", "-q", "-b", "outer", outer, "main"], checkout!);
+    const broken = path.join(outer, "inner");
+    git(["worktree", "add", "-q", "-b", branch, broken, "main"], checkout!);
+    fs.rmSync(path.join(broken, ".git"));
+    expect(await codeLink.start(project.id, item.id, { mode: "run", releaseBranch: true })).toMatchObject({ ok: false, gate: "workdir", cause: { code: "branch-in-use", releasable: false } });
+    expect(git(["rev-parse", "--abbrev-ref", "HEAD"], outer)).toBe("outer");
+  });
+
+  it("lets go of no branch in another repository's worktree made where the ticket's was", async () => {
+    const { codeLink, ctx, project, repo, checkout, ticket } = await machine(codeRepo());
+    await ctx.repos.setCheckout(repo!.remote, checkout!);
+    const item = ticket("Branch held by a replaced folder");
+    const at = path.join(root, `replaced-${n++}`);
+    git(["worktree", "add", "-q", "-b", branchFor("{key}/{slug}", item.key, item.title), at, "main"], checkout!);
+    fs.rmSync(at, { recursive: true });
+    git(["worktree", "add", "-q", "-b", "theirs", at, "main"], localRepo());
+    expect(await codeLink.start(project.id, item.id, { mode: "run", releaseBranch: true })).toMatchObject({ ok: false, gate: "workdir", cause: { code: "branch-in-use", releasable: false } });
+    expect(git(["symbolic-ref", "HEAD"], at)).toBe("refs/heads/theirs");
+  });
+
+  it("neither pushes nor moves the repository around Tomrade's own worktree when that lost its .git", async () => {
+    const { codeLink, ctx, agent, project, repo, checkout, ticket, hubDir } = await machine(codeRepo());
+    await ctx.repos.setCheckout(repo!.remote, checkout!);
+    const item = ticket("Worktree cut off");
+    const started = await codeLink.start(project.id, item.id, { mode: "run" });
+    if (!started.ok) throw new Error(started.message);
+    await untilRunsSettle(agent);
+    // The Hub folder lies in a repository of the person's own.
+    const around = path.join(root, `around-${n++}.git`);
+    git(["init", "-q", "--bare", "-b", "main", around], root);
+    git(["init", "-q", "-b", "mine"], hubDir);
+    fs.writeFileSync(path.join(hubDir, ".gitignore"), "*\n");
+    git(["-c", "user.email=dev@localhost", "-c", "user.name=Dev", "commit", "-q", "--allow-empty", "-m", "mine"], hubDir);
+    git(["remote", "add", "origin", around], hubDir);
+    fs.rmSync(path.join(started.worktree!, ".git"));
+    // An empty one is passed over by git just the same.
+    fs.mkdirSync(path.join(started.worktree!, ".git"));
+
+    expect(await codeLink.openPr(project.id, item.id)).toMatchObject({ pushed: false, message: expect.stringContaining(started.worktree!) });
+    expect(git(["for-each-ref"], around)).toBe("");
+
+    await ctx.tools.execute("link_code", { key: item.key, branch: started.branch, prState: "merged" }, { by: "human", projectId: project.id });
+    ctx.items.update(project.id, item.id, { status: "todo" }, "human");
+    expect(await codeLink.start(project.id, item.id, { mode: "run", threadId: started.threadId })).toMatchObject({ ok: false, gate: "workdir", message: expect.stringContaining("its .git is probably missing") });
+    expect(git(["for-each-ref", "--format=%(refname)", "refs/heads"], hubDir)).toBe("refs/heads/mine");
+    expect(git(["symbolic-ref", "HEAD"], hubDir)).toBe("refs/heads/mine");
   });
 
   it("continues where this ticket's earlier session left its branch, and never takes it from uncommitted work or a running session", async () => {
