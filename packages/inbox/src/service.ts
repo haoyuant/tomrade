@@ -807,9 +807,9 @@ export class Inbox extends Service implements InboxReader, InboxWriter {
       fields,
       by
     });
-    this.ensureView(projectId, by);
     const done = this.triage(projectId, entry, { status: "accepted", item_id: item.id, kind }, { state: "accepted", ticket: { key: item.key, title: item.title } });
     this.markAccepted(projectId);
+    this.ensureView(projectId, by);
     return { entry: done, item };
   }
 

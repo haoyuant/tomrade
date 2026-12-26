@@ -183,11 +183,23 @@ describe("triage", () => {
     }
   });
 
+  it("has recorded and marked an accepted ticket before anything else can fail, so a second try makes no second ticket", async () => {
+    const t = await boot();
+    t.feed.push(report("R-AAAAAA", 1 * DAY));
+    await t.inbox.setSource(t.p, "app", true);
+    vi.spyOn(t.ctx.views, "create").mockImplementationOnce(() => { throw new Error("no view"); });
+    await expect(t.inbox.accept(t.p, entryId("app", "R-AAAAAA"))).rejects.toThrow("no view");
+    const entry = t.inbox.get(t.p, entryId("app", "R-AAAAAA"))!;
+    expect(entry.status).toBe("accepted");
+    expect(t.ctx.db.for(t.p).prepare("SELECT item_id FROM plugin_outside_tickets").all()).toEqual([{ item_id: entry.itemId }]);
+  });
+
   it("loads, opens projects and accepts entries where one project's marks cannot be written", async () => {
     const f = await fresh({ plugins: [Contributions] });
-    // Its migration fails on this file: a view stands where the table should.
-    f.ctx.db.for(f.project.id).exec("CREATE VIEW plugin_outside_tickets AS SELECT id AS item_id, project_id FROM items WHERE 0");
+    // Its migration fails on this file: an index has the table's name.
+    f.ctx.db.for(f.project.id).exec("CREATE INDEX plugin_outside_tickets ON items(title)");
     await f.ctx.plugin(Inbox, { pullMs: 3_600_000 });
+    expect(f.ctx.db.healthy("outside", f.project.id)).toBe(false);
     const inbox = f.ctx.inbox;
     f.ctx.emit("db/opened", f.project.id);
     f.ctx.emit("storage/imported", f.project.id);
