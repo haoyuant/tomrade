@@ -64,6 +64,8 @@ export interface StartOptions {
   autoMerge?: boolean;
   /** The ticket to start with these same choices once this one is done: the one this bootstrap was started ahead of. */
   then?: string;
+  /** Told how a start that was given up on for taking too long came out after all. */
+  late?: (result: StartResult) => void;
   /** Headless runs only: the conversation in `threadId` claims the ticket it writes code for — nothing is sent, and what it changed already comes along onto the branch. */
   claim?: boolean;
   /** Another session beside the one at work: a conversation of its own, on a branch and so in a folder of its own. */

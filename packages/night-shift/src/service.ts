@@ -6,7 +6,7 @@ import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
 import type {} from "@tomradex/contributions";
-import type { Caller, StartOptions } from "@tomradex/code-link";
+import type { Caller, SessionView, StartOptions, StartResult } from "@tomradex/code-link";
 import type {} from "@tomradex/change-review";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/files";
@@ -208,7 +208,8 @@ declare module "@tomradex/ipc" {
     /** Which rule each open ticket falls under, by ticket id. */
     "nightShift.ruleMatches": (projectId: string) => Record<string, string>;
     "nightShift.start": (projectId: string, input: NightShiftInput) => NightShiftView;
-    "nightShift.stop": (projectId: string, id: string) => NightShiftView;
+    /** `now` ends the agents at work as well. */
+    "nightShift.stop": (projectId: string, id: string, now?: boolean) => NightShiftView;
     "nightShift.edit": (projectId: string, id: string, edit: NightShiftEdit) => NightShiftView;
     "nightShift.proposal": (projectId: string) => ShiftProposal | null;
     /** The person's answer. It is never a tool: an agent must not be able to give it. */
@@ -265,7 +266,7 @@ const OPEN_TO_START = new Set(["backlog", "todo", "doing", "verifying"]);
 const RETRYABLE = new Set(["backlog", "todo", "doing"]);
 
 /** What a report came to, waiting for the run's next pass: only a pass writes a run, so a report never races one. */
-type Arrival = { ticket: ShiftTicket; why: string; fromKey: string } | { finding: ShiftFinding } | { edit: ShiftEdit } | { verdict: Verdict } | { wait: { itemId: string; on: WaitOn; text: string; refused: WaitRefused | null } } | { checked: { mark: string; answer: GoalAnswer | null } } | { goalWord: { lines: string[]; yes: boolean } };
+type Arrival = { ticket: ShiftTicket; why: string; fromKey: string } | { finding: ShiftFinding } | { edit: ShiftEdit } | { verdict: Verdict } | { late: { itemId: string; threadId: string | null; sessionId: string; branch: string } } | { wait: { itemId: string; on: WaitOn; text: string; refused: WaitRefused | null } } | { checked: { mark: string; answer: GoalAnswer | null } } | { goalWord: { lines: string[]; yes: boolean } };
 /** What the run's model made of a delivery with no pull request; null when no model answered. */
 interface Verdict { itemId: string; submission: string; judgement: Judgement | null }
 
@@ -355,7 +356,7 @@ export class NightShifts extends Service {
       ctx.ipc.handle("nightShift.setRules", (projectId, rules) => ctx.nightShift.setRules(projectId, rules));
       ctx.ipc.handle("nightShift.ruleMatches", (projectId) => ctx.nightShift.ruleMatches(projectId));
       ctx.ipc.handle("nightShift.start", (projectId, input) => ctx.nightShift.start(projectId, input));
-      ctx.ipc.handle("nightShift.stop", (projectId, id) => ctx.nightShift.stop(projectId, id));
+      ctx.ipc.handle("nightShift.stop", (projectId, id, now) => ctx.nightShift.stop(projectId, id, now));
       ctx.ipc.handle("nightShift.edit", (projectId, id, edit) => ctx.nightShift.edit(projectId, id, edit));
       ctx.ipc.handle("nightShift.proposal", (projectId) => ctx.nightShift.proposal(projectId));
       ctx.ipc.handle("nightShift.decide", (projectId, id, yes) => ctx.nightShift.decide(projectId, id, yes));
@@ -443,6 +444,9 @@ export class NightShifts extends Service {
       case "merge-dirty": return w("mergeDirty", { base: why.base, where: why.where });
       case "stopped": return w("stopped");
       case "removed": return w("removed");
+      case "cut": return w("cut");
+      case "cut-open": return w("cutOpen");
+      case "limit-left": return w("limitLeft");
       case "edit-late": return w("editLate");
       case "ended": return w("ended");
       case "never-started": return w("neverStarted");
@@ -763,6 +767,9 @@ export class NightShifts extends Service {
         const ruled = this.rule(next, arrival.verdict);
         steps.push(...stepsBetween(next, ruled, now));
         next = ruled;
+      } else if ("late" in arrival) {
+        const { itemId, threadId, sessionId, branch } = arrival.late;
+        next = { ...next, tickets: next.tickets.map((t) => (t.itemId === itemId && t.state !== "skipped" ? { ...t, threadId: threadId ?? t.threadId, sessionId: threadId ? undefined : sessionId, branch: branch || t.branch } : t)) };
       } else if ("wait" in arrival) {
         const { itemId, on, text } = arrival.wait;
         const ticket = next.tickets.find((t) => t.itemId === itemId);
@@ -1150,16 +1157,57 @@ export class NightShifts extends Service {
   private stopAgent(projectId: string, ticket: ShiftTicket): void {
     // A thread parked on a limit would go on by itself when the limit lifts.
     if (ticket.threadId) this.home.agent.unpark(projectId, ticket.threadId);
-    for (const session of this.home.codeLink.store.sessions(projectId, { itemId: ticket.itemId, live: true })) {
-      void this.home.codeLink.stopSession(projectId, session.id).catch((err: unknown) => this.home.logger.warn(`auto run could not stop ${ticket.key}: ${errorMessage(err)}`));
-    }
+    for (const session of this.home.codeLink.store.sessions(projectId, { itemId: ticket.itemId, live: true })) this.endSession(projectId, session.id, ticket.key);
   }
 
-  /** No new ticket starts; what is at work finishes. */
-  stop(projectId: string, id: string): NightShiftView {
+  private endSession(projectId: string, sessionId: string, key: string): void {
+    void this.home.codeLink.stopSession(projectId, sessionId).catch((err: unknown) => this.home.logger.warn(`auto run could not stop ${key}: ${errorMessage(err)}`));
+  }
+
+  /** Whether ending the session ends its agent: not in a terminal with no pane to close, nor in one the person had open. */
+  private closes(session: SessionView): boolean {
+    return session.mode !== "terminal" || (!!session.herdrPane && !!session.threadId);
+  }
+
+  /**
+   * Ends the sessions of a run stopped at once, and says whose agent was at work. It goes by the sessions, since a
+   * ticket's state may be from before its agent took up work again; one that delivered and rests is left, and so is any
+   * session the run did not start.
+   */
+  private endAgents(shift: NightShift): Map<string, "ended" | "open"> {
+    const cut = new Map<string, "ended" | "open">();
+    const { projectId } = shift;
+    for (const ticket of shift.tickets) {
+      // Off the run, it is the person's, and so is a session they have started on it since.
+      if (ticket.why?.kind === "removed") continue;
+      if (ticket.threadId) this.home.agent.unpark(projectId, ticket.threadId);
+      const delivered = ["verifying", "done"].includes(this.home.items.get(projectId, ticket.itemId)?.status ?? "");
+      for (const session of this.home.codeLink.store.sessions(projectId, { itemId: ticket.itemId, live: true })) {
+        const own = ticket.sessionId ? session.id === ticket.sessionId : ticket.threadId ? session.threadId === ticket.threadId : !!ticket.starting && ticket.startedAt !== null && session.startedAt >= ticket.startedAt;
+        if (!own) {
+          // The person's own, which the run was only waiting on: it goes on.
+          if (ticket.state === "running" && session.state === "running" && !cut.has(ticket.itemId)) cut.set(ticket.itemId, "open");
+          continue;
+        }
+        if (!this.closes(session)) {
+          // Silent for a while it reads as idle, and may still be at work; saying it ended would only hide that.
+          if (session.state === "running" || (session.state === "idle" && !delivered)) cut.set(ticket.itemId, "open");
+          continue;
+        }
+        const atWork = session.state === "running";
+        if (delivered && !atWork) continue;
+        if (atWork) cut.set(ticket.itemId, "ended");
+        this.endSession(projectId, session.id, ticket.key);
+      }
+    }
+    return cut;
+  }
+
+  /** No new ticket starts; what is at work finishes, or with `now` is ended by the next pass, once a start under way has its session. */
+  stop(projectId: string, id: string, now = false): NightShiftView {
     const shift = this.running(projectId);
     if (!shift || shift.id !== id) throw new Error("That night shift is not going");
-    const stopped = { ...shift, halt: "stopped" as const };
+    const stopped = { ...shift, halt: "stopped" as const, ...(now ? { cut: true } : {}) };
     this.save(stopped);
     this.dropCheck(projectId);
     this.kick(0);
@@ -1248,15 +1296,22 @@ export class NightShifts extends Service {
     }
     const shift = this.arrive(running, now);
     const spent = this.home.agent.spentOn(projectId, shift.tickets.map((t) => t.itemId), shift.startedAt);
-    const { shift: next, actions } = advance({ ...shift, spentUsd: spent.usd }, this.factsOf(shift, now), now);
+    const cut = shift.cut ? this.endAgents(shift) : null;
+    const facts = this.factsOf(shift, now);
+    const { shift: next, actions } = advance({ ...shift, spentUsd: spent.usd }, cut?.size ? (itemId) => ({ ...facts(itemId), ...(cut.has(itemId) ? { cut: cut.get(itemId) } : {}) }) : facts, now);
     if (JSON.stringify(next) !== JSON.stringify(shift)) this.save(next);
+    // Its thread would go on by itself when the limit lifts, in a run that has stopped. One that only tells the person so is left to.
+    for (const t of next.tickets) if (t.why?.kind === "limit-left" && t.threadId && this.home.agent.parked(projectId, t.threadId)?.resume) this.home.agent.unpark(projectId, t.threadId);
     let current = next;
     for (const action of actions) {
       const acted = this.stopped(shift) ? null : await this.act(current, action, now);
       // Not carried out after all: the ticket is as it was before this pass set it going.
       current = acted ?? { ...current, tickets: current.tickets.map((t) => (t.itemId === action.itemId ? (shift.tickets.find((was) => was.itemId === t.itemId) ?? t) : t)) };
+      // Pressed meanwhile, Stop has written the row, and what is written over it keeps that word.
+      if (this.stopped(shift)) current = { ...current, halt: "stopped", ...(this.running(projectId)?.cut ? { cut: true } : {}) };
+      // Which session each came to is kept at once: the next start may take minutes, and the app may close under it.
+      if (action.kind === "start") this.save(current);
     }
-    if (current !== next && this.stopped(shift)) current = { ...current, halt: "stopped" };
     const steps = stepsBetween(shift, current, now);
     if (steps.length) current = { ...current, steps: [...(current.steps ?? []), ...steps].slice(-MAX_STEPS) };
     if (current !== next) this.save(current);
@@ -1675,20 +1730,34 @@ export class NightShifts extends Service {
   }
 
   private async launch(shift: NightShift, ticket: ShiftTicket, opts: StartOptions, now: number, fields: Partial<ShiftTicket> = {}): Promise<NightShift> {
-    const patch = (more: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...more } : t)) });
+    const heard = ({ starting: _starting, ...t }: ShiftTicket): ShiftTicket => t;
+    const patch = (more: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...heard(t), ...more } : t)) });
     const refused = (text: string): NightShift => {
-      const down = looksLikeOutage(text) ? outage(ticket, text, now) : null;
-      return down?.state === "limited" ? patch(down) : failTicket(shift, ticket.itemId, { kind: "gate", text });
+      const down = looksLikeOutage(text) ? outage(heard(ticket), text, now) : null;
+      return down?.state === "limited" ? patch(down) : failTicket(patch({}), ticket.itemId, { kind: "gate", text });
     };
     try {
-      const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, opts);
-      if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, branch: result.branch || ticket.branch, ...fields });
+      const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, late: (late) => this.cameLate(shift, ticket, late) });
+      if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, sessionId: result.threadId ? undefined : result.sessionId, branch: result.branch || ticket.branch, ...fields });
       // Something filed a dependency since the look: it waits like any other blocked ticket.
       if (result.gate === "blocked") return patch({ state: "queued", startedAt: null, nudgedAt: null });
       return refused(result.message);
     } catch (err) {
       return refused(errorMessage(err));
     }
+  }
+
+  /** A start given up on brought its agent up after all. The run takes note of it; one stopped at once meanwhile has nothing else to end it. */
+  private cameLate(shift: NightShift, ticket: ShiftTicket, late: StartResult): void {
+    if (!late.ok) return;
+    const { projectId } = shift;
+    if (this.running(projectId)?.id === shift.id) {
+      this.arrivals.set(projectId, [...(this.arrivals.get(projectId) ?? []), { late: { itemId: ticket.itemId, threadId: late.threadId, sessionId: late.sessionId, branch: late.branch } }]);
+      this.kick(0);
+      return;
+    }
+    const session = this.home.codeLink.store.session(projectId, late.sessionId);
+    if (session && this.closes(session) && this.list(projectId).find((s) => s.id === shift.id)?.cut) this.endSession(projectId, session.id, ticket.key);
   }
 
   /** How to start or go on with a ticket. An agent its config names that cannot run costs the node its config, not the ticket. */
@@ -1812,7 +1881,7 @@ export class NightShifts extends Service {
     const { how } = await this.how(shift, ticket);
     // A shift past its limits spends nothing more on it.
     if (shift.halt || this.stopped(shift)) return { ...shift, tickets: patch({ merge: "refused", mergeAt: null, why: { kind: "merge-conflict", text: message } }) };
-    const entry = await this.home.codeLink.resolveMerge(shift.projectId, ticket.itemId, null, how).catch(() => null);
+    const entry = await this.home.codeLink.resolveMerge(shift.projectId, ticket.itemId, null, how, { late: (late) => this.cameLate(shift, ticket, late) }).catch(() => null);
     if (!entry?.ok) return unresolved();
     return { ...shift, tickets: patch({ state: "running", why: null, merge: "none", mergeAt: null, mergeWaits: 0, reviewWaits: 0, reviewQueued: 0, conflictRetried: true, nudgedAt: now, threadId: entry.threadId ?? ticket.threadId }) };
   }
@@ -2003,13 +2072,28 @@ export class NightShifts extends Service {
         name: "stop_night_shift",
         kit: "night-shift",
         title: "Stop the night shift",
-        description: "Only on the user's word: no new ticket starts and nothing more is merged. What is at work finishes.",
-        input: z.object({ projectId: z.string().optional() }),
-        execute: (args, inv) => {
+        description: "Only on the user's word: no new ticket starts and nothing more is merged. What is at work finishes, unless `now` is set: then the run stops as it does otherwise, and the person is asked whether to end the agents at work; you cannot answer for them. A run already stopping can still be stopped now.",
+        input: z.object({
+          now: z.boolean().optional().describe("Only when the user said so: end the agents at work too. What they wrote stays on their branches"),
+          projectId: z.string().optional()
+        }),
+        execute: async (args, inv) => {
           const projectId = requireProjectId("stop_night_shift", args.projectId, inv);
           const shift = this.running(projectId);
           if (!shift) throw new Error("No night shift is going in this project");
-          return this.stop(projectId, shift.id);
+          const stopped = this.stop(projectId, shift.id);
+          if (!args.now || shift.cut) return stopped;
+          const w = NIGHT_SHIFT_WORDS(this.locale());
+          const lines = [w("askFirst_stops"), w("stopsAll")];
+          const now = () => (this.running(projectId)?.id === shift.id ? this.stop(projectId, shift.id, true) : stopped);
+          if (!inv.ask) {
+            const proposal = this.proposeChange(projectId, shift.id, lines, () => {
+              if (this.running(projectId)?.id !== shift.id) throw new Error(w("editEnded"));
+              now();
+            });
+            return { ...stopped, awaiting: "the person", asked: proposal.text, note: "The run is stopping: nothing new starts. Its agents still work, and you cannot end them: tell the person it waits for their word, in the app or in their direct chat." };
+          }
+          return (await inv.ask([w("askEdit"), ...lines].join("\n"), [w("editYes"), w("askNo")])) === w("editYes") ? now() : { ...stopped, why: "The person said no. The run is stopping, and what is at work finishes." };
         }
       })
     );
