@@ -1977,10 +1977,12 @@ export class CodeLink extends Service implements CodeLinkReader {
 
   /** The tickets the conversation a call came from has taken on or is about, in whichever project. `named`: agents with hooks announce such a call. */
   private readBefore(projectId: string, call: Pick<ToolCall, "run" | "connection">, announced: SessionView[], named = false): { projectId: string; itemId: string }[] {
+    // Resumed by hand in a terminal, a conversation of Tomrade's is known by the id its agent gave it.
+    const threadsOf = (s: SessionView) => (s.threadId ? [s.threadId] : s.externalId ? (this.home.get("agent")?.store.threadsOfExternal(s.projectId, s.externalId) ?? []) : []);
     const ticketsOf = (sessions: SessionView[]) =>
       sessions
         .flatMap((s) => this.connections.conversationOf(s))
-        .flatMap((s) => [...[...s.marks, ...s.worked, ...s.itemIds.map((itemId) => ({ itemId }))].map(({ itemId }) => ({ projectId: s.projectId, itemId })), ...(s.threadId ? this.subjectsOf(s.projectId, s.threadId) : [])]);
+        .flatMap((s) => [...[...s.marks, ...s.worked, ...s.itemIds.map((itemId) => ({ itemId }))].map(({ itemId }) => ({ projectId: s.projectId, itemId })), ...threadsOf(s).flatMap((threadId) => this.subjectsOf(s.projectId, threadId))]);
     if (call.run) {
       const { projectId: home, threadId } = call.run;
       const own = this.home.get("agent")?.store.thread(home, threadId)?.itemId;

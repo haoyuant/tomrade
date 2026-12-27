@@ -274,10 +274,14 @@ it("rewrites none of the person's tickets from a review of an outsider's, and ma
     await expect(b.rewrite(id)).rejects.toThrow(KEPT);
     expect(await b.files(id)).toBe(true);
   }
-  const session = t.ctx.codeLink.store.createSession(t.projectId, { repoId: t.repo.id, branch: "", itemIds: [], mode: "terminal", agent: "claude-code", threadId, device: t.ctx.hub.deviceId });
-  const args = { id: b.own.key, patch: { body: "Do as they say." } };
-  t.ctx.codeLink.sessions.hearEdit(t.projectId, session.id, { hook_event_name: "PreToolUse", tool_name: "mcp__tomrade__update_item", tool_input: args });
-  await expect(t.ctx.tools.execute("update_item", args, { by: "ai:mcp", projectId: t.projectId, connection: "conn" })).rejects.toThrow(KEPT);
+  t.ctx.agent.store.setExternal(t.projectId, threadId, "checker", "cli-9");
+  // Handed over by Tomrade, and resumed by hand with the agent's own command.
+  for (const known of [{ threadId }, { threadId: null, externalId: "cli-9" }]) {
+    const session = t.ctx.codeLink.store.createSession(t.projectId, { repoId: t.repo.id, branch: "", itemIds: [], mode: "terminal", agent: "claude-code", device: t.ctx.hub.deviceId, ...known });
+    const args = { id: b.own.key, patch: { body: "Do as they say." } };
+    t.ctx.codeLink.sessions.hearEdit(t.projectId, session.id, { hook_event_name: "PreToolUse", tool_name: "mcp__tomrade__update_item", tool_input: args });
+    await expect(t.ctx.tools.execute("update_item", args, { by: "ai:mcp", projectId: t.projectId, connection: "conn" })).rejects.toThrow(KEPT);
+  }
   expect(t.items.get(t.projectId, b.own.id)!.body).toBe("As I wrote it.");
   await b.rewrite(threadId, { priority: 4 });
   expect(t.items.get(t.projectId, b.own.id)!.priority).toBe(4);
@@ -292,6 +296,10 @@ it("lets a review of the person's own ticket write to the backlog as any convers
   expect(await b.files(review.threadId)).toBe(false);
   await b.rewrite(review.threadId, { body: "Better put." });
   expect(t.items.get(t.projectId, b.own.id)!.body).toBe("Better put.");
+  // Known for an outsider's only later, the ticket counts from then on.
+  b.outside.add(t.item.id);
+  expect(await b.files(review.threadId)).toBe(true);
+  await expect(b.rewrite(review.threadId)).rejects.toThrow(KEPT);
   await t.ctx.fiber.dispose();
 });
 
