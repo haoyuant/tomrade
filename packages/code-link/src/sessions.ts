@@ -38,6 +38,9 @@ const NO_TICKET_TOOL = /(?:^|[_.:/])work_without_ticket$/;
 /** `tomrade claim <KEY>` in a shell: the claim an agent makes when its MCP connection is missing. */
 const CLAIM_COMMAND = /(?:^|[\s;&|(`])tomrade(?:\.cmd)?\s+claim\s+(?:--?\S+\s+)*([A-Za-z][A-Za-z0-9]*-\d+)\b/;
 const FILE_TOOL = /(?:^|[_.:/])create_item$/;
+const EDIT_TOOL = /(?:^|[_.:/])update_item$/;
+/** The same for update_item: longer, for the agent may first ask the person for leave to call it. */
+const EDIT_HEARD_MS = 10 * 60 * 1000;
 /** The tools that hand over the ticket they name, its text with it, and the command that shows one. */
 const TICKET_TOOL = /(?:^|[_.:/])(?:get_item|update_item|change_status|claim_ticket|submit_delivery|review_delivery|add_delivery_resource)$/;
 const SHOW_COMMAND = /(?:^|[\s;&|(`/\\])tomrade(?:\.cmd)?["']?\s+(?:show|claim)\s+(?:--?\S+\s+)*["']?([A-Za-z][A-Za-z0-9]*-\d+)\b/g;
@@ -241,6 +244,12 @@ const OUT_OF_SCOPE_TOOLS = new Set([
   "stop_night_shift"
 ]);
 
+/** The title and description an update_item gives, to tell one call from another. */
+const wordsOf = (patch: unknown): string => {
+  const { title, body } = (patch ?? {}) as { title?: unknown; body?: unknown };
+  return JSON.stringify([title, body]);
+};
+
 const bashCommand = (p: HookPayload): string => (p.tool_name === "Bash" && typeof p.tool_input?.command === "string" ? p.tool_input.command : "");
 
 /** What a shell tool runs, whichever agent's name the tool goes by. */
@@ -364,6 +373,8 @@ export class Sessions {
   private readonly excusing = new Map<string, { projectId: string; at: number }>();
   /** A create_item each session's hooks announced, by the title it files. */
   private readonly filing = new Map<string, { projectId: string; title: string; at: number }>();
+  /** Each update_item of a title or description the sessions' hooks announced: agents make several at once. */
+  private editing: { projectId: string; sessionId: string; id: string; words: string; at: number }[] = [];
   /** An edit_night_shift each session's hooks announced, by all it asks for. */
   private readonly planning = new Map<string, { sessionId: string; projectId: string; input: string; at: number }>();
   /** The notes each session has heard with a prompt, by key, so each is said once. */
@@ -535,6 +546,30 @@ export class Sessions {
     }
     if (best) this.filing.delete(best.sessionId);
     return best?.sessionId ?? null;
+  }
+
+  /** Keeps a hook's word that its session is about to change a ticket's title or description. */
+  hearEdit(projectId: string, sessionId: string, payload: unknown): void {
+    const { hook_event_name: event, tool_name: tool, tool_input: input } = payload as { hook_event_name?: string; tool_name?: string; tool_input?: { id?: unknown; patch?: unknown } };
+    if (event !== "PreToolUse" || !tool || !EDIT_TOOL.test(tool) || typeof input?.id !== "string") return;
+    const patch = input.patch;
+    if (patch && typeof patch === "object" && !("title" in patch) && !("body" in patch)) return;
+    this.editing = [...this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS), { projectId, sessionId, id: input.id.trim(), words: wordsOf(patch), at: Date.now() }];
+  }
+
+  /**
+   * The sessions whose hooks announced giving this ticket this title or description, else any on this ticket, which
+   * is not `sure`: it may be left over from a call that never came. One announcement of each is used up: a
+   * conversation may have two calls on a ticket under way.
+   */
+  editors(item: { id: string; key: string }, patch: unknown): { sessions: SessionView[]; sure: boolean } {
+    const heard = this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS);
+    const named = heard.filter((e) => e.id === item.id || e.id.toUpperCase() === item.key.toUpperCase());
+    const same = named.filter((e) => e.words === wordsOf(patch));
+    const used = (same.length ? same : named).filter((e, i, all) => all.findIndex((o) => o.sessionId === e.sessionId) === i);
+    this.editing = heard.filter((e) => !used.includes(e));
+    const sessions = used.flatMap((e) => (this.ctx.db.has(e.projectId) ? (this.store.session(e.projectId, e.sessionId) ?? []) : []));
+    return { sessions, sure: same.length > 0 };
   }
 
   /** The session whose hooks just announced this very edit_night_shift call, if one did; the announcement is used up. */
@@ -750,6 +785,7 @@ export class Sessions {
         if (p.tool_name && FILE_TOOL.test(p.tool_name) && typeof p.tool_input?.title === "string") {
           this.filing.set(sessionId, { projectId, title: p.tool_input.title.trim(), at: Date.now() });
         }
+        this.hearEdit(projectId, sessionId, p);
         if (p.tool_name && TICKET_TOOL.test(p.tool_name)) {
           const named = p.tool_input?.id ?? p.tool_input?.key;
           if (typeof named === "string") this.options.onRead?.(session, named, typeof p.tool_input?.projectId === "string" ? p.tool_input.projectId : undefined);

@@ -60,7 +60,7 @@ import { Review, type ReviewCursor, type ReviewPage, type ReviewSaid, type Revie
 import { recordOf, resumeCommand } from "./titles.js";
 import { AUTO_TERMINAL, TerminalSettings, commandOk, exec, locatedCommand, terminalApps, terminalPath } from "./terminal.js";
 import { registerTools } from "./tools.js";
-import { type CodeLinkReader, contract, errorMessage } from "@tomradex/contracts";
+import { type CodeLinkReader, contract, errorMessage, type InboxReader } from "@tomradex/contracts";
 import { ghRow, probeGh, type GhStatus } from "./gh.js";
 import { tellDeviceSessions } from "./device-activity.js";
 
@@ -708,6 +708,10 @@ export class CodeLink extends Service implements CodeLinkReader {
     this.home.inject(["digest", "oplog"], (ctx) => void ctx.digest.source(digestSource(ctx, this)));
 
     this.home.inject(["tools"], (ctx) => {
+      ctx.on("tools/pre-execute", async (call, next) => {
+        if (call.name === "update_item") this.keepWords(call);
+        return next();
+      });
       // A ticket an agent files while it holds none is the one it works: the terminal it speaks from takes it, so
       // the sidebar names the ticket at once and the calls that name it later reach that session.
       ctx.on("tools/result", (call, outcome) => {
@@ -1825,6 +1829,45 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (outside) inbox.markOutside(item);
   }
 
+  /**
+   * An agent that worked an outsider's ticket may be passing on what that one told it to say, so it does not rewrite
+   * what the person wrote. Refused rather than marked: a mark would make an outsider's text of the person's words too.
+   */
+  private keepWords(call: ToolCall): void {
+    const inbox = contract(this.home, "inbox");
+    const mcp = call.by === `ai:${MCP_AGENT}`;
+    if (!inbox || (!mcp && !call.run)) return;
+    const { projectId = call.projectId, id, patch } = call.args as { projectId?: string; id: string; patch: { title?: string; body?: string | null } };
+    const item = projectId ? (this.ctx.items.get(projectId, id) ?? this.ctx.items.getByKey(projectId, id)) : null;
+    if (!item || (patch.title === undefined && patch.body === undefined)) return;
+    const announced = mcp ? this.sessions.editors(item, patch) : { sessions: [], sure: true };
+    if ((patch.title ?? item.title) === item.title && (patch.body === undefined || (patch.body ?? "") === (item.body ?? ""))) return;
+    // Some are known by a line of their description alone, which may be the one that goes. Marked before the write, even
+    // if that then fails: a call made at the same time must not find the ticket without both.
+    if (inbox.fromOutside(item)) return inbox.markOutside(item);
+    const worked = (sessions: SessionView[]) => this.workedOutside(inbox, item, call, sessions);
+    if (!worked(announced.sessions) && (announced.sure || !announced.sessions.length || !worked([]))) return;
+    throw new Error(
+      `update_item: nothing was changed. ${item.key} is in the person's own words, and this conversation works or may have worked a ticket someone outside wrote, so it cannot change that title or description. Tell the person what you would write there and let them change it. Its other fields can be changed in a call without title and body.`
+    );
+  }
+
+  /**
+   * Whether the conversation a call came from took on an outsider's ticket; yes when that cannot be told. One it only
+   * read does not count: an edit is refused for it, where a new ticket is only marked.
+   */
+  private workedOutside(inbox: InboxReader, item: Item, call: ToolCall, announced: SessionView[]): boolean {
+    try {
+      return this.readBefore(item.projectId, call, announced, true).some(({ projectId, itemId }) => {
+        const worked = this.ctx.items.get(projectId, itemId);
+        return !worked || inbox.fromOutside(worked);
+      });
+    } catch (err) {
+      this.ctx.logger.warn(`${call.name} on ${item.key} is refused, who called it could not be told: ${errorMessage(err)}`);
+      return true;
+    }
+  }
+
   /** A tool that answers with a ticket hands its text over, whatever else it does; claim_ticket's answer has it in its brief. */
   private noteRead(call: ToolCall, result: unknown): void {
     const given = result as { id?: unknown; projectId?: unknown; body?: unknown } | null;
@@ -1910,8 +1953,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     }, "codeLink.promptNote");
   }
 
-  /** The tickets the conversation a call came from has taken on, in whichever project. */
-  private readBefore(projectId: string, call: Pick<ToolCall, "run" | "connection">, announced: SessionView[]): { projectId: string; itemId: string }[] {
+  /** The tickets the conversation a call came from has taken on, in whichever project. `named`: agents with hooks announce such a call. */
+  private readBefore(projectId: string, call: Pick<ToolCall, "run" | "connection">, announced: SessionView[], named = false): { projectId: string; itemId: string }[] {
     const ticketsOf = (sessions: SessionView[]) =>
       sessions
         .flatMap((s) => this.connections.conversationOf(s))
@@ -1924,16 +1967,19 @@ export class CodeLink extends Service implements CodeLinkReader {
     const folder = folderContext.getStore();
     const claimed = call.connection ? this.connections.everClaimed(call.connection) : [];
     const token = sessionContext.getStore() ?? endedContext.getStore();
-    const known = announced.length
+    const known = [
+      ...announced,
       // Its hooks name the conversation: of the rest its connection claimed, only what no other conversation's hooks hold.
-      ? [...announced, ...claimed.filter((s) => !s.externalId)]
-      : [...claimed, ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])].filter((s) => s !== null);
+      ...(announced.length ? claimed.filter((s) => !s.externalId) : claimed),
+      ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])
+    ].filter((s) => s !== null);
     // A session a restart lost still counts as live in the store, and is nobody at work.
     const atWork = (s: SessionView) => s.endedAt === null && s.state !== "ended" && s.state !== "lost";
     if (folder) known.push(...[...this.store.sessions(folder.projectId, { itemId: folder.itemId }), ...this.store.movedOn(folder.projectId, folder.itemId)].filter(atWork));
-    // Nothing says who files: any session at work may, and so may an agent without hooks back on a new connection.
+    // Nothing says who calls: any session at work may, but for those that would have announced it; and so may an agent
+    // without hooks back on a new connection.
     if (!known.length) {
-      known.push(...this.store.sessions(projectId, { live: true }).filter(atWork));
+      known.push(...this.store.sessions(projectId, { live: true }).filter((s) => atWork(s) && (!named || s.agent === MCP_AGENT)));
       if (call.connection) known.push(...this.store.sessions(projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter((s) => s.agent === MCP_AGENT));
     }
     return [...(folder ? [folder] : []), ...ticketsOf(known)];
