@@ -1,3 +1,4 @@
+import { newGoal } from "./goal.js";
 import type { NightShift, NodeConfig, ShiftStep, ShiftTicket, TicketState } from "./rules.js";
 
 /** A change to a run's plan, already checked once: a pass applies it, so nothing else writes the run. */
@@ -9,6 +10,8 @@ export interface ShiftEdit {
   nodes: Record<string, NodeConfig | null>;
   /** Tickets that stopped, to put back in the queue. */
   retry?: string[];
+  /** What the run is for from now on; null ends its goal, absent leaves it. */
+  goal?: string | null;
 }
 
 const AT_WORK = new Set<TicketState>(["running", "limited", "needs-you"]);
@@ -84,5 +87,7 @@ export function applyEdit(shift: NightShift, edit: ShiftEdit, now: number): { sh
     tickets.push({ ...t, joinedAt: now });
     say("joined", t);
   }
-  return { shift: { ...shift, tickets, ...(removed.length ? { removed: [...new Set([...(shift.removed ?? []), ...removed])] } : {}) }, steps, stopping };
+  const { goal: before, ...run } = shift;
+  const goal = edit.goal === undefined || edit.goal === before?.text ? before : edit.goal === null ? undefined : newGoal(edit.goal);
+  return { shift: { ...run, ...(goal ? { goal } : {}), tickets, ...(removed.length ? { removed: [...new Set([...(shift.removed ?? []), ...removed])] } : {}) }, steps, stopping };
 }

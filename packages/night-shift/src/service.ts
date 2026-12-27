@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Context, Service } from "cordis";
 import { z } from "zod";
 import { languageName, languageTag, type Author, type DeliverySubmission, type Item, type LanguageTag } from "@tomradex/domain";
@@ -19,11 +19,12 @@ import { defineTool, requireProjectId } from "@tomradex/tools";
 import { HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, judgeUser, leftToPerson, renderBrief, type BriefSpend, type Delivery, type HandoverFile, type SpendLine } from "./brief.js";
 import { aheadFacts } from "./digest.js";
 import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js";
+import { DEFAULT_MAX_ROUNDS, GOAL_CHARS, GoalReply, ROUND_TICKETS, atWork, concluded, goalMark, goalSystem, goalUser, newGoal, sameTitle, type ClosedTicket, type GoalAsk, type GoalCheck, type GoalPlan, type GoalVerdict } from "./goal.js";
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
 import { askFirst, excerpt, plain, waitProblems, type AskFirst, type NewTicket, type Wait } from "./replan.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
-import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
+import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, begunLands, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
 import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
@@ -70,6 +71,10 @@ export const NightShiftInput = z.object({
   notify: z.enum(["steps", "stuck"]).default("steps"),
   /** Tickets found along the way that may join the run; 0 takes none. */
   maxInserts: z.number().int().min(0).max(10).default(DEFAULT_MAX_INSERTS),
+  /** What the run is for: with one, it ends on whether that is reached, not on its list running out. */
+  goal: z.string().trim().max(GOAL_CHARS).optional(),
+  /** Rounds of new tickets the goal may take; 0 only checks it. */
+  maxRounds: z.number().int().min(0).max(10).default(DEFAULT_MAX_ROUNDS),
   /** Nobody is there to wait for a limit overnight, so a new run moves on by default. */
   whenLimited: z.enum(["switch", "wait"]).default("switch"),
   /** Who accepts a delivery with no pull request; the model only on the person's word. */
@@ -89,7 +94,9 @@ export const NightShiftEdit = z.object({
   /** A node's config by ticket id; null clears it back to the run's. */
   nodes: z.record(z.string(), NodeConfigInput.nullable()).default({}),
   /** Tickets of the run that stopped, to put back in its queue. */
-  retry: z.array(z.string().min(1)).max(50).default([])
+  retry: z.array(z.string().min(1)).max(50).default([]),
+  /** What the run is for from now on, all of it; null ends its goal, absent leaves it. */
+  goal: z.string().trim().min(1).max(GOAL_CHARS).nullable().optional()
 });
 export type NightShiftEdit = z.input<typeof NightShiftEdit>;
 
@@ -117,11 +124,20 @@ interface Replan {
   waits: Wait[];
   remove: { itemId: string; stop: boolean }[];
   retry: string[];
+  goal?: string | null;
+}
+
+/** What a check of the run's goal came to, waiting for a pass to act on it; null when nothing could check it. */
+interface GoalAnswer {
+  verdict: GoalVerdict;
+  plan: GoalPlan;
+  /** What it saw in the deliveries, for the report. */
+  judgements: Map<string, Judgement>;
 }
 
 /** What the agent of the person's own session hears with their next words while a run goes. */
 const RUN_GOING =
-  "Tomrade: an auto run is going in this project. When the person asks for something new that agents can do on their own, it goes into that run, unless they want it done in this session: look for tickets that cover it (find_similar) and for what it depends on (night_shift_status, get_item), then make one edit_night_shift call with the tickets to create, the ones to add and what waits on what, and tell them what changed. More of what this session already works on stays here, and so do questions.";
+  "Tomrade: an auto run is going in this project. When the person asks for something new that agents can do on their own, it goes into that run, unless they want it done in this session: look for tickets that cover it (find_similar) and for what it depends on (night_shift_status, get_item), then make one edit_night_shift call with the tickets to create, the ones to add and what waits on what, and tell them what changed. When it changes what the run is for, pass the goal too. More of what this session already works on stays here, and so do questions.";
 
 const EDIT_NOTE = "It reaches the run at its next pass; night_shift_status shows the plan as it stands. Tell the person what changed.";
 
@@ -250,7 +266,7 @@ const OPEN_TO_START = new Set(["backlog", "todo", "doing", "verifying"]);
 const RETRYABLE = new Set(["backlog", "todo", "doing"]);
 
 /** What a report came to, waiting for the run's next pass: only a pass writes a run, so a report never races one. */
-type Arrival = { ticket: ShiftTicket; why: string; fromKey: string } | { finding: ShiftFinding } | { edit: ShiftEdit } | { verdict: Verdict } | { late: { itemId: string; threadId: string | null; sessionId: string; branch: string } } | { wait: { itemId: string; on: WaitOn; text: string; refused: WaitRefused | null } };
+type Arrival = { ticket: ShiftTicket; why: string; fromKey: string } | { finding: ShiftFinding } | { edit: ShiftEdit } | { verdict: Verdict } | { late: { itemId: string; threadId: string | null; sessionId: string; branch: string } } | { wait: { itemId: string; on: WaitOn; text: string; refused: WaitRefused | null } } | { checked: { mark: string; answer: GoalAnswer | null } } | { goalWord: { lines: string[]; yes: boolean } };
 /** What the run's model made of a delivery with no pull request; null when no model answered. */
 interface Verdict { itemId: string; submission: string; judgement: Judgement | null }
 
@@ -283,7 +299,9 @@ export class NightShifts extends Service {
   private readonly arrivals = new Map<string, Arrival[]>();
   /** Submissions the run's model is reading now, so each is asked about once. */
   private readonly judging = new Set<string>();
-  private readonly proposals = new Map<string, { view: ShiftProposal; go: (now: number) => NightShiftView | null; timer: ReturnType<typeof setTimeout> }>();
+  /** The check of each project's goal going on now. */
+  private readonly checking = new Map<string, { mark: string; stop: AbortController }>();
+  private readonly proposals = new Map<string, { view: ShiftProposal; go: (now: number) => NightShiftView | null; no?: () => void; timer: ReturnType<typeof setTimeout> }>();
   /** Each project's last plan and what the model was shown for it; a failed one is not kept. */
   private readonly plans = new Map<string, { asked: string; answer: Promise<PlanAnswer> }>();
 
@@ -301,6 +319,7 @@ export class NightShifts extends Service {
     this.home.effect(() => () => {
       clearInterval(timer);
       if (this.settling) clearTimeout(this.settling);
+      for (const projectId of [...this.checking.keys()]) this.dropCheck(projectId);
     }, "night shift tick");
     const resume = (projectId: string) => {
       if (this.running(projectId)) {
@@ -447,6 +466,7 @@ export class NightShifts extends Service {
       case "accept-risk": return w("acceptRisk");
       case "accepted-by-model": return w("acceptedByModel");
       case "found": return w("foundFrom", { key: why.fromKey, text: why.text });
+      case "goal": return plain(why.text);
       case "switched": return w(why.cause === "balance" ? "switchedBalance" : "switchedLimit", { from: this.engineTitle(why.from), to: this.engineTitle(why.to) });
       case "no-engine": return w("noEngine", { engine: this.engineTitle(why.engine) });
       case "waits-on": return w("waitsOn", { key: why.key, text: why.text });
@@ -591,8 +611,9 @@ export class NightShifts extends Service {
     const shift: NightShift = {
       id: randomUUID(),
       projectId,
-      settings: { mode, ...(engine ? { engine } : {}), ...(options ? { options } : {}), ...(permissionMode ? { permissionMode } : {}), concurrency: parsed.concurrency, maxMinutes: parsed.maxMinutes, maxUsd: parsed.maxUsd, maxFailures: parsed.maxFailures, autoMerge: parsed.autoMerge, keepAwake: parsed.keepAwake, judge: parsed.judge, notify: parsed.notify, maxInserts: parsed.maxInserts, whenLimited: parsed.whenLimited, approver: parsed.approver, ...(parsed.autoReview !== undefined ? { autoReview: parsed.autoReview } : {}), ...(parsed.autoHandBack !== undefined ? { autoHandBack: parsed.autoHandBack } : {}) },
+      settings: { mode, ...(engine ? { engine } : {}), ...(options ? { options } : {}), ...(permissionMode ? { permissionMode } : {}), concurrency: parsed.concurrency, maxMinutes: parsed.maxMinutes, maxUsd: parsed.maxUsd, maxFailures: parsed.maxFailures, autoMerge: parsed.autoMerge, keepAwake: parsed.keepAwake, judge: parsed.judge, notify: parsed.notify, maxInserts: parsed.maxInserts, maxRounds: parsed.maxRounds, whenLimited: parsed.whenLimited, approver: parsed.approver, ...(parsed.autoReview !== undefined ? { autoReview: parsed.autoReview } : {}), ...(parsed.autoHandBack !== undefined ? { autoHandBack: parsed.autoHandBack } : {}) },
       tickets,
+      ...(parsed.goal ? { goal: newGoal(parsed.goal) } : {}),
       status: "running",
       halt: null,
       startedAt: now,
@@ -633,14 +654,10 @@ export class NightShifts extends Service {
     if (!found) throw new Error(`${from.key} is no longer on the backlog: file it with create_item instead`);
     const workType = input.workType ?? "coding";
     // What an agent says it found may be what an outsider's ticket told it to say, `from` included: any ticket the run holds or held may be the one it worked on, and of one deleted meanwhile nobody can tell.
-    const inbox = contract(this.home, "inbox");
-    const outside = !!inbox && [...shift.tickets.map((t) => t.itemId), ...(shift.removed ?? [])].some((itemId) => {
-      const item = this.home.items.get(projectId, itemId);
-      return !item || inbox.fromOutside(item);
-    });
+    const outside = this.heldOutside(shift);
     const body = `${input.body.trim()}\n\n${w("foundBody", { key: from.key })}`;
     const item = this.home.items.create({ projectId, boardId: found.boardId, parentId: found.parentId, title: input.title, body, status: "backlog", workType, by: "ai:night-shift" });
-    if (outside) inbox.markOutside(item);
+    if (outside) contract(this.home, "inbox")?.markOutside(item);
     const later = (why: string) => {
       arrive({ finding: { itemId: item.id, key: item.key, title: item.title, fromKey: from.key, why, duplicate: false } });
       return { outcome: "later" as const, key: item.key, why };
@@ -761,6 +778,10 @@ export class NightShifts extends Service {
         const waits = refused ? { ...ticket, waitRefused: { key: on.key, reason: refused, text } } : parked(ticket, on, text, now);
         next = { ...next, tickets: next.tickets.map((t) => (t.itemId === itemId ? waits : t)) };
         if (!refused) steps.push({ at: now, kind: "waits", itemId, key: ticket.key, title: ticket.title, why: { kind: "waits-on", key: on.key, text } });
+      } else if ("checked" in arrival || "goalWord" in arrival) {
+        const settled = "checked" in arrival ? this.afterCheck(next, arrival.checked, now) : this.afterWord(next, arrival.goalWord, now);
+        next = settled.shift;
+        steps.push(...settled.steps);
       } else if ("ticket" in arrival) {
         next = { ...next, tickets: [...next.tickets, arrival.ticket] };
         steps.push({ at: now, kind: "inserted", itemId: arrival.ticket.itemId, key: arrival.ticket.key, title: arrival.ticket.title, why: { kind: "found", fromKey: arrival.fromKey, text: arrival.why } });
@@ -800,6 +821,7 @@ export class NightShifts extends Service {
     const w = NIGHT_SHIFT_WORDS(this.locale());
     const { mode, engine, permissionMode: permission } = this.runsAs(parsed);
     const config = [
+      ...(parsed.goal ? [w("configGoal", { goal: plain(parsed.goal) }), parsed.maxRounds ? w("configRounds", { n: parsed.maxRounds }) : w("configNoRounds")] : []),
       w(mode === "terminal" ? "whereTerminal" : "whereRun"),
       w("configAgent", { agent: engine ? this.engineTitle(engine) : w("configAgentDefault") }),
       ...(permission ? [w("configPermission", { mode: permission })] : []),
@@ -835,20 +857,20 @@ export class NightShifts extends Service {
   }
 
   /** A session's change to the run going, put to the person because their word on it cannot be taken as given. */
-  private proposeChange(projectId: string, shiftId: string, lines: string[], make: () => void, now = Date.now()): ShiftProposal {
+  private proposeChange(projectId: string, shiftId: string, lines: string[], make: () => void, now = Date.now(), goal?: { until: number; no: () => void }): ShiftProposal {
     this.dropProposal(projectId);
     const w = NIGHT_SHIFT_WORDS(this.locale());
-    const view: ShiftProposal = { id: randomUUID(), projectId, tickets: [], config: [], change: { shiftId, lines }, text: [w("askEdit"), ...lines].join("\n"), expiresAt: now + PROPOSAL_MS };
-    this.put(view, () => (make(), this.current(projectId)), { title: w("changeTitle"), yes: w("editYes"), started: w("changeMade"), declined: w("changeDeclined") });
+    const view: ShiftProposal = { id: randomUUID(), projectId, tickets: [], config: [], change: { shiftId, lines }, text: [w(goal ? "askGoal" : "askEdit"), ...lines].join("\n"), expiresAt: goal?.until ?? now + PROPOSAL_MS };
+    this.put(view, () => (make(), this.current(projectId)), { title: w(goal ? "goalAsksTitle" : "changeTitle"), yes: w("editYes"), started: w("changeMade"), declined: w("changeDeclined") }, goal?.no);
     return view;
   }
 
   /** Holds what the person was shown until they answer it, and lets it be answered wherever they are. */
-  private put(view: ShiftProposal, go: (now: number) => NightShiftView | null, say: { title: string; yes: string; started: string; declined: string }): void {
+  private put(view: ShiftProposal, go: (now: number) => NightShiftView | null, say: { title: string; yes: string; started: string; declined: string }, no?: () => void): void {
     const { projectId } = view;
-    const timer = setTimeout(() => this.dropProposal(projectId, view.id), PROPOSAL_MS);
+    const timer = setTimeout(() => this.dropProposal(projectId, view.id), Math.max(0, view.expiresAt - Date.now()));
     timer.unref?.();
-    this.proposals.set(projectId, { view, go, timer });
+    this.proposals.set(projectId, { view, go, ...(no ? { no } : {}), timer });
     this.home.emit("nightShift/changed", projectId);
     const answer = (yes: boolean) => {
       this.decide(projectId, view.id, yes);
@@ -877,7 +899,9 @@ export class NightShifts extends Service {
     const held = this.proposals.get(projectId);
     if (!held || held.view.id !== id || held.view.expiresAt <= now) throw new Error(NIGHT_SHIFT_WORDS(this.locale())("proposalGone"));
     this.dropProposal(projectId);
-    return yes ? held.go(now) : null;
+    if (yes) return held.go(now);
+    held.no?.();
+    return null;
   }
 
   /** A ticket as a run takes it, or why it cannot, in the person's language. */
@@ -902,7 +926,7 @@ export class NightShifts extends Service {
   }
 
   private accept(projectId: string, change: ShiftEdit): void {
-    if (!change.add.length && !change.remove.length && !change.retry?.length && !Object.keys(change.nodes).length) return;
+    if (!change.add.length && !change.remove.length && !change.retry?.length && change.goal === undefined && !Object.keys(change.nodes).length) return;
     this.arrivals.set(projectId, [...(this.arrivals.get(projectId) ?? []), { edit: change }]);
     this.kick(0);
   }
@@ -951,7 +975,7 @@ export class NightShifts extends Service {
     const nodes = Object.fromEntries(Object.entries(parsed.nodes).filter(([itemId]) => inRun.has(itemId)));
     for (const itemId of Object.keys(nodes)) if (inRun.get(itemId)!.state !== "queued") problems.push(w("nodeBegun", { key: inRun.get(itemId)!.key }));
     if (problems.length) throw new Error(w("editRefused", { problems: problems.join("; ") }));
-    return { shift, change: { add, remove: parsed.remove.filter((r) => inRun.has(r.itemId)), nodes, retry } };
+    return { shift, change: { add, remove: parsed.remove.filter((r) => inRun.has(r.itemId)), nodes, retry, ...(parsed.goal !== undefined ? { goal: parsed.goal } : {}) } };
   }
 
   /**
@@ -996,9 +1020,9 @@ export class NightShifts extends Service {
     const going = [...change.add, ...change.retry];
     const stopped = edit.remove.filter((r) => inRun.get(r.itemId)?.state !== "queued");
     const reasons = askFirst({
-      outside: (change.create.length + going.length > 0 && !!caller?.outside) || going.some((itemId) => { const item = itemOf(itemId); return !!item && !!inbox?.fromOutside(item); }),
+      outside: ((change.create.length + going.length > 0 || change.goal !== undefined) && !!caller?.outside) || going.some((itemId) => { const item = itemOf(itemId); return !!item && !!inbox?.fromOutside(item); }),
       stops: stopped.length > 0,
-      reaches: change.create.length + going.length + change.waits.length > 0,
+      reaches: change.create.length + going.length + change.waits.length > 0 || change.goal !== undefined,
       unknown: !caller,
       unasked: !!caller && !caller.asked
     });
@@ -1010,6 +1034,7 @@ export class NightShifts extends Service {
     };
     const theirs = (itemId: string) => (reasons.includes("outside") || reasons.includes("unknown") ? text(itemOf(itemId)?.body) : "");
     const lines = [
+      ...(change.goal ? [w("editGoal", { goal: plain(change.goal) })] : change.goal === null ? [w("editNoGoal")] : []),
       ...change.create.map((ticket) => w("editCreates", { title: plain(ticket.title) }) + text(ticket.body)),
       ...edit.add.map((t) => w("editAdds", { key: t.key, title: plain(t.title) }) + theirs(t.itemId)),
       ...change.retry.map((itemId) => w("editRetries", { key: inRun.get(itemId)!.key, title: plain(inRun.get(itemId)!.title) }) + theirs(itemId)),
@@ -1048,6 +1073,14 @@ export class NightShifts extends Service {
    * and one that needs their word is made only as they read it.
    */
   private replan(projectId: string, id: string, change: Replan & { create: (NewTicket & { playbookId?: string | null })[] }, by: Author, caller: Caller | null, asked: { lines: readonly string[]; reasons: readonly AskFirst[] }) {
+    const { edit, result } = this.file(projectId, id, change, by, caller, asked);
+    this.accept(projectId, edit);
+    this.kick(0);
+    return result;
+  }
+
+  /** The writing half of `replan`: the tickets and their dependencies are on the backlog, and the edit is the caller's to bring to the run. */
+  private file(projectId: string, id: string, change: Replan & { create: (NewTicket & { playbookId?: string | null })[] }, by: Author, caller: Caller | null, asked: { lines: readonly string[]; reasons: readonly AskFirst[] }) {
     const { items } = this.home;
     const { shift, lines, reasons } = this.checkedReplan(projectId, id, change, caller);
     if (reasons.length && (!asked.reasons.length || lines.join("\n") !== asked.lines.join("\n"))) throw new Error(NIGHT_SHIFT_WORDS(this.locale())("editMoved"));
@@ -1055,8 +1088,8 @@ export class NightShifts extends Service {
     const queued = new Set(shift.tickets.filter((t) => t.state === "queued").map((t) => t.itemId));
     // One that begins before the pass reaches this is left at work: the person was not asked about stopping it.
     const remove = change.remove.map((r) => ({ ...r, stop: r.stop && !queued.has(r.itemId) }));
-    const { edit, result } = this.home.db.for(projectId).transaction(() => {
-      const home = shift.tickets.map((t) => items.get(projectId, t.itemId)?.boardId).find((boardId) => !!boardId);
+    return this.home.db.for(projectId).transaction(() => {
+      const home = [...shift.tickets.map((t) => t.itemId), ...(shift.removed ?? [])].map((itemId) => items.get(projectId, itemId)?.boardId).find((boardId) => !!boardId);
       const ids = new Map<string, string>();
       const created = change.create.map(({ ref, boardId, body, ...ticket }) => {
         const board = boardId ?? home;
@@ -1079,7 +1112,8 @@ export class NightShifts extends Service {
       const stranded = [...queued].filter((itemId) => !leaving.has(itemId) && items.get(projectId, itemId)?.blockedBy.some((on) => leaving.has(on)));
       const waiting = [...new Set([...joining, ...change.retry, ...waits.map((wait) => wait.ticket), ...stranded])];
       const stillWaitsOn = this.unworked(shift, waiting, new Set([...joining, ...change.retry]), leaving);
-      return { edit: this.checkedEdit(projectId, id, { add: joining, remove, retry: change.retry }).change, result: {
+      return { edit: this.checkedEdit(projectId, id, { add: joining, remove, retry: change.retry, ...(change.goal !== undefined ? { goal: change.goal } : {}) }).change, result: {
+        ...(change.goal !== undefined ? { goal: change.goal } : {}),
         ...(created.length ? { created } : {}),
         added: change.add.map(keyOf),
         removed: change.remove.map((r) => keyOf(r.itemId)),
@@ -1088,9 +1122,6 @@ export class NightShifts extends Service {
         ...(stillWaitsOn.length ? { stillWaitsOn } : {})
       } };
     });
-    this.accept(projectId, edit);
-    this.kick(0);
-    return result;
   }
 
   /** What tickets of the plan wait on that nobody works on, so the wait would not end by itself. */
@@ -1177,6 +1208,7 @@ export class NightShifts extends Service {
     if (!shift || shift.id !== id) throw new Error("That night shift is not going");
     const stopped = { ...shift, halt: "stopped" as const, ...(now ? { cut: true } : {}) };
     this.save(stopped);
+    this.dropCheck(projectId);
     this.kick(0);
     return this.view(stopped);
   }
@@ -1258,6 +1290,7 @@ export class NightShifts extends Service {
     if (!running) {
       this.going.delete(projectId);
       this.arrivals.delete(projectId);
+      this.dropCheck(projectId);
       return;
     }
     const shift = this.arrive(running, now);
@@ -1282,12 +1315,288 @@ export class NightShifts extends Service {
     if (steps.length) current = { ...current, steps: [...(current.steps ?? []), ...steps].slice(-MAX_STEPS) };
     if (current !== next) this.save(current);
     if (steps.length) this.tell(current, steps);
+    this.followGoal(current);
     if (current.status === "ended") {
       this.going.delete(projectId);
       this.home.emit("nightShift/changed", projectId);
       this.home.emit("nightShift/ended", this.view(current));
       void this.brief(current).catch((err) => this.home.logger.warn(`night shift report in ${projectId}: ${errorMessage(err)}`));
     } else if (current !== next) this.kick(0);
+  }
+
+  /**
+   * What the run's goal has under way beside the passes: the check of it, once the run is at rest, and the person's
+   * word on what that would add. Either goes when the run has moved on from it.
+   */
+  private followGoal(shift: NightShift): void {
+    const { projectId } = shift;
+    const goal = shift.status === "running" && !shift.halt ? shift.goal : undefined;
+    if (goal?.checking) this.checkGoal(shift);
+    else this.dropCheck(projectId);
+    const held = this.proposals.get(projectId);
+    const lines = goal?.asked?.lines;
+    if (held?.no && held.view.change?.lines.join("\n") !== lines?.join("\n")) this.dropProposal(projectId, held.view.id);
+    // An answer on its way to the next pass is not asked for again, and another ask is answered first.
+    if (!lines || this.arrivals.get(projectId)?.length || this.proposals.has(projectId)) return;
+    const word = (yes: boolean) => {
+      this.arrivals.set(projectId, [...(this.arrivals.get(projectId) ?? []), { goalWord: { lines, yes } }]);
+      this.kick(0);
+    };
+    this.proposeChange(projectId, shift.id, lines, () => word(true), Date.now(), { until: shift.deadlineAt, no: () => word(false) });
+  }
+
+  private dropCheck(projectId: string): void {
+    this.checking.get(projectId)?.stop.abort();
+    this.checking.delete(projectId);
+  }
+
+  /** Asks the run's model about the goal, once for the run as it stands and outside the pass; the answer comes back as an arrival. */
+  private checkGoal(shift: NightShift): void {
+    const { projectId } = shift;
+    const mark = goalMark(shift);
+    if (this.checking.get(projectId)?.mark === mark) return;
+    this.dropCheck(projectId);
+    const stop = new AbortController();
+    this.checking.set(projectId, { mark, stop });
+    void this.weighGoal(shift, stop.signal)
+      .catch((err: unknown) => {
+        if (!stop.signal.aborted) this.home.logger.warn(`auto run goal: ${errorMessage(err)}`);
+        return null;
+      })
+      .then((answer) => {
+        if (this.checking.get(projectId)?.stop !== stop) return;
+        this.checking.delete(projectId);
+        this.arrivals.set(projectId, [...(this.arrivals.get(projectId) ?? []), { checked: { mark, answer } }]);
+        this.kick(0);
+      });
+  }
+
+  /** The goal against what the run delivered, and what it would add; nothing is written here. */
+  private async weighGoal(shift: NightShift, signal: AbortSignal): Promise<GoalAnswer | null> {
+    const { projectId } = shift;
+    const { items, codeLink } = this.home;
+    const goal = shift.goal!;
+    const llm = this.home.get("llm");
+    const worker = llm ? await llm.worker().catch(() => null) : null;
+    if (!llm || !worker?.ok) return null;
+    const view = this.view(shift);
+    const deliveries = await this.deliveries(view, signal);
+    const judgements = new Map([...deliveries].flatMap(([itemId, d]) => (d.judgement ? [[itemId, d.judgement] as const] : [])));
+    const inRun = new Set(shift.tickets.map((t) => t.itemId));
+    const inbox = contract(this.home, "inbox");
+    // An outsider's ticket nobody took in says nothing here: its title could steer the check.
+    const beside = items.listAll(projectId).filter((item) => item.kind === "ticket" && !inRun.has(item.id) && !inbox?.fromOutside(item)).sort((a, b) => b.updatedAt - a.updatedAt);
+    const takenOff = new Set(shift.removed);
+    const over = (item: Item): ClosedTicket["how"] | null => (item.status === "done" || item.status === "cancelled" ? item.status : takenOff.has(item.id) ? "taken off this run by the person" : null);
+    const open = beside.filter((item) => !over(item)).map((item) => ({ ...item, waitsOn: this.openBlockers(shift, item).map((b) => b.key) }));
+    const closed = beside.flatMap(({ key, title, ...item }) => { const how = over({ key, title, ...item }); return how ? [{ key, title, how }] : []; }).sort((a, b) => Number(a.how === "done") - Number(b.how === "done"));
+    const material = view.tickets.map((t) => ({
+      key: t.key,
+      title: t.title,
+      state: t.state,
+      // The run shows a cancelled ticket as not started, which would read as work still to do.
+      note: items.get(projectId, t.itemId)?.status === "cancelled" ? "cancelled: the person does not want it" : t.note,
+      merged: t.state === "done",
+      round: t.forGoal?.round ?? null,
+      body: items.get(projectId, t.itemId)?.body ?? null,
+      said: codeLink.store.sessions(projectId, { itemId: t.itemId }).sort((a, b) => b.startedAt - a.startedAt)[0]?.summary ?? null,
+      delivery: deliveries.get(t.itemId)
+    }));
+    const reply = await llm.completeJson(GoalReply, { system: goalSystem(languageName(this.locale())), user: goalUser(goal, material, open, closed, this.home.agent.brief(projectId)), maxTokens: 6000, timeoutMs: PLAN_TIMEOUT_MS, signal, purpose: "night-shift", ...this.defaultAgent() });
+    const { why } = reply;
+    const answer = (verdict: GoalVerdict, plan: Partial<GoalPlan> = {}): GoalAnswer => ({ verdict, judgements, plan: { create: [], add: [], waits: [], why, person: reply.person, left: [], ...plan } });
+    if (reply.met) return answer(reply.person.length ? "person" : "met");
+    if (!reply.tickets.length && !reply.add.length) return answer(reply.person.length ? "person" : "stuck");
+    const named = (key: string) => items.getByKey(projectId, key.toUpperCase());
+    if (goal.rounds >= (shift.settings.maxRounds ?? DEFAULT_MAX_ROUNDS)) return answer("rounds", { left: [...reply.tickets.map((t) => t.title), ...reply.add.map((key) => { const item = named(key); return item ? `${item.key} ${item.title}` : key; })] });
+    const plan = await this.goalPlan(shift, reply, named);
+    if (!plan.create.length && !plan.add.length) return answer(reply.person.length + plan.person.length ? "person" : "stuck", { person: [...reply.person, ...plan.person], left: plan.left });
+    return answer("more", { ...plan, person: [...reply.person, ...plan.person] });
+  }
+
+  /**
+   * What the model would add, as the run can take it: nothing the backlog has already, nothing a rule leaves out or the
+   * person has turned down, and nothing that would start before what it waits on, or never. What a ticket waits on is
+   * never brought in for it: the model left that one out, and it may be the person's.
+   */
+  private async goalPlan(shift: NightShift, reply: GoalReply, named: (key: string) => Item | null | undefined): Promise<Omit<GoalPlan, "why">> {
+    const { projectId } = shift;
+    const { items } = this.home;
+    const w = NIGHT_SHIFT_WORDS(this.locale());
+    const rules = this.rules(projectId);
+    const person = new Set<string>();
+    const left = new Set<string>();
+    const inRun = new Map(shift.tickets.map((t) => [t.itemId, t]));
+    const nameOf = (item: Item) => `${item.key} ${item.title}`;
+    const declined = (title: string) => !!shift.goal?.declined?.some((no) => sameTitle(no, title));
+    const over = (item: Item) => item.status === "done" || item.status === "cancelled";
+    const add = new Set<string>();
+    const join = (item: Item): void => {
+      if (add.has(item.id)) return;
+      const rule = ruleFor(rules, item);
+      const taken = item.status === "todo" || item.status === "backlog" ? this.take(projectId, item.id, rules, undefined) : w("takeStatus", { key: item.key, status: item.status });
+      if (rule?.then.skip) person.add(`${nameOf(item)}: ${w("ruleSkipped", { name: rule.name })}`);
+      else if (shift.removed?.includes(item.id)) left.add(w("goalTakenOff", { ticket: nameOf(item) }));
+      else if (declined(item.title)) left.add(w("goalTurnedDown", { ticket: nameOf(item) }));
+      else if (typeof taken === "string") left.add(taken);
+      else add.add(item.id);
+    };
+    // More than a round takes, so one that must stay out leaves room for the next, and no more than can be weighed at once.
+    for (const [at, key] of reply.add.entries()) {
+      const item = named(key);
+      if (!item || inRun.has(item.id)) continue;
+      if (at < 4 * ROUND_TICKETS) join(item);
+      else left.add(nameOf(item));
+    }
+
+    /** Each ref the reply uses, as an id or the ref of a ticket to file. What does not stand cannot be waited on. */
+    const stands = new Map<string, string>();
+    const wanted: NewTicket[] = [];
+    const all = items.listAll(projectId);
+    for (const { ref, title, body, workType } of reply.tickets) {
+      const twin = wanted.find((made) => sameTitle(made.title, title));
+      if (stands.has(ref)) left.add(title);
+      else if (twin) stands.set(ref, twin.ref);
+      if (twin || stands.has(ref)) continue;
+      const same = all.filter((item) => sameTitle(item.title, title));
+      // What was done before this run may be needed again, such as a release's notes; the model was shown that it is done.
+      const known = same.find((item) => inRun.has(item.id)) ?? same.find((item) => !over(item)) ?? same.find((item) => item.status === "cancelled" || item.updatedAt >= shift.startedAt);
+      const gone = known ? null : shift.tickets.find((t) => sameTitle(t.title, title) && !items.get(projectId, t.itemId));
+      if (gone) left.add(w("goalDeleted", { ticket: `${gone.key} ${gone.title}` }));
+      else if (!known && declined(title)) left.add(w("goalTurnedDown", { ticket: title }));
+      if (gone || (!known && declined(title))) continue;
+      const found = known ? null : await this.duplicateOf(projectId, { title, body });
+      const item = known ?? (found ? items.get(projectId, found.id) : null);
+      if (!item) {
+        wanted.push({ ref, title, body, ...(workType ? { workType } : {}) });
+        stands.set(ref, ref);
+        continue;
+      }
+      if (over(item)) left.add(w(item.status === "done" ? "goalDone" : "goalCancelled", { ticket: nameOf(item) }));
+      else if (inRun.has(item.id)) left.add(nameOf(item));
+      else join(item);
+      if (item.status !== "cancelled") stands.set(ref, item.id);
+    }
+    // The rules read each ticket as it would be filed, its kind of work included.
+    const create = (await this.recommended(projectId, { create: wanted, add: [], waits: [], remove: [], retry: [] })).create.flatMap((made) => {
+      const ticket = { ...made, workType: made.workType ?? ("coding" as const) };
+      const rule = ruleFor(rules, { title: ticket.title, labels: [], workType: ticket.workType, priority: 0 } as unknown as Item);
+      if (rule?.then.skip) person.add(`${ticket.title}: ${w("ruleSkipped", { name: rule.name })}`);
+      return rule?.then.skip ? [] : [{ ...ticket, body: `${ticket.body}\n\n${w("goalBody")}` }];
+    });
+
+    const waits = reply.waits.map((wait) => ({ from: stands.get(wait.ticket) ?? named(wait.ticket)?.id ?? null, on: stands.get(wait.on) ?? named(wait.on)?.id ?? null }));
+    const joins = (one: string) => add.has(one) || create.some((made) => made.ref === one);
+    const waitsOf = (one: string) => [...(items.get(projectId, one)?.blockedBy ?? []).filter((id) => items.get(projectId, id)), ...waits.filter((wait) => wait.from === one && wait.on !== one).map((wait) => wait.on)];
+    const factsOf = this.factsOf(shift, Date.now());
+    /** Whether a wait on this would end without anyone being asked to start it. */
+    const lands = (on: string | null, seen: readonly string[] = []): boolean => {
+      if (on && joins(on)) return true;
+      const item = on ? items.get(projectId, on) : null;
+      if (!item) return false;
+      if (over(item)) return true;
+      if (item.kind === "epic" || seen.includes(item.id)) return false;
+      const mine = inRun.get(item.id);
+      if (!mine) return item.status === "doing" || item.status === "verifying";
+      if (mine.state === "queued") return waitsOf(item.id).every((id) => lands(id, [...seen, item.id]));
+      return begunLands(mine, factsOf(item.id), shift.settings, shift.halt);
+    };
+    const drop = (one: string) => {
+      const at = create.findIndex((made) => made.ref === one);
+      if (at >= 0) left.add(create.splice(at, 1)[0]!.title);
+      else if (add.delete(one)) left.add(nameOf(items.get(projectId, one)!));
+    };
+    const joining = () => [...add, ...create.map((made) => made.ref)];
+    // One that could not start stays out, and so does what waits on it: filed, it would only use up a round. Past what a round takes, the last goes first, and none that another waits on.
+    for (;;) {
+      const now = joining();
+      const early = now.find((one) => !waitsOf(one).every((on) => lands(on)));
+      const spare = now.length > ROUND_TICKETS ? ([...now].reverse().find((one) => !now.some((other) => other !== one && waitsOf(other).includes(one))) ?? now.at(-1)) : undefined;
+      const out = early ?? spare;
+      if (!out) break;
+      drop(out);
+    }
+    const holds = waits.flatMap((wait) => (wait.from && wait.on && wait.from !== wait.on && joins(wait.from) && items.get(projectId, wait.on)?.kind !== "epic" ? [{ ticket: wait.from, on: wait.on }] : []));
+    const bad = new Set(waitProblems(holds, {
+      blockedBy: (one) => items.get(projectId, one)?.blockedBy ?? [],
+      open: (one) => joins(one) || !["done", "cancelled"].includes(items.get(projectId, one)?.status ?? "done"),
+      standing: () => "queued"
+    }).map(({ wait }) => wait));
+    return { create, add: [...add], waits: holds.filter((wait) => !bad.has(wait)), person: [...person], left: [...left] };
+  }
+
+  /** What the check of the goal came to, for the run it was made on; one that has moved on is checked again. */
+  private afterCheck(shift: NightShift, { mark, answer }: { mark: string; answer: GoalAnswer | null }, now: number): { shift: NightShift; steps: ShiftStep[] } {
+    if (!shift.goal || shift.halt) return { shift, steps: [] };
+    const goal = { ...shift.goal, looks: shift.goal.looks + 1 };
+    if (goalMark(shift) !== mark) return { shift: { ...shift, goal }, steps: [] };
+    if (!answer) return { shift: { ...shift, goal: concluded(goal, "unjudged", { why: NIGHT_SHIFT_WORDS(this.locale())("goalNoModel"), person: [], left: [] }, now) }, steps: [] };
+    const { verdict, plan, judgements } = answer;
+    // What is merged stays as it was judged; a delivery may still change, so the report reads it again.
+    const seen = { ...shift, goal, tickets: shift.tickets.map((t) => { const judgement = judgements.get(t.itemId); return judgement && t.state === "done" ? { ...t, judgement } : t; }) };
+    if (verdict !== "more") return { shift: { ...seen, goal: concluded(goal, verdict, plan, now) }, steps: [] };
+    return this.replenish(seen, plan, null, now);
+  }
+
+  /** The person's word on what the goal would add, for the lines they were shown and no other. */
+  private afterWord(shift: NightShift, { lines, yes }: { lines: string[]; yes: boolean }, now: number): { shift: NightShift; steps: ShiftStep[] } {
+    const asked = shift.goal?.asked;
+    if (!asked || asked.lines.join("\n") !== lines.join("\n")) return { shift, steps: [] };
+    if (yes && !shift.halt) return this.replenish(shift, asked, asked, now);
+    // Stopped after their yes: nothing joins any more, and the report says what the check found.
+    if (yes) return { shift: { ...shift, goal: { ...atWork(shift.goal!), checks: [...shift.goal!.checks, { at: now, verdict: "more", why: asked.why, added: [], person: asked.person, left: [...asked.left, ...asked.names] }] } }, steps: [] };
+    const goal = concluded(shift.goal!, "declined", { ...asked, left: asked.names }, now);
+    const titles = [...asked.create.map((made) => made.title), ...asked.add.flatMap((id) => this.home.items.get(shift.projectId, id)?.title ?? [])];
+    return { shift: { ...shift, goal: { ...goal, declined: [...(goal.declined ?? []), ...titles] } }, steps: [] };
+  }
+
+  /**
+   * One round: what the goal lacks is filed and joins the run in the same pass, or, where an outsider's text would reach
+   * an agent, is put to the person first. `agreed` is what they said yes to, and it holds only for what they read.
+   */
+  private replenish(shift: NightShift, plan: GoalPlan, agreed: Pick<GoalAsk, "lines" | "seen"> | null, now: number): { shift: NightShift; steps: ShiftStep[] } {
+    const { projectId } = shift;
+    const w = NIGHT_SHIFT_WORDS(this.locale());
+    const goal = shift.goal!;
+    const caller: Caller = { working: [], started: false, asked: true, outside: this.heldOutside(shift) || plan.add.some((id) => this.home.codeLink.heardOutsider(projectId, id)) };
+    const change = { create: plan.create, add: plan.add, waits: plan.waits, remove: [], retry: [] };
+    const adding = plan.add.map((id) => this.home.items.get(projectId, id));
+    const names = [...plan.create.map((made) => made.title), ...adding.flatMap((item) => (item ? [`${item.key} ${item.title}`] : []))];
+    // The lines show the start of a ticket's text; the yes is to all of it.
+    const seen = createHash("sha256").update(JSON.stringify(adding.map((item) => [item?.id, item?.title, item?.body]))).digest("hex");
+    try {
+      const { lines: changes, reasons } = this.checkedReplan(projectId, shift.id, change, caller);
+      const lines = [...reasons.map((reason) => w(`askFirst_${reason}`)), w("goalLacks", { why: plain(plan.why) }), ...changes];
+      if (reasons.length && (agreed?.lines.join("\n") !== lines.join("\n") || agreed.seen !== seen)) {
+        const { create, add, waits, why, person, left } = plan;
+        const { slipped: _slipped, ...rest } = atWork(goal);
+        return { shift: { ...shift, goal: { ...rest, asked: { create, add, waits, why, person, left, lines, seen, names } } }, steps: [] };
+      }
+      const { edit } = this.file(projectId, shift.id, change, "ai:night-shift", caller, { lines: changes, reasons });
+      const applied = applyEdit(shift, edit, now);
+      const round = goal.rounds + 1;
+      const joined = new Set(edit.add.map((t) => t.itemId));
+      const check: GoalCheck = { at: now, verdict: "more", why: plan.why, added: edit.add.map(({ itemId, key, title }) => ({ itemId, key, title })), person: plan.person, left: plan.left };
+      return {
+        shift: { ...applied.shift, tickets: applied.shift.tickets.map((t) => (joined.has(t.itemId) ? { ...t, forGoal: { round, why: plan.why } } : t)), goal: { text: goal.text, rounds: round, looks: goal.looks, checks: [...goal.checks, check], ...(goal.declined ? { declined: goal.declined } : {}) } },
+        steps: applied.steps.map((step) => ({ ...step, kind: "goal" as const, why: { kind: "goal" as const, text: plan.why } }))
+      };
+    } catch (err) {
+      // The backlog moved on since the check, or while the person read. Nothing was filed; it is checked again as things stand, once.
+      this.home.logger.warn(`auto run goal: ${errorMessage(err)}`);
+      const next = goal.slipped ? concluded(goal, "stuck", { ...plan, left: [...plan.left, ...names] }, now) : { ...atWork(goal), slipped: true as const };
+      return { shift: { ...shift, goal: next }, steps: [] };
+    }
+  }
+
+  /** Whether an outsider's words may be in what the run's agents were given or read, and so in what a check of their work says. */
+  private heldOutside(shift: NightShift): boolean {
+    const inbox = contract(this.home, "inbox");
+    if (!inbox) return false;
+    return [...shift.tickets.map((t) => t.itemId), ...(shift.removed ?? [])].some((itemId) => {
+      const item = this.home.items.get(shift.projectId, itemId);
+      return !item || inbox.fromOutside(item) || this.home.codeLink.heardOutsider(shift.projectId, itemId);
+    });
   }
 
   /** Tickets a run never reached are counted in the report; one message each would say nothing more. */
@@ -1308,11 +1617,11 @@ export class NightShifts extends Service {
   }
 
   /** One model call per delivery, all at once and within one deadline, and a report that stands without any of them. */
-  private async deliveries(shift: NightShiftView): Promise<Map<string, Delivery>> {
+  private async deliveries(shift: NightShiftView, signal?: AbortSignal): Promise<Map<string, Delivery>> {
     const { codeLink, items } = this.home;
     const llm = shift.settings.judge ? this.home.get("llm") : null;
     const worker = llm ? await llm.worker().catch(() => null) : null;
-    const deadline = AbortSignal.timeout(JUDGING_MS);
+    const deadline = AbortSignal.any([AbortSignal.timeout(JUDGING_MS), ...(signal ? [signal] : [])]);
     const delivered = shift.tickets.filter((t) => t.state === "delivered" || t.state === "done");
     const judged = await Promise.all(
       delivered.map(async (ticket): Promise<[string, Delivery]> => {
@@ -1362,7 +1671,7 @@ export class NightShifts extends Service {
       await files.write(shift.projectId, briefPath, body, { message: w("title", { date: day }) });
       this.save({ ...shift, briefPath });
     }
-    const notice = { title: w("notifyTitle"), body: w("notifyBody", { review: view.counts.delivered, merged: view.counts.done, attention: view.counts["needs-you"] + view.counts.failed }) };
+    const notice = { title: w("notifyTitle"), body: [w("notifyBody", { review: view.counts.delivered, merged: view.counts.done, attention: view.counts["needs-you"] + view.counts.failed }), ...(view.goal ? [w(view.goal.outcome === "met" ? "notifyGoalMet" : "notifyGoalOpen")] : [])].join(" · ") };
     this.home.get("alerts")?.notify(notice);
     this.home.emit("nightShift/briefed", { ...view, briefPath }, notice);
     return briefPath;
@@ -1600,7 +1909,7 @@ export class NightShifts extends Service {
         kit: "night-shift",
         title: "Ask to start an auto run",
         description:
-          "Asks the person to start an auto run: this does not start one by itself, and you cannot answer for them. They see the tickets and every setting and press Start, in the app or in their direct chat. Calling again replaces what they were asked. Once started it works through these tickets unattended, each with its own coding agent on its own branch, in dependency order, within the limits given. A ticket starts only when nothing it waits on is open. Upstream tickets must merge before what depends on them can start, so a chain runs only with autoMerge; without it the dependants are left waiting, not failed. autoMerge merges a delivery only once its pull request's checks pass and, where the person has agents review each delivery, once that review is over without errors; on a conflict its agent is sent back once to resolve it. A delivery with no pull request (a document, general work) has nothing to merge: the person accepts it, and what depends on it waits for that; with approver set to model, the run's model accepts it when it can see every acceptance criterion met at low risk, and leaves anything else to the person. Before you ask, think through what these tickets depend on: open tickets they wait on, recorded (get_item lists blockedBy) or not (plan_night_shift names dependencies the backlog lacks), and work the goal needs that no ticket describes yet (create_item). Record each dependency that is missing: update_item on the ticket that comes first, with blocks set to everything it already blocks plus the one that waits (the list is replaced). The order of keys alone holds no ticket back. Put every one an agent can do into keys as well, ahead of what needs it: a ticket waiting on work outside the run never starts. Tell the person which ones need them instead. One run goes per project: when one is going, change its plan with edit_night_shift.",
+          "Asks the person to start an auto run: this does not start one by itself, and you cannot answer for them. They see the tickets and settings and press Start, in the app or their direct chat. Calling again replaces the ask. Pass goal whenever the user stated one: with nothing left to do, the run's model checks it against what was delivered, files what is missing and goes on, until it is reached, needs the user or meets a limit. Once started it works through these tickets unattended, each with its own coding agent on its own branch, in dependency order, within the limits given. A ticket starts only when nothing it waits on is open. Upstream tickets must merge before what depends on them can start, so a chain runs only with autoMerge; without it the dependants are left waiting, not failed. autoMerge merges a delivery only once its pull request's checks pass and, where the person has agents review each delivery, once that review is over without errors. A delivery with no pull request (a document, general work) has nothing to merge: the person accepts it, and what depends on it waits for that; with approver set to model, the run's model accepts it when it can see every acceptance criterion met at low risk, and leaves anything else to the person. Before you ask, think through what these tickets depend on: open tickets they wait on, recorded (get_item lists blockedBy) or not (plan_night_shift names dependencies the backlog lacks), and work the goal needs that no ticket describes yet (create_item). Record each dependency that is missing: update_item on the ticket that comes first, with blocks set to everything it already blocks plus the one that waits (the list is replaced). The order of keys alone holds no ticket back. Put every one an agent can do into keys as well, ahead of what needs it: a ticket waiting on work outside the run never starts. Tell the person which ones need them instead. One run goes per project: when one is going, change its plan with edit_night_shift.",
         input: z.object({
           keys: z.array(z.string().min(1)).min(1).max(50).describe('Ticket keys in the order to try them, e.g. ["TOM-42", "TOM-43"]'),
           where: z.enum(["terminal", "session"]).optional().describe("terminal: each agent in a pane of the Terminal window. session: background sessions in the assistant panel. Absent: terminal, which is the default."),
@@ -1609,6 +1918,8 @@ export class NightShifts extends Service {
           concurrency: z.number().int().min(1).max(8).optional().describe("Tickets at work at once; 2 by default. plan_night_shift suggests a number"),
           maxHours: z.number().min(0.1).max(24).optional().describe("No new ticket starts after this long; 8 by default"),
           maxUsd: z.number().positive().optional().describe("No new ticket starts past this spend. Terminal agents report no cost, so it cannot hold them."),
+          goal: z.string().trim().max(GOAL_CHARS).optional().describe("What the user wants reached, in their words, with how to tell that it is"),
+          maxRounds: z.number().int().min(0).max(10).optional().describe("How many times the goal may add tickets; 3 by default, 0 only checks it"),
           maxFailures: z.number().int().min(1).max(20).optional().describe("Failures in a row before no new ticket starts; 3 by default"),
           autoMerge: z.boolean().optional().describe("Only when the user said so: merge each delivery once its checks pass"),
           whenLimited: z.enum(["switch", "wait"]).optional().describe("When an agent runs out of quota: switch to the next available agent (the default), or wait for it to recover"),
@@ -1625,6 +1936,8 @@ export class NightShifts extends Service {
             ...(args.concurrency ? { concurrency: args.concurrency } : {}),
             ...(args.maxHours ? { maxMinutes: Math.round(args.maxHours * 60) } : {}),
             ...(args.maxUsd ? { maxUsd: args.maxUsd } : {}),
+            ...(args.goal ? { goal: args.goal } : {}),
+            ...(args.maxRounds !== undefined ? { maxRounds: args.maxRounds } : {}),
             ...(args.maxFailures ? { maxFailures: args.maxFailures } : {}),
             ...(args.autoMerge ? { autoMerge: true } : {}),
             ...(args.whenLimited ? { whenLimited: args.whenLimited } : {}),
@@ -1649,7 +1962,7 @@ export class NightShifts extends Service {
         kit: "night-shift",
         title: "Change the auto run's plan",
         description:
-          "Changes the plan of the auto run going now, in one call and all or nothing: files new tickets (create) and puts them in the run, adds ones that exist (add), records what waits on what (waits), takes tickets off (remove), puts stopped ones back in the queue (retry). This is how something new the person wants reaches a run. First look: find_similar for tickets that cover it, get_item and night_shift_status for what they depend on. Then pass everything the goal needs, with each open ticket it waits on that an agent can do; order alone holds nothing back, only waits does. The change is made at once; tell the person what changed, and which tickets need them (stillWaitsOn names those outside the run). The person is asked first, and you cannot answer for them, when a ticket carries an outsider's text, when an agent at work would stop, or when their word cannot be seen. A ticket not begun leaves quietly; one at work leaves only with stop, which keeps its branch; a settled one stays as the run's record. retry is for a ticket that stopped short of a delivery: it keeps its branch and conversation and goes on once nothing it waits on is open, so \"restart A once B is done\" is one call: retry A, add B unless it is in the run, waits A on B. Stop the run and ask for a new one only when hardly a ticket of the plan stays, or the run's own settings (where it runs, the agent, the limits, merging) must change.",
+          "Changes the plan of the auto run going now, in one call and all or nothing: files new tickets (create) and puts them in the run, adds ones that exist (add), records what waits on what (waits), takes tickets off (remove), puts stopped ones back in the queue (retry), says what the run is for (goal). This is how something new the person wants reaches a run. First look: find_similar for tickets that cover it, get_item and night_shift_status for what they depend on. Then pass everything the goal needs, with each open ticket it waits on that an agent can do; order alone holds nothing back, only waits does. The change is made at once; tell the person what changed, and which tickets need them (stillWaitsOn names those outside the run). The person is asked first, and you cannot answer for them, when a ticket carries an outsider's text, when an agent at work would stop, or when their word cannot be seen. A ticket not begun leaves quietly; one at work leaves only with stop, which keeps its branch; a settled one stays as the run's record. retry is for a ticket that stopped short of a delivery: it keeps its branch and conversation and goes on once nothing it waits on is open, so \"restart A once B is done\" is one call: retry A, add B unless it is in the run, waits A on B. Stop the run and ask for a new one only when hardly a ticket of the plan stays, or the run's own settings (where it runs, the agent, the limits, merging) must change.",
         input: z.object({
           create: z.array(z.object({
             ref: z.string().trim().min(1).max(40).describe('A name for it within this call, for waits, e.g. "api"'),
@@ -1667,6 +1980,7 @@ export class NightShifts extends Service {
           remove: z.array(z.string().min(1)).max(50).optional().describe("Keys of tickets to take off the plan"),
           retry: z.array(z.string().min(1)).max(50).optional().describe("Keys of tickets of this run that stopped, to put back in its queue"),
           stop: z.boolean().optional().describe("Only when the user said so: end the agent at work on a ticket being removed"),
+          goal: z.string().trim().max(GOAL_CHARS).optional().describe("What the run is for, when the user changed that: the whole of it, replacing the earlier goal (night_shift_status shows it). Empty ends the goal, only on the user's word"),
           projectId: z.string().optional()
         }),
         execute: async (args, inv) => {
@@ -1682,9 +1996,10 @@ export class NightShifts extends Service {
             add: (args.add ?? []).map((key) => keyToId(projectId, key)),
             waits: (args.waits ?? []).map((wait) => ({ ticket: refs.has(wait.ticket) ? wait.ticket : keyToId(projectId, wait.ticket), on: refs.has(wait.on) ? wait.on : keyToId(projectId, wait.on) })),
             remove: (args.remove ?? []).map((key) => ({ itemId: keyToId(projectId, key), stop: args.stop ?? false })),
-            retry: (args.retry ?? []).map((key) => keyToId(projectId, key))
+            retry: (args.retry ?? []).map((key) => keyToId(projectId, key)),
+            ...(args.goal !== undefined ? { goal: args.goal || null } : {})
           };
-          if (!Object.values(change).some((part) => part.length)) throw new Error("edit_night_shift: name a ticket to create, to add, to remove or to retry, or what waits on what");
+          if (change.goal === undefined && ![change.create, change.add, change.waits, change.remove, change.retry].some((part) => part.length)) throw new Error("edit_night_shift: name a ticket to create, to add, to remove or to retry, what waits on what, or the goal");
           const { lines, reasons } = this.checkedReplan(projectId, shift.id, change, caller);
           await this.refuseDuplicates(projectId, change.create);
           const filed = await this.recommended(projectId, change);
@@ -1740,7 +2055,7 @@ export class NightShifts extends Service {
         name: "night_shift_status",
         kit: "night-shift",
         title: "Night shift status",
-        description: "The project's night shift going now, else its last one: each ticket's state and why, what it spent, and why it stopped.",
+        description: "The project's night shift going now, else its last one: its goal and how each check of it came out, each ticket's state and why, what it spent, and why it stopped.",
         input: z.object({ projectId: z.string().optional() }),
         execute: (args, inv) => {
           const projectId = requireProjectId("night_shift_status", args.projectId, inv);

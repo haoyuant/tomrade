@@ -1,5 +1,6 @@
 import type { ItemStatus } from "@tomradex/domain";
 import type { Judgement } from "./brief.js";
+import { MAX_LOOKS, atWork, settledGoal, type ShiftGoal } from "./goal.js";
 import type { WaitRefused } from "./wait.js";
 
 /** Where a shift's agents work: a terminal pane the person can watch, or a background session in the assistant panel. */
@@ -26,6 +27,8 @@ export interface ShiftSettings {
   notify?: ShiftNotify;
   /** How many tickets found along the way may join the run; 0 or absent takes none. */
   maxInserts?: number;
+  /** How many rounds of new tickets its goal may take; absent, the default. */
+  maxRounds?: number;
   /** Absent on a run from before there was a choice: it waits. */
   whenLimited?: WhenLimited;
   /** Absent on a run from before there was a choice: the person. */
@@ -78,6 +81,7 @@ export type Why =
   | { kind: "halted"; halt: Halt }
   | { kind: "asked" | "error" | "outage" | "gate" | "merge-refused" | "merge-conflict" | "blocked"; text: string }
   | { kind: "found"; fromKey: string; text: string }
+  | { kind: "goal"; text: string }
   | { kind: "switched"; from: string; to: string; cause: LimitCause }
   | { kind: "review-errors"; n: number }
   | { kind: "review-unfinished"; text: string }
@@ -119,7 +123,9 @@ export interface ShiftTicket {
   engineLost?: string;
   /** It was not on the plan: an agent found it, and the worker model said to do it now. */
   origin?: { fromId: string; fromKey: string; why: string };
-  /** The person added it to a run already going, at this moment. */
+  /** The check of the run's goal in this round found it missing. */
+  forGoal?: { round: number; why: string };
+  /** It joined a run already going, at this moment: the person added it, unless `forGoal` says the run did. */
   joinedAt?: number;
   /** It stopped, and the person put it back in the queue at this moment: it goes on where it was. */
   retriedAt?: number;
@@ -164,7 +170,7 @@ export interface ShiftStep {
   why: Why | null;
 }
 
-export type StepKind = "started" | "limited" | "outage" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched" | "cut";
+export type StepKind = "started" | "limited" | "outage" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "goal" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched" | "cut";
 
 export interface NightShift {
   id: string;
@@ -172,6 +178,8 @@ export interface NightShift {
   settings: ShiftSettings;
   tickets: ShiftTicket[];
   status: "running" | "ended";
+  /** What it is for, when it was told: at rest, it is checked against this before the run ends. */
+  goal?: ShiftGoal;
   /** Why no new ticket starts; null while it goes on, and for a shift that simply finished. */
   halt: Halt | null;
   /** The person's word, with a stop, to end the agents at work too. */
@@ -353,6 +361,17 @@ const isFailure = (t: ShiftTicket) => t.state === "failed" || t.why?.kind === "c
  */
 const mayGoOn = (t: ShiftTicket, f: TicketFacts): boolean => t.state === "needs-you" && !isFailure(t) && !!f.session && f.session.state !== "ended";
 
+/** Whether a ticket past the queue will still land by itself, or on the person's word, while the run may start anything. */
+export function begunLands(t: ShiftTicket, f: TicketFacts, settings: ShiftSettings, halt: NightShift["halt"]): boolean {
+  if (WORKING.has(t.state)) return true;
+  if (mayGoOn(t, f)) return !halt;
+  if (t.state !== "delivered") return false;
+  // What waits on a verdict waits with it, for as long as the run may start anything.
+  if (f.handover) return !halt;
+  // Left for the person to merge, it is waited for as long as the run may start anything.
+  return settingsFor(settings, t).autoMerge && halt !== "stopped" ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : f.session?.state === "running" || !halt;
+}
+
 /** The whole of a shift's judgement: what the world now says of each ticket, and what to do next. */
 export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFacts, now: number): { shift: NightShift; actions: Action[] } {
   if (shift.status === "ended") return { shift, actions: [] };
@@ -419,13 +438,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   const willLand = (t: ShiftTicket, seen: Set<string>): boolean => {
     if (seen.has(t.itemId)) return false;
     const on = new Set(seen).add(t.itemId);
-    if (WORKING.has(t.state)) return true;
-    if (mayGoOn(t, factsOf(t.itemId))) return !halt;
-    // What waits on a verdict waits with it, for as long as the run may start anything.
-    if (t.state === "delivered" && factsOf(t.itemId).handover) return !halt;
-    // Left for the person to merge, it is waited for as long as the run may start anything.
-    if (t.state === "delivered") return merging(t) ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : factsOf(t.itemId).session?.state === "running" || !halt;
-    return t.state === "queued" && canStart(t, on);
+    return t.state === "queued" ? canStart(t, on) : begunLands(t, factsOf(t.itemId), settings, halt);
   };
   const canStart = (t: ShiftTicket, seen: Set<string>): boolean =>
     !halt &&
@@ -468,16 +481,20 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   // Agents go on past this; only the shift stops waiting for them, so it cannot stay open for good.
   if (now >= shift.deadlineAt + OVERTIME_MS) {
     const closed = tickets.map((t): ShiftTicket => (WORKING.has(t.state) || (t.state === "delivered" && t.merge === "waiting") ? { ...t, state: "needs-you", why: { kind: "overtime" }, limitedUntil: null } : t.state === "queued" ? { ...t, state: "skipped", why: t.why ?? { kind: "halted", halt: "deadline" } } : t));
-    return { shift: { ...rest, tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
+    return { shift: { ...rest, ...(shift.goal ? { goal: settledGoal(shift.goal, now) } : {}), tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
   }
   // A delivery waiting on the person keeps the run open only for what waits on it; one the model has yet to judge keeps it open itself.
   const landing = (t: ShiftTicket) => !shift.cut && (factsOf(t.itemId).handover ? t.approval === "model" : merging(t) ? willLand(t, new Set()) : factsOf(t.itemId).session?.state === "running");
-  const atWork = tickets.filter((t) => WORKING.has(t.state) || (t.state === "delivered" && landing(t)));
-  const active = actions.length > 0 || atWork.length > 0 || tickets.some((t) => t.state === "queued" && canStart(t, new Set()));
-  const next: NightShift = { ...rest, tickets, halt, failStreak, ...(halt && active ? { waitsFor: atWork.map((t) => t.key) } : {}) };
-  if (active) return { shift: next, actions };
+  const working = tickets.filter((t) => WORKING.has(t.state) || (t.state === "delivered" && landing(t)));
+  const active = actions.length > 0 || working.length > 0 || tickets.some((t) => t.state === "queued" && canStart(t, new Set()));
+  const next: NightShift = { ...rest, tickets, halt, failStreak, ...(halt && active ? { waitsFor: working.map((t) => t.key) } : {}) };
+  const { goal } = shift;
+  if (active) return { shift: goal ? { ...next, goal: atWork(goal) } : next, actions };
+  // Nothing is left to do: a run with a goal ends on what the check of it says, never on its list running out. One that may start nothing more has nothing to check it for.
+  const spent = !!goal && !goal.outcome && !goal.asked && !halt && goal.looks >= MAX_LOOKS;
+  if (goal && !goal.outcome && !halt && !spent) return { shift: { ...next, goal: goal.asked ? goal : { ...goal, checking: true } }, actions };
   const closed = tickets.map((t) => (t.state === "queued" ? { ...t, state: "skipped" as const, why: t.why ?? (halt ? { kind: "halted" as const, halt } : null) } : t));
-  return { shift: { ...next, tickets: closed, status: "ended", endedAt: now }, actions };
+  return { shift: { ...next, ...(goal ? { goal: { ...settledGoal(goal, now), ...(spent ? { outcome: "spent" as const } : {}) } } : {}), tickets: closed, status: "ended", endedAt: now }, actions };
 }
 
 /** A run keeps its last steps: enough to read back, and no more than its row should carry. */

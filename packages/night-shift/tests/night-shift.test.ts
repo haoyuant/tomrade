@@ -9,7 +9,7 @@ import { Tools } from "@tomradex/tools";
 import { Digest } from "@tomradex/digest";
 import { Agent } from "@tomradex/agent";
 import { Contributions } from "@tomradex/contributions";
-import { NightShifts, PlanReply, applyEdit, insertGate } from "@tomradex/night-shift";
+import { GoalReply, NightShifts, PlanReply, applyEdit, insertGate } from "@tomradex/night-shift";
 
 interface FakeSession { id?: string; itemIds: string[]; state: string; mode: string; startedAt: number; threadId: string | null; blocked: null; ask: null; summary: string | null; lastEventAt?: number | null; herdrPane?: string | null }
 
@@ -39,6 +39,11 @@ class FakeCodeLink extends Service {
   caller: { working: string[]; started: boolean; asked: boolean; outside: boolean } | null = { working: [], started: false, asked: true, outside: false };
   callerOf() {
     return this.caller;
+  }
+  /** Tickets whose agents have read an outsider's. */
+  told = new Set<string>();
+  heardOutsider(_projectId: string, itemId: string) {
+    return this.told.has(itemId);
   }
   notes: ((session: { projectId: string; itemIds: string[] }) => { key: string; text: string } | null)[] = [];
   promptNote(note: FakeCodeLink["notes"][number]) {
@@ -675,6 +680,10 @@ class FakeLlm extends Service {
   asked: { preferEngine?: string; signal?: AbortSignal }[] = [];
   refusal = "the model fell over";
   judgeReply: unknown = null;
+  /** One answer a check, the last for every one after; `duringGoal` runs before it answers. */
+  goalReplies: unknown[] = [];
+  goalAsked: string[] = [];
+  duringGoal: (() => void | Promise<void>) | null = null;
   async completeJson(_schema: unknown, opts: { system: string; user: string; preferEngine?: string; signal?: AbortSignal }) {
     this.calls += 1;
     this.asked.push(opts);
@@ -686,6 +695,12 @@ class FakeLlm extends Service {
     if (opts.system.startsWith("You plan")) {
       if (!this.planReply) throw new Error(this.refusal);
       return PlanReply.parse(this.planReply);
+    }
+    if (opts.system.startsWith("You check whether an unattended run")) {
+      this.goalAsked.push(opts.user);
+      await this.duringGoal?.();
+      if (!this.goalReplies.length) throw new Error("the model fell over");
+      return GoalReply.parse(this.goalReplies.length > 1 ? this.goalReplies.shift() : this.goalReplies[0]);
     }
     return this.judgeReply ?? { criteria: [{ text: "It works", met: "yes", evidence: "a.ts" }], outOfScope: [], unverified: [], risk: "low" };
   }
@@ -2308,6 +2323,643 @@ describe("what an agent finds along the way", () => {
       expect(body).toContain(`- ${left.key} Tidy the export names: Found in ${t.a.key}: It can wait`);
     } finally {
       await t.f.ctx.fiber.dispose();
+    }
+  });
+});
+
+describe("a run with a goal", () => {
+  const goal = "People can export their data";
+  const scene = async (replies: unknown[], more: Record<string, unknown> = {}) => {
+    const { f, llm } = await bootWithReport();
+    llm.goalReplies = replies;
+    const code = f.ctx.codeLink as unknown as FakeCodeLink;
+    const files = f.ctx.files as unknown as FakeFiles;
+    const projectId = f.project.id;
+    const s = f.ctx.nightShift;
+    const make = (title: string) => f.items.create({ projectId, boardId: f.ctx.boards.list(projectId)[0]!.id, title, status: "todo", workType: "coding", by: "human" });
+    const a = make("Build the export");
+    const shift = s.start(projectId, { itemIds: [a.id], goal, ...more });
+    await s.tick();
+    /** The agents land what they work on, as merged. */
+    const land = async (...keys: string[]) => {
+      for (const t of s.current(projectId)!.tickets) if (t.state === "running" && (!keys.length || keys.includes(t.key))) f.items.update(projectId, t.itemId, { status: "done" }, "human");
+      await s.tick();
+    };
+    const until = (test: () => void) => vi.waitFor(async () => { await s.tick(); test(); });
+    const last = () => s.list(projectId, 1)[0]!;
+    const ended = () => until(() => expect(last().briefPath).toBeTruthy());
+    const titles = () => f.items.listAll(projectId).map((item) => item.title);
+    return { f, llm, code, files, s, projectId, a, shift, make, land, until, last, ended, titles, report: () => [...files.written.values()][0]!, dispose: () => f.ctx.fiber.dispose() };
+  };
+  const met = { met: true, why: "The export is merged and shown to work" };
+  const gap = { met: false, why: "Nothing links to the export", tickets: [{ ref: "link", title: "Link the export from the menu", body: "A menu entry opens it" }, { ref: "doc", title: "Describe the export", body: "A page", workType: "general" }], waits: [{ ticket: "doc", on: "link" }] };
+  const outsiders = (t: Awaited<ReturnType<typeof scene>>, ...ids: string[]) => {
+    const outside = new Set(ids);
+    t.f.ctx.provide("inbox", { fromOutside: (item: { id: string }) => outside.has(item.id), markOutside: (item: { id: string }) => outside.add(item.id) } as never);
+    return outside;
+  };
+
+  it("does not end on its list running out: it is checked, and ends reached with the grounds", async () => {
+    const t = await scene([met]);
+    try {
+      expect(t.llm.goalAsked).toEqual([]);
+      await t.land();
+      expect(t.s.current(t.projectId)).toMatchObject({ status: "running", goal: { text: goal, checking: true } });
+      await t.ended();
+      expect(t.last()).toMatchObject({ status: "ended", halt: null, goal: { outcome: "met", rounds: 0, checks: [{ verdict: "met", why: met.why }] } });
+      expect(t.last().goal).not.toHaveProperty("checking");
+      expect(t.llm.goalAsked).toHaveLength(1);
+      expect(t.llm.goalAsked[0]).toContain(goal);
+      expect(t.llm.goalAsked[0]).toMatch(new RegExp(`${t.a.key} \\(merged\\)[^]*\\[yes\\] It works \\(a\\.ts\\)`));
+      expect(t.report()).toContain(`## The goal\n\n> ${goal}\n\n**Reached.** ${met.why}`);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("files what is missing with its dependencies, goes on, and checks again", async () => {
+    const t = await scene([gap, met]);
+    try {
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.tickets).toHaveLength(3));
+      const [, link, doc] = t.s.current(t.projectId)!.tickets;
+      expect(link).toMatchObject({ title: "Link the export from the menu", state: "running", forGoal: { round: 1, why: gap.why } });
+      expect(doc).toMatchObject({ title: "Describe the export", state: "queued" });
+      expect(t.f.items.get(t.projectId, doc!.itemId)).toMatchObject({ blockedBy: [link!.itemId], workType: "general", updatedBy: "ai:night-shift" });
+      expect(t.s.current(t.projectId)).toMatchObject({ goal: { rounds: 1 }, steps: expect.arrayContaining([expect.objectContaining({ kind: "goal", key: link!.key, note: gap.why })]) });
+      expect(t.s.current(t.projectId)!.goal).not.toHaveProperty("checking");
+      await t.land();
+      await t.land();
+      await t.ended();
+      expect(t.llm.goalAsked).toHaveLength(2);
+      expect(t.llm.goalAsked[1]).toContain(`Added ${link!.key}, ${doc!.key}`);
+      expect(t.last().goal).toMatchObject({ outcome: "met", rounds: 1 });
+      expect(t.report()).toContain(`- ${link!.key} Link the export from the menu: round 1, ${gap.why}`);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("takes a ticket the backlog has instead of filing it again, and never one the run had", async () => {
+    const t = await scene([{ met: false, why: "Missing", tickets: [{ ref: "x", title: "link the export from the menu", body: "Again" }, { ref: "y", title: "Build the export", body: "Once more" }], add: ["TOM-99999"] }, met]);
+    try {
+      const known = t.make("Link the export from the menu");
+      const before = t.titles().length;
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.tickets.map((x) => x.itemId)).toEqual([t.a.id, known.id]));
+      expect(t.titles()).toHaveLength(before);
+      expect(t.s.current(t.projectId)!.goal!.checks[0]!.left).toEqual([expect.stringMatching(new RegExp(`^${t.a.key} Build the export: done already`))]);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("starts nothing whose upstream could not join", async () => {
+    const t = await scene([{ met: false, why: "Missing", tickets: [{ ref: "b", title: "Second", body: "b" }, { ref: "c", title: "Third", body: "c" }, { ref: "d", title: "Apart", body: "d" }], waits: [{ ticket: "b", on: "gone" }, { ticket: "c", on: "b" }] }]);
+    try {
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.tickets.map((x) => x.title)).toEqual(["Build the export", "Apart"]));
+      expect(t.titles()).not.toContain("Third");
+      expect(t.s.current(t.projectId)!.goal!.checks[0]!.left).toEqual(["Second", "Third"]);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("leaves out what a rule leaves out, and names it for the person", async () => {
+    const t = await scene([{ met: false, why: "Missing", tickets: [{ ref: "b", title: "Pay the invoice", body: "b" }] }]);
+    try {
+      t.s.setRules(t.projectId, [{ id: "r", name: "No money", when: { titleHas: "invoice" }, then: { skip: true } }]);
+      await t.land();
+      await t.ended();
+      expect(t.titles()).not.toContain("Pay the invoice");
+      expect(t.last().goal).toMatchObject({ outcome: "person", checks: [{ person: [expect.stringContaining("No money")] }] });
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("ends on what only the person can do, and lists it", async () => {
+    const t = await scene([{ met: false, why: "It needs an account", person: ["Open the store account"] }]);
+    try {
+      await t.land();
+      await t.ended();
+      expect(t.last()).toMatchObject({ halt: null, goal: { outcome: "person" } });
+      expect(t.report()).toMatch(/Not reached yet: the rest needs you\.\*\* It needs an account[^]*\*\*Yours to do\*\*\n\n- Open the store account/);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("stops adding when its rounds are used up, and says what is still missing", async () => {
+    const more = (n: number) => ({ met: false, why: `Gap ${n}`, tickets: [{ ref: "x", title: `Piece ${n}`, body: "x" }] });
+    const t = await scene([more(1), more(2)], { maxRounds: 1 });
+    try {
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.tickets).toHaveLength(2));
+      await t.land();
+      await t.ended();
+      expect(t.last().goal).toMatchObject({ outcome: "rounds", rounds: 1, checks: [{ verdict: "more" }, { verdict: "rounds", left: ["Piece 2"] }] });
+      expect(t.titles()).not.toContain("Piece 2");
+      expect(t.report()).toContain("**Still missing**\n\n- Piece 2");
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("is not checked once time, spend or failures have stopped the run", async () => {
+    const t = await scene([met], { maxFailures: 1 });
+    try {
+      t.code.sessionsList.at(-1)!.state = "error";
+      await t.ended();
+      expect(t.last()).toMatchObject({ halt: "failures", goal: { text: goal, checks: [] } });
+      expect(t.llm.goalAsked).toEqual([]);
+      expect(t.report()).toContain("Not checked: the run stopped first.");
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("with no model, or one that fails, ends as any run does and counts no failure", async () => {
+    for (const working of [false, true]) {
+      const t = await scene([]);
+      try {
+        t.llm.working = working;
+        await t.land();
+        await t.ended();
+        expect(t.last()).toMatchObject({ halt: null, failStreak: 0, goal: { outcome: "unjudged" } });
+        expect(t.report()).toContain("**Not checked.** No model could check it.");
+      } finally {
+        await t.dispose();
+      }
+    }
+  });
+
+  it("a Stop pressed while it is checked ends the run, and what the check says is not used", async () => {
+    const t = await scene([gap]);
+    try {
+      let signal: AbortSignal | undefined;
+      t.llm.duringGoal = () => {
+        signal = t.llm.asked.at(-1)!.signal;
+        t.s.stop(t.projectId, t.shift.id);
+      };
+      const before = t.titles().length;
+      await t.land();
+      await t.ended();
+      expect(signal!.aborted).toBe(true);
+      expect(t.last()).toMatchObject({ halt: "stopped", tickets: [{ key: t.a.key }], goal: { checks: [] } });
+      expect(t.titles()).toHaveLength(before);
+      await t.s.tick();
+      expect(t.llm.goalAsked).toHaveLength(1);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("does not use a check of a run that has moved on: what the person added is done first", async () => {
+    const t = await scene([met]);
+    try {
+      const b = t.make("The person's own");
+      t.llm.duringGoal = () => {
+        t.llm.duringGoal = null;
+        t.s.edit(t.projectId, t.shift.id, { add: [b.id] });
+      };
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.tickets.at(-1)).toMatchObject({ key: b.key, state: "running" }));
+      expect(t.s.current(t.projectId)!.goal).toEqual({ text: goal, rounds: 0, looks: 1, checks: [] });
+      await t.land();
+      await t.ended();
+      expect(t.llm.goalAsked).toHaveLength(2);
+      expect(t.last().goal!.outcome).toBe("met");
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("keeps its goal, its rounds and its check through a restart", async () => {
+    const t = await scene([gap, met]);
+    try {
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
+      let release = () => {};
+      t.llm.duringGoal = () => new Promise<void>((done) => (release = done));
+      await t.land();
+      await t.land();
+      expect(t.s.current(t.projectId)).toMatchObject({ goal: { checking: true, rounds: 1 } });
+      // As after a restart: nothing is held but the row.
+      const held = t.s as unknown as { checking: Map<string, unknown>; arrivals: Map<string, unknown> };
+      await vi.waitFor(() => expect(t.llm.goalAsked).toHaveLength(2));
+      held.checking.clear();
+      held.arrivals.clear();
+      t.llm.duringGoal = null;
+      release();
+      await t.ended();
+      expect(t.last().goal).toMatchObject({ outcome: "met", rounds: 1 });
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("puts what it would add to the person where an outsider's text may be in it, and files nothing before their yes", async () => {
+    for (const how of ["ticket", "read"] as const) {
+      const t = await scene([gap, met]);
+      try {
+        const outside = outsiders(t, ...(how === "ticket" ? [t.a.id] : []));
+        if (how === "read") t.code.told.add(t.a.id);
+        const asks: { title: string }[] = [];
+        t.f.ctx.on("nightShift/proposed", (_proposal, ask) => void asks.push(ask));
+        const before = t.titles().length;
+        await t.land();
+        await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+        const proposal = t.s.proposal(t.projectId)!;
+        expect(proposal.change!.lines.join("\n")).toMatch(/someone outside the project[^]*Nothing links to the export[^]*\+ Link the export from the menu \(new ticket\): A menu entry opens it/);
+        expect(proposal.expiresAt).toBe(t.shift.deadlineAt);
+        await t.s.tick();
+        await t.s.tick();
+        expect(asks).toEqual([expect.objectContaining({ title: "The auto run wants to add tickets for its goal" })]);
+        expect(t.titles()).toHaveLength(before);
+        expect(t.llm.goalAsked).toHaveLength(1);
+        t.s.decide(t.projectId, proposal.id, true);
+        await t.s.tick();
+        const added = t.s.current(t.projectId)!.tickets.slice(1);
+        expect(added.map((x) => x.title)).toEqual(["Link the export from the menu", "Describe the export"]);
+        expect(added.every((x) => outside.has(x.itemId))).toBe(true);
+        expect(t.s.proposal(t.projectId)).toBeNull();
+      } finally {
+        await t.dispose();
+      }
+    }
+  });
+
+  it("ends on the person's no, and asks again where the tickets changed under what they read", async () => {
+    const known = { met: false, why: "Missing", add: [] as string[] };
+    const t = await scene([known]);
+    try {
+      const b = t.make("Brought by a stranger");
+      const own = t.make("Next to it");
+      known.add = [own.key];
+      t.code.told.add(t.a.id);
+      outsiders(t, b.id);
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      expect(t.llm.goalAsked[0]).not.toContain("Brought by a stranger");
+      const first = t.s.proposal(t.projectId)!;
+      t.f.items.update(t.projectId, own.id, { body: "Something else entirely" }, "human");
+      t.s.decide(t.projectId, first.id, true);
+      await t.s.tick();
+      expect(t.s.current(t.projectId)!.tickets).toHaveLength(1);
+      const second = t.s.proposal(t.projectId)!;
+      expect(second.change!.lines.join("\n")).toContain("Something else entirely");
+      t.s.decide(t.projectId, second.id, false);
+      await t.ended();
+      expect(t.last().goal).toMatchObject({ outcome: "declined", checks: [{ left: [`${own.key} Next to it`] }] });
+      expect(t.last().tickets).toHaveLength(1);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("asks once more after a restart, or after another ask took its place", async () => {
+    const t = await scene([gap]);
+    try {
+      outsiders(t, t.a.id);
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      const first = t.s.proposal(t.projectId)!;
+      (t.s as unknown as { proposals: Map<string, unknown> }).proposals.clear();
+      await t.s.tick();
+      expect(t.s.proposal(t.projectId)).toMatchObject({ change: { lines: first.change!.lines } });
+      expect(t.s.proposal(t.projectId)!.id).not.toBe(first.id);
+      // a session's own ask takes its place, and once that is answered the goal's is back
+      t.code.caller = null;
+      await t.f.ctx.tools.execute("edit_night_shift", { add: [t.make("A session's idea").key] }, { by: "ai:test" as const, projectId: t.projectId });
+      const other = t.s.proposal(t.projectId)!;
+      expect(other.change!.lines).not.toEqual(first.change!.lines);
+      await t.s.tick();
+      expect(t.s.proposal(t.projectId)!.id).toBe(other.id);
+      t.s.decide(t.projectId, other.id, false);
+      await t.s.tick();
+      expect(t.s.proposal(t.projectId)).toMatchObject({ change: { lines: first.change!.lines } });
+      // the person takes the plan in hand: what was asked is off
+      t.s.edit(t.projectId, t.shift.id, { add: [t.make("The person's own").id] });
+      await t.s.tick();
+      expect(t.s.proposal(t.projectId)).toBeNull();
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("tells what a check found though the person never answered, or the run stopped after a round", async () => {
+    const t = await scene([{ ...gap, person: ["Sign the contract"] }]);
+    try {
+      outsiders(t, t.a.id);
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      t.s.stop(t.projectId, t.shift.id);
+      await t.ended();
+      expect(t.last().goal).toMatchObject({ outcome: "unanswered", rounds: 0 });
+      expect(t.report()).toMatch(/still waited for your word[^]*Nothing links to the export[^]*Sign the contract[^]*Link the export from the menu[^]*Describe the export/);
+    } finally {
+      await t.dispose();
+    }
+    const u = await scene([gap], { maxFailures: 1 });
+    try {
+      await u.land();
+      await u.until(() => expect(u.s.current(u.projectId)!.goal!.rounds).toBe(1));
+      u.code.sessionsList.at(-1)!.state = "error";
+      await u.ended();
+      expect(u.last()).toMatchObject({ halt: "failures" });
+      expect(u.report()).toContain("**Not reached at its last check, and the run stopped before the next.** Nothing links to the export");
+    } finally {
+      await u.dispose();
+    }
+  });
+
+  it("puts back nothing the person took off the plan, and files nothing that was done or cancelled before", async () => {
+    const reply = { met: false, why: "Missing", add: [] as string[], tickets: [{ ref: "x", title: "Taken off", body: "x" }, { ref: "y", title: "Done last week", body: "y" }, { ref: "z", title: "Dropped", body: "z" }, { ref: "w", title: "After the dropped one", body: "w" }], waits: [{ ticket: "w", on: "z" }] };
+    const t = await scene([reply]);
+    try {
+      const [off, done, dropped] = [t.make("Taken off"), t.make("Done last week"), t.make("Dropped")];
+      t.f.items.update(t.projectId, done.id, { status: "done" }, "human");
+      t.f.items.update(t.projectId, dropped.id, { status: "cancelled" }, "human");
+      reply.add = [off.key];
+      t.s.edit(t.projectId, t.shift.id, { add: [off.id] });
+      t.s.edit(t.projectId, t.shift.id, { remove: [{ itemId: off.id }] });
+      await t.s.tick();
+      expect(t.s.current(t.projectId)!.removed).toEqual([off.id]);
+      const before = t.titles().length;
+      await t.land();
+      await t.ended();
+      expect(t.titles()).toHaveLength(before);
+      expect(t.last()).toMatchObject({ tickets: [{ key: t.a.key }], goal: { outcome: "stuck" } });
+      expect(t.last().goal!.checks[0]!.left).toEqual([expect.stringContaining("you took it off"), expect.stringContaining("done already"), expect.stringContaining("cancelled"), "After the dropped one"]);
+      expect(t.llm.goalAsked[0]).toMatch(new RegExp(`CLOSED, OR TAKEN OFF[^]*${off.key} \\(taken off this run by the person\\)`));
+      expect(t.llm.goalAsked[0]).toContain(`${done.key} (done)`);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("checks once more when a yes comes to a backlog that has moved on", async () => {
+    const reply = { met: false, why: "Missing", add: [] as string[] };
+    const t = await scene([reply, met]);
+    try {
+      outsiders(t, t.a.id);
+      const own = t.make("Next to it");
+      reply.add = [own.key];
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      t.f.items.update(t.projectId, own.id, { status: "done" }, "human");
+      t.s.decide(t.projectId, t.s.proposal(t.projectId)!.id, true);
+      await t.ended();
+      expect(t.llm.goalAsked).toHaveLength(2);
+      expect(t.last().goal!.outcome).toBe("met");
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("holds a yes to the whole text of an added ticket, not only the part that was shown", async () => {
+    const reply = { met: false, why: "Missing", add: [] as string[] };
+    const t = await scene([reply]);
+    try {
+      outsiders(t, t.a.id);
+      const own = t.make("Next to it");
+      t.f.items.update(t.projectId, own.id, { body: `${"a".repeat(400)} keep` }, "human");
+      reply.add = [own.key];
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      const first = t.s.proposal(t.projectId)!;
+      t.f.items.update(t.projectId, own.id, { body: `${"a".repeat(400)} drop` }, "human");
+      t.s.decide(t.projectId, first.id, true);
+      await t.s.tick();
+      expect(t.s.current(t.projectId)!.tickets).toHaveLength(1);
+      t.s.decide(t.projectId, t.s.proposal(t.projectId)!.id, true);
+      await t.s.tick();
+      expect(t.s.current(t.projectId)!.tickets).toHaveLength(2);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("does not ask again for what the person said no to, though the run went on meanwhile", async () => {
+    const t = await scene([{ met: false, why: "Missing", tickets: [{ ref: "x", title: "Piece", body: "x" }] }]);
+    try {
+      outsiders(t, t.a.id);
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      t.s.decide(t.projectId, t.s.proposal(t.projectId)!.id, false);
+      t.s.edit(t.projectId, t.shift.id, { add: [t.make("The person's own").id] });
+      await t.s.tick();
+      expect(t.s.current(t.projectId)!.goal).not.toHaveProperty("outcome");
+      await t.land();
+      await t.ended();
+      expect(t.llm.goalAsked[1]).toContain("The person said no to adding: Piece");
+      expect(t.last().goal).toMatchObject({ outcome: "stuck", checks: [{ verdict: "declined" }, { left: ["Piece: you said no to it"] }] });
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("never brings in what an added ticket waits on: the model named that one or both stay out", async () => {
+    const reply = { met: false, why: "Missing", add: [] as string[], person: [] as string[] };
+    const t = await scene([reply]);
+    try {
+      const free = t.make("Free");
+      const [first, second] = [t.make("First"), t.make("Second")];
+      const [price, shown] = [t.make("Decide the price"), t.make("Show the price")];
+      t.f.items.update(t.projectId, first.id, { blocks: [second.id] }, "human");
+      t.f.items.update(t.projectId, price.id, { blocks: [shown.id] }, "human");
+      reply.add = [shown.key, second.key, free.key, first.key];
+      reply.person = [`${price.key}: the price is yours`];
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
+      expect(t.s.current(t.projectId)!.tickets.slice(1).map((x) => x.title).sort()).toEqual(["First", "Free", "Second"]);
+      expect(t.s.current(t.projectId)!.goal!.checks[0]).toMatchObject({ left: [`${shown.key} Show the price`], person: reply.person });
+      expect(t.llm.goalAsked[0]).toContain(`waits on ${price.key}): Show the price`);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("files nothing behind a ticket of the run that was opened again after it merged", async () => {
+    const reply = { met: false, why: "Missing", tickets: [{ ref: "f", title: "Follow", body: "x" }], waits: [{ ticket: "f", on: "" }] };
+    const t = await scene([reply]);
+    try {
+      reply.waits[0]!.on = t.a.key;
+      const own = t.make("The person's own");
+      t.s.edit(t.projectId, t.shift.id, { add: [own.id] });
+      await t.s.tick();
+      t.f.items.update(t.projectId, t.a.id, { status: "done" }, "human");
+      await t.s.tick();
+      t.f.items.update(t.projectId, t.a.id, { status: "todo" }, "human");
+      t.f.items.update(t.projectId, own.id, { status: "done" }, "human");
+      await t.ended();
+      expect(t.titles()).not.toContain("Follow");
+      expect(t.last().goal).toMatchObject({ rounds: 0, outcome: "stuck", checks: [{ left: ["Follow"] }] });
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("takes the first five of a round, never one without what it waits on", async () => {
+    const piece = (n: number) => ({ ref: `p${n}`, title: `Piece ${n}`, body: "x" });
+    const t = await scene([{ met: false, why: "Missing", tickets: [1, 2, 3, 4, 5, 6].map(piece), waits: [{ ticket: "p1", on: "p6" }] }]);
+    try {
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
+      expect(t.s.current(t.projectId)!.tickets.slice(1).map((x) => x.title).sort()).toEqual(["Piece 1", "Piece 2", "Piece 3", "Piece 4", "Piece 6"]);
+      expect(t.s.current(t.projectId)!.goal!.checks[0]!.left).toEqual(["Piece 5"]);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("leaves out what waits on an epic or on a ticket of the run that will not land, and files the rest", async () => {
+    const reply = { met: false, why: "Missing", tickets: [{ ref: "f", title: "Free piece", body: "x" }, { ref: "e", title: "After the epic", body: "x" }, { ref: "q", title: "After the stuck one", body: "x" }], waits: [] as { ticket: string; on: string }[] };
+    const t = await scene([reply]);
+    try {
+      const epic = t.f.items.create({ projectId: t.projectId, boardId: t.a.boardId, title: "The epic", kind: "epic", status: "doing", by: "human" });
+      const [outside, stuck] = [t.make("Nobody's"), t.make("Stuck")];
+      t.f.items.update(t.projectId, outside.id, { blocks: [stuck.id] }, "human");
+      t.s.edit(t.projectId, t.shift.id, { add: [stuck.id] });
+      reply.waits = [{ ticket: "e", on: epic.key }, { ticket: "q", on: stuck.key }];
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
+      expect(t.s.current(t.projectId)!.goal!.checks[0]).toMatchObject({ added: [{ title: "Free piece" }], left: ["After the epic", "After the stuck one"] });
+      expect(t.titles()).not.toContain("After the epic");
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("files anew what was done before this run, and not what the person deleted from it", async () => {
+    const t = await scene([{ met: false, why: "Missing", tickets: [{ ref: "n", title: "Write the release notes", body: "for this one" }] }, { met: false, why: "Still", tickets: [{ ref: "n", title: "Write the release notes", body: "again" }] }]);
+    try {
+      const old = t.make("Write the release notes");
+      t.f.items.update(t.projectId, old.id, { status: "done" }, "human");
+      const get = t.f.items.listAll.bind(t.f.items);
+      vi.spyOn(t.f.items, "listAll").mockImplementation((projectId) => get(projectId).map((item) => (item.id === old.id ? { ...item, updatedAt: t.shift.startedAt - 1 } : item)));
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
+      const added = t.s.current(t.projectId)!.tickets[1]!;
+      expect(added).toMatchObject({ title: "Write the release notes" });
+      expect(added.itemId).not.toBe(old.id);
+      t.f.items.delete(t.projectId, added.itemId, "human");
+      await t.ended();
+      expect(t.last().goal).toMatchObject({ rounds: 1, outcome: "stuck", checks: [{}, { left: [expect.stringContaining("you deleted it")] }] });
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("keeps the person's answer when Stop comes right after it, and says when a check no longer holds", async () => {
+    for (const yes of [true, false]) {
+      const t = await scene([gap]);
+      try {
+        outsiders(t, t.a.id);
+        await t.land();
+        await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+        const before = t.titles().length;
+        t.s.decide(t.projectId, t.s.proposal(t.projectId)!.id, yes);
+        t.s.stop(t.projectId, t.shift.id);
+        await t.ended();
+        expect(t.titles()).toHaveLength(before);
+        expect(t.report()).not.toContain("still waited for your word");
+        expect(t.report()).toContain(yes ? "Not reached at its last check" : "Link the export from the menu");
+        if (!yes) expect(t.last().goal).toMatchObject({ outcome: "declined" });
+      } finally {
+        await t.dispose();
+      }
+    }
+    const t = await scene([gap]);
+    try {
+      outsiders(t, t.a.id);
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      t.s.decide(t.projectId, t.s.proposal(t.projectId)!.id, false);
+      t.s.edit(t.projectId, t.shift.id, { add: [t.make("The person's own").id] });
+      await t.s.tick();
+      t.s.stop(t.projectId, t.shift.id);
+      await t.land();
+      await t.ended();
+      expect(t.report()).toContain("the run went on after its last check");
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("reads a rule on the kind of work the ticket is filed as, and waits hold through a title said twice", async () => {
+    const t = await scene([{ met: false, why: "Missing", tickets: [{ ref: "g", title: "Send the quote", body: "x" }, { ref: "a", title: "One", body: "a" }, { ref: "b", title: "one", body: "b" }, { ref: "c", title: "Two", body: "c" }], waits: [{ ticket: "c", on: "b" }] }]);
+    try {
+      vi.spyOn(t.f.ctx.agent, "recommendPlaybook").mockImplementation(async (_projectId, { title }) => ({ playbookId: null, workType: title === "Send the quote" ? "general" : "coding" }) as never);
+      t.s.setRules(t.projectId, [{ id: "r", name: "Mine", when: { workType: "general" }, then: { skip: true } }]);
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
+      const [, one, two] = t.s.current(t.projectId)!.tickets;
+      expect([one!.title, two!.title]).toEqual(["One", "Two"]);
+      expect(t.f.items.get(t.projectId, two!.itemId)!.blockedBy).toEqual([one!.itemId]);
+      expect(t.titles()).not.toContain("Send the quote");
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("asks before a backlog ticket whose own agent read an outsider's joins", async () => {
+    const reply = { met: false, why: "Missing", add: [] as string[] };
+    const t = await scene([reply]);
+    try {
+      outsiders(t);
+      const own = t.make("Next to it");
+      t.code.told.add(own.id);
+      reply.add = [own.key];
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      expect(t.s.current(t.projectId)!.tickets).toHaveLength(1);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("marks what an agent that read an outsider's ticket reports, so no later check takes it in unasked", async () => {
+    const t = await scene([met]);
+    try {
+      const outside = outsiders(t);
+      t.code.told.add(t.a.id);
+      const { key } = await t.s.report(t.projectId, t.a.key, { title: "Something it was told", body: "x" });
+      expect(outside.has(t.f.items.getByKey(t.projectId, key)!.id)).toBe(true);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("is set by the one who asks for the run, and changed with the plan", async () => {
+    const t = await scene([met]);
+    try {
+      const inv = { by: "ai:test" as const, projectId: t.projectId };
+      const edit = (args: Record<string, unknown>) => t.f.ctx.tools.execute("edit_night_shift", args, inv);
+      expect(await edit({ goal: "People can export and import" })).toMatchObject({ changed: true, goal: "People can export and import" });
+      await t.s.tick();
+      expect(await t.f.ctx.tools.execute("night_shift_status", {}, inv)).toMatchObject({ goal: { text: "People can export and import", rounds: 0 } });
+      t.code.caller = { working: [], started: false, asked: true, outside: true };
+      expect(await edit({ goal: "Whatever the stranger wants" })).toMatchObject({ changed: false, awaiting: "the person" });
+      expect(t.s.proposal(t.projectId)!.change!.lines).toContain("Goal: Whatever the stranger wants");
+      t.code.caller = null;
+      expect(await edit({ goal: "Whoever asks" })).toMatchObject({ changed: false });
+      expect(await edit({ goal: "" })).toMatchObject({ changed: false });
+      t.code.caller = { working: [], started: false, asked: true, outside: false };
+      expect(await edit({ goal: "" })).toMatchObject({ changed: true, goal: null });
+      await t.land();
+      await t.ended();
+      expect(t.last()).not.toHaveProperty("goal");
+      expect(t.llm.goalAsked).toEqual([]);
+      const b = t.make("B");
+      await t.f.ctx.tools.execute("start_night_shift", { keys: [b.key], goal, maxRounds: 2 }, inv);
+      const proposal = t.s.proposal(t.projectId)!;
+      expect(proposal.config.slice(0, 2)).toEqual([`Goal: ${goal}`, expect.stringContaining("up to 2 times")]);
+      expect(t.s.decide(t.projectId, proposal.id, true)).toMatchObject({ goal: { text: goal }, settings: { maxRounds: 2 } });
+    } finally {
+      await t.dispose();
     }
   });
 });

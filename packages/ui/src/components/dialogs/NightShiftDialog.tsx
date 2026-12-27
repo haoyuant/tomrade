@@ -74,16 +74,18 @@ function Asked({ projectId, proposal, onOpenIssue }: { projectId: string; propos
 }
 
 /** A change to the run an agent asked for, over the plan it would change: the person's word on it, which nothing else can give. */
-function AskedChange({ projectId, proposal }: { projectId: string; proposal: ShiftProposal }) {
+function AskedChange({ projectId, proposal, forGoal }: { projectId: string; proposal: ShiftProposal; forGoal: boolean }) {
   const { t, locale } = useI18n();
   const toast = useToast();
   const { decide } = useNightShiftActions(projectId);
   const answer = (yes: boolean) => decide.mutate({ id: proposal.id, yes, change: true }, { onError: (err) => toast(errorSpec(err)) });
-  const until = new Date(proposal.expiresAt).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+  // One asked for the run's goal stands as long as the run, which may be days.
+  const until = new Date(proposal.expiresAt).toLocaleString(locale, { hour: "numeric", minute: "2-digit", ...(proposal.expiresAt - Date.now() > 12 * 3_600_000 ? { weekday: "short" } : {}) });
+  const title = t(forGoal ? "nightShift.goalAskedTitle" : "nightShift.changeAskedTitle");
   return (
-    <div className="plan-diff" role="group" aria-label={t("nightShift.changeAskedTitle")} data-testid="plan-change-asked">
+    <div className="plan-diff" role="group" aria-label={title} data-testid="plan-change-asked">
       <div className="plan-diff-head">
-        <span><strong>{t("nightShift.changeAskedTitle")}</strong> <span className="meta-txt">{t("nightShift.changeAskedHint", { at: until })}</span></span>
+        <span><strong>{title}</strong> <span className="meta-txt">{t("nightShift.changeAskedHint", { at: until })}</span></span>
         <Spacer />
         <button type="button" className="btn btn-ghost" data-testid="plan-change-decline" disabled={decide.isPending} onClick={() => answer(false)}>{t("nightShift.changeAskedDecline")}</button>
         <button type="button" className="btn btn-primary" data-testid="plan-change-accept" disabled={decide.isPending} onClick={() => answer(true)}>{t("nightShift.changeAskedApply")}</button>
@@ -116,6 +118,7 @@ function TicketRows({ shift, onOpenIssue, retry }: { shift: NightShiftView; onOp
             {(ticket.origin || ticket.joinedAt) && <Tag tone="faint">{t("nightShift.added")}</Tag>}
             {ticket.note && <p className="meta-txt">{ticket.note}</p>}
             {ticket.origin && <p className="meta-txt">{t("nightShift.addedFrom", { key: ticket.origin.fromKey, why: ticket.origin.why })}</p>}
+            {ticket.forGoal && <p className="meta-txt">{t("nightShift.addedForGoal", { why: ticket.forGoal.why })}</p>}
           </div>
           {retry?.(ticket)}
           {ticket.why?.kind === "review-gate" && <button type="button" className="btn btn-ghost" data-testid="plan-gate-review" onClick={() => onOpenIssue(ticket.itemId)}><Icon name="i-merge" size={13} /> {t("nightShift.gateReview")}</button>}
@@ -191,7 +194,7 @@ function GoingGraph({ projectId, shift, onOpenIssue, editing, inspected, onInspe
     if (adds.has(item.id)) return t("nightShift.editAddNote");
     if (!ticket) return beside.has(item.id) ? t("nightShift.outsideRun") : null;
     if (removes.has(item.id)) return t(stopsAnAgent(ticket.state) ? "nightShift.editStopNote" : "nightShift.editRemoveNote");
-    const from = ticket.origin ? t("nightShift.addedFrom", { key: ticket.origin.fromKey, why: ticket.origin.why }) : ticket.joinedAt ? t("nightShift.addedByYou") : null;
+    const from = ticket.origin ? t("nightShift.addedFrom", { key: ticket.origin.fromKey, why: ticket.origin.why }) : ticket.forGoal ? t("nightShift.addedForGoal", { why: ticket.forGoal.why }) : ticket.joinedAt ? t("nightShift.addedByYou") : null;
     return [t(stateKey(ticket)), ticket.note, from].filter(Boolean).join(" · ");
   };
   if (!items.length) return null;
@@ -253,6 +256,24 @@ function PlanDiff({ added, removed, configured, impacts, stopping, note, busy, o
       ))}
       {note && <p className="meta-txt" role="status" data-testid="plan-diff-note">{note}</p>}
     </div>
+  );
+}
+
+/** What the run is for, and where it stands with it. */
+function Goal({ shift, goal }: { shift: NightShiftView; goal: NonNullable<NightShiftView["goal"]> }) {
+  const { t } = useI18n();
+  const last = goal.checks.at(-1);
+  const standing = goal.checking && !shift.halt ? t("nightShift.goalChecking") : goal.asked ? t("nightShift.goalAsks") : last ? t("nightShift.goalLastCheck", { why: last.why }) : t("nightShift.goalWaits");
+  return (
+    <Field label={t("nightShift.goal")}>
+      <p className="plan-goal" data-testid="plan-goal">{goal.text}</p>
+      <p className="meta-txt" role="status" data-testid="plan-goal-standing">{standing}{goal.rounds > 0 && ` · ${t("nightShift.goalRounds", { n: goal.rounds, max: shift.settings.maxRounds ?? goal.rounds })}`}</p>
+      {!!last?.person.length && (
+        <ul className="plan-asked-config" aria-label={t("nightShift.goalYours")} data-testid="plan-goal-person">
+          {last.person.map((line, i) => <li key={i}>{line}</li>)}
+        </ul>
+      )}
+    </Field>
   );
 }
 
@@ -408,7 +429,8 @@ function Going({ projectId, shift, asked, onClose, onOpenIssue }: { projectId: s
       <DialogBody>
         <div className="stack-4">
           <p className="meta-txt" data-testid="night-shift-going">{facts.join(" · ")}</p>
-          {asked && <AskedChange projectId={projectId} proposal={asked} />}
+          {shift.goal && <Goal shift={shift} goal={shift.goal} />}
+          {asked && <AskedChange projectId={projectId} proposal={asked} forGoal={shift.goal?.asked?.lines.join("\n") === asked.change?.lines.join("\n")} />}
           <div className="plan-tools">
             {!live && <PlanViewSwitch view={view} onChange={setView} />}
             {!live && (
@@ -494,6 +516,8 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
   const [keepAwake, setKeepAwake] = useState(true);
   const [notify, setNotify] = useState<"steps" | "stuck">("steps");
   const [maxInserts, setMaxInserts] = useState(3);
+  const [goal, setGoal] = useState("");
+  const [maxRounds, setMaxRounds] = useState(3);
   const [whenLimited, setWhenLimited] = useState<"switch" | "wait">("switch");
   const [judge, setJudge] = useState(true);
   const [approver, setApprover] = useState<"person" | "model">("person");
@@ -600,6 +624,7 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
         judge,
         notify,
         maxInserts,
+        ...(goal.trim() ? { goal: goal.trim(), maxRounds } : {}),
         whenLimited,
         approver,
         ...(review !== "follow" ? { autoReview: review === "on" } : {}),
@@ -629,7 +654,7 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
         <p className="meta-txt">{t("nightShift.intro")}</p>
         {lastWords && (
           <p className="meta-txt" data-testid="night-shift-last">
-            {t("nightShift.lastShift")}: {lastWords}
+            {t("nightShift.lastShift")}: {lastWords}{last.data?.goal && ` · ${t(last.data.goal.outcome === "met" ? "nightShift.lastGoalMet" : "nightShift.lastGoalOpen")}`}
             {last.data?.briefPath && <> · <button type="button" className="tlink" data-testid="night-shift-brief" onClick={() => openBrief(last.data!.briefPath!)}>{t("nightShift.openBrief")}</button></>}
           </p>
         )}
@@ -726,6 +751,10 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
           </Field>
         )}
         <WorkRulesPanel projectId={projectId} rules={workRules.data ?? []} engines={ready} />
+        <Field label={t("nightShift.goal")} htmlFor="nsGoal">
+          <textarea id="nsGoal" className="textarea" data-testid="night-shift-goal" rows={2} maxLength={1000} placeholder={t("nightShift.goalPlaceholder")} value={goal} onChange={(event) => setGoal(event.target.value)} />
+          <p className="meta-txt">{t("nightShift.goalHint")}</p>
+        </Field>
         <Field label={t("nightShift.kind")}>
           <div className="seg night-shift-mode" role="group" aria-label={t("nightShift.kind")} data-testid="night-shift-kind">
             <button type="button" aria-pressed={kind === "done"} data-kind="done" onClick={() => setKind("done")}>{t("nightShift.kindDone")}</button>
@@ -776,6 +805,11 @@ function SetUp({ projectId, onClose }: { projectId: string; onClose: () => void 
           <Field label={t("nightShift.maxInserts")} htmlFor="nsInserts">
             <input id="nsInserts" className="input" data-testid="night-shift-max-inserts" type="number" min={0} max={10} value={maxInserts} onChange={(event) => setMaxInserts(Math.min(10, Math.max(0, Number(event.target.value) || 0)))} />
           </Field>
+          {goal.trim() && (
+            <Field label={t("nightShift.maxRounds")} htmlFor="nsRounds">
+              <input id="nsRounds" className="input" data-testid="night-shift-max-rounds" type="number" min={0} max={10} value={maxRounds} onChange={(event) => setMaxRounds(Math.min(10, Math.max(0, Number(event.target.value) || 0)))} />
+            </Field>
+          )}
           <Field label={t("nightShift.maxUsd")} htmlFor="nsUsd">
             <input id="nsUsd" className="input" type="number" min={0} step={1} placeholder={t("nightShift.maxUsdPlaceholder")} value={maxUsd} onChange={(event) => setMaxUsd(event.target.value)} />
           </Field>

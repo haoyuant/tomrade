@@ -49,11 +49,14 @@ const run = async () => {
   ctx.llm.worker = async () => ({ ok: true });
   ctx.llm.completeJson = async (_schema, opts) => {
     if (opts.system.startsWith("You decide")) return { decision: "now", why: "It stops the export working" };
+    if (opts.system.startsWith("You check whether an unattended run")) return goalReplies.shift();
     if (!opts.system.startsWith("You plan")) throw new Error("no judgement in this check");
     await planHeld;
     if (planRefusal) throw new Error(planRefusal);
     return { summary: "Ship the export.", concurrency: 3, concurrencyWhy: "They touch different code.", suggested: suggesting, excluded: [{ key: general.key, why: "It needs your signature" }], dependencies: [{ before: second.key, after: later.key, why: "It documents what the later one changes" }], devices: placing };
   };
+  /** What each check of a run's goal answers, in turn. */
+  const goalReplies = [];
   /** Tickets the planner would run on another computer. */
   let placing = [];
   let suggesting = [first.key, second.key];
@@ -532,6 +535,48 @@ const run = async () => {
   }
   await press(closeDialog);
   await sleep(400);
+
+  // ── a run with a goal ─────────────────────────────────────────────────
+  const groundwork = make("Lay the groundwork");
+  suggesting = [groundwork.key];
+  const landed = async (title) => {
+    const item = ctx.items.listAll(project.id).find((i) => i.title === title);
+    ctx.items.update(project.id, item.id, { status: "done" }, "human");
+    await ctx.nightShift.tick();
+  };
+  await press(test("sidebar-auto-run"));
+  await waitFor(`${nodeChosen(keyOf(groundwork))}`);
+  check("with no goal written, nothing asks how many rounds it may take", (await $(`!!${test("night-shift-goal")}`)) && !(await $(`!!${test("night-shift-max-rounds")}`)));
+  await $(`(() => { const n = ${test("night-shift-goal")}; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(n, 'People can export their data'); n.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  check("with one, its rounds can be set", await waitFor(`${test("night-shift-max-rounds")}?.value === '3'`));
+  await $(`${test("night-shift-goal")}.scrollIntoView({ block: 'center' })`);
+  await sleep(200);
+  await shot("goal-setup");
+  await press(test("night-shift-start"));
+  check("the run shows what it is for, and when that is checked", await waitFor(`${text("plan-goal")} === 'People can export their data' && ${text("plan-goal-standing")}.includes('Checked once')`), await $(text("plan-goal-standing")));
+  goalReplies.push({ met: false, why: "Nothing links to the export", tickets: [{ ref: "link", title: "Link the export from the menu", body: "A menu entry opens it." }], add: [], waits: [], person: ["Open the store account"] }, { met: false, why: "The store account is still missing", tickets: [], add: [], waits: [], person: ["Open the store account"] });
+  ctx.codeLink.heardOutsider = () => true;
+  await landed("Lay the groundwork");
+  check("what it would add from an outsider's text waits for the person's word", await waitFor(`${text("plan-change-asked")}.includes('for its goal') && ${text("plan-change-lines")}.includes('Link the export from the menu') && ${text("plan-goal-standing")}.includes('wait for your word')`), await $(text("plan-change-asked")));
+  await sleep(300);
+  await shot("goal-asks");
+  await press(test("plan-change-accept"));
+  check("on their yes it joins the run, marked as added for the goal", await waitFor(`[...document.querySelectorAll('[data-testid="plan-step"]')].some((s) => s.dataset.kind === 'goal' && s.textContent.includes('Nothing links to the export')) && ${text("plan-goal-standing")}.includes('1 of 3')`), await $(text("plan-goal-standing")));
+  check("and what is the person's is listed", await waitFor(`${text("plan-goal-person")}.includes('Open the store account')`));
+  await sleep(500);
+  await shot("goal-added");
+  await landed("Link the export from the menu");
+  for (let i = 0; i < 40 && ctx.nightShift.current(project.id); i++) {
+    await sleep(100);
+    await ctx.nightShift.tick();
+  }
+  check("it ends on what needs the person, and the dialog says the goal is open", await waitFor(`${text("night-shift-last")}.includes('goal not confirmed as reached')`), await $(text("night-shift-last")));
+  await sleep(300);
+  await shot("goal-ended");
+  await press(closeDialog);
+  await sleep(400);
+
+  // ── on another computer ───────────────────────────────────────────────
   // The account has another computer, which accepts work; this one is a Mac.
   const accept = { on: true, projects: "all", ceiling: "edits", concurrent: 1 };
   // This check runs without the account service: a stand-in says what it would.
