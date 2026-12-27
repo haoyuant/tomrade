@@ -743,8 +743,9 @@ export class CodeLink extends Service implements CodeLinkReader {
         noteProgress: (projectId, sessionId, text) => this.sessions.touch(projectId, sessionId, { summary: text, state: "running" }),
         blockMerge: (projectId, sessionId, reason) => this.sessions.blockMerge(projectId, sessionId, reason),
         attach: (projectId, sessionId, itemId, branch, delivery, opts) => this.attach(projectId, sessionId, itemId, branch, delivery, opts),
-        announcedSession: (projectId, repoId, key, preferred) => this.connections.announcedSession(projectId, repoId, key, preferred),
-        externalSession: (projectId, repoId, key) => this.externalSession(projectId, repoId, key),
+        claimant: (projectId, repoId, key, named, preferred) => this.connections.claimant(projectId, repoId, key, named, preferred),
+        ranClaim: (key, threadId) => this.sessions.ranClaim(key, threadId),
+        externalSession: (projectId, repoId) => this.externalSession(projectId, repoId),
         excusing: (projectId) => {
           const id = this.sessions.excuser(projectId);
           return id ? this.store.session(projectId, id) : null;
@@ -755,7 +756,7 @@ export class CodeLink extends Service implements CodeLinkReader {
         connectedSessions: (projectId, connection) => this.connectedSessions(projectId, connection),
         bindConnection: (projectId, connection, sessionId, leaving) => this.bindConnection(projectId, connection, sessionId, leaving),
         bound: (sessionId) => this.boundAnywhere(sessionId),
-        connectionSession: (projectId, repoId, worktree) => this.connectionSession(projectId, repoId, worktree),
+        connectionSession: (projectId, repoId, worktree, externalId) => this.connectionSession(projectId, repoId, worktree, externalId),
         successor: (projectId, from, repoId, worktree) => this.successor(projectId, from, repoId, worktree),
         letGo: (projectId, connection, sessionId, itemId) => this.letGo(projectId, connection, sessionId, itemId),
         rescan: (projectId) => this.rescan(projectId),
@@ -2032,8 +2033,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     return [...(folder ? [folder] : []), ...ticketsOf(known)];
   }
 
-  externalSession(projectId: string, repoId: string, key?: string): SessionView | null {
-    return this.connections.externalSession(projectId, repoId, key);
+  externalSession(projectId: string, repoId: string): SessionView | null {
+    return this.connections.externalSession(projectId, repoId);
   }
 
   awaitingClaim(projectId: string, itemId: string): SessionView | null {
@@ -2056,8 +2057,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     return this.connections.boundAnywhere(sessionId);
   }
 
-  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null): SessionView {
-    return this.connections.connectionSession(projectId, repoId, worktree);
+  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null, externalId: string | null = null): SessionView {
+    return this.connections.connectionSession(projectId, repoId, worktree, externalId);
   }
 
   successor(projectId: string, from: SessionView, repoId: string | null, worktree: string | null = null): SessionView {

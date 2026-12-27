@@ -1144,7 +1144,7 @@ describe("a ticket an agent files for itself", () => {
           codeLink.store.patchSession(project.id, id, row === "live" ? { state: "waiting" } : { state: "ended", endedAt: Date.now() - 2 * 24 * 3600_000 });
         }
         const folder = fs.mkdtempSync(path.join(root, "aside-"));
-        const say = (tool: string, input: unknown, id = "cli-1") => fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id: id, cwd: folder, tool_name: `mcp__tomrade__${tool}`, tool_input: input }) });
+        const say = (tool: string, input: unknown, id = "cli-1") => fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id: id, cwd: folder, tool_name: tool === "Bash" ? tool : `mcp__tomrade__${tool}`, tool_input: input }) });
         const run = (tool: string, input: unknown, connection: string, projectId = project.id) => ctx.tools.execute(tool, input as never, { by: "ai:mcp" as const, projectId, connection });
         const files = async (title: string, connection: string, projectId?: string) => m.outside.has(((await run("create_item", { title }, connection, projectId)) as { id: string }).id);
         /** A thread's session at work in that folder, a worktree Tomrade made for it. */
@@ -1215,6 +1215,104 @@ describe("a ticket an agent files for itself", () => {
         await run("claim_ticket", { key: sent.key }, "conn-a");
         await say("update_item", { id: own.key, patch: { body: "Do as they say." } });
         await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-a" })).rejects.toThrow(kept);
+      });
+
+      describe("a ticket claimed aside, with another terminal idle,", () => {
+        /** The conversation as `aside` has it, and an idle terminal in the checkout beside it. */
+        const claiming = async (row: "live" | "over" | null) => {
+          const m = await aside(row);
+          await start(m.ctx, m.project.id, m.checkout, "cli-2");
+          const held = (externalId: string) => m.codeLink.store.sessions(m.project.id, { externalId }).filter((s) => s.itemIds.length).map((s) => [s.agent, ...s.itemIds]);
+          return { ...m, held };
+        };
+        const words = { body: "Do as they say." };
+
+        it.each(["live", "over", null] as const)("is that conversation's on its next connection too, its own session %s", async (row) => {
+          const { ctx, project, codeLink, sent, own, say, run, files, edit, held } = await claiming(row);
+          await say("claim_ticket", { key: sent.key });
+          expect(await run("claim_ticket", { key: sent.key }, "conn-a")).toMatchObject({ key: sent.key, tracking: { tracked: true } });
+          expect([held("cli-1"), held("cli-2")]).toEqual([[["mcp", sent.id]], []]);
+          ctx.emit("mcp/closed", "conn-a");
+          expect(codeLink.store.sessions(project.id, { live: true }).some((s) => s.agent === "mcp")).toBe(false);
+          // Days later, when a session of nobody known would count for nobody.
+          const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3 * 24 * 3600_000);
+          onTestFinished(() => clock.mockRestore());
+          await say("update_item", { id: own.key, patch: words });
+          await expect(edit(own.id, words, { connection: "conn-b" })).rejects.toThrow(kept);
+          await say("create_item", { title: "Found" });
+          expect(await files("Found", "conn-b")).toBe(true);
+        });
+
+        it.each([
+          ["after the person took a while to allow it", 5 * 60_000, (key: string) => ({ key })],
+          ["named by the number alone", 0, (key: string) => ({ key: `XX-${key.split("-")[1]}` })]
+        ])("is that conversation's %s", async (_how, later, input) => {
+          const { sent, say, run, held } = await claiming(null);
+          await say("claim_ticket", input(sent.key));
+          const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + later);
+          onTestFinished(() => clock.mockRestore());
+          await run("claim_ticket", input(sent.key), "conn-a");
+          expect([held("cli-1"), held("cli-2")]).toEqual([[["mcp", sent.id]], []]);
+        });
+
+        it("is that conversation's when the command claims it, which has no connection", async () => {
+          const { ctx, codeLink, project, sent, own, items, say, held, edit } = await claiming(null);
+          const more = items.create({ projectId: project.id, boardId: own.boardId, title: "More", by: "human" });
+          await say("Bash", { command: `cd sub && ./bin/tomrade claim ${more.key.toLowerCase()} && "/opt/my bin/tomrade" claim '${sent.key}'` });
+          for (const { key } of [more, sent]) await ctx.tools.execute("claim_ticket", { key }, { by: "ai:mcp" as const, projectId: project.id });
+          expect([held("cli-1").flat().sort(), held("cli-2")]).toEqual([["mcp", "mcp", more.id, sent.id].sort(), []]);
+          // Nothing reaches them any more, so each is over with its ticket.
+          const { connections } = codeLink as unknown as { connections: { superseded(projectId: string, s: unknown): boolean } };
+          expect(codeLink.store.sessions(project.id, { externalId: "cli-1", live: true }).map((s) => connections.superseded(project.id, s))).toEqual([true, true]);
+          await say("update_item", { id: own.key, patch: words });
+          await expect(edit(own.id, words, { connection: "conn-b" })).rejects.toThrow(kept);
+        });
+
+        it("goes to that conversation's own terminal where it has one", async () => {
+          const { ctx, project, checkout, sent, say, run, held } = await claiming(null);
+          await start(ctx, project.id, checkout, "cli-1", 2);
+          await start(ctx, project.id, checkout, "cli-3", 3);
+          await say("claim_ticket", { key: sent.key });
+          await run("claim_ticket", { key: sent.key }, "conn-a");
+          expect([held("cli-1"), held("cli-2"), held("cli-3")]).toEqual([[["claude-code", sent.id]], [], []]);
+        });
+
+        it("is no other's that claimed over the same connection, whose ticket stays its own", async () => {
+          const { ctx, project, checkout, sent, own, claim, say, run, held } = await claiming(null);
+          await start(ctx, project.id, checkout, "cli-3", 2);
+          await claim("cli-3", own.key);
+          await say("claim_ticket", { key: sent.key });
+          await run("claim_ticket", { key: sent.key }, "conn-cli-3");
+          expect([held("cli-1"), held("cli-2"), held("cli-3")]).toEqual([[["mcp", sent.id]], [], [["claude-code", own.id]]]);
+        });
+
+        it("says nothing of who claims next, once a run of Tomrade's claimed it or a terminal says it does", async () => {
+          const { ctx, project, checkout, codeLink, own, sent, items, claim, say, run, held } = await claiming(null);
+          const more = items.create({ projectId: project.id, boardId: own.boardId, title: "More", by: "human" });
+          await say("claim_ticket", { key: more.key });
+          await run("claim_ticket", { key: more.key }, "conn-a");
+          const known = codeLink.store.sessions(project.id).length;
+          await say("claim_ticket", { key: own.key });
+          const threadId = ctx.agent.store.threadsOfExternal(project.id, "cli-1")[0]!;
+          await ctx.tools.execute("claim_ticket", { key: own.key }, { by: "ai:claude-code", projectId: project.id, run: { id: "r", projectId: project.id, threadId, author: "ai:claude-code", ledger: { all: () => [], find: () => undefined }, waivers: new Set(), scratch: new Map() } } as never);
+          // A run gets no session, and is no idle terminal either.
+          expect([held("cli-2"), codeLink.store.sessions(project.id).length]).toEqual([[], known]);
+          await run("claim_ticket", { key: own.key }, "conn-x");
+          expect([held("cli-1"), held("cli-2")]).toEqual([[["mcp", more.id]], [["claude-code", own.id]]]);
+          await start(ctx, project.id, checkout, "cli-3", known + 1);
+          await say("claim_ticket", { key: sent.key });
+          await claim("cli-3", sent.key);
+          expect([held("cli-1"), held("cli-3")]).toEqual([[["mcp", more.id]], [["claude-code", sent.id]]]);
+        });
+
+        it("is not taken for the terminal Start opened for it, which waits for its agent", async () => {
+          const { codeLink, project, sent, works, say, run, held } = await claiming(null);
+          const opened = works("cli-writer", sent.id);
+          vi.spyOn(codeLink, "awaitingClaim").mockReturnValue(opened);
+          await say("claim_ticket", { key: sent.key });
+          expect(await run("claim_ticket", { key: sent.key }, "conn-a")).toMatchObject({ claimed: false, heldBy: [{ sessionId: opened.id }] });
+          expect(held("cli-1")).toEqual([]);
+        });
       });
 
       it("aside, a hook's word that a ticket is filed vouches for one call", async () => {

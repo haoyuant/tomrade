@@ -22,6 +22,12 @@ const ENDED_TOGETHER_MS = 10_000;
 export const MCP_AGENT = "mcp";
 
 
+/** Who a claim was announced by: see `claimant`. */
+export interface Claimant {
+  session: SessionView | null;
+  aside: string | null;
+}
+
 export interface ConnectionsDeps {
   ctx: Context;
   store: CodeLinkStore;
@@ -108,23 +114,25 @@ export class Connections {
     this.notify(projectId);
   }
 
-  /** An unexpired hooks announcement, preferring the connection's own conversation when several name this ticket. */
-  announcedSession(projectId: string, repoId: string, key: string, preferred: readonly string[] = []): SessionView | null {
-    const asked = this.sessions.claimer(projectId, key, preferred);
-    const s = asked ? this.store.session(projectId, asked) : null;
-    return s && s.repoId === repoId && s.threadId === null && s.endedAt === null && s.state !== "ended" && s.state !== "lost" ? s : null;
+  /**
+   * An unexpired hooks announcement, preferring the connection's own conversation when several name this ticket: the
+   * session it is of, and the agent's own id when it came from aside, where there may be no session to give the ticket to.
+   */
+  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred: readonly string[] = []): Claimant {
+    const who = this.sessions.claimer(projectId, key, named, preferred);
+    if (!who) return { session: null, aside: null };
+    const rows = who.aside ? this.store.sessions(projectId, { live: true, externalId: who.aside }).filter((s) => s.agent !== MCP_AGENT) : [this.store.session(projectId, who.sessionId)];
+    const session = rows.find((s) => s && s.repoId === repoId && s.threadId === null && s.endedAt === null && s.state !== "ended" && s.state !== "lost") ?? null;
+    return { session, aside: who.aside ?? null };
   }
 
   /**
-   * The hooks session a tokenless claim comes from: the one whose PreToolUse just
-   * announced this claim; failing that, a guess — the live one on that repository
-   * that holds no ticket and no client's connection yet, the row its hooks reached
-   * last when one conversation left several behind.
+   * The hooks session a tokenless claim nobody announced comes from, a guess: the live
+   * one on that repository that holds no ticket and no client's connection yet, the row
+   * its hooks reached last when one conversation left several behind.
    * The guess never takes one that already holds a ticket — that is another terminal's.
    */
-  externalSession(projectId: string, repoId: string, key?: string): SessionView | null {
-    const asking = key ? this.announcedSession(projectId, repoId, key) : null;
-    if (asking) return asking;
+  externalSession(projectId: string, repoId: string): SessionView | null {
     const taken = new Set([...this.connections.values()].filter((c) => c.projectId === projectId).flatMap((c) => c.sessionIds));
     const free = this.store.sessions(projectId, { live: true }).find((s) => s.repoId === repoId && s.threadId === null && s.state !== "lost" && !s.itemIds.length && !taken.has(s.id));
     return free ?? null;
@@ -249,10 +257,11 @@ export class Connections {
   /**
    * A session for a client that reports no hooks — Cursor, Gemini CLI, any MCP
    * client: followed only through its connection, so its notes and merge
-   * hand-offs still reach the ticket. It ends when the connection closes.
+   * hand-offs still reach the ticket. It ends when the connection closes. `externalId`: whose it is, for a
+   * conversation whose hooks speak from aside; it is known by it on its next connection.
    */
-  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null): SessionView {
-    return this.store.createSession(projectId, { repoId: repoId ?? "", branch: "", itemIds: [], mode: "terminal", agent: MCP_AGENT, threadId: null, device: this.ctx.hub.deviceId, worktree });
+  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null, externalId: string | null = null): SessionView {
+    return this.store.createSession(projectId, { repoId: repoId ?? "", branch: "", itemIds: [], mode: "terminal", agent: MCP_AGENT, threadId: null, device: this.ctx.hub.deviceId, externalId, worktree });
   }
 
   /**
@@ -293,8 +302,9 @@ export class Connections {
   superseded(projectId: string, s: SessionView): boolean {
     if (s.threadId !== null) return false;
     const apart = (o: SessionView) => !!s.worktree && !!o.worktree && s.worktree !== o.worktree;
+    if (s.agent === MCP_AGENT) return !this.boundAnywhere(s.id);
     if (s.externalId) return this.store.sessions(projectId, { live: true }).some((o) => o.id !== s.id && o.agent === s.agent && o.externalId === s.externalId && o.startedAt >= s.startedAt && !apart(o));
-    return s.agent === MCP_AGENT && !this.boundAnywhere(s.id);
+    return false;
   }
 
   disconnected(connection: string): void {
