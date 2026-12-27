@@ -813,7 +813,9 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         const { session: announced, aside } = inv.run ? { session: null, aside: null } : host.excused(projectId, known);
         const bySame = inv.connection ? host.connected(projectId, inv.connection) : null;
         const whose = known ?? aside;
-        const connected = whose && bySame?.externalId && bySame.externalId !== whose ? null : bySame;
+        // One known by its connection alone may be this conversation's too: its ticket counts, but its own session goes first.
+        const nameless = !!bySame && !bySame.externalId && (bySame.itemIds.length > 0 || !announced);
+        const connected = !whose || bySame?.externalId === whose || nameless ? bySame : null;
         const free = () => ctx.repos.list(projectId).map((repo) => host.externalSession(projectId, repo.id)).find((s): s is SessionView => !!s) ?? null;
         const session = connected ?? announced ?? (aside || inv.run || known === null ? null : free()) ?? (inv.connection ? host.connectionSession(projectId, null, null, aside, true) : null);
         if (!session) return { recorded: false, message: untracked() };

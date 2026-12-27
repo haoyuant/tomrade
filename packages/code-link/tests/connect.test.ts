@@ -1611,6 +1611,59 @@ describe("a ticket an agent files for itself", () => {
           expect(ctx.items.get(project.id, third.id)!.status).toBe("doing");
         });
 
+        it("is the conversation's whose shell and hooks both say so, however long the person took and whoever else named it since", async () => {
+          const m = await claiming(null);
+          const { sent, own, items, project, say, edit } = m;
+          const more = items.create({ projectId: project.id, boardId: own.boardId, title: "More", by: "human" });
+          await say("Bash", { command: `tomrade claim ${sent.key}` });
+          later(15_000);
+          await say("Bash", { command: `tomrade claim ${sent.key}` }, "second");
+          await command(m, sent.key, "cli-1");
+          expect([held(m, "cli-1"), held(m, "second")]).toEqual([[["mcp", sent.id]], []]);
+          await say("update_item", { id: own.key, patch: words });
+          await expect(edit(own.id, words, { connection: "conn-b" })).rejects.toThrow(kept);
+          // One that sets the id and never ran, nor one that reads it, is not this.
+          await say("Bash", { command: `CLAUDE_CODE_SESSION_ID=x tomrade claim ${more.key}` }, "third");
+          await say("Bash", { command: `tomrade claim ${more.key}` }, "second");
+          later(15_000);
+          await command(m, more.key, "second");
+          expect([held(m, "second"), held(m, "third")]).toEqual([[["mcp", more.id]], []]);
+        });
+
+        it("is not another's whose command only read its own id a while ago", async () => {
+          const m = await claiming(null);
+          await m.say("Bash", { command: `echo $CLAUDE_CODE_SESSION_ID \${CODEX_THREAD_ID}; tomrade claim ${m.sent.key}` });
+          later(60_000);
+          await command(m, m.sent.key, "second");
+          expect([held(m, "cli-1"), held(m, "second")]).toEqual([[], [["mcp", m.sent.id]]]);
+        });
+
+        it("is the terminal's whose command gave another id and kept the key in a variable", async () => {
+          const m = await claiming(null);
+          await start(m.ctx, m.project.id, m.checkout, "cli-3", 2);
+          await names(m, "cli-3", "call_1", "Bash", { command: `K=${m.sent.key}; CLAUDE_CODE_SESSION_ID=cli-2 tomrade claim $K` }, { cwd: m.checkout });
+          await command(m, m.sent.key, "cli-2");
+          expect([held(m, "cli-2"), held(m, "cli-3")]).toEqual([[], [["claude-code", m.sent.id]]]);
+        });
+
+        it("is the inner agent's that has no id of its own, begun just now from another's shell", async () => {
+          const m = await claiming(null);
+          await m.say("Bash", { command: "pi -p 'claim it'" }, "outer");
+          later(4_000);
+          await names(m, "inner", "call_1", "Bash", { command: `tomrade claim ${m.sent.key}` }, { tomrade_agent: "pi" });
+          await command(m, m.sent.key, "outer");
+          expect([held(m, "outer"), held(m, "inner")]).toEqual([[], [["mcp", m.sent.id]]]);
+          // Its word long since, and an id once set longer ago still, are of other calls.
+          const [more, third] = ["More", "Third"].map((title) => m.items.create({ projectId: m.project.id, boardId: m.own.boardId, title, by: "human" })) as [typeof m.own, typeof m.own];
+          await names(m, "inner", "call_2", "Bash", { command: `tomrade claim ${more.key}` }, { tomrade_agent: "pi" });
+          await m.say("Bash", { command: `CODEX_THREAD_ID=x tomrade claim ${third.key}` }, "inner");
+          later(60_000);
+          await command(m, more.key, "late");
+          later(11 * 60_000);
+          await command(m, third.key, "later");
+          expect([held(m, "late"), held(m, "later")]).toEqual([[["mcp", more.id]], [["mcp", third.id]]]);
+        });
+
         it("is told by a hook that gave its call no id, where the call has one", async () => {
           const m = await claiming(null);
           await m.say("claim_ticket", { key: m.sent.key });
@@ -1760,6 +1813,20 @@ describe("a ticket an agent files for itself", () => {
           const m = await claiming(null);
           await used(m, "toolu_9", "claim_ticket", { key: m.sent.key }, "conn-a");
           expect(await as(m, "cli-1", "work_without_ticket", { reason: "just here" }, "conn-a")).toMatchObject({ recorded: false, message: expect.stringContaining(m.sent.key) });
+          // Nor by its terminal, heard over the same connection.
+          await m.hook("cli-2", "work_without_ticket", { reason: "just here" });
+          expect(await as(m, "cli-2", "work_without_ticket", { reason: "just here" }, "conn-a")).toMatchObject({ recorded: false, message: expect.stringContaining(m.sent.key) });
+        });
+
+        it("or gone without is the terminal's once its hook is heard, though its first call was not told of", async () => {
+          const m = await claiming(null);
+          const reason = { reason: "just here" };
+          await used(m, "toolu_9", "work_without_ticket", reason, "conn-2");
+          await as(m, "solo", "work_without_ticket", reason, "conn-2");
+          expect(m.codeLink.store.sessions(m.project.id).filter((s) => s.withoutTicket)).toHaveLength(1);
+          await names(m, "cli-2", "toolu_10", "mcp__tomrade__work_without_ticket", reason, { cwd: m.checkout });
+          await used(m, "toolu_10", "work_without_ticket", reason, "conn-2");
+          expect(m.codeLink.store.sessions(m.project.id, { externalId: "cli-2" }).map((s) => s.withoutTicket)).toEqual(["just here"]);
         });
 
         it("or gone without in another project is the caller's there", async () => {

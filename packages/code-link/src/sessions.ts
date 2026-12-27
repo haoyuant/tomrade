@@ -53,8 +53,8 @@ const keep = <T>(ids: Map<string, T>, id: string, value: T): void => {
   ids.set(id, value);
   if (ids.size > IDS_KEPT) ids.delete(ids.keys().next().value!);
 };
-/** A command that may give another conversation's id for its own. */
-const RENAMES = /CLAUDE_CODE_SESSION_ID|CODEX_THREAD_ID/;
+/** A command that may give another conversation's id for its own: it names the variable other than to read it. */
+const RENAMES = /(?<![$\w{])(?:CLAUDE_CODE_SESSION_ID|CODEX_THREAD_ID)/;
 /** The tools that hand over the ticket they name, its text with it, and the command that shows one. */
 const TICKET_TOOL = /(?:^|[_.:/])(?:get_item|update_item|change_status|claim_ticket|submit_delivery|review_delivery|add_delivery_resource)$/;
 const SHOW_COMMAND = /(?:^|[\s;&|(`/\\])tomrade(?:\.cmd)?["']?\s+(?:show|claim)\s+(?:-\S+\s+)*["']?([A-Za-z][A-Za-z0-9]*-\d+)\b/g;
@@ -75,6 +75,8 @@ export const folderContext = new AsyncLocalStorage<{ projectId: string; itemId: 
 interface HookPayload {
   /** The agent's own id of the call a PreToolUse is about. */
   tool_use_id?: string;
+  /** Which agent's hooks these are; Claude Code's do not say. */
+  tomrade_agent?: string;
   /** The subagent it came from, whose `session_id` is the conversation's. */
   agent_id?: string;
   hook_event_name?: string;
@@ -406,7 +408,7 @@ export class Sessions {
   /** When each session's own hooks last spoke, which herdr's reading of the screen defers to. */
   private readonly heardAt = new Map<string, number>();
   /** Each claim_ticket a session's hooks announced, waiting for the call itself. */
-  private readonly claiming = new Map<string, Announcer & { key: string; at: number; /** The project the call names. */ project?: string; /** What it announced: a call, by an id or not, or a command. */ via: "use" | "tool" | "command"; renames: boolean }>();
+  private readonly claiming = new Map<string, Announcer & { key: string; at: number; /** The project the call names. */ project?: string; /** What it announced: a call, by an id or not, or a command. */ via: "use" | "tool" | "command"; renames: boolean; /** Its agent gives its shell no id: one there is inherited. */ idless: boolean }>();
   /** A work_without_ticket each session's hooks announced, the same way. */
   private readonly excusing = new Map<string, Announcer & { at: number; project?: string; use: boolean }>();
   /** Whose hooks named each claim_ticket and work_without_ticket call by its id, as the agent's own id of the conversation. */
@@ -636,19 +638,20 @@ export class Sessions {
     const tool = claims && typeof p.tool_input?.key === "string" ? [p.tool_input.key] : [];
     const project = typeof p.tool_input?.projectId === "string" ? p.tool_input.projectId : undefined;
     if (excuses) this.excusing.set(from.aside ?? from.sessionId, { ...from, at: Date.now(), use, ...(project ? { project } : {}) });
-    const listed = from.aside && CLAIM_VARIABLE.test(command) ? command.match(TICKET_KEY) ?? [] : [];
+    const listed = (from.aside || RENAMES.test(command)) && CLAIM_VARIABLE.test(command) ? command.match(TICKET_KEY) ?? [] : [];
+    const idless = !!p.tomrade_agent && p.tomrade_agent !== "claude-code" && p.tomrade_agent !== "codex";
     const via = !claims ? "command" : use ? "use" : "tool";
     for (const named of [...tool, ...[...command.matchAll(CLAIM_COMMAND)].map(([, key]) => key!), ...listed]) {
       const key = named.trim().toUpperCase();
-      this.claiming.set(`${from.aside ?? from.sessionId}\0${key}`, { ...from, key, at: Date.now(), via, renames: RENAMES.test(command), ...(project ? { project } : {}) });
+      this.claiming.set(`${from.aside ?? from.sessionId}\0${key}`, { ...from, key, at: Date.now(), via, renames: RENAMES.test(command), idless, ...(project ? { project } : {}) });
     }
   }
 
   /**
    * The conversation a call says it is of, by its agent's own id: null when it names a call no hook told of, undefined
-   * when it says nothing. A shell's word, on a claim of the ticket `keys` name, yields to a hook's: another conversation
-   * that just announced this very command, unless the one named announced it or was running a command itself; and one
-   * whose command sets the id.
+   * when it says nothing. A shell's word, on a claim of the ticket `keys` name, stands where the conversation it names
+   * announced that claim. Else it yields to a hook's: one whose command sets the id; one that just announced this
+   * command and whose agent has no id to give; and any other that did, unless the one named was running a command itself.
    */
   conversationOf(identity: CallIdentity | undefined, keys: readonly string[] = []): string | null | undefined {
     if (!identity) return undefined;
@@ -656,10 +659,10 @@ export class Sessions {
     if ("conversation" in identity) return identity.conversation;
     const named = this.subagents.get(identity.shell) ?? identity.shell;
     const spelt = keys.map((k) => k.trim().toUpperCase());
-    const heard = [...this.claiming.values()].filter((c) => c.via === "command" && spelt.includes(c.key)).sort((a, b) => b.at - a.at);
+    const heard = [...this.claiming.values()].filter((c) => c.via === "command" && Date.now() - c.at <= EDIT_HEARD_MS && spelt.includes(c.key)).sort((a, b) => b.at - a.at);
     const fresh = (at: number) => Date.now() - at <= CLAIM_HEARD_MS;
-    if (heard.some((c) => fresh(c.at) && this.idOf(c) === named)) return named;
-    const other = heard.find((c) => c.renames && Date.now() - c.at <= EDIT_HEARD_MS) ?? (fresh(this.shells.get(named) ?? 0) ? undefined : heard.find((c) => fresh(c.at)));
+    if (heard.some((c) => this.idOf(c) === named)) return named;
+    const other = heard.find((c) => c.renames) ?? heard.find((c) => c.idless && fresh(c.at)) ?? (fresh(this.shells.get(named) ?? 0) ? undefined : heard.find((c) => fresh(c.at)));
     return (other && this.idOf(other)) ?? named;
   }
 
