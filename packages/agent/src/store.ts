@@ -477,6 +477,12 @@ export class AgentStore {
     return (this.db(projectId).prepare("SELECT * FROM plugin_agent_threads WHERE project_id = ? AND item_id = ? ORDER BY updated_at DESC").all(projectId, itemId) as ThreadRow[]).map(this.toThread);
   }
 
+  /** The threads an agent's own session is of, by the id that agent gave it. */
+  threadsOfExternal(projectId: string, externalId: string): string[] {
+    const rows = this.db(projectId).prepare("SELECT t.id FROM plugin_agent_threads t, json_each(t.external_json) e WHERE e.value = ?").all(externalId) as { id: string }[];
+    return rows.map((row) => row.id);
+  }
+
   external(projectId: string, threadId: string): Record<string, string> {
     const row = this.db(projectId).prepare("SELECT external_json FROM plugin_agent_threads WHERE id = ?").get(threadId) as { external_json: string } | undefined;
     return row ? (JSON.parse(row.external_json) as Record<string, string>) : {};
