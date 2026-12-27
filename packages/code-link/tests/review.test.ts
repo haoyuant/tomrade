@@ -210,18 +210,19 @@ describe("the last thing an agent said on a ticket", () => {
     const records: Record<string, RecordLine[]> = { [terminal.id]: [ag("Looking", at + 10), tool("Bash · npm test", at + 20), ag("B is done:", at + 30), ag("ℹ pass 1", at + 31), me("Now C", at + 60), ag("C is done", at + 70)] };
     const review = new Review({ ctx, store, read: (_projectId, id) => (records[id] ? { lines: records[id], cut: false } : null), recorded: async () => false });
 
-    expect(review.lastWord(project.id, a)).toEqual({ last: report, earlier: "First a look." });
-    expect(review.lastWord(project.id, b)).toEqual({ last: "B is done:\n\nℹ pass 1", earlier: "Looking" });
-    expect(review.lastWord(project.id, c)).toEqual({ last: "C is done", earlier: "" });
+    const words = (itemId: string) => review.lastWords(project.id, itemId).map((w) => w.text);
+    expect(words(a)).toEqual(["First a look.", report]);
+    expect(words(b)).toEqual(["Looking", "B is done:\n\nℹ pass 1"]);
+    expect(words(c)).toEqual(["C is done"]);
     // the line kept of a session that moved on is not about the ticket it left
     delete records[terminal.id];
-    expect(review.lastWord(project.id, b)?.last).toBe("Done.");
-    expect(review.lastWord(project.id, c)).toBeNull();
-    expect(review.lastWord(project.id, d)?.last).toBe("The line kept");
+    expect(words(b)).toEqual(["Done."]);
+    expect(words(c)).toEqual([]);
+    expect(words(d)).toEqual(["The line kept"]);
     // a newer session that has said nothing yet hides nothing
-    store.patchSession(project.id, mk(d, { externalId: "cc-new" }).id, {});
-    expect(review.lastWord(project.id, d)?.last).toBe("The line kept");
-    expect(review.lastWord(project.id, "nobody")).toBeNull();
+    mk(d, { externalId: "cc-new" });
+    expect(words(d)).toEqual(["The line kept"]);
+    expect(words("nobody")).toEqual([]);
     await ctx.fiber.dispose();
   });
 });
@@ -231,38 +232,50 @@ describe("what an agent said before its last word", () => {
     const { ctx, items, project, board } = await fresh();
     ctx.db.migrate("code_link", MIGRATIONS, { tables: TABLES });
     const store = new CodeLinkStore(ctx.db);
-    const [a, b, c] = ["A", "B", "C"].map((title) => items.create({ projectId: project.id, boardId: board.id, title, by: "human" }).id) as [string, string, string];
+    const [a, b, c, d] = ["A", "B", "C", "D"].map((title) => items.create({ projectId: project.id, boardId: board.id, title, by: "human" }).id) as [string, string, string, string];
     const mk = (itemId: string, externalId: string, delivery = 1) => store.createSession(project.id, { repoId: "r", branch: "b", itemIds: [itemId], mode: "terminal", agent: "claude-code", threadId: null, device: "d", externalId, delivery });
     const records: Record<string, RecordLine[]> = {};
     const review = new Review({ ctx, store, read: (_projectId, id) => (records[id] ? { lines: records[id], cut: false } : null), recorded: async () => false });
 
+    const words = (itemId: string) => review.lastWords(project.id, itemId).map((w) => w.text);
     const one = mk(a, "cc-1");
     const at = one.startedAt;
     records[one.id] = [ag("$ npm test\nℹ pass 41", at + 1), tool("Bash · git merge main", at + 2), ag("Resolved the conflict and pushed.", at + 3)];
-    expect(review.lastWord(project.id, a)).toEqual({ last: "Resolved the conflict and pushed.", earlier: "$ npm test\nℹ pass 41" });
-
-    // the report it handed in is read too
-    items.submitDelivery(project.id, a, { report: "Handed in: ℹ pass 42", artifactIds: [] }, "ai:test");
-    expect(review.lastWord(project.id, a)?.earlier).toBe("$ npm test\nℹ pass 41\n\nHanded in: ℹ pass 42");
+    expect(words(a)).toEqual(["$ npm test\nℹ pass 41", "Resolved the conflict and pushed."]);
 
     // the same conversation goes on with B as a session of its own
     const two = mk(b, "cc-1");
     store.patchSession(project.id, two.id, { marks: [{ itemId: b, at: at + 10 }] });
     records[one.id] = records[two.id] = [...records[one.id]!, ag("B is done, ℹ pass 9", at + 20)];
-    expect(review.lastWord(project.id, a)?.last).toBe("Resolved the conflict and pushed.");
-    expect(review.lastWord(project.id, b)).toEqual({ last: "B is done, ℹ pass 9", earlier: "" });
+    expect(words(a)).toEqual(["$ npm test\nℹ pass 41", "Resolved the conflict and pushed."]);
+    expect(words(b)).toEqual(["B is done, ℹ pass 9"]);
 
-    // reopened: what the first delivery showed proves nothing of the second
+    // the session that spoke last has the last word, whichever began first
+    const [older, newer] = [mk(d, "cc-old"), mk(d, "cc-new")];
+    records[older.id] = [ag("ℹ fail 3", at + 9000)];
+    records[newer.id] = [ag("ℹ pass 5", at + 5000)];
+    expect(words(d)).toEqual(["ℹ pass 5", "ℹ fail 3"]);
+
+    // a report handed in stands where it was handed in: what came after it is newer
+    records[older.id] = [ag("Merged main:\nℹ fail 7", Date.now() + 60_000)];
+    delete records[newer.id];
+    items.submitDelivery(project.id, d, { report: "Handed in: ℹ pass 42", artifactIds: [] }, "ai:test");
+    expect(words(d)).toEqual(["Handed in: ℹ pass 42", "Merged main:\nℹ fail 7"]);
+
+    // reopened: what the first delivery showed proves nothing of the second, nor does the line kept of it
     store.ensureActiveDelivery(project.id, c, at);
     const first = mk(c, "cc-3");
     records[first.id] = [ag("ℹ pass 5", at + 1)];
-    expect(review.lastWord(project.id, c)?.last).toBe("ℹ pass 5");
+    expect(words(c)).toEqual(["ℹ pass 5"]);
     store.finishActiveDelivery(project.id, c, "completed", at + 5);
     store.ensureActiveDelivery(project.id, c, at + 30);
-    expect(review.lastWord(project.id, c)).toBeNull();
+    expect(words(c)).toEqual([]);
     const again = mk(c, "cc-3", 2);
-    records[again.id] = [ag("ℹ pass 5", at + 1), ag("Fixed.", at + 40)];
-    expect(review.lastWord(project.id, c)).toEqual({ last: "Fixed.", earlier: "" });
+    store.patchSession(project.id, again.id, { summary: "ℹ pass 5" });
+    records[again.id] = [ag("ℹ pass 5", at + 1)];
+    expect(words(c)).toEqual([]);
+    records[again.id] = [...records[again.id]!, ag("Fixed.", at + 40)];
+    expect(words(c)).toEqual(["Fixed."]);
     await ctx.fiber.dispose();
   });
 });

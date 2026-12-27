@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Context, Service } from "cordis";
 import { z } from "zod";
 import { languageName, languageTag, type Author, type DeliverySubmission, type Item, type LanguageTag } from "@tomradex/domain";
-import { looksLikeOutage, looksOutOfBalance, redactSecrets } from "@tomradex/agent";
+import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
 import type {} from "@tomradex/contributions";
@@ -16,7 +16,7 @@ import type { LlmService } from "@tomradex/llm";
 import type {} from "@tomradex/settings";
 import { contract, errorMessage, localeOf } from "@tomradex/contracts";
 import { defineTool, requireProjectId } from "@tomradex/tools";
-import { HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, judgeUser, leftToPerson, renderBrief, type BriefSpend, type Delivery, type HandoverFile, type SpendLine } from "./brief.js";
+import { agentWords, HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, judgeUser, leftToPerson, renderBrief, type BriefSpend, type Delivery, type HandoverFile, type SpendLine, type AgentWords } from "./brief.js";
 import { aheadFacts } from "./digest.js";
 import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js";
 import { DEFAULT_MAX_ROUNDS, GOAL_CHARS, GoalReply, ROUND_TICKETS, atWork, concluded, goalMark, goalSystem, goalUser, newGoal, sameTitle, type ClosedTicket, type GoalAsk, type GoalCheck, type GoalPlan, type GoalVerdict } from "./goal.js";
@@ -1459,7 +1459,7 @@ export class NightShifts extends Service {
       merged: t.state === "done",
       round: t.forGoal?.round ?? null,
       body: items.get(projectId, t.itemId)?.body ?? null,
-      said: this.lastWord(projectId, t.itemId)?.last ?? null,
+      said: this.saidOn(projectId, t.itemId),
       delivery: deliveries.get(t.itemId)
     }));
     const reply = await llm.completeJson(GoalReply, { system: goalSystem(languageName(this.locale())), user: goalUser(goal, material, open, closed, this.home.agent.brief(projectId)), maxTokens: 6000, timeoutMs: PLAN_TIMEOUT_MS, signal, purpose: "night-shift", ...this.defaultAgent() });
@@ -1679,11 +1679,10 @@ export class NightShifts extends Service {
     this.home.emit("nightShift/step", view, notices, stuck);
   }
 
-  /** What a ticket's agent said last, as a model may be shown it. */
-  private lastWord(projectId: string, itemId: string): { last: string; earlier: string } | null {
+  /** What a ticket's agent said, as a model may be shown it; nothing when it cannot be read, which costs no report. */
+  private saidOn(projectId: string, itemId: string): AgentWords | null {
     try {
-      const said = this.home.codeLink.review.lastWord(projectId, itemId);
-      return said && { last: redactSecrets(said.last), earlier: redactSecrets(said.earlier) };
+      return agentWords(this.home.codeLink.review.lastWords(projectId, itemId));
     } catch (err) {
       this.home.logger.warn(`reading what an agent said last failed: ${errorMessage(err)}`);
       return null;
@@ -1706,7 +1705,7 @@ export class NightShifts extends Service {
         if (!judgement && llm && worker?.ok && diff) {
           const item = items.get(shift.projectId, ticket.itemId);
           judgement = await llm
-            .completeJson(Judgement, { system: judgeSystem(languageName(this.locale())), user: judgeUser({ key: ticket.key, title: ticket.title, body: item?.body ?? null }, this.lastWord(shift.projectId, ticket.itemId), diff), maxTokens: 2000, timeoutMs: 120_000, signal: deadline, purpose: "night-shift", ...this.defaultAgent() })
+            .completeJson(Judgement, { system: judgeSystem(languageName(this.locale())), user: judgeUser({ key: ticket.key, title: ticket.title, body: item?.body ?? null }, this.saidOn(shift.projectId, ticket.itemId), diff), maxTokens: 2000, timeoutMs: 120_000, signal: deadline, purpose: "night-shift", ...this.defaultAgent() })
             .catch((err: unknown) => {
               this.home.logger.warn(`night shift report on ${ticket.key}: ${deadline.aborted ? "not judged in time" : errorMessage(err)}`);
               return null;

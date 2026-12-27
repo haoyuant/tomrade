@@ -16,13 +16,10 @@ const SAID_MAX = 512 * 1024;
 /** How long the line a search found may be, as the list quotes it. */
 const SAID_LINE = 120;
 
-/** How much of what was said before an agent's last word is kept beside it. */
-const EARLIER_MAX = 6000;
-
-/** What an agent said last on a ticket, and the end of what it said before. */
-export interface LastWord {
-  last: string;
-  earlier: string;
+/** Something an agent said, and when. */
+export interface Said {
+  at: number;
+  text: string;
 }
 
 /** What a search for words found: the conversations, and for each the line that says the words. */
@@ -316,61 +313,59 @@ export class Review {
   }
 
   /**
-   * The last thing an agent said on a ticket's current delivery, whole: what it wrote since its last step. `earlier` is
-   * the end of what was said before that, oldest first: a delivery's report comes before a word on the conflict it met,
-   * and so does the report it handed in, where it did.
-   * Where a session's conversation cannot be read, the line kept of it stands in.
+   * What an agent said on a ticket's current delivery, whole and by when it said it, the last thing last: each stretch
+   * between two of its steps, and the report it handed in. Where a session's record cannot be read, the line kept of
+   * it stands in.
    */
-  lastWord(projectId: string, itemId: string): LastWord | null {
-    const { store } = this.deps;
-    const delivery = store.currentDelivery(projectId, itemId);
-    const held = store.sessions(projectId, { itemId, ...(delivery ? { delivery: delivery.sequence } : {}) });
-    const sessions = [...held, ...store.movedOn(projectId, itemId, delivery?.sequence)].sort((a, b) => b.startedAt - a.startedAt);
-    const since = delivery && delivery.sequence > 1 ? delivery.startedAt : 0;
-    const said: string[] = [];
-    let room = EARLIER_MAX;
-    const seen = new Set<string>();
-    for (const session of sessions) {
-      const conversation = session.externalId ?? session.threadId ?? session.id;
-      if (seen.has(conversation)) continue;
-      const read = this.wordsOn(projectId, session, itemId, since);
-      if (read) seen.add(conversation);
-      // The line kept of a session that moved on is about the ticket it holds now.
-      const words = read ?? (session.itemIds.includes(itemId) && session.summary ? [session.summary] : []);
-      for (const word of [...words].reverse()) {
-        if (said.length) room -= word.length;
-        said.push(word);
-        if (room <= 0) break;
-      }
-      if (room <= 0) break;
-    }
-    const report = this.deps.ctx.items.get(projectId, itemId)?.evidence.submissions.filter((s) => !delivery || s.deliveryId === delivery.id).at(-1)?.report.trim();
-    if (report) said.splice(1, 0, report);
-    const [last, ...earlier] = said;
-    return last === undefined ? null : { last, earlier: earlier.reverse().join("\n\n").slice(-EARLIER_MAX) };
-  }
-
-  /** What the agent said on this ticket in one conversation, oldest first, each stretch between two steps as one; null when it said nothing readable. */
-  private wordsOn(projectId: string, session: SessionView, itemId: string, since: number): string[] | null {
+  lastWords(projectId: string, itemId: string): Said[] {
     const { ctx, store } = this.deps;
     const agent = ctx.get("agent");
-    const read = this.readOf(projectId, session) ?? (session.threadId && agent ? { lines: threadLines(agent.store.messages(projectId, session.threadId)) } : null);
-    if (!read) return null;
+    const delivery = store.currentDelivery(projectId, itemId);
+    const since = delivery && delivery.sequence > 1 ? delivery.startedAt : 0;
+    // A session on several tickets names one delivery for all of them: what it said is told by its time instead.
+    const held = store.sessions(projectId, { itemId }).filter((s) => !delivery || s.delivery === delivery.sequence || s.itemIds.length > 1);
+    const out: Said[] = [];
+    const seen = new Set<string>();
+    for (const session of [...held, ...store.movedOn(projectId, itemId, delivery?.sequence)]) {
+      const conversation = session.externalId ?? session.threadId ?? session.id;
+      if (seen.has(conversation)) continue;
+      const read = this.readOf(projectId, session);
+      if (read?.lines.length) {
+        seen.add(conversation);
+        out.push(...this.wordsOn(projectId, session, itemId, read.lines, since));
+        continue;
+      }
+      if (session.externalId && session.threadId && agent) out.push(...this.wordsOn(projectId, session, itemId, threadLines(agent.store.messages(projectId, session.threadId)), since));
+      // The line kept of a session on several tickets may be about any of them.
+      if (session.summary && session.itemIds.length === 1 && session.itemIds[0] === itemId) out.push({ at: session.lastEventAt ?? session.startedAt, text: session.summary });
+    }
+    const report = ctx.items.get(projectId, itemId)?.evidence.submissions.filter((s) => !delivery || s.deliveryId === delivery.id).at(-1);
+    if (report) out.push({ at: report.submittedAt, text: report.report });
+    return out.filter((w) => w.at >= since && w.text.trim()).sort((a, b) => a.at - b.at);
+  }
+
+  /** What the agent said on this ticket in one conversation from `since` on, each stretch between two of its steps as one. */
+  private wordsOn(projectId: string, session: SessionView, itemId: string, lines: RecordLine[], since: number): Said[] {
+    const { ctx, store } = this.deps;
     // One conversation may be several sessions, each on its own ticket: what it said on another is not about this one.
     const rows = [session, ...(session.externalId ? store.sessions(projectId, { externalId: session.externalId }) : []), ...(session.threadId ? store.sessions(projectId, { threadId: session.threadId }) : [])];
     const marks = [...new Map(rows.flatMap((s) => s.marks).map((m) => [`${m.itemId}:${m.at}`, m])).values()];
     const others = rows.some((s) => [...s.itemIds, ...s.worked.map((w) => w.itemId), ...s.marks.map((m) => m.itemId)].some((id) => id !== itemId));
-    const cuts = others ? cutByTicket(read.lines, marks, (key) => ctx.items.getByKey(projectId, key)?.id ?? null).filter((c) => c.itemId === itemId) : [{ lines: read.lines }];
-    const out: string[] = [];
-    for (const { lines } of cuts) {
+    const cuts = others ? cutByTicket(lines, marks, (key) => ctx.items.getByKey(projectId, key)?.id ?? null).filter((c) => c.itemId === itemId) : [{ lines }];
+    const out: Said[] = [];
+    // A line its record did not stamp was said no earlier than the one before it.
+    let at = session.startedAt;
+    for (const cut of cuts) {
       let open = false;
-      for (const line of lines) {
-        const word = line.who === "agent" && (line.at === undefined || line.at >= since) ? wholeLine(line).trim() : "";
-        if (word) out.push(open ? `${out.pop()!}\n\n${word}` : word);
-        open = !!word;
+      for (const line of cut.lines) {
+        at = line.at ?? at;
+        const text = line.who === "agent" && at >= since ? wholeLine(line).trim() : "";
+        if (text && open) out.push({ at, text: `${out.pop()!.text}\n\n${text}` });
+        else if (text) out.push({ at, text });
+        open = !!text;
       }
     }
-    return out.length ? out : null;
+    return out;
   }
 
   /** The tickets a session worked, with what their code came to — for a running session cut by ticket. Reads no record. */

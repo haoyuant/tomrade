@@ -8,20 +8,30 @@ it("reads what it can of an answer, and takes none that does not say whether the
 });
 
 it("keeps every ticket of a long run in view, its delivery ahead of its own words", () => {
-  const tickets = Array.from({ length: 80 }, (_, i) => ({ key: `T-${i}`, title: "x", state: "done" as const, note: null, merged: true, round: null, body: "b".repeat(5000), said: "s".repeat(5000), delivery: { prUrl: null, stat: null, lines: null, judgement: { criteria: [{ text: "Works", met: "yes" as const, evidence: "e" }], outOfScope: [], unverified: [], risk: "low" as const } } }));
+  const tickets = Array.from({ length: 80 }, (_, i) => ({ key: `T-${i}`, title: "x", state: "done" as const, note: null, merged: true, round: null, body: "b".repeat(5000), said: { last: "s".repeat(5000), earlier: "" }, delivery: { prUrl: null, stat: null, lines: null, judgement: { criteria: [{ text: "Works", met: "yes" as const, evidence: "e" }], outOfScope: [], unverified: [], risk: "low" as const } } }));
   const text = goalUser({ text: "G", rounds: 0, looks: 0, checks: [] }, tickets, [], [], null);
   expect(text.length).toBeLessThan(70_000);
   for (const t of tickets) expect(text).toContain(`- ${t.key} (merged): x\n  Seen in its delivery: [yes] Works (e)`);
 });
 
-it("shows what an agent said to its end, where it shows its work", () => {
-  const ticket = { key: "T-1", title: "x", state: "done" as const, note: null, merged: true, round: null, body: null, delivery: undefined };
-  const said = (text: string) => goalUser({ text: "G", rounds: 0, looks: 0, checks: [] }, [{ ...ticket, said: text }], [], [], null);
-  expect(said("Done.\nℹ pass 3")).toContain('Its agent said, in its own words: "Done. ℹ pass 3"');
-  expect(said(`Done. ${"y".repeat(9000)} ℹ pass 3`)).toMatch(/in its own words: "Done\. y+ \[… \d+ characters left out …\] y+ ℹ pass 3"/);
-  // a run of many tickets shows less of each, and still both ends
-  const many = Array.from({ length: 50 }, (_, i) => ({ ...ticket, key: `T-${i}`, body: "b".repeat(5000), said: `Done. ${"y".repeat(5700)} ℹ pass 3`, delivery: { prUrl: null, stat: "a.ts | 2 +- ".repeat(100), lines: null, judgement: null } }));
-  expect(goalUser({ text: "G", rounds: 0, looks: 0, checks: [] }, many, [], [], null).match(/characters left out …\] y+ ℹ pass 3"/g)).toHaveLength(50);
+it("shows both ends of what an agent said, and what is not met, however many tickets the run has", () => {
+  const ticket = { key: "T-1", title: "x", state: "done" as const, note: null, merged: true, round: null, body: "b".repeat(5000), delivery: undefined };
+  const goal = { text: "G", rounds: 0, looks: 0, checks: [] };
+  const one = (last: string, earlier = "") => goalUser(goal, [{ ...ticket, said: { last, earlier } }], [], [], null);
+  expect(one("Done.\nℹ pass 3")).toContain('Its agent said last, in its own words: "Done. ℹ pass 3"');
+  expect(one("Pushed.", "npm test\nℹ pass 41")).toContain('It said earlier, before its last work: "npm test ℹ pass 41"');
+  expect(one(`Done. ${"y".repeat(9000)} ℹ pass 3`)).toMatch(/words: "Done\. y+ \[… \d+ characters left out …\] y+ ℹ pass 3"/);
+  for (const count of [1, 16, 50, 80]) {
+    for (const filler of ["y".repeat(5700), '{"a": "b\\c"} '.repeat(400)]) {
+      const criteria = [...Array.from({ length: 12 }, () => ({ text: "c".repeat(150), met: "yes" as const, evidence: "e".repeat(150) })), { text: "The last one", met: "no" as const, evidence: "" }];
+      const many = Array.from({ length: count }, (_, i) => ({ ...ticket, key: `T-${i}`, said: { last: `Done. ${filler} ℹ pass 3`, earlier: "w ".repeat(2000) }, delivery: { prUrl: null, stat: "a.ts | 2 +- ".repeat(100), lines: null, judgement: { criteria, outOfScope: [], unverified: ["u".repeat(400)], risk: "low" as const } } }));
+      const text = goalUser(goal, many, [], [], null);
+      expect(text.match(/ℹ pass 3"/g)).toHaveLength(count);
+      expect(text.match(/\[no\] The last one/g)).toHaveLength(count);
+      expect(text.match(/Not shown to work/g)).toHaveLength(count);
+      expect(text.length).toBeLessThan(70_000);
+    }
+  }
 });
 
 it("is checked at rest only: not while there is work, and not once a limit or a Stop has ended the run", () => {

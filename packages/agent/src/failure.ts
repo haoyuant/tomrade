@@ -5,13 +5,15 @@ const SECRETS: [RegExp, string][] = [
   [/\b(sk-(?:ant-)?)[A-Za-z0-9_-]{8,}/g, "$1…"],
   [/\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}/g, "$1…"],
   [/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1…"],
-  // Every repeat is bounded: an agent's whole message is read through these.
-  [/((?:api[_-]?key|token|secret|password|passwd|authorization)(?:[_-][a-z_-]{0,40})?["']?\s{0,20}[:=]\s{0,20}["']?(?:Bearer\s{1,20})?)(?!Bearer\b)[^\s"',}…]{6,}/gi, "$1…"],
+  // Read over an agent's whole message, so none may scan the same text over and over.
+  [/((?:api[_-]?key|token|secret|password|passwd|authorization)(?:[_-](?:access[_-])?(?:key|token|secret|value|id))?(?:[_-]?\d{1,4})?["']?\s{0,20}[:=]\s{0,20}["']?(?:(?:Bearer|Basic)\s{1,20})?)(?!(?:Bearer|Basic)\b)[^\s"',}…]{6,}/gi, "$1…"],
   [/\b(AKIA|ASIA)[A-Z0-9]{16}\b/g, "$1…"],
   [/\b(xox[abeprs]-)[A-Za-z0-9-]{8,}/g, "$1…"],
-  [/(:\/\/[^\s:/@]{1,100}:)[^\s/@]{1,200}@/g, "$1…@"],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "eyJ…"],
-  [/(-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)[^-]{1,10000}/g, "$1…"]
+  [/\b(glpat-|AIza|npm_)[A-Za-z0-9_-]{20,}/g, "$1…"],
+  [/(:\/\/[^\s:/@?#"',]{0,100}:)[^\s/@?#"',]{1,200}@/g, "$1…@"],
+  [/(:\/\/)[^\s:/@?#"',]{20,200}@/g, "$1…@"],
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "eyJ…"],
+  [/(-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----)[^-]{1,10000}/g, "$1…"]
 ];
 
 /** Keys and tokens never reach a block the person may paste into a bug report. */
