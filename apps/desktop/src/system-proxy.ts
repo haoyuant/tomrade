@@ -114,6 +114,7 @@ export async function followSystemProxy(resolve: (url: string) => Promise<string
   }
   const theirNoProxy = env.NO_PROXY ?? env.no_proxy;
   let current: string | null = null;
+  let undo = () => {};
   const apply = async () => {
     let rules: string;
     let source: string;
@@ -147,7 +148,9 @@ export async function followSystemProxy(resolve: (url: string) => Promise<string
       env.NO_PROXY = theirNoProxy ? `${theirNoProxy},${LOCAL}` : LOCAL;
     } else if (theirNoProxy === undefined) delete env.NO_PROXY;
     else env.NO_PROXY = theirNoProxy;
-    http.setGlobalProxyFromEnv(env);
+    // With no proxy in env, Node leaves the one it was given before in place.
+    undo();
+    undo = http.setGlobalProxyFromEnv(env);
   };
   const attempt = () => apply().catch((error) => say(`could not apply the system proxy: ${error instanceof Error ? error.message : String(error)}`));
   await attempt();
