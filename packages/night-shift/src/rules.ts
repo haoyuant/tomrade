@@ -105,6 +105,8 @@ export interface ShiftTicket {
   resumes: number;
   limitedUntil: number | null;
   merge: "none" | "waiting" | "merged" | "refused";
+  /** The person was told that uncommitted changes hold its merge up; kept while it stays delivered, so each delivery says so once. */
+  dirtyTold?: true;
   mergeAt: number | null;
   mergeWaits: number;
   /** The commit those looks were for, and the looks at its review: at work on it, and behind another ticket's. A newer commit starts them all over. */
@@ -364,7 +366,8 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   const switches = (t: ShiftTicket) => settingsFor(settings, t).whenLimited === "switch";
   let failStreak = shift.failStreak;
   let tickets = shift.tickets.map((t) => {
-    const next = settle(t, factsOf(t.itemId), now, switches(t), shift.halt === "stopped");
+    const next = { ...settle(t, factsOf(t.itemId), now, switches(t), shift.halt === "stopped") };
+    if (next.dirtyTold && next.state !== "delivered") delete next.dirtyTold;
     if (isFailure(next) && !isFailure(t)) failStreak += 1;
     else if ((next.state === "delivered" || next.state === "done") && t.state !== "delivered" && t.state !== "done") failStreak = 0;
     return next;
@@ -506,10 +509,8 @@ export function stepsBetween(before: NightShift, after: NightShift, at: number):
     const step = (kind: StepKind): ShiftStep => ({ at, kind, itemId: t.itemId, key: t.key, title: t.title, why: t.why });
     const moved = t.switches?.at(-1);
     if (moved && t.switches!.length > (prior?.switches?.length ?? 0)) return [{ ...step("switched"), why: { kind: "switched", from: moved.from, to: moved.to, cause: moved.cause } }];
-    const held = !!prior && heldByChanges(prior);
-    if (heldByChanges(t)) return held ? [] : [step("refused")];
-    // Given up on by a run at its end, it was said when the wait began.
-    if (held && t.why?.kind === "merge-refused" && t.why.text === prior.why.text) return [];
+    // Said when the wait began, whatever it waited on in between, and also when a run at its end gives up on it.
+    if (t.dirtyTold && (heldByChanges(t) || t.merge === "refused")) return prior?.dirtyTold ? [] : [step("refused")];
     if (t.merge === "refused" && prior?.merge !== "refused") return [step("refused")];
     if (awaitsPerson(t) && !(prior && awaitsPerson(prior))) return [step("awaits-you")];
     if (atGate(t) && !(prior && atGate(prior))) return [step("gate")];

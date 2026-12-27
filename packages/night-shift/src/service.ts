@@ -1773,7 +1773,7 @@ export class NightShifts extends Service {
 
   private async merge(shift: NightShift, ticket: ShiftTicket, now: number): Promise<NightShift | null> {
     const patch = (fields: Partial<ShiftTicket>): NightShift => ({ ...shift, tickets: shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...fields } : t)) });
-    const refuse = (why: Why) => patch({ merge: "refused", mergeAt: null, why });
+    const refuse = (why: Why) => patch({ merge: "refused", mergeAt: null, why, dirtyTold: undefined });
     try {
       const { checks, head, unread, early } = await this.home.codeLink.prStanding(shift.projectId, ticket.itemId);
       if (this.stopped(shift)) return null;
@@ -1790,12 +1790,13 @@ export class NightShifts extends Service {
       if (review?.state === "waiting") return lookAgain("review-timeout", MERGE_WAIT_MS, review.queued ? "reviewQueued" : "reviewWaits");
       if (review?.state === "errors") return refuse({ kind: "review-errors", n: review.errors });
       if (review?.state === "unfinished") return refuse({ kind: "review-unfinished", text: review.why });
-      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, { head: head ?? (review?.state === "clear" ? review.head : null), ...(heldByChanges(ticket) ? { again: true } : {}) });
+      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, { head: head ?? (review?.state === "clear" ? review.head : null), ...(ticket.dirtyTold ? { again: true } : {}) });
       if (merged.merged) return patch({ merge: "merged", mergeAt: null, why: null });
       // Commits pushed since have checks of their own to wait for.
       if (merged.cause === "moved") return lookAgain();
       if (merged.cause === "conflict") return await this.resolveConflict(shift, ticket, merged.message, now);
-      if (merged.dirty && !shift.halt) return patch({ merge: "waiting", mergeAt: now + DIRTY_WAIT_MS, why: { kind: "merge-dirty", text: merged.message, ...merged.dirty } });
+      if (merged.dirty && !shift.halt) return patch({ merge: "waiting", mergeAt: now + DIRTY_WAIT_MS, why: { kind: "merge-dirty", text: merged.message, ...merged.dirty }, dirtyTold: true });
+      if (merged.dirty && ticket.dirtyTold) return patch({ merge: "refused", mergeAt: null, why: { kind: "merge-refused", text: merged.message } });
       return refuse({ kind: "merge-refused", text: merged.message });
     } catch (err) {
       return refuse({ kind: "merge-refused", text: errorMessage(err) });

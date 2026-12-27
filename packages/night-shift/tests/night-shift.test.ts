@@ -482,6 +482,7 @@ describe("a merge that uncommitted changes stand in the way of", () => {
   it("goes on when the person merged it themselves", async () => {
     const { t, a, b } = await held();
     try {
+      for (let i = 1; i <= 3; i += 1) await t.s.tick(Date.now() + i * 40_000);
       t.items.update(t.project.id, a.id, { status: "done" }, "human");
       await t.s.tick();
       expect(t.code.merges).toEqual([]);
@@ -495,6 +496,8 @@ describe("a merge that uncommitted changes stand in the way of", () => {
     for (const how of ["stopped", "deadline"]) {
       const { t, id, told, now } = await held({ maxMinutes: 5 });
       try {
+        for (let i = 1; i <= 3; i += 1) await t.s.tick(Date.now() + i * 40_000);
+        expect(now(), how).toMatchObject({ status: "running", tickets: [{ merge: "waiting" }, { state: "queued" }] });
         if (how === "stopped") t.s.stop(t.project.id, id);
         await t.s.tick(Date.now() + (how === "stopped" ? 0 : 6 * 60_000));
         expect(now(), how).toMatchObject({ status: "ended", halt: how, tickets: [{ state: "delivered", merge: "refused", why: { kind: "merge-refused", text: expect.stringContaining("then merge again") } }, { state: "skipped" }] });
@@ -502,6 +505,33 @@ describe("a merge that uncommitted changes stand in the way of", () => {
       } finally {
         await t.ctx.fiber.dispose();
       }
+    }
+  });
+
+  it("says it once though a review of the same commit comes in between, also when the run ends in one", async () => {
+    const { t, told, now } = await held({ maxMinutes: 60 });
+    try {
+      let review: Record<string, unknown> = { state: "clear", head: null };
+      t.ctx.provide("changeReview", { standing: async () => review } as never);
+      let at = Date.now();
+      for (let i = 0; i < 3; i += 1) {
+        review = { state: "waiting", queued: false };
+        await t.s.tick((at += 3 * 60_000));
+        expect(now().tickets[0]).toMatchObject({ merge: "waiting", why: null });
+        review = { state: "clear", head: null };
+        await t.s.tick((at += 3 * 60_000));
+        expect(now().tickets[0]).toMatchObject({ merge: "waiting", why: { kind: "merge-dirty" } });
+      }
+      review = { state: "waiting", queued: false };
+      await t.s.tick((at += 3 * 60_000));
+      review = { state: "clear", head: null };
+      await t.s.tick((at += 60 * 60_000));
+      await t.s.tick((at += 60_000));
+      expect(now()).toMatchObject({ status: "ended", halt: "deadline", tickets: [{ merge: "refused", why: { kind: "merge-refused" } }, {}] });
+      expect(told.flatMap((x) => x.notices.map((n) => n.kind)).filter((kind) => kind === "refused")).toHaveLength(1);
+      expect(t.code.agains.slice(1).every(Boolean)).toBe(true);
+    } finally {
+      await t.ctx.fiber.dispose();
     }
   });
 
