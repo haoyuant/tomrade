@@ -142,9 +142,10 @@ const checkoutFolderNameOf = (remote: string): string => {
   return name !== "." && name !== ".." && /^[a-zA-Z0-9._-]+$/.test(name) ? name : slugOf(name);
 };
 
+/** As the disk spells it, so that two spellings of a path compare equal where upper and lower case are the same. */
 const realOr = (dir: string): string => {
   try {
-    return fs.realpathSync(dir);
+    return fs.realpathSync.native(dir);
   } catch {
     return path.resolve(dir);
   }
@@ -440,9 +441,9 @@ export class Repos extends Service implements ReposReader {
   }
 
   /**
-   * The worktree of Tomrade's, or the checkout of a repository in some project, that `dir` lies in when git no longer
-   * works there: an agent would reach the repository around it. Null when nothing is known to be wrong, as for a folder
-   * that is neither, or that is gone.
+   * The worktree, or the checkout of a repository in some project, that `dir` lies in when git no longer works there: an
+   * agent would reach the repository around it. Null when nothing is known to be wrong, as for a folder that is neither,
+   * or that is gone.
    */
   async brokenFolder(dir: string): Promise<BrokenFolder | null> {
     if (!fs.existsSync(dir)) return null;
@@ -451,24 +452,40 @@ export class Repos extends Service implements ReposReader {
       const rest = path.relative(realOr(folder), at);
       return rest === ".." || rest.startsWith(`..${path.sep}`) || path.isAbsolute(rest) ? null : rest;
     };
+    // Git's own root for `dir` is the folder, or a repository of its own inside it, which is not broken with it.
+    const worksWithin = async (folder: string) => {
+      const top = await new GitFolder(this.runGit, dir).toplevel();
+      const rest = top ? path.relative(realOr(folder), realOr(top)) : "..";
+      return rest !== ".." && !rest.startsWith(`..${path.sep}`) && !path.isAbsolute(rest);
+    };
     const root = this.worktreesDir();
     // Repository by repository: any of these folders may be a link to another disk.
     for (const name of root && fs.existsSync(root) ? fs.readdirSync(root) : []) {
       const thread = within(path.join(root!, name))?.split(path.sep)[0];
       if (!thread) continue;
       const worktree = path.join(root!, name, thread);
-      return (await isWorktreeRoot(this.runGit, worktree)) ? null : { dir: worktree, kind: "worktree" };
+      if (!(await isWorktreeRoot(this.runGit, worktree))) {
+        if (!(await worksWithin(worktree))) return { dir: worktree, kind: "worktree" };
+      } else if (realOr(worktree) === at) return null;
+      // Deeper in, an agent may have made a worktree of its own.
+      break;
     }
     // Not the catalog's own list: it keeps a checkout after its repository left every project.
     const remotes = new Set(this.ctx.db.openIds().flatMap((id) => this.list(id).map((repo) => repo.remote)));
+    const linked: string[] = [];
     for (const remote of remotes) {
-      const { checkout } = this.checkout(remote);
-      if (!checkout || within(checkout) === null || !(await this.checkoutAstray(remote))) continue;
-      // A repository of its own inside the checkout is not broken with it.
-      const top = await new GitFolder(this.runGit, dir).toplevel();
-      const own = top ? path.relative(realOr(checkout), top) : "..";
-      if (own === ".." || own.startsWith(`..${path.sep}`) || path.isAbsolute(own)) return { dir: checkout, kind: "checkout" };
+      const { checkout, problem } = this.checkout(remote);
+      if (!checkout || problem === "missing") continue;
+      if (await this.checkoutAstray(remote)) {
+        if (within(checkout) !== null && !(await worksWithin(checkout))) return { dir: checkout, kind: "checkout" };
+        continue;
+      }
+      // Without git no agent can harm the repository around it either.
+      linked.push(...(await this.linkedWorktrees(checkout).catch(() => [])).filter((worktree) => within(worktree) !== null));
     }
+    // One made elsewhere: git still lists it when its `.git` is gone. The innermost is the one `dir` is in.
+    const worktree = linked.sort((a, b) => realOr(b).length - realOr(a).length)[0];
+    if (worktree && !(await worksWithin(worktree))) return { dir: worktree, kind: "worktree" };
     return null;
   }
 
@@ -647,6 +664,13 @@ export class Repos extends Service implements ReposReader {
     return null;
   }
 
+  /** The worktrees git has on record for a checkout, wherever they were made. */
+  private async linkedWorktrees(checkout: string): Promise<string[]> {
+    const list = await this.runGit(["worktree", "list", "--porcelain"], { cwd: checkout, ok: true });
+    // git names the repository's own folder first.
+    return list.code === 0 ? list.stdout.split(/\r?\n\r?\n+/).slice(1).flatMap((block) => /^worktree (.+)$/m.exec(block)?.[1]?.trim() ?? []).map(path.normalize) : [];
+  }
+
   /**
    * Remove a worktree made outside the Hub, on a person's word: only one this checkout lists, never the checkout
    * itself, and only by git — which refuses uncommitted changes and untracked files. Nothing else is deleted.
@@ -659,9 +683,7 @@ export class Repos extends Service implements ReposReader {
         return path.resolve(dir);
       }
     };
-    const list = await this.runGit(["worktree", "list", "--porcelain"], { cwd: checkout, ok: true });
-    // git names the repository's own folder first.
-    const linked = list.code === 0 ? list.stdout.split(/\r?\n\r?\n+/).slice(1).flatMap((block) => /^worktree (.+)$/m.exec(block)?.[1]?.trim() ?? []) : [];
+    const linked = await this.linkedWorktrees(checkout);
     if (real(worktree) === real(checkout) || !linked.some((dir) => real(dir) === real(worktree))) return `${worktree} is not a worktree of ${checkout}`;
     const removed = await this.runGit(["worktree", "remove", worktree], { cwd: checkout, ok: true });
     return removed.code === 0 ? null : (removed.stderr ?? "").trim().split("\n").pop() || "git worktree remove failed";

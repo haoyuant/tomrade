@@ -83,7 +83,7 @@ export interface BoardsReader {
   get(projectId: string, id: string): Board | null;
 }
 
-/** A folder git no longer works in: a worktree Tomrade made, whose history is elsewhere, or a checkout, which may hold the only copy of its own. */
+/** A folder git no longer works in: a worktree, whose history is elsewhere, or a checkout, which may hold the only copy of its own. */
 export interface BrokenFolder {
   dir: string;
   kind: "worktree" | "checkout";
