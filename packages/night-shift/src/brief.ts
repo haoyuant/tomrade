@@ -164,7 +164,7 @@ function goalSection(shift: NightShiftView, w: BriefWords): string[] {
   const { text, checks, outcome } = shift.goal!;
   const added = shift.tickets.filter((t) => t.forGoal);
   const last = checks.at(-1);
-  const lines = [`## ${w("goalSection")}`, "", ...text.split("\n").map((line) => `> ${line}`.trimEnd()), "", `**${w(outcome ? `goal_${outcome}` : last ? "goalHaltedLater" : "goalHalted")}**${last?.why ? ` ${last.why}` : ""}`, ""];
+  const lines = [`## ${w("goalSection")}`, "", ...text.split("\n").map((line) => `> ${line}`.trimEnd()), "", `**${w(outcome ? `goal_${outcome}` : !last ? "goalHalted" : last.verdict === "more" ? "goalHaltedLater" : "goalHaltedMoved")}**${last?.why ? ` ${last.why}` : ""}`, ""];
   const list = (title: string, entries: string[]) => {
     if (entries.length) lines.push(`**${title}**`, "", ...entries.map((entry) => `- ${entry}`), "");
   };

@@ -343,6 +343,17 @@ const isFailure = (t: ShiftTicket) => t.state === "failed" || t.why?.kind === "c
  */
 const mayGoOn = (t: ShiftTicket, f: TicketFacts): boolean => t.state === "needs-you" && !isFailure(t) && !!f.session && f.session.state !== "ended";
 
+/** Whether a ticket past the queue will still land by itself, or on the person's word, while the run may start anything. */
+export function begunLands(t: ShiftTicket, f: TicketFacts, settings: ShiftSettings, halt: NightShift["halt"]): boolean {
+  if (WORKING.has(t.state)) return true;
+  if (mayGoOn(t, f)) return !halt;
+  if (t.state !== "delivered") return false;
+  // What waits on a verdict waits with it, for as long as the run may start anything.
+  if (f.handover) return !halt;
+  // Left for the person to merge, it is waited for as long as the run may start anything.
+  return settingsFor(settings, t).autoMerge && halt !== "stopped" ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : f.session?.state === "running" || !halt;
+}
+
 /** The whole of a shift's judgement: what the world now says of each ticket, and what to do next. */
 export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFacts, now: number): { shift: NightShift; actions: Action[] } {
   if (shift.status === "ended") return { shift, actions: [] };
@@ -409,13 +420,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   const willLand = (t: ShiftTicket, seen: Set<string>): boolean => {
     if (seen.has(t.itemId)) return false;
     const on = new Set(seen).add(t.itemId);
-    if (WORKING.has(t.state)) return true;
-    if (mayGoOn(t, factsOf(t.itemId))) return !halt;
-    // What waits on a verdict waits with it, for as long as the run may start anything.
-    if (t.state === "delivered" && factsOf(t.itemId).handover) return !halt;
-    // Left for the person to merge, it is waited for as long as the run may start anything.
-    if (t.state === "delivered") return merging(t) ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : factsOf(t.itemId).session?.state === "running" || !halt;
-    return t.state === "queued" && canStart(t, on);
+    return t.state === "queued" ? canStart(t, on) : begunLands(t, factsOf(t.itemId), settings, halt);
   };
   const canStart = (t: ShiftTicket, seen: Set<string>): boolean =>
     !halt &&

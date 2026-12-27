@@ -2441,7 +2441,7 @@ describe("a run with a goal", () => {
       expect(t.titles()).toHaveLength(before);
       expect(t.last()).toMatchObject({ tickets: [{ key: t.a.key }], goal: { outcome: "stuck" } });
       expect(t.last().goal!.checks[0]!.left).toEqual([expect.stringContaining("you took it off"), expect.stringContaining("done already"), expect.stringContaining("cancelled"), "After the dropped one"]);
-      expect(t.llm.goalAsked[0]).toMatch(new RegExp(`NOT TO BE FILED[^]*${off.key} \\(taken off this run by the person\\)`));
+      expect(t.llm.goalAsked[0]).toMatch(new RegExp(`CLOSED, OR TAKEN OFF[^]*${off.key} \\(taken off this run by the person\\)`));
       expect(t.llm.goalAsked[0]).toContain(`${done.key} (done)`);
     } finally {
       await t.dispose();
@@ -2509,21 +2509,109 @@ describe("a run with a goal", () => {
     }
   });
 
-  it("brings in what an added ticket waits on, or leaves both out when that cannot join", async () => {
-    const reply = { met: false, why: "Missing", add: [] as string[] };
+  it("never brings in what an added ticket waits on: the model named that one or both stay out", async () => {
+    const reply = { met: false, why: "Missing", add: [] as string[], person: [] as string[] };
     const t = await scene([reply]);
     try {
       const free = t.make("Free");
       const [first, second] = [t.make("First"), t.make("Second")];
-      const [held, waiting] = [t.make("Pay the invoice"), t.make("After the invoice")];
+      const [price, shown] = [t.make("Decide the price"), t.make("Show the price")];
       t.f.items.update(t.projectId, first.id, { blocks: [second.id] }, "human");
-      t.f.items.update(t.projectId, held.id, { blocks: [waiting.id] }, "human");
-      t.s.setRules(t.projectId, [{ id: "r", name: "No money", when: { titleHas: "pay the" }, then: { skip: true } }]);
-      reply.add = [waiting.key, second.key, free.key];
+      t.f.items.update(t.projectId, price.id, { blocks: [shown.id] }, "human");
+      reply.add = [shown.key, second.key, free.key, first.key];
+      reply.person = [`${price.key}: the price is yours`];
       await t.land();
       await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
       expect(t.s.current(t.projectId)!.tickets.slice(1).map((x) => x.title).sort()).toEqual(["First", "Free", "Second"]);
-      expect(t.s.current(t.projectId)!.goal!.checks[0]).toMatchObject({ left: [`${waiting.key} After the invoice`], person: [expect.stringContaining("No money")] });
+      expect(t.s.current(t.projectId)!.goal!.checks[0]).toMatchObject({ left: [`${shown.key} Show the price`], person: reply.person });
+      expect(t.llm.goalAsked[0]).toContain(`waits on ${price.key}): Show the price`);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("takes the first five of a round, never one without what it waits on", async () => {
+    const piece = (n: number) => ({ ref: `p${n}`, title: `Piece ${n}`, body: "x" });
+    const t = await scene([{ met: false, why: "Missing", tickets: [1, 2, 3, 4, 5, 6].map(piece), waits: [{ ticket: "p1", on: "p6" }] }]);
+    try {
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
+      expect(t.s.current(t.projectId)!.tickets.slice(1).map((x) => x.title).sort()).toEqual(["Piece 1", "Piece 2", "Piece 3", "Piece 4", "Piece 6"]);
+      expect(t.s.current(t.projectId)!.goal!.checks[0]!.left).toEqual(["Piece 5"]);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("leaves out what waits on an epic or on a ticket of the run that will not land, and files the rest", async () => {
+    const reply = { met: false, why: "Missing", tickets: [{ ref: "f", title: "Free piece", body: "x" }, { ref: "e", title: "After the epic", body: "x" }, { ref: "q", title: "After the stuck one", body: "x" }], waits: [] as { ticket: string; on: string }[] };
+    const t = await scene([reply]);
+    try {
+      const epic = t.f.items.create({ projectId: t.projectId, boardId: t.a.boardId, title: "The epic", kind: "epic", status: "doing", by: "human" });
+      const [outside, stuck] = [t.make("Nobody's"), t.make("Stuck")];
+      t.f.items.update(t.projectId, outside.id, { blocks: [stuck.id] }, "human");
+      t.s.edit(t.projectId, t.shift.id, { add: [stuck.id] });
+      reply.waits = [{ ticket: "e", on: epic.key }, { ticket: "q", on: stuck.key }];
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
+      expect(t.s.current(t.projectId)!.goal!.checks[0]).toMatchObject({ added: [{ title: "Free piece" }], left: ["After the epic", "After the stuck one"] });
+      expect(t.titles()).not.toContain("After the epic");
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("files anew what was done before this run, and not what the person deleted from it", async () => {
+    const t = await scene([{ met: false, why: "Missing", tickets: [{ ref: "n", title: "Write the release notes", body: "for this one" }] }, { met: false, why: "Still", tickets: [{ ref: "n", title: "Write the release notes", body: "again" }] }]);
+    try {
+      const old = t.make("Write the release notes");
+      t.f.items.update(t.projectId, old.id, { status: "done" }, "human");
+      const get = t.f.items.listAll.bind(t.f.items);
+      vi.spyOn(t.f.items, "listAll").mockImplementation((projectId) => get(projectId).map((item) => (item.id === old.id ? { ...item, updatedAt: t.shift.startedAt - 1 } : item)));
+      await t.land();
+      await t.until(() => expect(t.s.current(t.projectId)!.goal!.rounds).toBe(1));
+      const added = t.s.current(t.projectId)!.tickets[1]!;
+      expect(added).toMatchObject({ title: "Write the release notes" });
+      expect(added.itemId).not.toBe(old.id);
+      t.f.items.delete(t.projectId, added.itemId, "human");
+      await t.ended();
+      expect(t.last().goal).toMatchObject({ rounds: 1, outcome: "stuck", checks: [{}, { left: [expect.stringContaining("you deleted it")] }] });
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("keeps the person's answer when Stop comes right after it, and says when a check no longer holds", async () => {
+    for (const yes of [true, false]) {
+      const t = await scene([gap]);
+      try {
+        outsiders(t, t.a.id);
+        await t.land();
+        await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+        const before = t.titles().length;
+        t.s.decide(t.projectId, t.s.proposal(t.projectId)!.id, yes);
+        t.s.stop(t.projectId, t.shift.id);
+        await t.ended();
+        expect(t.titles()).toHaveLength(before);
+        expect(t.report()).not.toContain("still waited for your word");
+        expect(t.report()).toContain(yes ? "Not reached at its last check" : "Link the export from the menu");
+        if (!yes) expect(t.last().goal).toMatchObject({ outcome: "declined" });
+      } finally {
+        await t.dispose();
+      }
+    }
+    const t = await scene([gap]);
+    try {
+      outsiders(t, t.a.id);
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      t.s.decide(t.projectId, t.s.proposal(t.projectId)!.id, false);
+      t.s.edit(t.projectId, t.shift.id, { add: [t.make("The person's own").id] });
+      await t.s.tick();
+      t.s.stop(t.projectId, t.shift.id);
+      await t.land();
+      await t.ended();
+      expect(t.report()).toContain("the run went on after its last check");
     } finally {
       await t.dispose();
     }

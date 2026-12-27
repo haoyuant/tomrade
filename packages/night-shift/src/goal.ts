@@ -9,14 +9,14 @@ export const DEFAULT_MAX_ROUNDS = 3;
 export const GOAL_CHARS = 1000;
 /** What one round may add: a gap wider than this is found again at the next check. */
 export const ROUND_TICKETS = 5;
-/** Checks one run may make: a check of a run that moves on meanwhile is made again, and each costs a model's reading of every delivery. */
+/** Checks one goal may take: a check of a run that moves on meanwhile is made again, and each costs a model's reading of every delivery. */
 export const MAX_LOOKS = 12;
 
 /**
  * How a check came out. `more`: tickets joined and the run goes on. The others end it: `met`; `person`, only the person
  * can bring it further; `rounds`, it has added as often as it may; `stuck`, not reached and nothing it could add;
  * `declined`, the person said no to the tickets; `unanswered`, the run ended before they said; `unjudged`, nothing could
- * check it; `spent`, it was checked as often as one run may.
+ * check it; `spent`, it was checked as often as one goal may be.
  */
 export type GoalVerdict = "more" | "met" | "person" | "rounds" | "stuck" | "declined" | "unanswered" | "unjudged" | "spent";
 
@@ -50,12 +50,12 @@ export interface GoalAsk extends GoalPlan {
   names: string[];
 }
 
-/** What a run is for. A new text is a new goal, with its own rounds. */
+/** What a run is for. A new text is a new goal, with its own rounds and checks. */
 export interface ShiftGoal {
   text: string;
   /** Rounds that added tickets. */
   rounds: number;
-  /** Checks made, of every goal this run has had. */
+  /** Checks made, those whose answer came too late included. */
   looks: number;
   /** Oldest first. */
   checks: GoalCheck[];
@@ -71,7 +71,7 @@ export interface ShiftGoal {
   outcome?: Exclude<GoalVerdict, "more">;
 }
 
-export const newGoal = (text: string, looks = 0): ShiftGoal => ({ text, rounds: 0, looks, checks: [] });
+export const newGoal = (text: string): ShiftGoal => ({ text, rounds: 0, looks: 0, checks: [] });
 
 export const sameTitle = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -96,7 +96,9 @@ export function settledGoal(goal: ShiftGoal, now: number): ShiftGoal {
 /** What a check was made on: an answer about anything else is not used. */
 export const goalMark = (shift: NightShift): string => JSON.stringify([shift.id, shift.goal?.text, shift.goal?.rounds, shift.tickets.map((t) => [t.itemId, t.state, t.merge, t.approval ?? null])]);
 
-const NewOne = z.object({ ref: z.string().trim().min(1), title: z.string().trim().min(1).transform((s) => s.slice(0, 200)), body: z.string().trim().min(1).transform((s) => s.slice(0, 8000)), workType: z.enum(["coding", "general"]).optional().catch(undefined) });
+const flat = (text: string | null) => text?.trim().replace(/\s+/g, " ") ?? "";
+
+const NewOne = z.object({ ref: z.string().trim().min(1), title: z.string().trim().min(1).transform((s) => flat(s).slice(0, 200)), body: z.string().trim().min(1).transform((s) => s.slice(0, 8000)), workType: z.enum(["coding", "general"]).optional().catch(undefined) });
 const WaitOne = z.object({ ticket: z.string().trim().min(1), on: z.string().trim().min(1) });
 /** The entries that can be read; one that is mangled costs itself, not the list. */
 const each = <T extends z.ZodTypeAny>(one: T) =>
@@ -108,11 +110,11 @@ const each = <T extends z.ZodTypeAny>(one: T) =>
 /** `met` has no fallback: an answer that does not say is no answer. */
 export const GoalReply = z.object({
   met: z.boolean(),
-  why: z.string().catch("").transform((s) => s.trim().slice(0, 600)),
+  why: z.string().catch("").transform((s) => flat(s).slice(0, 600)),
   tickets: each(NewOne),
   add: each(z.string().trim().min(1)),
   waits: each(WaitOne),
-  person: each(z.string().trim().min(1).transform((s) => s.slice(0, 300)))
+  person: each(z.string().trim().min(1).transform((s) => flat(s).slice(0, 300)))
 });
 export type GoalReply = z.output<typeof GoalReply>;
 
@@ -123,8 +125,8 @@ export const goalSystem = (language: string): string =>
     "- met: true only when the material shows every part of the goal reached, with nothing left for anyone. When it does not show, it is false.",
     "- why: one to three sentences: what the verdict rests on, naming ticket keys, and when it is not met, what is missing.",
     `- tickets: the work still missing that an agent can do alone, at most ${ROUND_TICKETS}, the ones that matter most first. Only what the goal needs: no improvements, cleanups or extras. Each has a ref (a short name used in waits), a title, a body with the outcome and its acceptance criteria (all its agent has to go on), and workType: coding, or general for a document an agent can write.`,
-    "- add: keys under OPEN TICKETS OUTSIDE THE RUN that already describe missing work an agent can do alone. Prefer them to a new ticket. Never file again what a ticket listed anywhere here covers, in other words or in smaller pieces, nor what the person cancelled, took off the plan or said no to.",
-    "- A ticket that waits on an open ticket nobody works on starts only if that one is in add too.",
+    "- add: keys under OPEN TICKETS OUTSIDE THE RUN that already describe missing work an agent can do alone. Prefer them to a new ticket. Never file again what a ticket listed anywhere here covers, in other words or in smaller pieces, nor what the person cancelled, took off this run or said no to. What is done outside the run is filed anew only when the goal needs that work done again.",
+    "- An open ticket that waits on another starts only once that one has landed. When nobody works on the one it waits on, put both in add if an agent can do both alone; if that one is the person's, leave both out and name it under person.",
     "- waits: a ticket that truly must land after another: ticket and on are each a ref or a key. The one that waits must be in tickets or add.",
     "- person: what only a person can do for the goal, one plain line each, naming ticket keys: a decision, an account, money, a signature, a merge or an acceptance the run leaves to them, a ticket that failed or whose agent waits for an answer. Name again what earlier checks left to them and is still open. Never guess a decision that is theirs, and never file a ticket for one.",
     "When the goal is not met and an agent can do nothing about it, tickets and add are empty and person says what it takes.",
@@ -157,7 +159,6 @@ const MATERIAL_CHARS = 60_000;
 const MAX_OPEN = 80;
 const MAX_CLOSED = 60;
 const cut = (text: string, length: number) => (text.length > length ? `${text.slice(0, length)}…` : text);
-const flat = (text: string | null) => text?.trim().replace(/\s+/g, " ") ?? "";
 
 const ticketText = (t: GoalTicket, room: number): string => {
   const judged = t.delivery?.judgement;
@@ -173,7 +174,7 @@ const ticketText = (t: GoalTicket, room: number): string => {
   return cut(lines.join("\n"), room);
 };
 
-export function goalUser(goal: ShiftGoal, tickets: readonly GoalTicket[], open: readonly Pick<Item, "key" | "title" | "status" | "workType">[], closed: readonly ClosedTicket[], brief: string | null): string {
+export function goalUser(goal: ShiftGoal, tickets: readonly GoalTicket[], open: readonly (Pick<Item, "key" | "title" | "status" | "workType"> & { waitsOn: string[] })[], closed: readonly ClosedTicket[], brief: string | null): string {
   const room = Math.max(300, Math.floor(MATERIAL_CHARS / Math.max(1, tickets.length)));
   return [
     brief?.trim() ? `PROJECT:\n${brief.trim().slice(0, 3000)}` : "PROJECT: no brief is recorded.",
@@ -187,9 +188,9 @@ export function goalUser(goal: ShiftGoal, tickets: readonly GoalTicket[], open: 
     ...(tickets.length ? tickets.map((t) => ticketText(t, room)) : ["- (none)"]),
     "",
     "OPEN TICKETS OUTSIDE THE RUN:",
-    ...(open.length ? open.slice(0, MAX_OPEN).map((item) => `- ${item.key} (${item.status}; ${item.workType}): ${item.title}`) : ["- (none)"]),
+    ...(open.length ? open.slice(0, MAX_OPEN).map((item) => `- ${item.key} (${item.status}; ${item.workType}${item.waitsOn.length ? `; waits on ${item.waitsOn.join(", ")}` : ""}): ${item.title}`) : ["- (none)"]),
     "",
-    "NOT TO BE FILED OR ADDED AGAIN:",
+    "CLOSED, OR TAKEN OFF THIS RUN:",
     ...(closed.length ? closed.slice(0, MAX_CLOSED).map((t) => `- ${t.key} (${t.how}): ${t.title}`) : ["- (none)"])
   ].join("\n");
 }

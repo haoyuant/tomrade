@@ -24,7 +24,7 @@ import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, tr
 import { askFirst, excerpt, plain, waitProblems, type AskFirst, type NewTicket, type Wait } from "./replan.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
-import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
+import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, begunLands, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
 import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
@@ -1333,7 +1333,7 @@ export class NightShifts extends Service {
     const beside = items.listAll(projectId).filter((item) => item.kind === "ticket" && !inRun.has(item.id) && !inbox?.fromOutside(item)).sort((a, b) => b.updatedAt - a.updatedAt);
     const takenOff = new Set(shift.removed);
     const over = (item: Item): ClosedTicket["how"] | null => (item.status === "done" || item.status === "cancelled" ? item.status : takenOff.has(item.id) ? "taken off this run by the person" : null);
-    const open = beside.filter((item) => !over(item));
+    const open = beside.filter((item) => !over(item)).map((item) => ({ ...item, waitsOn: this.openBlockers(shift, item).map((b) => b.key) }));
     const closed = beside.flatMap(({ key, title, ...item }) => { const how = over({ key, title, ...item }); return how ? [{ key, title, how }] : []; }).sort((a, b) => Number(a.how === "done") - Number(b.how === "done"));
     const material = view.tickets.map((t) => ({
       key: t.key,
@@ -1360,8 +1360,9 @@ export class NightShifts extends Service {
   }
 
   /**
-   * What the model would add, as the run can take it: nothing the backlog has or had already, nothing a rule leaves out or
-   * the person has turned down, and nothing that would start before what it waits on, or never.
+   * What the model would add, as the run can take it: nothing the backlog has already, nothing a rule leaves out or the
+   * person has turned down, and nothing that would start before what it waits on, or never. What a ticket waits on is
+   * never brought in for it: the model left that one out, and it may be the person's.
    */
   private async goalPlan(shift: NightShift, reply: GoalReply, named: (key: string) => Item | null | undefined): Promise<Omit<GoalPlan, "why">> {
     const { projectId } = shift;
@@ -1371,106 +1372,93 @@ export class NightShifts extends Service {
     const person = new Set<string>();
     const left = new Set<string>();
     const inRun = new Map(shift.tickets.map((t) => [t.itemId, t]));
-    /** Each ref the reply uses, as an id or the ref of a ticket to file. What does not stand cannot be waited on. */
-    const stands = new Map<string, string>();
-    const create: GoalPlan["create"] = [];
-    const add = new Set<string>();
-    const dropped = new Set<string>();
     const nameOf = (item: Item) => `${item.key} ${item.title}`;
     const declined = (title: string) => !!shift.goal?.declined?.some((no) => sameTitle(no, title));
-    const full = () => create.length + add.size >= ROUND_TICKETS;
-    const join = (item: Item): boolean => {
-      if (add.has(item.id)) return true;
-      if (dropped.has(item.id)) return false;
-      dropped.add(item.id);
+    const over = (item: Item) => item.status === "done" || item.status === "cancelled";
+    const add = new Set<string>();
+    const join = (item: Item): void => {
+      if (add.has(item.id)) return;
       const rule = ruleFor(rules, item);
-      if (rule?.then.skip) return !person.add(`${nameOf(item)}: ${w("ruleSkipped", { name: rule.name })}`);
-      if (shift.removed?.includes(item.id)) return !left.add(w("goalTakenOff", { ticket: nameOf(item) }));
-      if (declined(item.title)) return !left.add(w("goalTurnedDown", { ticket: nameOf(item) }));
       const taken = item.status === "todo" || item.status === "backlog" ? this.take(projectId, item.id, rules, undefined) : w("takeStatus", { key: item.key, status: item.status });
-      if (typeof taken === "string") return !left.add(taken);
-      if (full()) return !left.add(nameOf(item));
-      dropped.delete(item.id);
-      add.add(item.id);
-      return true;
+      if (rule?.then.skip) person.add(`${nameOf(item)}: ${w("ruleSkipped", { name: rule.name })}`);
+      else if (shift.removed?.includes(item.id)) left.add(w("goalTakenOff", { ticket: nameOf(item) }));
+      else if (declined(item.title)) left.add(w("goalTurnedDown", { ticket: nameOf(item) }));
+      else if (typeof taken === "string") left.add(taken);
+      else add.add(item.id);
     };
     for (const key of reply.add) {
       const item = named(key);
       if (item && !inRun.has(item.id)) join(item);
     }
+
+    /** Each ref the reply uses, as an id or the ref of a ticket to file. What does not stand cannot be waited on. */
+    const stands = new Map<string, string>();
+    const wanted: NewTicket[] = [];
     const all = items.listAll(projectId);
     for (const { ref, title, body, workType } of reply.tickets) {
-      const twin = create.find((made) => sameTitle(made.title, title));
-      if (twin && !stands.has(ref)) {
-        stands.set(ref, twin.ref);
-        continue;
-      }
-      if (stands.has(ref)) {
-        left.add(title);
-        continue;
-      }
-      // What is closed counts too: the backlog's own search passes over it.
-      const same = all.filter((item) => item.kind === "ticket" && sameTitle(item.title, title));
-      const known = same.find((item) => inRun.has(item.id)) ?? same.find((item) => item.status !== "done" && item.status !== "cancelled") ?? same[0];
+      const twin = wanted.find((made) => sameTitle(made.title, title));
+      if (stands.has(ref)) left.add(title);
+      else if (twin) stands.set(ref, twin.ref);
+      if (twin || stands.has(ref)) continue;
+      const same = all.filter((item) => sameTitle(item.title, title));
+      // What was done before this run may be needed again, such as a release's notes; the model was shown that it is done.
+      const known = same.find((item) => inRun.has(item.id)) ?? same.find((item) => !over(item)) ?? same.find((item) => item.status === "cancelled" || item.updatedAt >= shift.startedAt);
+      const gone = known ? null : shift.tickets.find((t) => sameTitle(t.title, title) && !items.get(projectId, t.itemId));
+      if (gone) left.add(w("goalDeleted", { ticket: `${gone.key} ${gone.title}` }));
+      else if (!known && declined(title)) left.add(w("goalTurnedDown", { ticket: title }));
+      if (gone || (!known && declined(title))) continue;
       const found = known ? null : await this.duplicateOf(projectId, { title, body });
       const item = known ?? (found ? items.get(projectId, found.id) : null);
-      if (item) {
-        const over = item.status === "done" || item.status === "cancelled";
-        if (over) left.add(w(item.status === "done" ? "goalDone" : "goalCancelled", { ticket: nameOf(item) }));
-        else if (inRun.has(item.id)) left.add(nameOf(item));
-        else join(item);
-        if (item.status !== "cancelled") stands.set(ref, item.id);
-        continue;
-      }
-      if (declined(title)) {
-        left.add(w("goalTurnedDown", { ticket: title }));
-        continue;
-      }
-      // The rules read the ticket as it would be filed, its kind of work included.
-      const [made] = (await this.recommended(projectId, { create: [{ ref, title, body, ...(workType ? { workType } : {}) }], add: [], waits: [], remove: [], retry: [] })).create;
-      const ticket = { ...made!, workType: made!.workType ?? ("coding" as const) };
-      const rule = ruleFor(rules, { title, labels: [], workType: ticket.workType, priority: 0 } as unknown as Item);
-      if (rule?.then.skip) person.add(`${title}: ${w("ruleSkipped", { name: rule.name })}`);
-      else if (full()) left.add(title);
-      else {
-        create.push({ ...ticket, body: `${body}\n\n${w("goalBody")}` });
+      if (!item) {
+        wanted.push({ ref, title, body, ...(workType ? { workType } : {}) });
         stands.set(ref, ref);
+        continue;
       }
+      if (over(item)) left.add(w(item.status === "done" ? "goalDone" : "goalCancelled", { ticket: nameOf(item) }));
+      else if (inRun.has(item.id)) left.add(nameOf(item));
+      else join(item);
+      if (item.status !== "cancelled") stands.set(ref, item.id);
     }
+    // The rules read each ticket as it would be filed, its kind of work included.
+    const create = (await this.recommended(projectId, { create: wanted, add: [], waits: [], remove: [], retry: [] })).create.flatMap((made) => {
+      const ticket = { ...made, workType: made.workType ?? ("coding" as const) };
+      const rule = ruleFor(rules, { title: ticket.title, labels: [], workType: ticket.workType, priority: 0 } as unknown as Item);
+      if (rule?.then.skip) person.add(`${ticket.title}: ${w("ruleSkipped", { name: rule.name })}`);
+      return rule?.then.skip ? [] : [{ ...ticket, body: `${ticket.body}\n\n${w("goalBody")}` }];
+    });
 
     const waits = reply.waits.map((wait) => ({ from: stands.get(wait.ticket) ?? named(wait.ticket)?.id ?? null, on: stands.get(wait.on) ?? named(wait.on)?.id ?? null }));
     const joins = (one: string) => add.has(one) || create.some((made) => made.ref === one);
-    /** Whether a ticket's wait would end by itself, bringing in what it waits on where nobody works on that. */
-    const lands = (on: string | null): boolean => {
+    const waitsOf = (one: string) => [...(items.get(projectId, one)?.blockedBy ?? []).filter((id) => items.get(projectId, id)), ...waits.filter((wait) => wait.from === one && wait.on !== one).map((wait) => wait.on)];
+    const factsOf = this.factsOf(shift, Date.now());
+    /** Whether a wait on this would end without anyone being asked to start it. */
+    const lands = (on: string | null, seen: readonly string[] = []): boolean => {
       if (on && joins(on)) return true;
       const item = on ? items.get(projectId, on) : null;
       if (!item) return false;
-      if (item.status === "done" || item.status === "cancelled") return true;
+      if (over(item)) return true;
+      if (item.kind === "epic" || seen.includes(item.id)) return false;
       const mine = inRun.get(item.id);
-      if (mine) return !["failed", "skipped", "needs-you"].includes(mine.state);
-      return item.status === "doing" || item.status === "verifying" || join(item);
+      if (!mine) return item.status === "doing" || item.status === "verifying";
+      if (mine.state === "queued") return waitsOf(item.id).every((id) => lands(id, [...seen, item.id]));
+      return mine.state === "done" || begunLands(mine, factsOf(item.id), shift.settings, shift.halt);
     };
-    // One that could not start stays out, and so does what waits on it: filed, it would only use up a round.
-    for (let settled = false; !settled; ) {
-      settled = true;
-      for (const one of [...create.map((made) => made.ref), ...add]) {
-        if (!joins(one)) continue;
-        const recorded = add.has(one) ? (items.get(projectId, one)?.blockedBy ?? []).filter((id) => items.get(projectId, id)) : [];
-        const before = add.size;
-        const starts = [...recorded, ...waits.filter((wait) => wait.from === one && wait.on !== one).map((wait) => wait.on)].every(lands);
-        if (add.size > before) settled = false;
-        if (starts) continue;
-        settled = false;
-        const at = create.findIndex((made) => made.ref === one);
-        if (at >= 0) left.add(create.splice(at, 1)[0]!.title);
-        else {
-          add.delete(one);
-          dropped.add(one);
-          left.add(nameOf(items.get(projectId, one)!));
-        }
-      }
+    const drop = (one: string) => {
+      const at = create.findIndex((made) => made.ref === one);
+      if (at >= 0) left.add(create.splice(at, 1)[0]!.title);
+      else if (add.delete(one)) left.add(nameOf(items.get(projectId, one)!));
+    };
+    const joining = () => [...add, ...create.map((made) => made.ref)];
+    // One that could not start stays out, and so does what waits on it: filed, it would only use up a round. Past what a round takes, the last goes first, and none that another waits on.
+    for (;;) {
+      const now = joining();
+      const early = now.find((one) => !waitsOf(one).every((on) => lands(on)));
+      const spare = now.length > ROUND_TICKETS ? ([...now].reverse().find((one) => !now.some((other) => other !== one && waitsOf(other).includes(one))) ?? now.at(-1)) : undefined;
+      const out = early ?? spare;
+      if (!out) break;
+      drop(out);
     }
-    const holds = waits.flatMap((wait) => (wait.from && wait.on && wait.from !== wait.on && joins(wait.from) ? [{ ticket: wait.from, on: wait.on }] : []));
+    const holds = waits.flatMap((wait) => (wait.from && wait.on && wait.from !== wait.on && joins(wait.from) && items.get(projectId, wait.on)?.kind !== "epic" ? [{ ticket: wait.from, on: wait.on }] : []));
     const bad = new Set(waitProblems(holds, {
       blockedBy: (one) => items.get(projectId, one)?.blockedBy ?? [],
       open: (one) => joins(one) || !["done", "cancelled"].includes(items.get(projectId, one)?.status ?? "done"),
@@ -1495,8 +1483,10 @@ export class NightShifts extends Service {
   /** The person's word on what the goal would add, for the lines they were shown and no other. */
   private afterWord(shift: NightShift, { lines, yes }: { lines: string[]; yes: boolean }, now: number): { shift: NightShift; steps: ShiftStep[] } {
     const asked = shift.goal?.asked;
-    if (!asked || shift.halt || asked.lines.join("\n") !== lines.join("\n")) return { shift, steps: [] };
-    if (yes) return this.replenish(shift, asked, asked, now);
+    if (!asked || asked.lines.join("\n") !== lines.join("\n")) return { shift, steps: [] };
+    if (yes && !shift.halt) return this.replenish(shift, asked, asked, now);
+    // Stopped after their yes: nothing joins any more, and the report says what the check found.
+    if (yes) return { shift: { ...shift, goal: { ...atWork(shift.goal!), checks: [...shift.goal!.checks, { at: now, verdict: "more", why: asked.why, added: [], person: asked.person, left: [...asked.left, ...asked.names] }] } }, steps: [] };
     const goal = concluded(shift.goal!, "declined", { ...asked, left: asked.names }, now);
     const titles = [...asked.create.map((made) => made.title), ...asked.add.flatMap((id) => this.home.items.get(shift.projectId, id)?.title ?? [])];
     return { shift: { ...shift, goal: { ...goal, declined: [...(goal.declined ?? []), ...titles] } }, steps: [] };

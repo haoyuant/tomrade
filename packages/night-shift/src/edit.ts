@@ -88,6 +88,6 @@ export function applyEdit(shift: NightShift, edit: ShiftEdit, now: number): { sh
     say("joined", t);
   }
   const { goal: before, ...run } = shift;
-  const goal = edit.goal === undefined || edit.goal === before?.text ? before : edit.goal === null ? undefined : newGoal(edit.goal, before?.looks);
+  const goal = edit.goal === undefined || edit.goal === before?.text ? before : edit.goal === null ? undefined : newGoal(edit.goal);
   return { shift: { ...run, ...(goal ? { goal } : {}), tickets, ...(removed.length ? { removed: [...new Set([...(shift.removed ?? []), ...removed])] } : {}) }, steps, stopping };
 }
