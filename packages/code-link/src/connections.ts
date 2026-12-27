@@ -210,7 +210,10 @@ export class Connections {
 
   /** The rows of the conversation a session is of, in any open project: its agent's own id says which, and without one the connection it was claimed over. */
   conversationOf(s: Speaker): Speaker[] {
-    if (s.externalId) return this.rowsOf(s.externalId);
+    if (s.externalId) {
+      const rows = this.rowsOf(s.externalId);
+      return rows.length ? rows : [s];
+    }
     return [s, ...[...this.claimedFor].filter(([, claimed]) => claimed.has(s.id)).flatMap(([connection]) => this.everClaimed(connection).filter((o) => !o.externalId))];
   }
 
@@ -218,16 +221,25 @@ export class Connections {
     return this.ctx.db.openIds().flatMap((projectId) => this.store.sessions(projectId, { externalId }));
   }
 
-  /** Who an agent's own id names: a session at work, else one that is over, else a thread of Tomrade's that never had one. */
-  private speakerOf(externalId: string): { projectId: string; id: string } | null {
-    const rows = this.rowsOf(externalId);
-    const row = rows.find((s) => s.state !== "ended" && s.state !== "lost") ?? rows[0];
-    if (row) return row;
-    for (const projectId of this.ctx.db.openIds()) {
-      const id = this.ctx.get("agent")?.store.threadsOfExternal(projectId, externalId)[0];
-      if (id) return { projectId, id };
-    }
-    return null;
+  /** The threads of Tomrade's an agent's own id is of, in any open project. */
+  threadsOf(externalId: string): { projectId: string; threadId: string }[] {
+    const store = this.ctx.get("agent")?.store;
+    return store ? this.ctx.db.openIds().flatMap((projectId) => store.threadsOfExternal(projectId, externalId).map((threadId) => ({ projectId, threadId }))) : [];
+  }
+
+  /** Who an agent's own id names: a session, else a thread of Tomrade's that never had one. */
+  private speakerOf(externalId: string): { projectId: string; sessionId: string } | null {
+    const row = this.rowsOf(externalId)[0];
+    if (row) return { projectId: row.projectId, sessionId: row.id };
+    const thread = this.threadsOf(externalId)[0];
+    return thread ? { projectId: thread.projectId, sessionId: thread.threadId } : null;
+  }
+
+  /** Whether an agent's own id is known for another conversation's than the one a thread's session runs. */
+  private isAnothers(externalId: string, session: SessionView): boolean {
+    if (!session.externalId || session.externalId === externalId) return false;
+    const threads = [...this.rowsOf(externalId), ...this.threadsOf(externalId)].map((s) => s.threadId);
+    return threads.length > 0 && !threads.includes(session.threadId);
   }
 
   boundAnywhere(sessionId: string): boolean {
@@ -323,17 +335,17 @@ export class Connections {
     // (`claude --continue` elsewhere): the conversation goes on in the session it had.
     if (p.hook_event_name !== "SessionEnd") this.continueEnded(agent, p.session_id);
     const mine = (projectId: string) => this.store.sessions(projectId, { live: true }).filter((s) => s.threadId === null && s.agent === agent && s.externalId === p.session_id);
-    // From a folder of no session or project: a worktree nobody named, or one Tomrade made, where its own runs speak
-    // too. Only what it is about to do with tickets is taken in, and no session is made.
+    // From a folder of no session or project, or of another's session: a worktree nobody named, or one Tomrade made,
+    // where its own runs speak too. Only what it is about to do with tickets is taken in, and no session is made.
     const announce = () => {
       const speaker = namesTicket(payload) ? this.speakerOf(p.session_id!) : null;
-      if (speaker) this.sessions.hearTickets(speaker.projectId, speaker.id, payload);
+      if (speaker) this.sessions.hearTickets({ ...speaker, aside: p.session_id! }, payload);
     };
     for (const [threadId, dir] of this.worktrees) {
       if (!within(path.resolve(dir))) continue;
       for (const projectId of this.ctx.db.openIds()) {
         const session = this.store.sessions(projectId, { live: true }).find((s) => s.threadId === threadId);
-        if (session) {
+        if (session && !this.isAnothers(p.session_id, session)) {
           this.heardHook(projectId, session.repoId, agent);
           return this.heard(projectId, session.id, payload);
         }
