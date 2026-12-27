@@ -12,7 +12,7 @@ import type { Author } from "@tomradex/domain";
 import type {} from "@tomradex/contributions";
 import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/tools";
-import { LONG_RESULT, compactList, defineTool, strictInput, type Tools } from "@tomradex/tools";
+import { LONG_RESULT, compactList, defineTool, strictInput, type CallIdentity, type Tools } from "@tomradex/tools";
 import { MCP_WORDS, type McpWords } from "./words.js";
 import { contract, errorMessage, localeOf, type McpReader } from "@tomradex/contracts";
 
@@ -232,6 +232,16 @@ const sessionIdOf = (req: express.Request): string | undefined => {
   const body = (req as { body?: { sessionId?: unknown } }).body;
   if (body && typeof body === "object" && typeof body.sessionId === "string") return body.sessionId;
   return typeof req.query?.sessionId === "string" ? req.query.sessionId : undefined;
+};
+
+const isId = (value: unknown): value is string => typeof value === "string" && !!value && value.length <= 200;
+
+/** Claude Code names the call as its hook did; Codex names the conversation as its hooks do. */
+const identityOf = (meta: Record<string, unknown> | undefined): { identity?: CallIdentity } => {
+  const use = meta?.["claudecode/toolUseId"];
+  if (isId(use)) return { identity: { use } };
+  const conversation = (meta?.["x-codex-turn-metadata"] as { session_id?: unknown } | null | undefined)?.session_id;
+  return isId(conversation) ? { identity: { conversation } } : {};
 };
 
 /**
@@ -533,14 +543,14 @@ export class Mcp extends Service implements McpReader {
    * A tool called as an MCP client would call it, for the `tomrade` command when the agent's MCP connection is
    * missing: as the run that holds `token` (only the tools that run is served), else as an outside client.
    */
-  async call(name: string, args: unknown, opts: { token?: string; projectId?: string; connection?: string } = {}): Promise<unknown> {
+  async call(name: string, args: unknown, opts: { token?: string; projectId?: string; connection?: string; conversation?: string } = {}): Promise<unknown> {
     const tools = this.tools;
     if (!tools) throw new Error("the MCP server needs the tools plugin");
     // A terminal left open after its run ended keeps the token in its environment: it calls as an outside client.
     const binding = opts.token ? this.bindings.get(opts.token) : undefined;
     if (!tools.served(binding ? "run" : "public").some((tool) => tool.name === name)) throw new Error(`Unknown tool: ${name}`);
     if (binding) return binding.execute(name, args);
-    const execute = () => tools.execute(name, args, { by: "ai:mcp", projectId: opts.projectId, ...(opts.connection ? { connection: opts.connection } : {}) });
+    const execute = () => tools.execute(name, args, { by: "ai:mcp", projectId: opts.projectId, ...(opts.connection ? { connection: opts.connection } : {}), ...(opts.conversation ? { identity: { shell: opts.conversation } } : {}) });
     const ended = opts.token ? this.outlived.get(opts.token) : undefined;
     return ended ? ended.within(execute) : execute();
   }
@@ -615,7 +625,7 @@ export class Mcp extends Service implements McpReader {
           const roots = server.server.getClientCapabilities()?.roots
             ? async () => (await server.server.listRoots(undefined, { signal: extra.signal })).roots.map((r) => fileURLToPath(r.uri))
             : undefined;
-          const execute = () => tools.execute(tool.name, args, { by: "ai:mcp", projectId: scope, signal: extra.signal, ...(extra.sessionId ? { connection: extra.sessionId, ...this.places.get(extra.sessionId) } : {}), ...(roots ? { roots } : {}) });
+          const execute = () => tools.execute(tool.name, args, { by: "ai:mcp", projectId: scope, signal: extra.signal, ...identityOf(extra._meta), ...(extra.sessionId ? { connection: extra.sessionId, ...this.places.get(extra.sessionId) } : {}), ...(roots ? { roots } : {}) });
           const result = textResult(await (ended ? ended.within(execute) : execute()), tool.whole);
           // Only after a call that wrote: the agent learns whether the write is still on this instance alone.
           if (storage && pid && mark !== null && storage.writeMark(pid) > mark) result.content.push(block(syncNote(storage.syncSummary(pid), this.config.instance)));

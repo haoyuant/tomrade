@@ -174,6 +174,18 @@ describe("tomrade claim, note, link, create, list and show", () => {
     expect(parseArgs(["show", "TOM-7", "--parallel"], noDir)).toEqual({ op: "bad", what: "--parallel" });
   });
 
+  it("says which conversation's shell it runs in, unless two agents' ids are there", async () => {
+    const sent = async (env: Record<string, string>) => {
+      const h = harness([() => json({ ok: true, text: "" })], { env: { PATH: "/usr/bin", ...env } });
+      await runCli(["claim", "TOM-7"], h.deps);
+      return (h.sent[0]!.body as { conversation?: string }).conversation;
+    };
+    expect(await sent({ CLAUDE_CODE_SESSION_ID: "c-1" })).toBe("c-1");
+    expect(await sent({ CODEX_THREAD_ID: "x-1" })).toBe("x-1");
+    expect(await sent({ CLAUDE_CODE_SESSION_ID: "c-1", CODEX_THREAD_ID: "x-1" })).toBeUndefined();
+    expect(await sent({})).toBeUndefined();
+  });
+
   it("asks Tomrade's ticket command with the folder and the session's token, and never starts Tomrade", async () => {
     const h = harness([() => json({ ok: true, text: "Claimed TOM-7 “Cart badge” (doing); work on branch tom-7/cart-badge.", result: { key: "TOM-7", branch: "tom-7/cart-badge" } })], { env: { PATH: "/usr/bin", TOMRADE_MCP_TOKEN: "tok" } });
     expect(await runCli(["claim", "TOM-7"], h.deps)).toBe(0);

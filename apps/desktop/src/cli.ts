@@ -256,7 +256,9 @@ export async function runCli(args: string[], deps: CliDeps): Promise<number> {
   if (command.op === "ticket") {
     // An agent asks this when its MCP connection is missing: it says Tomrade is not running rather than start it.
     const token = deps.env.TOMRADE_MCP_TOKEN?.trim();
-    const answer = await ask({ ...command.request, cwd, ...(token ? { token } : {}) }, false, "ticket");
+    // The agent's shell names the conversation; with one agent started from another's, both do, and neither tells.
+    const [conversation, other] = [deps.env.CLAUDE_CODE_SESSION_ID?.trim(), deps.env.CODEX_THREAD_ID?.trim()].filter(Boolean);
+    const answer = await ask({ ...command.request, cwd, ...(token ? { token } : {}), ...(conversation && !other ? { conversation } : {}) }, false, "ticket");
     if (!answer.ok) {
       deps.err(command.json && answer.result !== undefined ? JSON.stringify(answer.result, null, 2) : answer.text);
       return 1;

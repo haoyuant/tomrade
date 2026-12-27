@@ -38,6 +38,13 @@ export interface RunHandle {
   env?: Record<string, string>;
 }
 
+/**
+ * How a call says whose it is: the id its agent gave this very call, which its PreToolUse hook names too; the agent's
+ * own id of the conversation; or that id as the shell of a command has it, where it may be inherited or set by hand,
+ * and a Codex subagent's is its own.
+ */
+export type CallIdentity = { use: string } | { conversation: string } | { shell: string };
+
 export interface ToolInvocation {
   by: Author;
   /** The project the caller is scoped to; tools default their filters to it. */
@@ -52,6 +59,8 @@ export interface ToolInvocation {
    * whichever agent it is. Absent for calls made inside this process.
    */
   connection?: string;
+  /** Absent when the agent sends none, as most do not. */
+  identity?: CallIdentity;
   /** The herdr pane the outside client runs in, when its MCP request headers name one (`X-Tomrade-Herdr-Pane`). */
   pane?: string;
   /** The terminal app it runs in, as its headers name it (`X-Tomrade-Terminal`, or Windows Terminal by its session header). */

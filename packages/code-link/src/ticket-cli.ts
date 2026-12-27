@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { CliHandler } from "@tomradex/mcp";
 import { parseBranch } from "./keys.js";
-import { branchAt } from "./sessions.js";
+import { branchAt, isAgentId } from "./sessions.js";
 import type { SessionView } from "./store.js";
 import type { CodeWords } from "./words.js";
 
@@ -17,7 +17,7 @@ export interface TicketCliDeps {
   /** The command's calls on this ticket mean this session, as an MCP connection's would. */
   bind(projectId: string, connection: string, sessionId: string): void;
   /** `itemId`: the ticket the folder's branch names, for what is filed from there. */
-  call(name: string, args: Record<string, unknown>, opts: { token?: string; projectId?: string; connection?: string; itemId?: string }): Promise<unknown>;
+  call(name: string, args: Record<string, unknown>, opts: { token?: string; projectId?: string; connection?: string; conversation?: string; itemId?: string }): Promise<unknown>;
   words(): CodeWords;
 }
 
@@ -108,7 +108,8 @@ export function serveTicketCli(deps: TicketCliDeps): CliHandler {
     // A session Tomrade started carries its project and ticket in its token; any other is placed by its folder.
     const projectId = projectAt(cwd) ?? undefined;
     if (!token && !projectId) return { ok: false, text: w("cliNoProject") };
-    const scoped = { ...(token ? { token } : {}), ...(projectId ? { projectId } : {}) };
+    const conversation = isAgentId(request.conversation) ? request.conversation : undefined;
+    const scoped = { ...(token ? { token } : {}), ...(projectId ? { projectId } : {}), ...(conversation ? { conversation } : {}) };
     const call = (name: string, args: Record<string, unknown>, connection?: string, itemId?: string | null) => deps.call(name, args, { ...scoped, ...(connection ? { connection } : {}), ...(itemId ? { itemId } : {}) });
     /** For note and link: the ticket by key, or the token's own; with a key, as the session that claimed it. */
     const ticketCall = async (name: string, args: Record<string, unknown>) => {
