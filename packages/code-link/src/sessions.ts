@@ -39,7 +39,7 @@ const NO_TICKET_TOOL = /(?:^|[_.:/])work_without_ticket$/;
 const CLAIM_COMMAND = /(?:^|[\s;&|(`])tomrade(?:\.cmd)?\s+claim\s+(?:-\S+\s+)*([A-Za-z][A-Za-z0-9]*-\d+)\b/;
 const FILE_TOOL = /(?:^|[_.:/])create_item$/;
 const EDIT_TOOL = /(?:^|[_.:/])update_item$/;
-/** The same for update_item: longer, for the agent may first ask the person for leave to call it. A create_item is remembered as long, vouching for nothing. */
+/** The same for update_item: longer, for the agent may first ask the person for leave to call it. A create_item is remembered as long, though it vouches for its call no longer than a claim does. */
 const EDIT_HEARD_MS = 10 * 60 * 1000;
 /** The tools that hand over the ticket they name, its text with it, and the command that shows one. */
 const TICKET_TOOL = /(?:^|[_.:/])(?:get_item|update_item|change_status|claim_ticket|submit_delivery|review_delivery|add_delivery_resource)$/;

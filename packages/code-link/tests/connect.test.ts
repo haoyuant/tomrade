@@ -1269,6 +1269,14 @@ describe("a ticket an agent files for itself", () => {
         }
       });
 
+      it("aside in another's worktree, what a conversation files counts what its connection read all the same", async () => {
+        const { sent, own, works, say, run, files } = await aside(null);
+        works("cli-writer", own.id);
+        await run("get_item", { id: sent.key }, "conn-a");
+        await say("create_item", { title: "Found there" });
+        expect(await files("Found there", "conn-a")).toBe(true);
+      });
+
       it.each(["conn-a", "conn-b"])("what it read in a project other than the one that holds its row counts too, filing over %s", async (connection) => {
         const { ctx, items, outside, say, run, files } = await aside("over");
         const other = ctx.projects.create({ name: "Other", keyPrefix: "OTH" });
