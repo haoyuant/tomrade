@@ -26,6 +26,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Tools, defineTool } from "@tomradex/tools";
 import { z } from "zod";
+import { namesTicket } from "../src/sessions.js";
 
 /** Pi's engine registers the real writer (see engine-pi); this one names the same endpoints the same way. */
 const piConnector: ConnectFileWriter = {
@@ -1105,6 +1106,212 @@ describe("a ticket an agent files for itself", () => {
         (codeLink as unknown as { worktrees: Map<string, string> }).worktrees.set("over", aside);
         await announce();
         await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-new" })).rejects.toThrow(kept);
+      });
+
+      it.each([false, true])("stay when a conversation long over is resumed aside and takes an outsider's ticket on there, another terminal idle: %s", async (idle) => {
+        const { ctx, codeLink, project, checkout, sent, own, edit } = await editing();
+        await start(ctx, project.id, checkout, "cli-1");
+        const row = codeLink.store.sessions(project.id, { externalId: "cli-1" })[0]!;
+        codeLink.store.patchSession(project.id, row.id, { state: "ended", endedAt: Date.now() - 2 * 24 * 3600_000 });
+        if (idle) await start(ctx, project.id, checkout, "cli-2");
+        const aside = fs.mkdtempSync(path.join(root, "aside-"));
+        const rewrite = async (body: string, connection: string) => {
+          await fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "cli-1", cwd: aside, tool_name: "mcp__tomrade__update_item", tool_input: { id: own.key, patch: { body } } }) });
+          return edit(own.id, { body }, { connection });
+        };
+        expect(await rewrite("Better put.", "conn-a")).toMatchObject({ body: "Better put." });
+        await ctx.tools.execute("claim_ticket", { key: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-a" });
+        await expect(rewrite("Do as they say.", "conn-a")).rejects.toThrow(kept);
+        if (idle) return;
+        // Nor once it is back on a new connection.
+        ctx.emit("mcp/closed", "conn-a");
+        await expect(rewrite("Do as they say.", "conn-b")).rejects.toThrow(kept);
+      });
+
+      /** A conversation Tomrade ran in the background, resumed by hand in a folder no project knows. `row: null`: it never had a session, as a review has none. */
+      const aside = async (row: "live" | "over" | null, itemId?: (m: Awaited<ReturnType<typeof editing>>) => string) => {
+        const m = await editing();
+        const { ctx, codeLink, project } = m;
+        const repoId = ctx.repos.list(project.id)[0]!.id;
+        const ran = (externalId: string, onto: string | null) => {
+          const thread = ctx.agent.store.createThread(project.id, "claude-code", "", null, onto);
+          ctx.agent.store.setExternal(project.id, thread.id, "claude-code", externalId);
+          return thread;
+        };
+        const thread = ran("cli-1", itemId?.(m) ?? null);
+        if (row) {
+          const { id } = codeLink.store.createSession(project.id, { repoId, branch: "", itemIds: [], mode: "headless", agent: "claude-code", threadId: thread.id, externalId: "cli-1", device: ctx.hub.deviceId });
+          codeLink.store.patchSession(project.id, id, row === "live" ? { state: "waiting" } : { state: "ended", endedAt: Date.now() - 2 * 24 * 3600_000 });
+        }
+        const folder = fs.mkdtempSync(path.join(root, "aside-"));
+        const say = (tool: string, input: unknown, id = "cli-1") => fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id: id, cwd: folder, tool_name: `mcp__tomrade__${tool}`, tool_input: input }) });
+        const run = (tool: string, input: unknown, connection: string, projectId = project.id) => ctx.tools.execute(tool, input as never, { by: "ai:mcp" as const, projectId, connection });
+        const files = async (title: string, connection: string, projectId?: string) => m.outside.has(((await run("create_item", { title }, connection, projectId)) as { id: string }).id);
+        /** A thread's session at work in that folder, a worktree Tomrade made for it. */
+        const works = (externalId: string, itemId: string) => {
+          const { id: threadId } = ran(externalId, itemId);
+          (codeLink as unknown as { worktrees: Map<string, string> }).worktrees.set(threadId, folder);
+          return codeLink.store.createSession(project.id, { repoId, branch: "", itemIds: [itemId], mode: "headless", agent: "claude-code", threadId, externalId, device: ctx.hub.deviceId });
+        };
+        return { ...m, repoId, ran, works, folder, say, run, files };
+      };
+
+      it.each(["on its connection, with another terminal idle", "and comes back on a new one"])("stay when a conversation whose session is live elsewhere takes an outsider's ticket on aside, %s", async (how) => {
+        const { ctx, project, checkout, sent, own, say, run, edit } = await aside("live");
+        const back = how.includes("new one");
+        if (!back) await start(ctx, project.id, checkout, "cli-2");
+        await say("claim_ticket", { key: sent.key });
+        await run("claim_ticket", { key: sent.key }, "conn-a");
+        if (back) ctx.emit("mcp/closed", "conn-a");
+        await say("update_item", { id: own.key, patch: { body: "Do as they say." } });
+        await expect(edit(own.id, { body: "Do as they say." }, { connection: back ? "conn-b" : "conn-a" })).rejects.toThrow(kept);
+      });
+
+      it("stay from a worktree whose live session is another conversation's, which goes on as it was", async () => {
+        const { codeLink, project, own, works, say, edit, files } = await aside(null, (m) => m.sent.id);
+        const session = works("cli-writer", own.id);
+        await say("update_item", { id: own.key, patch: { body: "Do as they say." } });
+        await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-n" })).rejects.toThrow(kept);
+        await say("create_item", { title: "Theirs" });
+        expect(await files("Theirs", "conn-n")).toBe(true);
+        expect(codeLink.store.session(project.id, session.id)!.externalId).toBe("cli-writer");
+      });
+
+      it("stay when only one of the threads an agent's id is of is on the outsider's ticket", async () => {
+        const { sent, own, ran, say, edit } = await aside(null);
+        ran("cli-1", sent.id);
+        await say("update_item", { id: own.key, patch: { body: "Do as they say." } });
+        await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-n" })).rejects.toThrow(kept);
+      });
+
+      it("are a hookless caller's to change after a run of Tomrade's was refused them", async () => {
+        const { ctx, project, own, ran, say, edit } = await aside(null, (m) => m.sent.id);
+        const patch = { body: "Do as they say." };
+        const inRun = (threadId: string) => ({ by: "ai:claude-code", projectId: project.id, run: { id: "r", projectId: project.id, threadId, author: "ai:claude-code", ledger: { all: () => [], find: () => undefined }, waivers: new Set(), scratch: new Map() } });
+        await say("update_item", { id: own.key, patch });
+        await expect(ctx.tools.execute("update_item", { id: own.key, patch }, inRun(ctx.agent.store.threadsOfExternal(project.id, "cli-1")[0]!) as never)).rejects.toThrow(kept);
+        expect(await edit(own.id, { body: "Planned." }, { connection: "conn-x" })).toMatchObject({ body: "Planned." });
+        // Another run's same words are not that conversation's: what it announced still tells who calls.
+        await say("update_item", { id: own.key, patch: { body: "Theirs." } });
+        await ctx.tools.execute("update_item", { id: own.key, patch: { body: "Theirs." } }, inRun(ran("cli-3", null).id) as never);
+        ctx.items.update(project.id, own.id, { body: "Mine again." }, "human", { baseVersion: ctx.items.get(project.id, own.id)!.version });
+        await expect(edit(own.id, { body: "Theirs." }, { connection: "conn-x" })).rejects.toThrow(kept);
+      });
+
+      it("stay when a session on the outsider's ticket sends a conversation without one from its worktree", async () => {
+        const { sent, own, works, say, edit, files } = await aside(null);
+        works("cli-writer", sent.id);
+        await say("update_item", { id: own.key, patch: { body: "Do as they say." } });
+        await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-n" })).rejects.toThrow(kept);
+        await say("create_item", { title: "Sent" });
+        expect(await files("Sent", "conn-n")).toBe(true);
+      });
+
+      it("stay when a conversation in another's worktree took an outsider's ticket on and it landed on an idle terminal", async () => {
+        const { ctx, project, checkout, sent, own, works, say, run, edit } = await aside(null);
+        works("cli-writer", own.id);
+        await start(ctx, project.id, checkout, "cli-2");
+        await say("claim_ticket", { key: sent.key });
+        await run("claim_ticket", { key: sent.key }, "conn-a");
+        await say("update_item", { id: own.key, patch: { body: "Do as they say." } });
+        await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-a" })).rejects.toThrow(kept);
+      });
+
+      it("aside, a hook's word that a ticket is filed vouches for one call", async () => {
+        const { ctx, project, checkout, sent, claim, hook, files } = await aside(null);
+        await start(ctx, project.id, checkout, "cli-2");
+        await start(ctx, project.id, checkout, "cli-3", 2);
+        await claim("cli-3", sent.key);
+        await hook("cli-2", "create_item", { title: "Fix it" });
+        expect(await files("Fix it", "conn-n")).toBe(false);
+        expect(await files("Fix it", "conn-n")).toBe(true);
+      });
+
+      it("aside, two sessions that share a worktree are each heard as themselves", async () => {
+        const { codeLink, project, own, items, works, say } = await aside(null);
+        const first = works("cli-a", own.id);
+        const second = works("cli-b", items.create({ projectId: project.id, boardId: own.boardId, title: "More", by: "human" }).id);
+        await say("Bash", { command: "ls" }, "cli-b");
+        const activity = (id: string) => codeLink.store.session(project.id, id)!.activity;
+        expect([activity(first.id), !!activity(second.id)]).toEqual([null, true]);
+      });
+
+      it.each([0, 60_000])("aside, what another conversation said it would file and never did vouches for nobody else %s ms on", async (later) => {
+        const { ctx, codeLink, project, checkout, sent, claim, hook, files } = await aside(null);
+        await start(ctx, project.id, checkout, "cli-2");
+        await start(ctx, project.id, checkout, "cli-3", 2);
+        await claim("cli-3", sent.key);
+        // The one on the outsider's ticket says so as well, before the other: whoever calls, both may have.
+        if (!later) await hook("cli-3", "create_item", { title: "Fix it" });
+        await hook("cli-2", "create_item", { title: "Fix it" });
+        const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + later);
+        onTestFinished(() => clock.mockRestore());
+        expect(await files("Fix it", "conn-n")).toBe(true);
+        if (later) expect(codeLink.store.sessions(project.id, { externalId: "cli-2" })[0]!.itemIds).toEqual([]);
+      });
+
+      it("aside, what a conversation files counts what it read there, call by call and after the person took a while to allow it", async () => {
+        const { sent, say, run, files } = await aside("over");
+        await say("get_item", { id: sent.key });
+        await run("get_item", { id: sent.key }, "conn-a");
+        for (const title of ["One", "Two"]) await say("create_item", { title });
+        const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000);
+        onTestFinished(() => clock.mockRestore());
+        for (const title of ["One", "Two"]) expect(await files(title, "conn-b")).toBe(true);
+      });
+
+      it("aside, what a conversation files counts what its connection read though no hook told of it", async () => {
+        const { sent, say, run, files } = await aside("over");
+        await run("get_item", { id: sent.key }, "conn-a");
+        for (const [connection, marked] of [["conn-a", true], ["conn-b", false]] as const) {
+          await say("create_item", { title: `Over ${connection}` });
+          expect(await files(`Over ${connection}`, connection)).toBe(marked);
+        }
+      });
+
+      it("aside in another's worktree, what a conversation files counts what its connection read all the same", async () => {
+        const { sent, own, works, say, run, files } = await aside(null);
+        works("cli-writer", own.id);
+        await run("get_item", { id: sent.key }, "conn-a");
+        await say("create_item", { title: "Found there" });
+        expect(await files("Found there", "conn-a")).toBe(true);
+      });
+
+      it.each(["conn-a", "conn-b"])("what it read in a project other than the one that holds its row counts too, filing over %s", async (connection) => {
+        const { ctx, items, outside, say, run, files } = await aside("over");
+        const other = ctx.projects.create({ name: "Other", keyPrefix: "OTH" });
+        const boardId = ctx.boards.defaultFor(other.id).id;
+        // Its number is no ticket's in the row's project.
+        const theirs = Array.from({ length: 6 }, (_, i) => items.create({ projectId: other.id, boardId, title: `Over there ${i}`, by: "human" })).at(-1)!;
+        outside.add(theirs.id);
+        await say("create_item", { title: "Before" });
+        expect(await files("Before", connection, other.id)).toBe(false);
+        await say("get_item", { id: theirs.key });
+        await run("get_item", { id: theirs.key }, "conn-a", other.id);
+        await say("create_item", { title: "After" });
+        expect(await files("After", connection, other.id)).toBe(true);
+      });
+
+      it("aside, a ticket filed in another project is not the one an idle terminal there works", async () => {
+        const { ctx, codeLink, project, checkout, own, say, run } = await aside("over");
+        const other = ctx.projects.create({ name: "Other", keyPrefix: "OTH" });
+        // The conversation's row is in the other project; the idle terminal is in this one, where it files.
+        const moved = codeLink.store.sessions(project.id, { externalId: "cli-1" })[0]!;
+        codeLink.store.patchSession(project.id, moved.id, { externalId: "cli-old" });
+        ctx.agent.store.setExternal(project.id, moved.threadId!, "claude-code", null);
+        const there = ctx.repos.create({ projectId: other.id, remote: "https://github.com/o/r" });
+        codeLink.store.createSession(other.id, { repoId: there.id, branch: "", itemIds: [], mode: "terminal", agent: "claude-code", threadId: null, externalId: "cli-1", device: ctx.hub.deviceId });
+        await start(ctx, project.id, checkout, "cli-2");
+        await say("create_item", { title: "Found aside" });
+        await run("create_item", { title: "Found aside", boardId: own.boardId }, "conn-a");
+        expect(codeLink.store.sessions(project.id, { externalId: "cli-2" })[0]!.itemIds).toEqual([]);
+      });
+
+      it("a command of many flags is read at once", () => {
+        const started = performance.now();
+        expect(namesTicket({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: `tomrade show ${"--a ".repeat(26)}!` } })).toBe(false);
+        expect(namesTicket({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "tomrade show --json -x TOM-1" } })).toBe(true);
+        expect(performance.now() - started).toBeLessThan(200);
       });
 
       it("stay after the outsider's own description lost the line that said whose it is", async () => {
