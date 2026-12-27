@@ -52,7 +52,8 @@ jobs:
     # Only the Mac apps need a Mac, to sign and notarize: hosted ones run short,
     # and a job that gets none in 15 minutes is cancelled.
     runs-on: ${{ matrix.os }}
-    environment: release
+    # The signing secrets reach only the builds that sign.
+    environment: ${{ startsWith(matrix.slug, 'mac-') && 'release' || '' }}
     timeout-minutes: 60
     env:
       # The Windows build's makensis, Linux's like the Mac's, aborts on an include

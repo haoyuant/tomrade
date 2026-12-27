@@ -34,6 +34,8 @@ overrides:
 # whether the character is a word separator, so a full-width mark never ended a word there.
 # The Windows installer counts Tomrade's running processes with .Count, which Windows
 # PowerShell leaves empty for a single one: a lone pty host or Pi was never closed.
+# On Linux electron-builder runs Wine to write the uninstaller; it now reads it out
+# of the installer as it does on a Mac.
 patchedDependencies:
   '@xterm/addon-webgl@0.18.0': patches/@xterm__addon-webgl@0.18.0.patch
   '@xterm/xterm@5.5.0': patches/@xterm__xterm@5.5.0.patch

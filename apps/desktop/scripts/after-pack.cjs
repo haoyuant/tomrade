@@ -13,7 +13,7 @@
 // electron-builder leaves every .d.ts out of node_modules, the plugin SDK's
 // too; Plugin Studio hands the agent its contract.d.ts, so it is copied back.
 //
-// None keeps the agent SDK's Claude Code (~190 MB, musl builds included): the
+// None keeps the agent SDK's Claude Code (~190 MB a build): the
 // engine always passes the person's own CLI as pathToClaudeCodeExecutable, and
 // the SDK reads its bundled copy only without one.
 //
