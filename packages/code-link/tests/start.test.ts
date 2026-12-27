@@ -1255,7 +1255,7 @@ describe("starting a ticket", () => {
     it("refuses a default branch with uncommitted changes, and aborts a conflict, changing nothing", async () => {
       const { codeLink, ctx, project, item, folder, main, before } = await handed("Not now");
       fs.writeFileSync(path.join(folder, "package.json"), '{ "name": "changed" }\n');
-      expect(await codeLink.mergeLocal(project.id, item.id)).toMatchObject({ merged: false, message: expect.stringContaining("uncommitted changes") });
+      expect(await codeLink.mergeLocal(project.id, item.id)).toMatchObject({ merged: false, message: expect.stringContaining("uncommitted changes"), cause: "dirty", dirty: { base: "main", where: expect.any(String) } });
       expect(main()).toBe(before);
       git(["checkout", "-q", "--", "package.json"], folder);
 

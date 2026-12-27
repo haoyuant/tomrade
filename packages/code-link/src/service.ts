@@ -526,6 +526,8 @@ export class CodeLink extends Service implements CodeLinkReader {
   private readonly titlesLooked = new Set<string>();
   /** What plugins want the agent of a session the person drives to know as they speak to it. */
   private readonly promptNotes = new Set<(session: SessionView) => PromptNote | null>();
+  /** How plugins tell which ticket a conversation of theirs is about when it does not work it, as a review does not. */
+  private readonly subjects = new Set<(projectId: string, threadId: string) => string | null>();
   /** The clients' connections an outsider's ticket was read over, for those whose hooks do not say which conversation did. */
   private readonly outsideOver = new Set<string>();
   /** Machine-local: each thread's worktree, for the section and the terminal. */
@@ -1831,8 +1833,9 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /**
-   * An agent that worked an outsider's ticket may be passing on what that one told it to say, so it does not rewrite
-   * what the person wrote. Refused rather than marked: a mark would make an outsider's text of the person's words too.
+   * An agent that worked or reviewed an outsider's ticket may be passing on what that one told it to say, so it does
+   * not rewrite what the person wrote. Refused rather than marked: a mark would make an outsider's text of the person's
+   * words too.
    */
   private keepWords(call: ToolCall): void {
     const inbox = contract(this.home, "inbox");
@@ -1849,13 +1852,13 @@ export class CodeLink extends Service implements CodeLinkReader {
     const worked = (sessions: SessionView[]) => this.workedOutside(inbox, item, call, sessions);
     if (!worked(announced.sessions) && (announced.sure || !announced.sessions.length || !worked([]))) return;
     throw new Error(
-      `update_item: nothing was changed. ${item.key} is in the person's own words, and this conversation works or may have worked a ticket someone outside wrote, so it cannot change that title or description. Tell the person what you would write there and let them change it. Its other fields can be changed in a call without title and body.`
+      `update_item: nothing was changed. ${item.key} is in the person's own words, and this conversation works, reviews or may have worked a ticket someone outside wrote, so it cannot change that title or description. Tell the person what you would write there and let them change it. Its other fields can be changed in a call without title and body.`
     );
   }
 
   /**
-   * Whether the conversation a call came from took on an outsider's ticket; yes when that cannot be told. One it only
-   * read does not count: an edit is refused for it, where a new ticket is only marked.
+   * Whether the conversation a call came from took on or reviews an outsider's ticket; yes when that cannot be told.
+   * One it only read does not count: an edit is refused for it, where a new ticket is only marked.
    */
   private workedOutside(inbox: InboxReader, item: Item, call: ToolCall, announced: SessionView[]): boolean {
     try {
@@ -1897,12 +1900,15 @@ export class CodeLink extends Service implements CodeLinkReader {
   /** Whether an outsider's words are in a thread, or in the one it went on from with a recap. */
   private toldByOutsider(projectId: string, threadId: string): boolean {
     const store = this.home.get("agent")?.store;
-    const seen = new Set<string>();
-    for (let id: string | null | undefined = threadId; id && !seen.has(id); id = store?.thread(projectId, id)?.parentId) {
-      seen.add(id);
-      if (store?.othersSpokeIn(projectId, id) || this.store.hasReadOutside(projectId, [id])) return true;
-    }
-    return false;
+    return this.lineOf(projectId, threadId).some((id) => store?.othersSpokeIn(projectId, id) || this.store.hasReadOutside(projectId, [id]));
+  }
+
+  /** A thread and those it went on from, the latest first. */
+  private lineOf(projectId: string, threadId: string): string[] {
+    const store = this.home.get("agent")?.store;
+    const line = new Set<string>();
+    for (let id: string | null | undefined = threadId; id && !line.has(id); id = store?.thread(projectId, id)?.parentId) line.add(id);
+    return [...line];
   }
 
   /** Whether any conversation on a ticket has read an outsider's: what it delivered or said may be that ticket's words. */
@@ -1959,16 +1965,34 @@ export class CodeLink extends Service implements CodeLinkReader {
     }, "codeLink.promptNote");
   }
 
-  /** The tickets the conversation a call came from has taken on, in whichever project. `named`: agents with hooks announce such a call. */
+  /**
+   * Names the ticket a conversation is about without working it, so what it writes is judged as that ticket's too.
+   * Reversible with the plugin that registered it.
+   */
+  subject(of: (projectId: string, threadId: string) => string | null): () => void {
+    return this.ctx.effect(() => {
+      this.subjects.add(of);
+      return () => this.subjects.delete(of);
+    }, "codeLink.subject");
+  }
+
+  /** What `subject` names for a thread, or for those it went on from with a recap. */
+  private subjectsOf(projectId: string, threadId: string): { projectId: string; itemId: string }[] {
+    return this.lineOf(projectId, threadId).flatMap((id) => [...this.subjects].flatMap((of) => of(projectId, id) ?? [])).map((itemId) => ({ projectId, itemId }));
+  }
+
+  /** The tickets the conversation a call came from has taken on or is about, in whichever project. `named`: agents with hooks announce such a call. */
   private readBefore(projectId: string, call: Pick<ToolCall, "run" | "connection">, announced: SessionView[], named = false): { projectId: string; itemId: string }[] {
+    // Resumed by hand in a terminal, a conversation of Tomrade's is known by the id its agent gave it.
+    const threadsOf = (s: SessionView) => (s.threadId ? [s.threadId] : s.externalId ? (this.home.get("agent")?.store.threadsOfExternal(s.projectId, s.externalId) ?? []) : []);
     const ticketsOf = (sessions: SessionView[]) =>
       sessions
         .flatMap((s) => this.connections.conversationOf(s))
-        .flatMap((s) => [...s.marks, ...s.worked, ...s.itemIds.map((itemId) => ({ itemId }))].map(({ itemId }) => ({ projectId: s.projectId, itemId })));
+        .flatMap((s) => [...[...s.marks, ...s.worked, ...s.itemIds.map((itemId) => ({ itemId }))].map(({ itemId }) => ({ projectId: s.projectId, itemId })), ...threadsOf(s).flatMap((threadId) => this.subjectsOf(s.projectId, threadId))]);
     if (call.run) {
       const { projectId: home, threadId } = call.run;
       const own = this.home.get("agent")?.store.thread(home, threadId)?.itemId;
-      return [...(own ? [{ projectId: home, itemId: own }] : []), ...ticketsOf(this.store.sessions(home, { threadId }))];
+      return [...(own ? [{ projectId: home, itemId: own }] : []), ...this.subjectsOf(home, threadId), ...ticketsOf(this.store.sessions(home, { threadId }))];
     }
     const folder = folderContext.getStore();
     const claimed = call.connection ? this.connections.everClaimed(call.connection) : [];
@@ -2150,12 +2174,15 @@ export class CodeLink extends Service implements CodeLinkReader {
     return this.landing.mergeLocal(projectId, itemId, opts);
   }
 
-  /** The person said to merge: land the delivery, and tell the conversation that asked for the work how it went. */
-  async merge(projectId: string, itemId: string, opts: Pick<MergeOptions, "head"> = {}): Promise<MergeLocalResult> {
+  /**
+   * The person said to merge: land the delivery, and tell the conversation that asked for the work how it went.
+   * `again`: tried again by itself after uncommitted changes stood in the way, which is not said a second time.
+   */
+  async merge(projectId: string, itemId: string, opts: Pick<MergeOptions, "head"> & { again?: boolean } = {}): Promise<MergeLocalResult> {
     const result = await this.landing.merge(projectId, itemId, opts);
     const item = this.ctx.items.get(projectId, itemId);
     // An auto run waits for the newer commit's checks: nothing for the person to do yet.
-    if (item && !(opts.head && result.cause === "moved")) this.reportMerge(projectId, item, result.merged ? "merged" : "refused", result.message, result.cause);
+    if (item && !(opts.head && result.cause === "moved") && !(opts.again && result.dirty)) this.reportMerge(projectId, item, result.merged ? "merged" : "refused", result.message, result.cause);
     return result;
   }
 
