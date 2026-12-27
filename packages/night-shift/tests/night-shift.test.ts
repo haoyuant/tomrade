@@ -536,14 +536,31 @@ describe("a merge that uncommitted changes stand in the way of", () => {
   });
 
   it("says why anew when something else then stands in the way", async () => {
-    const { t, told, now } = await held();
-    try {
-      t.code.checks = "failed";
-      await t.s.tick(Date.now() + 40_000);
-      expect(now().tickets[0]).toMatchObject({ merge: "refused", why: { kind: "checks-failed" } });
-      expect(told.flatMap((x) => x.notices.map((n) => n.kind)).filter((kind) => kind === "refused")).toHaveLength(2);
-    } finally {
-      await t.ctx.fiber.dispose();
+    for (const why of ["checks-failed", "conflict-unresolved", "merge-conflict"]) {
+      const { t, told, now } = await held({ maxMinutes: 60 });
+      try {
+        let at = Date.now() + 40_000;
+        if (why === "checks-failed") t.code.checks = "failed";
+        else {
+          t.code.changes = false;
+          t.code.conflicts = 1;
+          t.code.resolveFails = true;
+        }
+        if (why === "merge-conflict") {
+          // the run's time is up while a review of it goes on
+          let review: Record<string, unknown> = { state: "waiting", queued: false };
+          t.ctx.provide("changeReview", { standing: async () => review } as never);
+          await t.s.tick(at);
+          review = { state: "clear", head: null };
+          at += 61 * 60_000;
+        }
+        await t.s.tick(at);
+        expect(now().tickets[0]).toMatchObject({ merge: "refused", why: { kind: why } });
+        expect(told.flatMap((x) => x.notices.map((n) => n.kind)).filter((kind) => kind === "refused"), why).toHaveLength(2);
+        expect(told.at(-1)!.stuck).not.toBeNull();
+      } finally {
+        await t.ctx.fiber.dispose();
+      }
     }
   });
 });

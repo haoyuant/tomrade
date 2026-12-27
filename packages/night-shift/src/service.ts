@@ -1805,7 +1805,8 @@ export class NightShifts extends Service {
 
   /** One trip back to its agent, in the place the shift runs; what depends on the ticket keeps waiting meanwhile. */
   private async resolveConflict(shift: NightShift, ticket: ShiftTicket, message: string, now: number): Promise<NightShift> {
-    const patch = (fields: Partial<ShiftTicket>): ShiftTicket[] => shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, ...fields } : t));
+    // A conflict is news, whatever held the merge up before.
+    const patch = (fields: Partial<ShiftTicket>): ShiftTicket[] => shift.tickets.map((t) => (t.itemId === ticket.itemId ? { ...t, dirtyTold: undefined, ...fields } : t));
     const unresolved = (): NightShift => ({ ...shift, failStreak: shift.failStreak + 1, tickets: patch({ state: "needs-you", merge: "refused", mergeAt: null, conflictRetried: true, why: { kind: "conflict-unresolved" } }) });
     if (ticket.conflictRetried) return unresolved();
     const { how } = await this.how(shift, ticket);
