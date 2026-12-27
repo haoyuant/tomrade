@@ -187,6 +187,45 @@ describe("the look back over the store", () => {
   });
 });
 
+describe("the last thing an agent said on a ticket", () => {
+  it("is read whole from the panel's thread or a terminal's record, on that ticket alone, and falls back to the line kept", async () => {
+    const { ctx, items, project, board } = await fresh();
+    ctx.db.migrate("code_link", MIGRATIONS, { tables: TABLES });
+    const store = new CodeLinkStore(ctx.db);
+    const [a, b, c, d] = ["A", "B", "C", "D"].map((title) => items.create({ projectId: project.id, boardId: board.id, title, by: "human" }).id) as [string, string, string, string];
+    const mk = (itemId: string, over: { threadId?: string; externalId?: string; summary?: string }) => {
+      const s = store.createSession(project.id, { repoId: "r", branch: "b", itemIds: [itemId], mode: over.threadId ? "headless" : "terminal", agent: "claude-code", threadId: over.threadId ?? null, device: "d", ...(over.externalId ? { externalId: over.externalId } : {}) });
+      if (over.summary) store.patchSession(project.id, s.id, { summary: over.summary });
+      return store.session(project.id, s.id)!;
+    };
+    const report = `Delivered.\n${"x".repeat(6000)}\nℹ pass 3`;
+    const message = (seq: number, block: ThreadMessage["block"]): ThreadMessage => ({ id: `m${seq}`, threadId: "t-a", seq, role: "agent", block, runId: null, at: seq });
+    const thread = [message(1, { type: "text", text: "First a look." }), message(2, { type: "trace", tool: "bash", args: { command: "npm test" }, ok: true, summary: "", ms: 1 }), message(3, { type: "text", text: report }), message(4, { type: "changes", runId: "r", count: 0, items: [] } as never)];
+    ctx.provide("agent", { store: { messages: (_projectId: string, threadId: string) => (threadId === "t-a" ? thread : []), thread: () => null } } as never);
+    mk(a, { threadId: "t-a", summary: "Delivered." });
+    const terminal = mk(b, { externalId: "cc-b", summary: "Done." });
+    const at = terminal.startedAt;
+    store.patchSession(project.id, terminal.id, { marks: [...terminal.marks, { itemId: c, at: at + 50 }], worked: [{ itemId: c, delivery: 1 }] });
+    mk(d, { externalId: "cc-gone", summary: "The line kept" });
+    const records: Record<string, RecordLine[]> = { [terminal.id]: [ag("Looking", at + 10), tool("Bash · npm test", at + 20), ag("B is done:", at + 30), ag("ℹ pass 1", at + 31), me("Now C", at + 60), ag("C is done", at + 70)] };
+    const review = new Review({ ctx, store, read: (_projectId, id) => (records[id] ? { lines: records[id], cut: false } : null), recorded: async () => false });
+
+    expect(review.lastWord(project.id, a)).toBe(report);
+    expect(review.lastWord(project.id, b)).toBe("B is done:\n\nℹ pass 1");
+    expect(review.lastWord(project.id, c)).toBe("C is done");
+    // the line kept of a session that moved on is not about the ticket it left
+    delete records[terminal.id];
+    expect(review.lastWord(project.id, b)).toBe("Done.");
+    expect(review.lastWord(project.id, c)).toBeNull();
+    expect(review.lastWord(project.id, d)).toBe("The line kept");
+    // a newer session that has said nothing yet hides nothing
+    store.patchSession(project.id, mk(d, { externalId: "cc-new" }).id, {});
+    expect(review.lastWord(project.id, d)).toBe("The line kept");
+    expect(review.lastWord(project.id, "nobody")).toBeNull();
+    await ctx.fiber.dispose();
+  });
+});
+
 describe("a conversation that went on in a terminal", () => {
   it("leads a record begun afresh there with what the panel said first, and leaves a resumed one as its record reads", async () => {
     const { ctx, project } = await fresh();

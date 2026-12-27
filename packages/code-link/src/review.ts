@@ -1,7 +1,7 @@
 import type { Context } from "cordis";
 import type { ItemStatus } from "@tomradex/domain";
 import { PANEL_SURFACES, type RecordLine, type RecordRead, type ThreadMessage, type ThreadSummary } from "@tomradex/agent";
-import { clipDetail, clipLine, toolLine } from "@tomradex/engine-kit";
+import { agentLine, clipDetail, clipLine, toolLine, wholeLine } from "@tomradex/engine-kit";
 import type { PrState } from "./rules.js";
 import type { CodeLinkStore, CodeLinkView, SessionCursor, SessionMark, SessionView } from "./store.js";
 import { cutFrom } from "./segments.js";
@@ -175,9 +175,9 @@ export function threadLines(messages: ThreadMessage[]): RecordLine[] {
       // The brief a Start writes is long and machine-made: the ticket's stretch says what it was about.
       if (/^(Implement|Continue|Bootstrap) [A-Z][A-Z0-9]*-\d+ — /.test(b.text)) continue;
       out.push({ who: "person", text: clipLine(b.text), at: m.at });
-    } else if (m.role === "agent" && b.type === "text") out.push({ who: "agent", text: clipLine(b.text), at: m.at });
-    else if (m.role === "agent" && b.type === "question") out.push({ who: "agent", text: clipLine(b.text), at: m.at });
-    else if (m.role === "agent" && b.type === "error") out.push({ who: "agent", text: clipLine(b.text), at: m.at });
+    } else if (m.role === "agent" && b.type === "text") out.push({ ...agentLine(b.text), at: m.at });
+    else if (m.role === "agent" && b.type === "question") out.push({ ...agentLine(b.text), at: m.at });
+    else if (m.role === "agent" && b.type === "error") out.push({ ...agentLine(b.text), at: m.at });
     else if (m.role === "agent" && b.type === "trace") {
       const args = (b.args && typeof b.args === "object" ? b.args : {}) as Record<string, unknown>;
       const input = typeof args.command === "string" ? `$ ${args.command}` : JSON.stringify(b.args ?? {}, null, 2);
@@ -304,6 +304,34 @@ export class Review {
       return lines.length ? [this.segment(c.itemId, ticketOf(c.itemId), lines)] : [];
     });
     return { row, segments, cut: false, unreadable: false, raw: false };
+  }
+
+  /**
+   * The last thing an agent said on a ticket, whole: what it wrote since its last step. From the newest session on it
+   * that says anything; where none can be read, the line kept of it.
+   */
+  lastWord(projectId: string, itemId: string): string | null {
+    const sessions = [...this.deps.store.sessions(projectId, { itemId }), ...this.deps.store.movedOn(projectId, itemId)].sort((a, b) => b.startedAt - a.startedAt);
+    for (const session of sessions) {
+      // The line kept of a session that moved on is about the ticket it holds now.
+      const said = this.wordOn(projectId, session, itemId) || (session.itemIds.includes(itemId) ? session.summary : null);
+      if (said) return said;
+    }
+    return null;
+  }
+
+  private wordOn(projectId: string, session: SessionView, itemId: string): string {
+    const agent = this.deps.ctx.get("agent");
+    const read = this.readOf(projectId, session) ?? (session.threadId && agent ? { lines: threadLines(agent.store.messages(projectId, session.threadId)) } : null);
+    if (!read) return "";
+    const others = [...session.itemIds, ...session.worked.map((w) => w.itemId)].some((id) => id !== itemId);
+    // Of a session that went from ticket to ticket, only what it said on this one.
+    const lines = others ? cutByTicket(read.lines, session.marks, (key) => this.deps.ctx.items.getByKey(projectId, key)?.id ?? null).flatMap((c) => (c.itemId === itemId ? c.lines : [])) : read.lines;
+    let end = lines.length;
+    while (end > 0 && lines[end - 1]!.who !== "agent") end -= 1;
+    let from = end;
+    while (from > 0 && lines[from - 1]!.who === "agent") from -= 1;
+    return lines.slice(from, end).map(wholeLine).join("\n\n").trim();
   }
 
   /** The tickets a session worked, with what their code came to — for a running session cut by ticket. Reads no record. */

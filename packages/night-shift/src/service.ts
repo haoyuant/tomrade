@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Context, Service } from "cordis";
 import { z } from "zod";
 import { languageName, languageTag, type Author, type DeliverySubmission, type Item, type LanguageTag } from "@tomradex/domain";
-import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
+import { looksLikeOutage, looksOutOfBalance, redactSecrets } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
 import type {} from "@tomradex/contributions";
@@ -1459,7 +1459,7 @@ export class NightShifts extends Service {
       merged: t.state === "done",
       round: t.forGoal?.round ?? null,
       body: items.get(projectId, t.itemId)?.body ?? null,
-      said: codeLink.store.sessions(projectId, { itemId: t.itemId }).sort((a, b) => b.startedAt - a.startedAt)[0]?.summary ?? null,
+      said: this.lastWord(projectId, t.itemId),
       delivery: deliveries.get(t.itemId)
     }));
     const reply = await llm.completeJson(GoalReply, { system: goalSystem(languageName(this.locale())), user: goalUser(goal, material, open, closed, this.home.agent.brief(projectId)), maxTokens: 6000, timeoutMs: PLAN_TIMEOUT_MS, signal, purpose: "night-shift", ...this.defaultAgent() });
@@ -1679,6 +1679,12 @@ export class NightShifts extends Service {
     this.home.emit("nightShift/step", view, notices, stuck);
   }
 
+  /** What a ticket's agent said last, as a model may be shown it. */
+  private lastWord(projectId: string, itemId: string): string | null {
+    const said = this.home.codeLink.review.lastWord(projectId, itemId);
+    return said && redactSecrets(said);
+  }
+
   /** One model call per delivery, all at once and within one deadline, and a report that stands without any of them. */
   private async deliveries(shift: NightShiftView, signal?: AbortSignal): Promise<Map<string, Delivery>> {
     const { codeLink, items } = this.home;
@@ -1694,9 +1700,8 @@ export class NightShifts extends Service {
         let judgement: Judgement | null = ticket.judgement ?? null;
         if (!judgement && llm && worker?.ok && diff) {
           const item = items.get(shift.projectId, ticket.itemId);
-          const said = codeLink.store.sessions(shift.projectId, { itemId: ticket.itemId }).sort((a, b) => b.startedAt - a.startedAt)[0]?.summary ?? null;
           judgement = await llm
-            .completeJson(Judgement, { system: judgeSystem(languageName(this.locale())), user: judgeUser({ key: ticket.key, title: ticket.title, body: item?.body ?? null }, said, diff), maxTokens: 2000, timeoutMs: 120_000, signal: deadline, purpose: "night-shift", ...this.defaultAgent() })
+            .completeJson(Judgement, { system: judgeSystem(languageName(this.locale())), user: judgeUser({ key: ticket.key, title: ticket.title, body: item?.body ?? null }, this.lastWord(shift.projectId, ticket.itemId), diff), maxTokens: 2000, timeoutMs: 120_000, signal: deadline, purpose: "night-shift", ...this.defaultAgent() })
             .catch((err: unknown) => {
               this.home.logger.warn(`night shift report on ${ticket.key}: ${deadline.aborted ? "not judged in time" : errorMessage(err)}`);
               return null;

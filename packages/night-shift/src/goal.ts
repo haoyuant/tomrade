@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Item } from "@tomradex/domain";
-import type { Delivery } from "./brief.js";
+import { ends, type Delivery } from "./brief.js";
 import type { NewTicket, Wait } from "./replan.js";
 import type { NightShift, TicketState } from "./rules.js";
 
@@ -121,7 +121,7 @@ export type GoalReply = z.output<typeof GoalReply>;
 export const goalSystem = (language: string): string =>
   [
     "You check whether an unattended run of coding agents has reached the goal a person gave it. The run has nothing left to do. Nobody is watching.",
-    "Judge only from what you are given: each ticket's state, what was seen in its delivery, its changed files, and what its agent said. An agent saying it is done is no proof. A ticket that is merged or accepted counts for what its delivery shows.",
+    "Judge only from what you are given: each ticket's state, what was seen in its delivery, its changed files, and what its agent said. An agent saying it is done is no proof; the output of a command, copied into what it said or named as evidence in its delivery, does show what that command did. A ticket that is merged or accepted counts for what its delivery shows.",
     "- met: true only when the material shows every part of the goal reached, with nothing left for anyone. When it does not show, it is false.",
     "- why: one to three sentences: what the verdict rests on, naming ticket keys, and when it is not met, what is missing.",
     `- tickets: the work still missing that an agent can do alone, at most ${ROUND_TICKETS}, the ones that matter most first. Only what the goal needs: no improvements, cleanups or extras. Each has a ref (a short name used in waits), a title, a body with the outcome and its acceptance criteria (all its agent has to go on), and workType: coding, or general for a document an agent can write.`,
@@ -168,7 +168,7 @@ const ticketText = (t: GoalTicket, room: number): string => {
     // The verdicts come before the ticket's own words, so a long ticket is what a tight limit cuts.
     ...(judged ? [`  Seen in its delivery: ${judged.criteria.map((c) => `[${c.met}] ${flat(c.text)}${c.evidence ? ` (${flat(c.evidence)})` : ""}`).join("; ") || "it states no criteria"}`, ...(judged.unverified.length ? [`  Not shown to work: ${judged.unverified.map(flat).join("; ")}`] : [])] : []),
     ...(t.delivery?.stat ? [`  Changed files: ${cut(flat(t.delivery.stat), 1200)}`] : []),
-    ...(t.said ? [`  Its agent said: ${cut(flat(t.said), 800)}`] : []),
+    ...(t.said ? [`  Its agent said: ${ends(flat(t.said), 800, 1600).replace(/\n/g, " ")}`] : []),
     ...(t.body?.trim() ? [`  The ticket: ${cut(flat(t.body), 1500)}`] : [])
   ];
   return cut(lines.join("\n"), room);

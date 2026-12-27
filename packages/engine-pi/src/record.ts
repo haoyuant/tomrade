@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { EngineRecord } from "@tomradex/agent";
-import { blocksText, clipDetail, clipLine, countJsonlUsage, isMachinery, promptTitle, readAt, readJsonlRecord, sessionIdShape, toolLine, type JsonlReader, type RecordCallLine, type UsageEntry } from "@tomradex/engine-kit";
+import { agentLine, blocksText, clipDetail, clipLine, countJsonlUsage, isMachinery, promptTitle, readAt, readJsonlRecord, sessionIdShape, toolLine, type JsonlReader, type RecordCallLine, type UsageEntry } from "@tomradex/engine-kit";
 import { piAgentDir } from "./outside.js";
 
 /** How much of a session file's head and tail is read for its name or first prompt. */
@@ -28,7 +28,7 @@ function piLines(o: Record<string, unknown>): RecordCallLine[] {
   }
   if (m?.role !== "assistant" || !Array.isArray(m.content)) return [];
   return (m.content as { type?: string; text?: string; id?: unknown; name?: string; arguments?: unknown }[]).flatMap((b): RecordCallLine[] => {
-    if (b.type === "text" && b.text?.trim()) return [{ who: "agent", text: clipLine(b.text.trim()) }];
+    if (b.type === "text" && b.text?.trim()) return [agentLine(b.text.trim())];
     if (b.type === "toolCall" && b.name) {
       const args = b.arguments ?? {};
       const input = typeof (args as { command?: unknown }).command === "string" ? `$ ${(args as { command: string }).command}` : JSON.stringify(args, null, 2);

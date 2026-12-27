@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { claudeRecord, claudeTranscriptTitle, findClaudeTranscript, promptTitle, claudeSessions } from "@tomradex/engine-kit";
+import { claudeRecord, claudeTranscriptTitle, findClaudeTranscript, promptTitle, claudeSessions, wholeLine } from "@tomradex/engine-kit";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "record-"));
 const line = (o: unknown) => `${JSON.stringify(o)}\n`;
@@ -77,6 +77,17 @@ it("reads a conversation read-only from Claude Code's transcript, leaving the ma
     ]
   });
   expect(claude.read(path.join(dir, "absent.jsonl"))).toBeNull();
+});
+
+it("cuts a long answer short for the view, and keeps the rest of it beside", () => {
+  const long = path.join(dir, "long.jsonl");
+  const text = `Done.\n${"x".repeat(5000)}\nℹ pass 3`;
+  fs.writeFileSync(long, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }, { type: "text", text: "Short…" }] } }));
+  const [first, second] = claude.read(long)!.lines;
+  expect(first!.text).toBe(`${text.slice(0, 4000)}…`);
+  expect(wholeLine(first!)).toBe(text);
+  expect(second).toEqual({ who: "agent", text: "Short…" });
+  expect(wholeLine(second!)).toBe("Short…");
 });
 
 it("gives each tool call its whole input and the output filed under its id, an edit as removed and added lines", () => {

@@ -39,6 +39,12 @@ export const isMachinery = (text: string) => /^\s*</.test(text);
 
 export const clipLine = (text: string) => (text.length > LINE_TEXT ? `${text.slice(0, LINE_TEXT)}…` : text);
 
+/** What an agent said, as a line: cut short for the view, with the rest beside it. */
+export const agentLine = (text: string): { who: "agent"; text: string; rest?: string } => ({ who: "agent", text: clipLine(text), ...(text.length > LINE_TEXT ? { rest: text.slice(LINE_TEXT) } : {}) });
+
+/** The whole of what a line says. */
+export const wholeLine = (line: Pick<RecordLine, "text" | "rest">): string => (line.rest === undefined ? line.text : line.text.slice(0, -1) + line.rest);
+
 /** A tool call as one quiet line: the tool, and what it ran or touched. */
 export function toolLine(name: string, input: unknown): string {
   const i = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
@@ -381,7 +387,7 @@ function claudeTranscriptLines(o: Record<string, unknown>): RecordCallLine[] {
   }
   if (o.type === "assistant" && Array.isArray(content)) {
     return content.flatMap((b: { type?: string; text?: string; name?: string; input?: unknown; id?: unknown }): RecordCallLine[] => {
-      if (b.type === "text" && b.text?.trim()) return [{ who: "agent", text: clipLine(b.text.trim()) }];
+      if (b.type === "text" && b.text?.trim()) return [agentLine(b.text.trim())];
       if (b.type === "tool_use" && b.name) return [{ who: "tool", text: toolLine(b.name, b.input), detail: { input: clipDetail(claudeInput(b.input)) }, ...(typeof b.id === "string" ? { call: b.id } : {}) }];
       return [];
     });

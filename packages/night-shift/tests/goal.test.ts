@@ -14,6 +14,13 @@ it("keeps every ticket of a long run in view, its delivery ahead of its own word
   for (const t of tickets) expect(text).toContain(`- ${t.key} (merged): x\n  Seen in its delivery: [yes] Works (e)`);
 });
 
+it("shows what an agent said to its end, where it shows its work", () => {
+  const ticket = { key: "T-1", title: "x", state: "done" as const, note: null, merged: true, round: null, body: null, delivery: undefined };
+  const said = (text: string) => goalUser({ text: "G", rounds: 0, looks: 0, checks: [] }, [{ ...ticket, said: text }], [], [], null);
+  expect(said("Done.\nℹ pass 3")).toContain("Its agent said: Done. ℹ pass 3");
+  expect(said(`Done. ${"y".repeat(9000)} ℹ pass 3`)).toMatch(/Its agent said: Done\. y+ \[… \d+ characters left out …\] y+ ℹ pass 3/);
+});
+
 it("is checked at rest only: not while there is work, and not once a limit or a Stop has ended the run", () => {
   const facts: TicketFacts = { status: "done", blockers: [], session: null, parkedUntil: null, interrupted: false, outOfBalance: false, outage: false };
   const run = (over: Partial<NightShift> = {}): NightShift => ({
