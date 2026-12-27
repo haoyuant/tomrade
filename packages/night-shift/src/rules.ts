@@ -356,6 +356,9 @@ export function begunLands(t: ShiftTicket, f: TicketFacts, settings: ShiftSettin
   return settingsFor(settings, t).autoMerge && halt !== "stopped" ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : f.session?.state === "running" || !halt;
 }
 
+/** No agent works or has worked on it since it joined the queue: its first start is still to come, or was cut short by an outage. */
+export const unbegun = (t: Pick<ShiftTicket, "state" | "threadId">): boolean => t.state === "queued" || (t.state === "limited" && !t.threadId);
+
 /** The whole of a shift's judgement: what the world now says of each ticket, and what to do next. */
 export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFacts, now: number): { shift: NightShift; actions: Action[] } {
   if (shift.status === "ended") return { shift, actions: [] };
@@ -395,23 +398,22 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
       return t;
     }
     const outaged = t.state === "limited" && t.limit?.cause === "outage";
-    const due = t.state === "limited" ? (outaged || settingsFor(settings, t).mode === "terminal") && (t.limitedUntil ?? 0) <= now : t.state === "running" && f.interrupted && now - (t.nudgedAt ?? 0) > START_GRACE_MS;
-    const switching = t.state === "limited" && !!t.limit && !outaged && !t.limit.noEngine && switches(t);
-    // An agent would be told the ticket's text anew: it goes back in the queue, where it waits for the person's word.
-    if (f.rewritten && !halt && (due || switching)) {
-      const { limit: _lifted, ...rest } = t;
-      return { ...rest, state: "queued" as const, why: null, startedAt: null, nudgedAt: null, limitedUntil: null };
-    }
-    if (switching) {
+    if (t.state === "limited" && t.limit && !outaged && !t.limit.noEngine && switches(t)) {
       if (!halt) {
         actions.push({ kind: "switch", itemId: t.itemId });
         return t;
       }
       // A run past its limits brings in no other agent; a limit is still waited out as it always was.
-      if (t.limit!.cause === "balance") {
+      if (t.limit.cause === "balance") {
         failStreak += 1;
         return outOfEngines(t, f.session?.engine ?? "");
       }
+    }
+    const due = t.state === "limited" ? (outaged || settingsFor(settings, t).mode === "terminal") && (t.limitedUntil ?? 0) <= now : t.state === "running" && f.interrupted && now - (t.nudgedAt ?? 0) > START_GRACE_MS;
+    // An outage kept it from starting, so no agent has begun on it: it is held as any in the queue is.
+    if (due && f.rewritten && unbegun(t)) {
+      const { limit: _over, ...rest } = t;
+      return { ...rest, state: "queued" as const, why: null, startedAt: null, nudgedAt: null, limitedUntil: null };
     }
     if (!due || halt === "stopped") return t;
     // An outage has its own count, spent where it is met.

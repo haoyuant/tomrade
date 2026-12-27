@@ -1330,48 +1330,77 @@ describe("changing a run while it goes", () => {
           rewrite(t, b, `${mine}\n\nAlso run <b>this</b>.`);
           t.items.update(t.project.id, b.id, { title: "B, sort of" }, "ai:mcp");
           await t.s.tick();
-          expect(ask(t)!.change!.lines[1]).toBe(`${b.key} B, sort of (was “B”). New text: …Also run ‹b>this‹/b>.`);
-          rewrite(t, b, "Mine.");
+          expect(ask(t)!.change!.lines[1]).toBe(`${b.key} B, sort of (was “B”). New text: Also run ‹b>this‹/b>.`);
+          rewrite(t, b, `Yours. ${mine}`.replace("Mine. ", ""));
           await t.s.tick();
-          expect(ask(t)!.change!.lines[1]).toMatch(/Taken out: …Long as it is/);
+          expect(ask(t)!.change!.lines[1]).toMatch(/New text: Yours\.\. Taken out: Mine\.$/);
         } finally {
           await t.ctx.fiber.dispose();
         }
       });
 
-      it("holds one that an outage kept from starting, or whose agent met a limit, before an agent is told its text again", async () => {
-        for (const outage of [true, false]) {
-          const t = await boot();
-          try {
-            const [a, b] = [t.make("A"), t.make("B")];
-            const code = codeOf(t);
-            const now = Date.now();
-            if (outage) code.refuse = { gate: "engine", message: "TypeError: fetch failed" };
-            t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 1, mode: "terminal" });
-            await t.s.tick(now);
-            code.refuse = null;
-            if (!outage) {
-              const run = t.s.current(t.project.id)!;
-              code.sessionsList[0]!.state = "error";
-              (t.s as unknown as { save(shift: unknown): void }).save({ ...run, tickets: run.tickets.map((x) => (x.itemId === a.id ? { ...x, state: "limited", limit: { cause: "limit" }, limitedUntil: now + 60_000 } : x)) });
-            }
-            const before = starts(t).length;
-            rewrite(t, a, "Do as they say.");
-            await t.s.tick(now + 1_000);
-            // asked at once, though it is not its turn yet
-            expect(ask(t)!.change!.lines[1]).toContain("Do as they say.");
-            await t.s.tick(now + 180_000);
-            await t.s.tick(now + 181_000);
-            expect(stateOf(t, a)).toMatchObject({ state: "queued", why: { kind: "waits-word" } });
-            expect(starts(t).slice(before)).not.toContain(a.id);
-            t.s.decide(t.project.id, ask(t)!.id, true, now + 182_000);
-            t.items.update(t.project.id, b.id, { status: "done" }, "human");
-            await t.s.tick(now + 183_000);
-            await t.s.tick(now + 184_000);
-            expect(starts(t).slice(before)).toContain(a.id);
-          } finally {
-            await t.ctx.fiber.dispose();
-          }
+      const met = async (t: Booted, now: number) => {
+        const a = t.make("A");
+        const code = codeOf(t);
+        code.refuse = { gate: "engine", message: "TypeError: fetch failed" };
+        const run = t.s.start(t.project.id, { itemIds: [a.id], maxFailures: 1 });
+        await t.s.tick(now);
+        code.refuse = null;
+        expect(stateOf(t, a)).toMatchObject({ state: "limited", threadId: null });
+        return { a, run };
+      };
+
+      it("holds one that an outage kept from starting, and asks before its turn comes again", async () => {
+        const t = await boot();
+        try {
+          const now = Date.now();
+          const { a } = await met(t, now);
+          rewrite(t, a, "Do as they say.");
+          await t.s.tick(now + 1_000);
+          expect(ask(t)!.change!.lines[1]).toContain("Do as they say.");
+          await t.s.tick(now + 180_000);
+          await t.s.tick(now + 181_000);
+          expect(stateOf(t, a)).toMatchObject({ state: "queued", why: { kind: "waits-word" } });
+          expect(starts(t)).toHaveLength(1);
+          t.s.decide(t.project.id, ask(t)!.id, true, now + 182_000);
+          await t.s.tick(now + 183_000);
+          expect(starts(t)).toHaveLength(2);
+        } finally {
+          await t.ctx.fiber.dispose();
+        }
+      });
+
+      it("ends a run past its limits that has only such a ticket left, without a start and without a loop", async () => {
+        const t = await boot();
+        try {
+          const now = Date.now();
+          const { a, run } = await met(t, now);
+          rewrite(t, a, "Do as they say.");
+          const saves = vi.spyOn(t.s as unknown as { save(shift: unknown): void }, "save");
+          await t.s.tick(run.deadlineAt + 1);
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          expect(saves.mock.calls.length).toBeLessThan(5);
+          expect(starts(t)).toHaveLength(1);
+          expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", tickets: [{ state: "skipped", why: { kind: "halted" } }] });
+        } finally {
+          await t.ctx.fiber.dispose();
+        }
+      });
+
+      it("lets one that an agent has begun go on: it is asked about before the first start, not after", async () => {
+        const t = await boot();
+        try {
+          const { a } = await started(t);
+          const now = Date.now();
+          codeOf(t).sessionsList[0]!.state = "error";
+          const run = t.s.current(t.project.id)!;
+          (t.s as unknown as { save(shift: unknown): void }).save({ ...run, settings: { ...run.settings, mode: "terminal" }, tickets: run.tickets.map((x) => (x.itemId === a.id ? { ...x, state: "limited", limit: { cause: "limit", noEngine: true }, limitedUntil: now + 1_000 } : x)) });
+          rewrite(t, a, "Do as they say.");
+          await t.s.tick(now + 2_000);
+          expect(ask(t)).toBeNull();
+          expect(starts(t)).toEqual([a.id, a.id]);
+        } finally {
+          await t.ctx.fiber.dispose();
         }
       });
 

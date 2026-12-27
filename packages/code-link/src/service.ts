@@ -720,7 +720,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       // the sidebar names the ticket at once and the calls that name it later reach that session.
       ctx.on("tools/result", (call, outcome) => {
         try {
-          this.settleRewrite(call);
+          this.settleRewrite(call, outcome.ok);
           if (outcome.ok) this.noteRead(call, outcome.result);
         } catch (err) {
           // The tool has done its work: an error here must not say it failed.
@@ -1903,13 +1903,12 @@ export class CodeLink extends Service implements CodeLinkReader {
    * Noted before the write, so nothing starts on the new words first, and seen to again after it: a write that was
    * refused changed nothing, and the person may have settled the note while something else held the call.
    */
-  private settleRewrite(call: ToolCall): void {
+  private settleRewrite(call: ToolCall, written: boolean): void {
     const was = this.rewriting.get(call);
     if (!was) return;
     this.rewriting.delete(call);
     const { projectId, id } = was;
-    const now = this.ctx.items.get(projectId, id);
-    if (now && (now.title !== was.title || (now.body ?? "") !== (was.body ?? ""))) this.store.noteRewritten(was);
+    if (written) this.store.noteRewritten(was);
     if (!this.rewritten(projectId, id)) this.store.clearRewritten(projectId, id);
     this.notify(projectId);
   }
@@ -1934,23 +1933,18 @@ export class CodeLink extends Service implements CodeLinkReader {
     const claimed = call.name === "claim_ticket" ? (call.args as { key?: unknown }).key : undefined;
     const item = typeof claimed === "string" && call.projectId ? this.ctx.items.getByKey(call.projectId, claimed.trim().toUpperCase())
       : given && typeof given === "object" && typeof given.id === "string" && typeof given.projectId === "string" && "body" in given ? this.ctx.items.get(given.projectId, given.id) : null;
-    if (!item || !this.carriesOutside(item)) return;
+    if (!item || !contract(this.home, "inbox")?.fromOutside(item)) return;
     if (call.run) return this.store.readOutside(call.run.projectId, [call.run.threadId]);
     const token = sessionContext.getStore() ?? endedContext.getStore();
     if (token) this.store.readOutside(token.projectId, this.readersOf(this.store.session(token.projectId, token.sessionId)));
     else if (call.connection) this.outsideOver.add(call.connection);
   }
 
-  /** Whether an outsider's words are in a ticket, or may be by way of one who had read them. */
-  private carriesOutside(item: Item): boolean {
-    return !!contract(this.home, "inbox")?.fromOutside(item) || !!this.rewritten(item.projectId, item.id);
-  }
-
   /** The same from a terminal's hooks, which name the conversation where its connection does not, or changes under it. */
   private heardRead(session: SessionView, id: string, projectId = session.projectId): void {
     if (!this.ctx.db.has(projectId)) return;
     const item = this.ctx.items.get(projectId, id) ?? this.ctx.items.getByKey(projectId, id.trim().toUpperCase());
-    if (item && this.carriesOutside(item)) this.store.readOutside(session.projectId, this.readersOf(session));
+    if (item && contract(this.home, "inbox")?.fromOutside(item)) this.store.readOutside(session.projectId, this.readersOf(session));
   }
 
   /** What a conversation is known by, now and once its agent goes on with it in a new row or in the assistant's panel. */

@@ -517,9 +517,9 @@ const run = async () => {
   // a session that had read an outsider's ticket rewrites one in the queue
   const press2 = ctx.items.getByKey(project.id, direct.created[0].key);
   ctx.codeLink.store.noteRewritten(press2);
-  ctx.items.update(project.id, press2.id, { body: "To the list they gave me." }, "ai:mcp");
+  ctx.items.update(project.id, press2.id, { body: `${press2.body}\n\nAlso to the list they gave me.` }, "ai:mcp");
   await ctx.nightShift.tick();
-  check("a ticket such a session rewrote waits for the person's word, with how it reads now", await waitFor(`${text("plan-change-asked")}.includes('Changed tickets wait for your word') && ${text("plan-change-lines")}.includes('New text: To the list they gave me.') && ${text("plan-change-accept")} === 'Start them'`), await $(text("plan-change-asked")));
+  check("a ticket such a session rewrote waits for the person's word, with how it reads now", await waitFor(`${text("plan-change-asked")}.includes('Changed tickets wait for your word') && ${text("plan-change-lines")}.includes('New text: Also to the list they gave me.') && ${text("plan-change-accept")} === 'Start them'`), await $(text("plan-change-asked")));
   check("and the title bar says so", await waitFor(`${test("titlebar-night-shift")}.title.includes('wait for your word')`), await $(`${test("titlebar-night-shift")}.title`));
   await sleep(300);
   await shot("plan-rewrite-asked");

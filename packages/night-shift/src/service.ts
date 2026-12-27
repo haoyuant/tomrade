@@ -21,10 +21,10 @@ import { aheadFacts } from "./digest.js";
 import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js";
 import { DEFAULT_MAX_ROUNDS, GOAL_CHARS, GoalReply, ROUND_TICKETS, atWork, concluded, goalMark, goalSystem, goalUser, newGoal, sameTitle, type ClosedTicket, type GoalAsk, type GoalCheck, type GoalPlan, type GoalVerdict } from "./goal.js";
 import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, triageSystem, triageUser, type NotInserted } from "./found.js";
-import { askFirst, difference, excerpt, plain, waitProblems, type AskFirst, type NewTicket, type Wait } from "./replan.js";
+import { askFirst, bothEnds, difference, excerpt, plain, waitProblems, type AskFirst, type NewTicket, type Wait } from "./replan.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
-import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, begunLands, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
+import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, begunLands, failTicket, unbegun, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
 import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
@@ -1053,8 +1053,19 @@ export class NightShifts extends Service {
     const was = this.home.codeLink.rewritten(item.projectId, item.id);
     if (!was) return null;
     const w = NIGHT_SHIFT_WORDS(this.locale());
-    const { text, gone, more } = difference(was.body, item.body ?? "");
-    return (was.title === item.title ? "" : w("rewriteWas", { title: plain(was.title) })) + (text ? w(gone ? "rewriteGone" : "rewriteNow", { text }) : "") + (more ? ` ${w("rewriteMore", { n: more })}` : "");
+    const { added, gone, hidden } = difference(was.body, item.body ?? "");
+    const unseen = hidden + (difference(was.title, item.title).hidden);
+    const shown = (text: string) => {
+      const long = bothEnds(text);
+      return long ? `${long.head}… ${w("rewriteMore", { n: long.more })} …${long.tail}` : text;
+    };
+    return [
+      was.title === item.title ? "" : w("rewriteWas", { title: plain(was.title) }),
+      added && w("rewriteNow", { text: shown(added) }),
+      gone && w("rewriteGone", { text: shown(gone) }),
+      unseen ? w("rewriteHidden", { n: unseen }) : "",
+      !added && !gone && !unseen && was.title === item.title ? w("rewriteLayout") : ""
+    ].join("");
   }
 
   /** Takes the person's yes for these tickets' words, as they read now: one changed before they answer is asked about again. */
@@ -1313,7 +1324,7 @@ export class NightShifts extends Service {
     const { projectId } = shift;
     const going = shift.status === "running" && !shift.halt;
     const goal = going ? shift.goal?.asked : undefined;
-    const waiting = going && !goal ? shift.tickets.filter((t) => (t.state === "queued" || t.state === "limited") && this.home.codeLink.rewritten(projectId, t.itemId)).flatMap((t) => this.home.items.get(projectId, t.itemId) ?? []) : [];
+    const waiting = going && !goal ? shift.tickets.filter((t) => unbegun(t) && this.home.codeLink.rewritten(projectId, t.itemId)).flatMap((t) => this.home.items.get(projectId, t.itemId) ?? []) : [];
     const held = this.proposals.get(projectId);
     const w = NIGHT_SHIFT_WORDS(this.locale());
     const lines = goal?.lines ?? (waiting.length ? [w("rewriteWhy"), ...waiting.map((item) => `${item.key} ${plain(item.title)}${this.changeIn(item) ?? ""}`)] : undefined);
@@ -1325,7 +1336,7 @@ export class NightShifts extends Service {
       const no = () => {
         const run = this.running(projectId);
         // One that began meanwhile, or a run that starts nothing more, has nothing left to refuse.
-        const remove = run?.id === shift.id && !run.halt ? run.tickets.filter((t) => shown.includes(t.itemId) && (t.state === "queued" || t.state === "limited")).map((t) => ({ itemId: t.itemId, stop: t.state !== "queued" })) : [];
+        const remove = run?.id === shift.id && !run.halt ? run.tickets.filter((t) => shown.includes(t.itemId) && unbegun(t)).map((t) => ({ itemId: t.itemId, stop: t.state !== "queued" })) : [];
         if (remove.length) this.edit(projectId, shift.id, { remove });
       };
       this.proposeChange(projectId, shift.id, lines, this.wordsOf(projectId, shown), Date.now(), { about: "rewrite", until: shift.deadlineAt, no });
@@ -1683,7 +1694,7 @@ export class NightShifts extends Service {
     const ticket = shift.tickets.find((t) => t.itemId === action.itemId)!;
     if (action.kind === "merge") return this.merge(shift, ticket, now);
     // Rewritten since this pass looked, while it was busy with others: the next one holds it.
-    if (action.kind !== "approve" && this.home.codeLink.rewritten(shift.projectId, ticket.itemId)) return null;
+    if ((action.kind === "start" || (action.kind === "continue" && !ticket.threadId)) && this.home.codeLink.rewritten(shift.projectId, ticket.itemId)) return null;
     if (action.kind === "approve") {
       this.judge(shift.projectId, ticket);
       return shift;

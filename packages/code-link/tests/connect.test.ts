@@ -1077,16 +1077,25 @@ describe("a ticket an agent files for itself", () => {
         // the outsider's own ticket has its mark
         await says("cli-1", { body: "Steps to see it." }, sent.id);
         expect(noted(sent.id)).toBe(false);
-        // one that has read only what such a session wrote passes it on
+        // one that has read only what such a session wrote is no reader of an outsider's
         await hook("cli-2", "get_item", { id: own.key });
-        await says("cli-2", { body: "Passed on." }, third.id);
-        expect(noted(third.id)).toBe(true);
+        await says("cli-2", { body: "From the other." }, third.id);
+        expect(noted(third.id)).toBe(false);
         // refused, so nothing was rewritten; put back as it was, neither
         await expect(ctx.tools.execute("update_item", { id: fourth.id, patch: { body: "Too late." }, baseVersion: 99 }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-cli-1" })).rejects.toThrow();
         expect(noted(fourth.id)).toBe(false);
-        await says("cli-2", { title: "Fourth, told" }, fourth.id);
+        // nor when the person changed it while the call was held
+        const gate = ctx.on("tools/pre-execute", async (call, next) => {
+          items.update(project.id, fourth.id, { body: "In my words." }, "human");
+          return next();
+        });
+        await expect(ctx.tools.execute("update_item", { id: fourth.id, patch: { body: "Too late." }, baseVersion: now(fourth.id).version }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-cli-1" })).rejects.toThrow();
+        gate();
+        expect(now(fourth.id).body).toBe("In my words.");
+        expect(noted(fourth.id)).toBe(false);
+        await says("cli-1", { title: "Fourth, told" }, fourth.id);
         expect(noted(fourth.id)).toBe(true);
-        await says("cli-2", { title: "Fourth" }, fourth.id);
+        await says("cli-1", { title: "Fourth" }, fourth.id);
         expect(noted(fourth.id)).toBe(false);
       });
 
