@@ -280,6 +280,35 @@ describe("what an agent said before its last word", () => {
   });
 });
 
+describe("where an agent's words are read from", () => {
+  it("is one place a session: a thread for one in the background, the line kept for a terminal, and never the person's own word", async () => {
+    const { ctx, items, project, board } = await fresh();
+    ctx.db.migrate("code_link", MIGRATIONS, { tables: TABLES });
+    const store = new CodeLinkStore(ctx.db);
+    const [a, b, c] = ["A", "B", "C"].map((title) => items.create({ projectId: project.id, boardId: board.id, title, workType: "general", by: "human" }).id) as [string, string, string];
+    const mk = (itemId: string, mode: "headless" | "terminal", threadId: string) => store.createSession(project.id, { repoId: "r", branch: "b", itemIds: [itemId], mode, agent: "acp", threadId, device: "d", externalId: `x-${threadId}` });
+    const background = mk(a, "headless", "t-a");
+    const terminal = mk(b, "terminal", "t-b");
+    const at = background.startedAt;
+    const message = (threadId: string, seq: number, text: string): ThreadMessage => ({ id: `${threadId}-${seq}`, threadId, seq, role: "agent", block: { type: "text", text }, runId: null, at: at + seq });
+    const threads: Record<string, ThreadMessage[]> = { "t-a": [message("t-a", 1, "$ npm test\nℹ pass 41")], "t-b": [message("t-b", 1, "Said in the panel, before the terminal")], "t-c": [message("t-c", 1, "Written.")] };
+    ctx.provide("agent", { store: { messages: (_projectId: string, threadId: string) => threads[threadId] ?? [], thread: () => null } } as never);
+    // the progress it noted midway, dated by the end of its run
+    store.patchSession(project.id, background.id, { summary: "3 still failing, fixing", lastEventAt: at + 900 });
+    store.patchSession(project.id, terminal.id, { summary: "The terminal's last line", lastEventAt: at + 900 });
+    const review = new Review({ ctx, store, read: () => null, recorded: async () => false });
+    const words = (itemId: string) => review.lastWords(project.id, itemId).map((w) => w.text);
+    expect(words(a)).toEqual(["$ npm test\nℹ pass 41"]);
+    expect(words(b)).toEqual(["The terminal's last line"]);
+
+    mk(c, "headless", "t-c");
+    items.update(project.id, c, { status: "done" }, "human");
+    expect(items.get(project.id, c)!.evidence.submissions.at(-1)).toMatchObject({ submittedBy: "human" });
+    expect(words(c)).toEqual(["Written."]);
+    await ctx.fiber.dispose();
+  });
+});
+
 describe("a conversation that went on in a terminal", () => {
   it("leads a record begun afresh there with what the panel said first, and leaves a resumed one as its record reads", async () => {
     const { ctx, project } = await fresh();

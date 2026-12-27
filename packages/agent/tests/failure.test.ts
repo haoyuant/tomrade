@@ -35,10 +35,10 @@ describe("describeFailure", () => {
   it("knows the shapes a command's output shows them in, leaves a test run's words alone, and is quick on any text", () => {
     const aws = `AKIA${"Q7".repeat(8)}`;
     const jwt = `eyJ${"h".repeat(12)}.${"p".repeat(12)}.${"s".repeat(12)}`;
-    const shown = [`DB_PASSWORD=hunter2hunter2`, `AWS_SECRET_ACCESS_KEY=abc123def456`, `OPENAI_API_KEY="plainvalue99"`, `key ${aws}`, `xoxb-${"1234567890"}-abcdef`, `postgres://me:pa55word@db/app`, jwt, `-----BEGIN RSA PRIVATE KEY-----\nMIIEabcdef\n-----END RSA PRIVATE KEY-----`, "redis://:r3dispass@cache", "Authorization: Basic dXNlcjpwYXNz", `https://${"gt0k3n".repeat(5)}@git.example.com/x`, `glpat-${"lab".repeat(8)}`, "SECRET_KEY_1=numbered77"].join("\n");
+    const shown = [`DB_PASSWORD=hunter2hunter2`, `AWS_SECRET_ACCESS_KEY=abc123def456`, `OPENAI_API_KEY="plainvalue99"`, `key ${aws}`, `xoxb-${"1234567890"}-abcdef`, `postgres://me:pa55word@db/app`, jwt, `-----BEGIN RSA PRIVATE KEY-----\nMIIEabcdef\n-----END RSA PRIVATE KEY-----`, "redis://:r3dispass@cache", "Authorization: Basic dXNlcjpwYXNz", `https://${"gt0k3n".repeat(5)}@git.example.com/x`, `glpat-${"lab".repeat(8)}`, "SECRET_KEY_1=numbered77", "SECRET_KEY_BASE=railsbase99", "DB_PASSWORD_PROD=prodpass99", '"SecretAccessKey": "awscliout99"'].join("\n");
     const clean = redactSecrets(shown);
-    for (const secret of ["hunter2", "abc123def456", "plainvalue99", "Q7Q7", "1234567890", "pa55word", "pppp", "MIIEabcdef", "r3dispass", "dXNlcjpwYXNz", "gt0k3n", "lablab", "numbered77"]) expect(clean).not.toContain(secret);
-    const output = "✔ rejects a bad token (0.4ms)\nℹ tests 41\nℹ pass 41\n✓ password-reset: passed\nsecret-scan: success\ntoken_count: 123456\ntoken_endpoint: https://auth.example.com/oauth\nSee https://example.com:8080/a@b and http://localhost:5173?email=me@x.com";
+    for (const secret of ["hunter2", "abc123def456", "plainvalue99", "Q7Q7", "1234567890", "pa55word", "pppp", "MIIEabcdef", "r3dispass", "dXNlcjpwYXNz", "gt0k3n", "lablab", "numbered77", "railsbase99", "prodpass99", "awscliout99"]) expect(clean).not.toContain(secret);
+    const output = "✔ rejects a bad token (0.4ms)\nℹ tests 41\nℹ pass 41\n✓ password-reset: passed\n✓ password-test: passed\nsecret-scan: success\ntoken_count: 123456\ntoken_endpoint: https://auth.example.com/oauth\nSee https://example.com:8080/a@b and http://localhost:5173?email=me@x.com";
     expect(redactSecrets(output)).toBe(output);
     const began = Date.now();
     for (const piece of ["a-", "token-", "secret_", "eyJ", "eyJ-", "://a:", "://", "npm_", "-----BEGIN PRIVATE KEY-----"]) redactSecrets(piece.repeat(20_000));

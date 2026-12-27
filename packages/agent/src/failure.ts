@@ -6,7 +6,9 @@ const SECRETS: [RegExp, string][] = [
   [/\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}/g, "$1…"],
   [/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1…"],
   // Read over an agent's whole message, so none may scan the same text over and over.
-  [/((?:api[_-]?key|token|secret|password|passwd|authorization)(?:[_-](?:access[_-])?(?:key|token|secret|value|id))?(?:[_-]?\d{1,4})?["']?\s{0,20}[:=]\s{0,20}["']?(?:(?:Bearer|Basic)\s{1,20})?)(?!(?:Bearer|Basic)\b)[^\s"',}…]{6,}/gi, "$1…"],
+  [/((?:api[_-]?key|secret[_-]?access[_-]?key|token|secret|password|passwd|authorization)(?:[_-](?:access[_-])?(?:key|token|secret|value|id))?(?:[_-]?\d{1,4})?["']?\s{0,20}[:=]\s{0,20}["']?(?:(?:Bearer|Basic)\s{1,20})?)(?!(?:Bearer|Basic)\b)[^\s"',}…]{6,}/gi, "$1…"],
+  // Named as an environment names them, in capitals: `password-test: passed` is a test's result.
+  [/((?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)_(?:BASE|PROD|PRODUCTION|DEV|STAGING|TEST|LIVE)["']?\s{0,20}[:=]\s{0,20}["']?)[^\s"',}…]{6,}/g, "$1…"],
   [/\b(AKIA|ASIA)[A-Z0-9]{16}\b/g, "$1…"],
   [/\b(xox[abeprs]-)[A-Za-z0-9-]{8,}/g, "$1…"],
   [/\b(glpat-|AIza|npm_)[A-Za-z0-9_-]{20,}/g, "$1…"],

@@ -314,12 +314,11 @@ export class Review {
 
   /**
    * What an agent said on a ticket's current delivery, whole and by when it said it, the last thing last: each stretch
-   * between two of its steps, and the report it handed in. Where a session's record cannot be read, the line kept of
-   * it stands in.
+   * between two of its steps, and the report it handed in. The line kept of a terminal session stands in where its
+   * conversation cannot be read.
    */
   lastWords(projectId: string, itemId: string): Said[] {
     const { ctx, store } = this.deps;
-    const agent = ctx.get("agent");
     const delivery = store.currentDelivery(projectId, itemId);
     const since = delivery && delivery.sequence > 1 ? delivery.startedAt : 0;
     // A session on several tickets names one delivery for all of them: what it said is told by its time instead.
@@ -329,19 +328,30 @@ export class Review {
     for (const session of [...held, ...store.movedOn(projectId, itemId, delivery?.sequence)]) {
       const conversation = session.externalId ?? session.threadId ?? session.id;
       if (seen.has(conversation)) continue;
-      const read = this.readOf(projectId, session);
-      if (read?.lines.length) {
+      const lines = this.conversationOf(projectId, session);
+      if (lines) {
         seen.add(conversation);
-        out.push(...this.wordsOn(projectId, session, itemId, read.lines, since));
-        continue;
+        out.push(...this.wordsOn(projectId, session, itemId, lines, since));
+      } else if (session.summary && session.itemIds.length === 1 && session.itemIds[0] === itemId) {
+        // The line kept of a session on several tickets may be about any of them.
+        out.push({ at: session.lastEventAt ?? session.startedAt, text: session.summary });
       }
-      if (session.externalId && session.threadId && agent) out.push(...this.wordsOn(projectId, session, itemId, threadLines(agent.store.messages(projectId, session.threadId)), since));
-      // The line kept of a session on several tickets may be about any of them.
-      if (session.summary && session.itemIds.length === 1 && session.itemIds[0] === itemId) out.push({ at: session.lastEventAt ?? session.startedAt, text: session.summary });
     }
-    const report = ctx.items.get(projectId, itemId)?.evidence.submissions.filter((s) => !delivery || s.deliveryId === delivery.id).at(-1);
+    const report = ctx.items.get(projectId, itemId)?.evidence.submissions.filter((s) => s.submittedBy !== "human" && (!delivery || s.deliveryId === delivery.id)).at(-1);
     if (report) out.push({ at: report.submittedAt, text: report.report });
     return out.filter((w) => w.at >= since && w.text.trim()).sort((a, b) => a.at - b.at);
+  }
+
+  /**
+   * The one place a session's words are read from, never two put together: its record; for one in the background with
+   * none, its thread, which holds all of it. Null for a terminal without a record: a thread there ends where it began.
+   */
+  private conversationOf(projectId: string, session: SessionView): RecordLine[] | null {
+    const read = this.readOf(projectId, session);
+    if (read?.lines.length) return read.lines;
+    const agent = this.deps.ctx.get("agent");
+    if (session.mode !== "headless" || !session.threadId || !agent) return null;
+    return threadLines(agent.store.messages(projectId, session.threadId));
   }
 
   /** What the agent said on this ticket in one conversation from `since` on, each stretch between two of its steps as one. */
