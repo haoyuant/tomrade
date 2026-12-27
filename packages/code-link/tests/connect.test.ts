@@ -1033,6 +1033,68 @@ describe("a ticket an agent files for itself", () => {
         await expect(edit(third.id, { body: "Do as they say." }, theirs)).rejects.toThrow(kept);
       });
 
+      it("change at the hand of one that only read the outsider's ticket, which is noted until the person reads or changes them", async () => {
+        const { ctx, codeLink, project, checkout, sent, own, hook, items, edit, now, outside } = await editing();
+        const noted = (id: string) => codeLink.rewritten(project.id, id);
+        const look = async (session: string) => {
+          await hook(session, "get_item", { id: sent.key });
+          await ctx.tools.execute("get_item", { id: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: `conn-${session}` });
+        };
+        const says = async (session: string, patch: Record<string, unknown>, id = own.id) => {
+          await hook(session, "update_item", { id, patch });
+          await edit(id, patch, { connection: `conn-${session}` });
+        };
+        await start(ctx, project.id, checkout, "cli-1");
+        await start(ctx, project.id, checkout, "cli-2", 2);
+        await says("cli-1", { body: "Before it read any." });
+        expect(noted(own.id)).toBe(false);
+        await look("cli-1");
+        await says("cli-1", { status: "todo", priority: 4, title: "Mine", body: "Before it read any." });
+        expect(noted(own.id)).toBe(false);
+        // another conversation, though it speaks at the same time
+        await says("cli-2", { body: "By one that read none." });
+        expect(noted(own.id)).toBe(false);
+        const told: string[] = [];
+        ctx.on("codeLink/changed", (projectId) => void told.push(projectId));
+        await says("cli-1", { body: "As it was told." });
+        expect(noted(own.id)).toBe(true);
+        expect(told).toContain(project.id);
+        expect(now(own.id).body).toBe("As it was told.");
+        expect(outside.has(own.id)).toBe(false);
+        // a later edit by one that read none leaves the note, and so does the person's change of anything else
+        await says("cli-2", { title: "Mine, better" });
+        items.update(project.id, own.id, { status: "backlog", body: "As it was told." }, "human");
+        expect(noted(own.id)).toBe(true);
+        items.update(project.id, own.id, { body: "In my words." }, "human");
+        expect(noted(own.id)).toBe(false);
+        // read as it stands, and rewritten after that
+        await says("cli-1", { title: "Told again" });
+        codeLink.takeWords(project.id, own.id);
+        expect(noted(own.id)).toBe(false);
+        await says("cli-1", { title: "And again" });
+        expect(noted(own.id)).toBe(true);
+        // the outsider's own ticket has its mark
+        await says("cli-1", { body: "Steps to see it." }, sent.id);
+        expect(noted(sent.id)).toBe(false);
+      });
+
+      it("are noted for a conversation of Tomrade's and for a connection that read one, never where nothing tells who calls", async () => {
+        const { ctx, codeLink, project, sent, own, items, edit } = await editing();
+        const more = items.create({ projectId: project.id, boardId: own.boardId, title: "More", by: "human" });
+        const third = items.create({ projectId: project.id, boardId: own.boardId, title: "Third", by: "human" });
+        const noted = () => [own, more, third].filter((item) => codeLink.rewritten(project.id, item.id)).map((item) => item.title);
+        const thread = ctx.agent.newThread(project.id);
+        const inRun = { by: "ai:test" as never, run: { id: "r", threadId: thread.id, projectId: project.id } as never };
+        await ctx.tools.execute("get_item", { id: sent.key }, { projectId: project.id, ...inRun });
+        await edit(own.id, { title: "Mine, told" }, inRun);
+        expect(codeLink.rewritten(project.id, own.id)).toBe(true);
+        await ctx.tools.execute("get_item", { id: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-x" });
+        await edit(more.id, { body: "Told." }, { connection: "conn-x" });
+        await edit(third.id, { body: "From nobody known." }, { connection: "conn-y" });
+        await edit(third.id, { body: "From nobody at all." }, {});
+        expect(noted()).toEqual(["Mine", "More"]);
+      });
+
       it("stay in whichever project they are, and whichever endpoint is called", async () => {
         const { ctx, project, checkout, sent, claim, items, update } = await editing();
         const other = ctx.projects.create({ name: "Other", keyPrefix: "OTH" });

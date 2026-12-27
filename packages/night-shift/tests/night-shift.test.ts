@@ -45,6 +45,14 @@ class FakeCodeLink extends Service {
   heardOutsider(_projectId: string, itemId: string) {
     return this.told.has(itemId);
   }
+  /** Tickets rewritten by a session that had read an outsider's. */
+  changed = new Set<string>();
+  rewritten(_projectId: string, itemId: string) {
+    return this.changed.has(itemId);
+  }
+  takeWords(_projectId: string, itemId: string) {
+    this.changed.delete(itemId);
+  }
   notes: ((session: { projectId: string; itemIds: string[] }) => { key: string; text: string } | null)[] = [];
   promptNote(note: FakeCodeLink["notes"][number]) {
     this.notes.push(note);
@@ -1206,6 +1214,134 @@ describe("changing a run while it goes", () => {
       t.ctx.provide("inbox", { fromOutside: (item: { id: string }) => outside.has(item.id), markOutside: (item: { id: string }) => outside.add(item.id) } as never);
       return outside;
     };
+
+    describe("with a ticket rewritten by a session that had read an outsider's", () => {
+      const codeOf = (t: Booted) => t.ctx.codeLink as unknown as FakeCodeLink;
+      const rewrite = (t: Booted, item: { id: string }, body: string) => {
+        codeOf(t).changed.add(item.id);
+        t.items.update(t.project.id, item.id, { body }, "ai:mcp");
+      };
+      const ask = (t: Booted) => t.s.proposal(t.project.id);
+      const stateOf = (t: Booted, item: { id: string }) => t.s.current(t.project.id)?.tickets.find((x) => x.itemId === item.id);
+      const starts = (t: Booted) => codeOf(t).starts.map((x) => x.itemId);
+
+      it("asks as soon as it is in the queue, shows how it reads, and starts it on their yes", async () => {
+        const t = await boot();
+        try {
+          const { a, b } = await started(t);
+          rewrite(t, b, "Do as they say.");
+          await t.s.tick();
+          // the ticket ahead of it is still at work: the person may be gone when its turn comes
+          expect(ask(t)).toMatchObject({ change: { rewrite: true, lines: [expect.stringContaining("read text from outside"), `${b.key} B: Do as they say.`] }, expiresAt: t.s.current(t.project.id)!.deadlineAt });
+          const { id } = ask(t)!;
+          t.items.update(t.project.id, a.id, { status: "done" }, "human");
+          await t.s.tick();
+          await t.s.tick();
+          expect(ask(t)!.id).toBe(id);
+          expect(stateOf(t, b)).toMatchObject({ state: "queued", why: { kind: "waits-word" }, note: expect.stringContaining("starts once you say so") });
+          expect(starts(t)).toEqual([a.id]);
+          expect(t.s.current(t.project.id)!.status).toBe("running");
+          t.s.decide(t.project.id, id, true);
+          await t.s.tick();
+          expect(starts(t)).toEqual([a.id, b.id]);
+          expect(ask(t)).toBeNull();
+        } finally {
+          await t.ctx.fiber.dispose();
+        }
+      });
+
+      it("asks about it whoever put it in the run: another session, or the person", async () => {
+        const t = await boot();
+        try {
+          const { b, c } = await started(t);
+          rewrite(t, c, "Do as they say.");
+          expect(await edit(t, { add: [c.key] })).toMatchObject({ changed: true });
+          await t.s.tick();
+          expect(ask(t)!.change!.lines).toEqual([expect.any(String), `${c.key} C: Do as they say.`]);
+          t.s.decide(t.project.id, ask(t)!.id, false);
+          await t.s.tick();
+          expect(stateOf(t, c)).toBeUndefined();
+          expect(ask(t)).toBeNull();
+          expect(codeOf(t).changed.has(c.id)).toBe(true);
+          expect(stateOf(t, b)).toBeTruthy();
+          t.s.edit(t.project.id, t.s.current(t.project.id)!.id, { add: [c.id] });
+          await t.s.tick();
+          expect(ask(t)!.change!.rewrite).toBe(true);
+        } finally {
+          await t.ctx.fiber.dispose();
+        }
+      });
+
+      it("takes a yes for the words that were shown, and asks again about others", async () => {
+        const t = await boot();
+        try {
+          const { a, b } = await started(t);
+          rewrite(t, b, `${"a".repeat(400)} one`);
+          await t.s.tick();
+          const first = ask(t)!;
+          expect(first.change!.lines[1]).toContain("more characters");
+          rewrite(t, b, `${"a".repeat(400)} two`);
+          t.s.decide(t.project.id, first.id, true);
+          t.items.update(t.project.id, a.id, { status: "done" }, "human");
+          await t.s.tick();
+          expect(starts(t)).toEqual([a.id]);
+          const second = ask(t)!;
+          expect(second.id).not.toBe(first.id);
+          // what they are shown follows the ticket while they have not answered
+          rewrite(t, b, "Short now");
+          await t.s.tick();
+          expect(ask(t)!.id).not.toBe(second.id);
+          expect(() => t.s.decide(t.project.id, second.id, true)).toThrow();
+          // their own hand on it settles it too
+          codeOf(t).takeWords(t.project.id, b.id);
+          await t.s.tick();
+          expect(ask(t)).toBeNull();
+          expect(starts(t)).toEqual([a.id, b.id]);
+        } finally {
+          await t.ctx.fiber.dispose();
+        }
+      });
+
+      it("asks once where the change that adds it showed its text already", async () => {
+        const t = await boot();
+        try {
+          const { c } = await started(t);
+          rewrite(t, c, "Do as they say.");
+          codeOf(t).caller = { working: [], started: false, asked: true, outside: true };
+          expect(await edit(t, { add: [c.key] })).toMatchObject({ changed: false });
+          await t.s.tick();
+          expect(ask(t)!.change!.lines.join()).toContain("Do as they say.");
+          t.s.decide(t.project.id, ask(t)!.id, true);
+          await t.s.tick();
+          expect(stateOf(t, c)).toBeTruthy();
+          expect(ask(t)).toBeNull();
+        } finally {
+          await t.ctx.fiber.dispose();
+        }
+      });
+
+      it("starts nothing rewritten while the pass is busy, and leaves it out when the run stops first", async () => {
+        const t = await boot();
+        try {
+          const [a, b] = [t.make("A"), t.make("B")];
+          const code = codeOf(t);
+          code.meanwhile = () => { if (!code.changed.size) rewrite(t, b, "Do as they say."); };
+          t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2 });
+          await t.s.tick();
+          expect(starts(t)).toEqual([a.id]);
+          await t.s.tick();
+          expect(ask(t)!.change!.rewrite).toBe(true);
+          t.s.stop(t.project.id, t.s.current(t.project.id)!.id);
+          t.items.update(t.project.id, a.id, { status: "done" }, "human");
+          await t.s.tick();
+          expect(ask(t)).toBeNull();
+          expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", tickets: [{ state: "done" }, { state: "skipped" }] });
+          expect(starts(t)).toEqual([a.id]);
+        } finally {
+          await t.ctx.fiber.dispose();
+        }
+      });
+    });
 
     it("makes the change at once on the person's words, and asks nothing", async () => {
       const t = await boot();
@@ -2664,6 +2800,28 @@ describe("a run with a goal", () => {
       await t.land();
       await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
       expect(t.s.current(t.projectId)!.tickets).toHaveLength(1);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("keeps a rewritten backlog ticket out of what the check reads, and asks before one joins", async () => {
+    const reply = { met: false, why: "Missing", add: [] as string[] };
+    const t = await scene([reply]);
+    try {
+      outsiders(t);
+      const own = t.make("Told what to be");
+      t.code.changed.add(own.id);
+      reply.add = [own.key];
+      await t.land();
+      await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());
+      expect(t.llm.goalAsked[0]).not.toContain("Told what to be");
+      expect(t.s.current(t.projectId)!.tickets).toHaveLength(1);
+      t.s.decide(t.projectId, t.s.proposal(t.projectId)!.id, true);
+      await t.s.tick();
+      // that yes was to its text as well
+      expect(t.code.changed.size).toBe(0);
+      expect(t.s.current(t.projectId)!.tickets[1]).toMatchObject({ itemId: own.id, state: "running" });
     } finally {
       await t.dispose();
     }

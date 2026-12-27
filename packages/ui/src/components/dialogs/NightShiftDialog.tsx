@@ -81,14 +81,15 @@ function AskedChange({ projectId, proposal, forGoal }: { projectId: string; prop
   const answer = (yes: boolean) => decide.mutate({ id: proposal.id, yes, change: true }, { onError: (err) => toast(errorSpec(err)) });
   // One asked for the run's goal stands as long as the run, which may be days.
   const until = new Date(proposal.expiresAt).toLocaleString(locale, { hour: "numeric", minute: "2-digit", ...(proposal.expiresAt - Date.now() > 12 * 3_600_000 ? { weekday: "short" } : {}) });
-  const title = t(forGoal ? "nightShift.goalAskedTitle" : "nightShift.changeAskedTitle");
+  const rewrite = !!proposal.change?.rewrite;
+  const title = t(rewrite ? "nightShift.rewriteAskedTitle" : forGoal ? "nightShift.goalAskedTitle" : "nightShift.changeAskedTitle");
   return (
     <div className="plan-diff" role="group" aria-label={title} data-testid="plan-change-asked">
       <div className="plan-diff-head">
-        <span><strong>{title}</strong> <span className="meta-txt">{t("nightShift.changeAskedHint", { at: until })}</span></span>
+        <span><strong>{title}</strong> <span className="meta-txt">{t(rewrite ? "nightShift.rewriteAskedHint" : "nightShift.changeAskedHint", { at: until })}</span></span>
         <Spacer />
-        <button type="button" className="btn btn-ghost" data-testid="plan-change-decline" disabled={decide.isPending} onClick={() => answer(false)}>{t("nightShift.changeAskedDecline")}</button>
-        <button type="button" className="btn btn-primary" data-testid="plan-change-accept" disabled={decide.isPending} onClick={() => answer(true)}>{t("nightShift.changeAskedApply")}</button>
+        <button type="button" className="btn btn-ghost" data-testid="plan-change-decline" disabled={decide.isPending} onClick={() => answer(false)}>{t(rewrite ? "nightShift.rewriteAskedDecline" : "nightShift.changeAskedDecline")}</button>
+        <button type="button" className="btn btn-primary" data-testid="plan-change-accept" disabled={decide.isPending} onClick={() => answer(true)}>{t(rewrite ? "nightShift.rewriteAskedApply" : "nightShift.changeAskedApply")}</button>
       </div>
       <ul className="plan-asked-config" data-testid="plan-change-lines">
         {proposal.change?.lines.map((line, i) => <li key={i}>{line}</li>)}

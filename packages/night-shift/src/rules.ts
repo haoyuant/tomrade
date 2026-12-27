@@ -88,7 +88,7 @@ export type Why =
   | { kind: "no-engine"; engine: string }
   | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
   | { kind: "waits-on"; key: string; text: string }
-  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" };
+  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" | "waits-word" };
 
 export interface ShiftTicket {
   itemId: string;
@@ -206,6 +206,8 @@ export interface TicketFacts {
   status: ItemStatus | null;
   /** Tickets that must land first, still open. */
   blockers: { itemId: string; key: string; /** Outside the run and already at work there: Doing or Verifying. */ elsewhere?: boolean }[];
+  /** Its words were changed by a session that had read an outsider's, and the person has yet to read them. */
+  rewritten?: true;
   session: SessionFacts | null;
   parkedUntil: number | null;
   interrupted: boolean;
@@ -445,14 +447,14 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     if (accept.length) return { kind: "waits-accept", keys: accept };
     const elsewhere = keys((u) => !u);
     if (elsewhere.length) return { kind: "waits-elsewhere", keys: elsewhere };
-    return blockers.length ? { kind: "waits-upstream", keys: blockers.map((b) => b.key) } : null;
+    return blockers.length ? { kind: "waits-upstream", keys: blockers.map((b) => b.key) } : factsOf(t.itemId).rewritten ? { kind: "waits-word" } : null;
   };
 
   let busy = tickets.filter((t) => WORKING.has(t.state)).length;
   const held = tickets.some((t) => t.state === "limited" && (t.limitedUntil ?? 0) > now);
   tickets = tickets.map((t) => {
     if (t.state !== "queued") return t;
-    if (halt || held || busy >= settings.concurrency || factsOf(t.itemId).blockers.length) return { ...t, why: whyWaiting(t) };
+    if (halt || held || busy >= settings.concurrency || factsOf(t.itemId).blockers.length || factsOf(t.itemId).rewritten) return { ...t, why: whyWaiting(t) };
     busy += 1;
     actions.push({ kind: "start", itemId: t.itemId });
     return { ...t, state: "running" as const, why: null, startedAt: now, nudgedAt: now };

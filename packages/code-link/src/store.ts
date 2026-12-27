@@ -267,7 +267,9 @@ CREATE TABLE plugin_code_link_runs (
   // The project's role a session works as, when its Start named one.
   { version: 25, up: "ALTER TABLE plugin_code_link_sessions ADD COLUMN role TEXT" },
   // Conversations that have read an outsider's ticket: a thread, a session row or the agent's own session id.
-  { version: 26, up: "CREATE TABLE plugin_code_link_outside_readers (reader TEXT PRIMARY KEY, project_id TEXT NOT NULL, at INTEGER NOT NULL)" }
+  { version: 26, up: "CREATE TABLE plugin_code_link_outside_readers (reader TEXT PRIMARY KEY, project_id TEXT NOT NULL, at INTEGER NOT NULL)" },
+  // Tickets such a conversation rewrote, until the person has read or changed them.
+  { version: 27, up: "CREATE TABLE plugin_code_link_rewritten (item_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, at INTEGER NOT NULL)" }
 ];
 
 /** Durable code links travel with the project; running sessions belong to this machine. */
@@ -275,6 +277,7 @@ export const TABLES = {
   plugin_code_link_links: { project: "project_id", export: { order: "id" } },
   plugin_code_link_deliveries: { project: "project_id", export: false },
   plugin_code_link_outside_readers: { project: "project_id", export: false },
+  plugin_code_link_rewritten: { project: "project_id", export: false },
   plugin_code_link_repos: { project: "project_id", export: { order: "repo_id" } },
   plugin_code_link_proposals: { project: "project_id", export: { order: "id" } },
   plugin_code_link_sessions: { project: "project_id", export: false },
@@ -798,6 +801,19 @@ export class CodeLinkStore {
 
   hasReadOutside(projectId: string, readers: readonly string[]): boolean {
     return readers.some((reader) => !!this.db(projectId).prepare("SELECT 1 FROM plugin_code_link_outside_readers WHERE reader = ?").get(reader));
+  }
+
+  /** A ticket's title or description may carry what an outsider's ticket told its writer to say, and the person has not read it. */
+  noteRewritten(projectId: string, itemId: string): void {
+    this.db(projectId).prepare("INSERT OR IGNORE INTO plugin_code_link_rewritten (item_id, project_id, at) VALUES (?, ?, ?)").run(itemId, projectId, Date.now());
+  }
+
+  isRewritten(projectId: string, itemId: string): boolean {
+    return !!this.db(projectId).prepare("SELECT 1 FROM plugin_code_link_rewritten WHERE item_id = ?").get(itemId);
+  }
+
+  clearRewritten(projectId: string, itemId: string): void {
+    this.db(projectId).prepare("DELETE FROM plugin_code_link_rewritten WHERE item_id = ?").run(itemId);
   }
 
   private db(projectId: string): ProjectDb {
