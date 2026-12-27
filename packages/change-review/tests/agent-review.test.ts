@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "cordis";
 import { Agent, type Engine, type TurnIO, type TurnInput } from "@tomradex/agent";
 import { ChangeReview, MAX_ROUNDS, type ReviewDraft } from "@tomradex/change-review";
@@ -301,6 +301,80 @@ it("lets a review of the person's own ticket write to the backlog as any convers
   expect(await b.files(review.threadId)).toBe(true);
   await expect(b.rewrite(review.threadId)).rejects.toThrow(KEPT);
   await t.ctx.fiber.dispose();
+});
+
+/** A conversation Tomrade ran, over now, that the person resumes by hand: what its hooks say, and what it then comes to. */
+async function resumed(kind: "worked" | "reviewed", outsiders: boolean) {
+  const t = await machine();
+  const b = backlog(t);
+  if (outsiders) b.outside.add(t.item.id);
+  const id = `cli-${n++}`;
+  if (kind === "worked") t.ctx.codeLink.store.patchSession(t.projectId, t.working("writer").session.id, { externalId: id });
+  else {
+    const review = await t.s.review(t.projectId, t.item.id);
+    await t.over(review.id);
+    t.ctx.agent.store.setExternal(t.projectId, review.threadId, "checker", id);
+  }
+  const { connections } = t.ctx.codeLink as unknown as { connections: { externalEvent(payload: unknown): Promise<unknown> } };
+  const call = async (tool: string, input: { [key: string]: unknown }, from: string | ((payload: unknown) => void)) => {
+    const payload = { hook_event_name: "PreToolUse", session_id: id, tool_name: `mcp__tomrade__${tool}`, tool_input: input };
+    if (typeof from === "string") await connections.externalEvent({ ...payload, cwd: from });
+    else from(payload);
+    return t.ctx.tools.execute(tool, input, { by: "ai:mcp", projectId: t.projectId, connection: `conn-${n++}` });
+  };
+  return {
+    ...t,
+    ...b,
+    id,
+    connections,
+    call,
+    rewrite: (from: Parameters<typeof call>[2]) => call("update_item", { id: b.own.key, patch: { body: "Said there." } }, from),
+    files: async (from: Parameters<typeof call>[2]) => b.outside.has(((await call("create_item", { title: `Found ${n++}` }, from)) as { id: string }).id)
+  };
+}
+
+describe.each(["worked", "reviewed"] as const)("a conversation that %s a ticket, resumed by hand", (kind) => {
+  it("from the worktree Tomrade made is the one it was, and gets no session", async () => {
+    const t = await resumed(kind, true);
+    const tree = fs.mkdtempSync(path.join(root, "tree-"));
+    const before = t.ctx.codeLink.store.sessions(t.projectId);
+    await t.connections.externalEvent({ hook_event_name: "SessionStart", source: "resume", session_id: t.id, cwd: tree });
+    await expect(t.rewrite(tree)).rejects.toThrow(KEPT);
+    expect(await t.files(tree)).toBe(true);
+    // The same once Tomrade knows the folder for a thread's.
+    (t.ctx.codeLink as unknown as { worktrees: Map<string, string> }).worktrees.set("over", tree);
+    await expect(t.rewrite(tree)).rejects.toThrow(KEPT);
+    expect(await t.files(tree)).toBe(true);
+    expect(t.ctx.codeLink.store.sessions(t.projectId)).toEqual(before);
+    await t.ctx.fiber.dispose();
+  });
+
+  it("where another project of the repository took it in is the one it was", async () => {
+    const t = await resumed(kind, true);
+    const other = t.ctx.projects.create({ name: "Other", keyPrefix: "OTH" });
+    const repo = t.ctx.repos.create({ projectId: other.id, remote: "https://github.com/o/r" });
+    const row = t.ctx.codeLink.store.createSession(other.id, { repoId: repo.id, branch: "", itemIds: [], mode: "terminal", agent: "claude-code", threadId: null, externalId: t.id, device: t.ctx.hub.deviceId });
+    const heard = (payload: unknown) => t.ctx.codeLink.sessions.event(other.id, row.id, payload);
+    await expect(t.rewrite(heard)).rejects.toThrow(KEPT);
+    expect(await t.files(heard)).toBe(true);
+    await t.ctx.fiber.dispose();
+  });
+
+  it("writes as before when the ticket is the person's own", async () => {
+    const t = await resumed(kind, false);
+    const tree = fs.mkdtempSync(path.join(root, "tree-"));
+    expect(await t.files(tree)).toBe(false);
+    await t.rewrite(tree);
+    expect(t.items.get(t.projectId, t.own.id)!.body).toBe("Said there.");
+    // What it reads there counts as it does anywhere: marked from then on, not refused.
+    const sent = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Sent in", by: "human" });
+    t.outside.add(sent.id);
+    await t.call("get_item", { id: sent.key }, tree);
+    expect(await t.files(tree)).toBe(true);
+    await t.call("update_item", { id: t.own.key, patch: { body: "Better put." } }, tree);
+    expect(t.items.get(t.projectId, t.own.id)!.body).toBe("Better put.");
+    await t.ctx.fiber.dispose();
+  });
 });
 
 it("records a review that found nothing, and tells nobody", async () => {

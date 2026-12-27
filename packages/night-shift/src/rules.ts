@@ -80,6 +80,7 @@ export type Why =
   | { kind: "waits-merge" | "waits-upstream" | "upstream-stuck" | "waits-person" | "waits-accept" | "waits-outside" | "waits-elsewhere"; keys: string[] }
   | { kind: "halted"; halt: Halt }
   | { kind: "asked" | "error" | "outage" | "gate" | "merge-refused" | "merge-conflict" | "blocked"; text: string }
+  | { kind: "merge-dirty"; text: string; base: string; where: string }
   | { kind: "found"; fromKey: string; text: string }
   | { kind: "goal"; text: string }
   | { kind: "switched"; from: string; to: string; cause: LimitCause }
@@ -104,6 +105,8 @@ export interface ShiftTicket {
   resumes: number;
   limitedUntil: number | null;
   merge: "none" | "waiting" | "merged" | "refused";
+  /** The person was told that uncommitted changes hold its merge up; kept while it stays delivered, so each delivery says so once. */
+  dirtyTold?: true;
   mergeAt: number | null;
   mergeWaits: number;
   /** The commit those looks were for, and the looks at its review: at work on it, and behind another ticket's. A newer commit starts them all over. */
@@ -266,6 +269,8 @@ export const MERGE_WAIT_MS = 2 * 60_000;
 export const MERGE_WAITS = 45;
 /** Reviews go one at a time, so a run's deliveries queue: eight hours behind the others' before the merge is the person's. */
 export const REVIEW_QUEUE_WAITS = 240;
+/** Uncommitted changes where the merge would go are the person's to put away: looked at again this often, for as long as the run may start anything. */
+export const DIRTY_WAIT_MS = 30_000;
 /** A commit just seen is looked at again this soon: GitHub lists its checks within moments of a push. */
 export const LISTED_WAIT_MS = 60_000;
 export const START_GRACE_MS = 60_000;
@@ -366,7 +371,8 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   const switches = (t: ShiftTicket) => settingsFor(settings, t).whenLimited === "switch";
   let failStreak = shift.failStreak;
   let tickets = shift.tickets.map((t) => {
-    const next = settle(t, factsOf(t.itemId), now, switches(t), shift.halt === "stopped");
+    const next = { ...settle(t, factsOf(t.itemId), now, switches(t), shift.halt === "stopped") };
+    if (next.dirtyTold && next.state !== "delivered") delete next.dirtyTold;
     if (isFailure(next) && !isFailure(t)) failStreak += 1;
     else if ((next.state === "delivered" || next.state === "done") && t.state !== "delivered" && t.state !== "done") failStreak = 0;
     return next;
@@ -393,6 +399,8 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     }
     // A review gate: the person was to review and merge this one, and what waits on it goes on once they have.
     if (t.state === "delivered" && !settingsFor(settings, t).autoMerge) return t.why?.kind === "review-gate" ? t : { ...t, why: { kind: "review-gate" as const } };
+    // Past its limits, or stopped, the run waits for no clean checkout: the merge is the person's.
+    if (halt && heldByChanges(t)) return { ...t, merge: "refused" as const, mergeAt: null, why: { kind: "merge-refused" as const, text: t.why.text } };
     if (t.state === "delivered" && merging(t) && (t.merge === "none" || t.merge === "waiting") && (t.mergeAt ?? 0) <= now && f.session?.state !== "running") {
       actions.push({ kind: "merge", itemId: t.itemId });
       return t;
@@ -447,7 +455,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     const handed = (u: ShiftTicket | undefined) => u?.state === "delivered" && !!factsOf(u.itemId).handover;
     const unmerged = keys((u) => u?.state === "delivered" && !handed(u) && !merging(u));
     if (unmerged.length) return { kind: "waits-merge", keys: unmerged };
-    const person = keys((u) => !!u && !halt && mayGoOn(u, factsOf(u.itemId)));
+    const person = keys((u) => !!u && !halt && (mayGoOn(u, factsOf(u.itemId)) || heldByChanges(u)));
     const stuck = keys((u) => !!u && !person.includes(u.key) && (u.state === "failed" || u.state === "needs-you" || u.state === "skipped" || (u.state === "delivered" && u.merge === "refused")));
     if (stuck.length) return { kind: "upstream-stuck", keys: stuck };
     if (person.length) return { kind: "waits-person", keys: person };
@@ -498,6 +506,9 @@ export const awaitsPerson = (t: Pick<ShiftTicket, "state" | "approval">): boolea
 /** A delivery stopped at its review gate: it waits for the person to review and merge it. */
 export const atGate = (t: Pick<ShiftTicket, "state" | "why">): boolean => t.state === "delivered" && t.why?.kind === "review-gate";
 
+/** A delivery whose merge waits for the person to put uncommitted changes away. */
+export const heldByChanges = (t: ShiftTicket): t is ShiftTicket & { why: Extract<Why, { kind: "merge-dirty" }> } => t.state === "delivered" && t.merge === "waiting" && t.why?.kind === "merge-dirty";
+
 const STEP_OF: Partial<Record<TicketState, StepKind>> = { limited: "limited", delivered: "delivered", done: "merged", "needs-you": "needs-you", failed: "failed", skipped: "skipped" };
 
 /** What changed between two looks at a run, once each: a state a ticket stays in says nothing new. */
@@ -508,6 +519,8 @@ export function stepsBetween(before: NightShift, after: NightShift, at: number):
     const step = (kind: StepKind): ShiftStep => ({ at, kind, itemId: t.itemId, key: t.key, title: t.title, why: t.why });
     const moved = t.switches?.at(-1);
     if (moved && t.switches!.length > (prior?.switches?.length ?? 0)) return [{ ...step("switched"), why: { kind: "switched", from: moved.from, to: moved.to, cause: moved.cause } }];
+    // Said when the wait began, whatever it waited on in between, and also when a run at its end gives up on it.
+    if (t.dirtyTold && (heldByChanges(t) || t.merge === "refused")) return prior?.dirtyTold ? [] : [step("refused")];
     if (t.merge === "refused" && prior?.merge !== "refused") return [step("refused")];
     if (awaitsPerson(t) && !(prior && awaitsPerson(prior))) return [step("awaits-you")];
     if (atGate(t) && !(prior && atGate(prior))) return [step("gate")];
