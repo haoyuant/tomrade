@@ -17,8 +17,11 @@ it("keeps every ticket of a long run in view, its delivery ahead of its own word
 it("shows what an agent said to its end, where it shows its work", () => {
   const ticket = { key: "T-1", title: "x", state: "done" as const, note: null, merged: true, round: null, body: null, delivery: undefined };
   const said = (text: string) => goalUser({ text: "G", rounds: 0, looks: 0, checks: [] }, [{ ...ticket, said: text }], [], [], null);
-  expect(said("Done.\nℹ pass 3")).toContain("Its agent said: Done. ℹ pass 3");
-  expect(said(`Done. ${"y".repeat(9000)} ℹ pass 3`)).toMatch(/Its agent said: Done\. y+ \[… \d+ characters left out …\] y+ ℹ pass 3/);
+  expect(said("Done.\nℹ pass 3")).toContain('Its agent said, in its own words: "Done. ℹ pass 3"');
+  expect(said(`Done. ${"y".repeat(9000)} ℹ pass 3`)).toMatch(/in its own words: "Done\. y+ \[… \d+ characters left out …\] y+ ℹ pass 3"/);
+  // a run of many tickets shows less of each, and still both ends
+  const many = Array.from({ length: 50 }, (_, i) => ({ ...ticket, key: `T-${i}`, body: "b".repeat(5000), said: `Done. ${"y".repeat(5700)} ℹ pass 3`, delivery: { prUrl: null, stat: "a.ts | 2 +- ".repeat(100), lines: null, judgement: null } }));
+  expect(goalUser({ text: "G", rounds: 0, looks: 0, checks: [] }, many, [], [], null).match(/characters left out …\] y+ ℹ pass 3"/g)).toHaveLength(50);
 });
 
 it("is checked at rest only: not while there is work, and not once a limit or a Stop has ended the run", () => {

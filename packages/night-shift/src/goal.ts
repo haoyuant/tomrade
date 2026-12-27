@@ -121,11 +121,11 @@ export type GoalReply = z.output<typeof GoalReply>;
 export const goalSystem = (language: string): string =>
   [
     "You check whether an unattended run of coding agents has reached the goal a person gave it. The run has nothing left to do. Nobody is watching.",
-    "Judge only from what you are given: each ticket's state, what was seen in its delivery, its changed files, and what its agent said. An agent saying it is done is no proof; the output of a command, copied into what it said or named as evidence in its delivery, does show what that command did. A ticket that is merged or accepted counts for what its delivery shows.",
+    "Judge only from what you are given: each ticket's state, what was seen in its delivery, its changed files, and what its agent said. An agent saying it is done, or that the tests pass, is no proof. The output of a command, copied into what it said or named as evidence in its delivery, does show what that command did, as far as it goes; when the verdict rests on such output, why says that the agent copied it. A ticket that is merged or accepted counts for what its delivery shows.",
     "- met: true only when the material shows every part of the goal reached, with nothing left for anyone. When it does not show, it is false.",
     "- why: one to three sentences: what the verdict rests on, naming ticket keys, and when it is not met, what is missing.",
-    `- tickets: the work still missing that an agent can do alone, at most ${ROUND_TICKETS}, the ones that matter most first. Only what the goal needs: no improvements, cleanups or extras. Each has a ref (a short name used in waits), a title, a body with the outcome and its acceptance criteria (all its agent has to go on), and workType: coding, or general for a document an agent can write.`,
-    `- add: keys under OPEN TICKETS OUTSIDE THE RUN that already describe missing work an agent can do alone, the ones that matter most first; with tickets, at most ${ROUND_TICKETS} join now. Prefer them to a new ticket. Never file again what a ticket listed anywhere here covers, in other words or in smaller pieces, nor what the person cancelled, took off this run or said no to. What is done outside the run is filed anew only when the goal needs that work done again.`,
+    `- tickets: the work still missing that an agent can do alone, at most ${ROUND_TICKETS}, the ones that matter most first. Only what the goal needs: no improvements, cleanups or extras. Each has a ref (a short name used in waits), a title, a body with the outcome and its acceptance criteria (all its agent has to go on), and workType: coding, or general for a document an agent can write. Where a command has to be shown to pass, the body asks for its output in the agent's last message, never in a submitted delivery: that would wait for a person.`,
+    `- add: keys under OPEN TICKETS OUTSIDE THE RUN that already describe missing work an agent can do alone, the ones that matter most first; with tickets, at most ${ROUND_TICKETS} join now. Prefer them to a new ticket. Never file again what a ticket listed anywhere here covers, in other words or in smaller pieces, nor what the person cancelled, took off this run or said no to. Work that an agent's words propose is filed only when the goal itself needs it. What is done outside the run is filed anew only when the goal needs that work done again.`,
     "- An open ticket that waits on another starts only once that one has landed. When nobody works on the one it waits on, put both in add if an agent can do both alone; if that one is the person's, leave both out and name it under person.",
     "- waits: a ticket that truly must land after another: ticket and on are each a ref or a key. The one that waits must be in tickets or add.",
     "- person: what only a person can do for the goal, one plain line each, naming ticket keys: a decision, an account, money, a signature, a merge or an acceptance the run leaves to them, a ticket that failed or whose agent waits for an answer. Name again what earlier checks left to them and is still open. Never guess a decision that is theirs, and never file a ticket for one.",
@@ -162,13 +162,18 @@ const cut = (text: string, length: number) => (text.length > length ? `${text.sl
 
 const ticketText = (t: GoalTicket, room: number): string => {
   const judged = t.delivery?.judgement;
-  const lines = [
+  const head = [
     `- ${t.key} (${t.merged ? "merged" : t.state}${t.round ? `, added in round ${t.round}` : ""}): ${t.title}`,
     ...(t.note ? [`  Standing: ${flat(t.note)}`] : []),
     // The verdicts come before the ticket's own words, so a long ticket is what a tight limit cuts.
     ...(judged ? [`  Seen in its delivery: ${judged.criteria.map((c) => `[${c.met}] ${flat(c.text)}${c.evidence ? ` (${flat(c.evidence)})` : ""}`).join("; ") || "it states no criteria"}`, ...(judged.unverified.length ? [`  Not shown to work: ${judged.unverified.map(flat).join("; ")}`] : [])] : []),
+  ];
+  // What its agent showed is often last: the words are fitted to the room left, so a tight limit takes their middle.
+  const words = Math.min(2400, Math.max(120, Math.floor((room - head.join("\n").length) * 0.6)));
+  const lines = [
+    ...head,
+    ...(t.said ? [`  Its agent said, in its own words: ${JSON.stringify(ends(flat(t.said), Math.floor(words / 3), Math.floor((words * 2) / 3)).replace(/\n/g, " "))}`] : []),
     ...(t.delivery?.stat ? [`  Changed files: ${cut(flat(t.delivery.stat), 1200)}`] : []),
-    ...(t.said ? [`  Its agent said: ${ends(flat(t.said), 800, 1600).replace(/\n/g, " ")}`] : []),
     ...(t.body?.trim() ? [`  The ticket: ${cut(flat(t.body), 1500)}`] : [])
   ];
   return cut(lines.join("\n"), room);

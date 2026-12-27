@@ -32,6 +32,19 @@ describe("describeFailure", () => {
     expect(describeFailure({ stderr: leaked })).not.toContain("s3cr3tvalue");
   });
 
+  it("knows the shapes a command's output shows them in, leaves a test run's words alone, and is quick on any text", () => {
+    const aws = `AKIA${"Q7".repeat(8)}`;
+    const jwt = `eyJ${"h".repeat(12)}.${"p".repeat(12)}.${"s".repeat(12)}`;
+    const shown = [`DB_PASSWORD=hunter2hunter2`, `AWS_SECRET_ACCESS_KEY=abc123def456`, `OPENAI_API_KEY="plainvalue99"`, `key ${aws}`, `xoxb-${"1234567890"}-abcdef`, `postgres://me:pa55word@db/app`, jwt, `-----BEGIN RSA PRIVATE KEY-----\nMIIEabcdef\n-----END RSA PRIVATE KEY-----`].join("\n");
+    const clean = redactSecrets(shown);
+    for (const secret of ["hunter2", "abc123def456", "plainvalue99", "Q7Q7", "1234567890", "pa55word", "pppp", "MIIEabcdef"]) expect(clean).not.toContain(secret);
+    const output = "✔ rejects a bad token (0.4ms)\nℹ tests 41\nℹ pass 41\nSee https://example.com:8080/a@b";
+    expect(redactSecrets(output)).toBe(output);
+    const began = Date.now();
+    for (const piece of ["a-", "token-", "secret_", "eyJ", "://a:", "-----BEGIN PRIVATE KEY-----"]) redactSecrets(piece.repeat(20_000));
+    expect(Date.now() - began).toBeLessThan(2000);
+  });
+
   it("keeps the head and the tail of something long", () => {
     const text = describeFailure({ stderr: `first line\n${"x".repeat(DETAILS_MAX_CHARS * 2)}\nlast line` })!;
     expect(text.length).toBeLessThan(DETAILS_MAX_CHARS + 100);

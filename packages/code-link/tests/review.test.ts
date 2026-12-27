@@ -210,18 +210,59 @@ describe("the last thing an agent said on a ticket", () => {
     const records: Record<string, RecordLine[]> = { [terminal.id]: [ag("Looking", at + 10), tool("Bash · npm test", at + 20), ag("B is done:", at + 30), ag("ℹ pass 1", at + 31), me("Now C", at + 60), ag("C is done", at + 70)] };
     const review = new Review({ ctx, store, read: (_projectId, id) => (records[id] ? { lines: records[id], cut: false } : null), recorded: async () => false });
 
-    expect(review.lastWord(project.id, a)).toBe(report);
-    expect(review.lastWord(project.id, b)).toBe("B is done:\n\nℹ pass 1");
-    expect(review.lastWord(project.id, c)).toBe("C is done");
+    expect(review.lastWord(project.id, a)).toEqual({ last: report, earlier: "First a look." });
+    expect(review.lastWord(project.id, b)).toEqual({ last: "B is done:\n\nℹ pass 1", earlier: "Looking" });
+    expect(review.lastWord(project.id, c)).toEqual({ last: "C is done", earlier: "" });
     // the line kept of a session that moved on is not about the ticket it left
     delete records[terminal.id];
-    expect(review.lastWord(project.id, b)).toBe("Done.");
+    expect(review.lastWord(project.id, b)?.last).toBe("Done.");
     expect(review.lastWord(project.id, c)).toBeNull();
-    expect(review.lastWord(project.id, d)).toBe("The line kept");
+    expect(review.lastWord(project.id, d)?.last).toBe("The line kept");
     // a newer session that has said nothing yet hides nothing
     store.patchSession(project.id, mk(d, { externalId: "cc-new" }).id, {});
-    expect(review.lastWord(project.id, d)).toBe("The line kept");
+    expect(review.lastWord(project.id, d)?.last).toBe("The line kept");
     expect(review.lastWord(project.id, "nobody")).toBeNull();
+    await ctx.fiber.dispose();
+  });
+});
+
+describe("what an agent said before its last word", () => {
+  it("keeps the delivery's report behind a later word, one conversation's tickets apart, and an earlier delivery out", async () => {
+    const { ctx, items, project, board } = await fresh();
+    ctx.db.migrate("code_link", MIGRATIONS, { tables: TABLES });
+    const store = new CodeLinkStore(ctx.db);
+    const [a, b, c] = ["A", "B", "C"].map((title) => items.create({ projectId: project.id, boardId: board.id, title, by: "human" }).id) as [string, string, string];
+    const mk = (itemId: string, externalId: string, delivery = 1) => store.createSession(project.id, { repoId: "r", branch: "b", itemIds: [itemId], mode: "terminal", agent: "claude-code", threadId: null, device: "d", externalId, delivery });
+    const records: Record<string, RecordLine[]> = {};
+    const review = new Review({ ctx, store, read: (_projectId, id) => (records[id] ? { lines: records[id], cut: false } : null), recorded: async () => false });
+
+    const one = mk(a, "cc-1");
+    const at = one.startedAt;
+    records[one.id] = [ag("$ npm test\nℹ pass 41", at + 1), tool("Bash · git merge main", at + 2), ag("Resolved the conflict and pushed.", at + 3)];
+    expect(review.lastWord(project.id, a)).toEqual({ last: "Resolved the conflict and pushed.", earlier: "$ npm test\nℹ pass 41" });
+
+    // the report it handed in is read too
+    items.submitDelivery(project.id, a, { report: "Handed in: ℹ pass 42", artifactIds: [] }, "ai:test");
+    expect(review.lastWord(project.id, a)?.earlier).toBe("$ npm test\nℹ pass 41\n\nHanded in: ℹ pass 42");
+
+    // the same conversation goes on with B as a session of its own
+    const two = mk(b, "cc-1");
+    store.patchSession(project.id, two.id, { marks: [{ itemId: b, at: at + 10 }] });
+    records[one.id] = records[two.id] = [...records[one.id]!, ag("B is done, ℹ pass 9", at + 20)];
+    expect(review.lastWord(project.id, a)?.last).toBe("Resolved the conflict and pushed.");
+    expect(review.lastWord(project.id, b)).toEqual({ last: "B is done, ℹ pass 9", earlier: "" });
+
+    // reopened: what the first delivery showed proves nothing of the second
+    store.ensureActiveDelivery(project.id, c, at);
+    const first = mk(c, "cc-3");
+    records[first.id] = [ag("ℹ pass 5", at + 1)];
+    expect(review.lastWord(project.id, c)?.last).toBe("ℹ pass 5");
+    store.finishActiveDelivery(project.id, c, "completed", at + 5);
+    store.ensureActiveDelivery(project.id, c, at + 30);
+    expect(review.lastWord(project.id, c)).toBeNull();
+    const again = mk(c, "cc-3", 2);
+    records[again.id] = [ag("ℹ pass 5", at + 1), ag("Fixed.", at + 40)];
+    expect(review.lastWord(project.id, c)).toEqual({ last: "Fixed.", earlier: "" });
     await ctx.fiber.dispose();
   });
 });

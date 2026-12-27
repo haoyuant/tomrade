@@ -1459,7 +1459,7 @@ export class NightShifts extends Service {
       merged: t.state === "done",
       round: t.forGoal?.round ?? null,
       body: items.get(projectId, t.itemId)?.body ?? null,
-      said: this.lastWord(projectId, t.itemId),
+      said: this.lastWord(projectId, t.itemId)?.last ?? null,
       delivery: deliveries.get(t.itemId)
     }));
     const reply = await llm.completeJson(GoalReply, { system: goalSystem(languageName(this.locale())), user: goalUser(goal, material, open, closed, this.home.agent.brief(projectId)), maxTokens: 6000, timeoutMs: PLAN_TIMEOUT_MS, signal, purpose: "night-shift", ...this.defaultAgent() });
@@ -1680,9 +1680,14 @@ export class NightShifts extends Service {
   }
 
   /** What a ticket's agent said last, as a model may be shown it. */
-  private lastWord(projectId: string, itemId: string): string | null {
-    const said = this.home.codeLink.review.lastWord(projectId, itemId);
-    return said && redactSecrets(said);
+  private lastWord(projectId: string, itemId: string): { last: string; earlier: string } | null {
+    try {
+      const said = this.home.codeLink.review.lastWord(projectId, itemId);
+      return said && { last: redactSecrets(said.last), earlier: redactSecrets(said.earlier) };
+    } catch (err) {
+      this.home.logger.warn(`reading what an agent said last failed: ${errorMessage(err)}`);
+      return null;
+    }
   }
 
   /** One model call per delivery, all at once and within one deadline, and a report that stands without any of them. */
