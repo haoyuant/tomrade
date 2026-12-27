@@ -29,7 +29,7 @@ export const END_AFTER_MS = 60 * 60 * 1000;
 const PANE_RECHECK_MS = 60_000;
 /** How long after a hook spoke herdr's reading of the screen is left unsaid. */
 export const HERDR_YIELD_MS = 30 * 1000;
-/** How long a PreToolUse for claim_ticket (or work_without_ticket) vouches for the call that follows it. */
+/** How long a PreToolUse for claim_ticket (or work_without_ticket or create_item) vouches for the call that follows it. */
 const CLAIM_HEARD_MS = 10 * 1000;
 /** The same for edit_night_shift, whose whole input is matched: long enough to read it in the agent's own permission prompt first. */
 const PLAN_HEARD_MS = 10 * 60 * 1000;
@@ -39,7 +39,7 @@ const NO_TICKET_TOOL = /(?:^|[_.:/])work_without_ticket$/;
 const CLAIM_COMMAND = /(?:^|[\s;&|(`])tomrade(?:\.cmd)?\s+claim\s+(?:-\S+\s+)*([A-Za-z][A-Za-z0-9]*-\d+)\b/;
 const FILE_TOOL = /(?:^|[_.:/])create_item$/;
 const EDIT_TOOL = /(?:^|[_.:/])update_item$/;
-/** The same for create_item and update_item: longer, for the agent may first ask the person for leave to call it. */
+/** The same for update_item: longer, for the agent may first ask the person for leave to call it. A create_item is remembered as long, vouching for nothing. */
 const EDIT_HEARD_MS = 10 * 60 * 1000;
 /** The tools that hand over the ticket they name, its text with it, and the command that shows one. */
 const TICKET_TOOL = /(?:^|[_.:/])(?:get_item|update_item|change_status|claim_ticket|submit_delivery|review_delivery|add_delivery_resource)$/;
@@ -391,8 +391,8 @@ export class Sessions {
   private readonly claiming = new Map<string, { sessionId: string; projectId: string; key: string; at: number }>();
   /** A work_without_ticket each session's hooks announced, the same way. */
   private readonly excusing = new Map<string, { projectId: string; at: number }>();
-  /** Each create_item the sessions' hooks announced, by the title it files: agents make several at once. */
-  private filing: (Announcer & { title: string; at: number })[] = [];
+  /** Each create_item the sessions' hooks announced, by the title it files, and whether a call has come for it. */
+  private filing: (Announcer & { title: string; at: number; spent?: true })[] = [];
   /** Each update_item of a title or description the sessions' hooks announced: agents make several at once. */
   private editing: (Announcer & { id: string; words: string; at: number })[] = [];
   /** An edit_night_shift each session's hooks announced, by all it asks for. */
@@ -556,12 +556,16 @@ export class Sessions {
     return best?.sessionId ?? null;
   }
 
-  /** Whose hooks announced filing an item with this title, the latest of each project; those announcements are used up. */
-  filers(title: string): Speaker[] {
-    const heard = this.filing.filter((f) => Date.now() - f.at <= EDIT_HEARD_MS);
-    const used = heard.filter((f) => f.title === title.trim()).filter((f, i, same) => !same.slice(i + 1).some((o) => o.projectId === f.projectId));
-    this.filing = heard.filter((f) => !used.includes(f));
-    return used.flatMap((f) => this.speaker(f) ?? []);
+  /**
+   * Whose hooks announced filing an item with this title: `all` who may have, and of those the ones `just` heard, the
+   * latest of each project, who vouch for one call.
+   */
+  filers(title: string): { all: Speaker[]; just: Speaker[] } {
+    const same = this.filing.filter((f) => f.title === title.trim() && Date.now() - f.at <= EDIT_HEARD_MS);
+    const just = same.filter((f) => !f.spent && Date.now() - f.at <= CLAIM_HEARD_MS).filter((f, i, fresh) => !fresh.slice(i + 1).some((o) => o.projectId === f.projectId));
+    for (const f of just) f.spent = true;
+    const speakers = (from: Announcer[]) => from.flatMap((f) => this.speaker(f) ?? []);
+    return { all: speakers(same), just: speakers(just) };
   }
 
   private speaker({ projectId, sessionId, aside }: Announcer): Speaker | null {
@@ -576,7 +580,8 @@ export class Sessions {
     const p = payload as HookPayload;
     if (p.hook_event_name !== "PreToolUse") return;
     if (p.tool_name && FILE_TOOL.test(p.tool_name) && typeof p.tool_input?.title === "string") {
-      this.filing = [...this.filing.filter((f) => Date.now() - f.at <= EDIT_HEARD_MS), { ...from, title: p.tool_input.title.trim(), at: Date.now() }];
+      const title = p.tool_input.title.trim();
+      this.filing = [...this.filing.filter((f) => Date.now() - f.at <= EDIT_HEARD_MS && (f.sessionId !== from.sessionId || f.title !== title)), { ...from, title, at: Date.now() }];
     }
     this.hearEdit(from.projectId, from.sessionId, p, from.aside);
     const speaker = this.options.onRead && namesTicket(p) ? this.speaker(from) : null;
@@ -600,16 +605,22 @@ export class Sessions {
   /**
    * The sessions whose hooks announced giving this ticket this title or description, else any on this ticket, which
    * is not `sure`: it may be left over from a call that never came. One announcement of each is used up: a
-   * conversation may have two calls on a ticket under way. `exact`: only those that announced this very change.
+   * conversation may have two calls on a ticket under way.
    */
-  editors(item: { id: string; key: string }, patch: unknown, exact = false): { sessions: Speaker[]; sure: boolean } {
+  editors(item: { id: string; key: string }, patch: unknown): { sessions: Speaker[]; sure: boolean } {
     const heard = this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS);
     const named = heard.filter((e) => e.id === item.id || e.id.toUpperCase() === item.key.toUpperCase());
     const same = named.filter((e) => e.words === wordsOf(patch));
-    const used = (same.length || exact ? same : named).filter((e, i, all) => all.findIndex((o) => o.sessionId === e.sessionId) === i);
+    const used = (same.length ? same : named).filter((e, i, all) => all.findIndex((o) => o.sessionId === e.sessionId) === i);
     this.editing = heard.filter((e) => !used.includes(e));
     const sessions = used.flatMap((e) => this.speaker(e) ?? []);
     return { sessions, sure: same.length > 0 };
+  }
+
+  /** A run of Tomrade's makes the change its own hooks announced: that announcement is nobody else's to be judged by. */
+  ranEdit(item: { id: string; key: string }, patch: unknown, threadId: string): void {
+    const own = this.editing.findIndex((e) => (e.id === item.id || e.id.toUpperCase() === item.key.toUpperCase()) && e.words === wordsOf(patch) && this.speaker(e)?.threadId === threadId);
+    if (own >= 0) this.editing.splice(own, 1);
   }
 
   /** The session whose hooks just announced this very edit_night_shift call, if one did; the announcement is used up. */

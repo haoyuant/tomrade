@@ -341,15 +341,22 @@ export class Connections {
       const speaker = namesTicket(payload) ? this.speakerOf(p.session_id!) : null;
       if (speaker) this.sessions.hearTickets({ ...speaker, aside: p.session_id! }, payload);
     };
+    let made = false;
+    const others: SessionView[] = [];
     for (const [threadId, dir] of this.worktrees) {
       if (!within(path.resolve(dir))) continue;
+      made = true;
       for (const projectId of this.ctx.db.openIds()) {
         const session = this.store.sessions(projectId, { live: true }).find((s) => s.threadId === threadId);
-        if (session && !this.isAnothers(p.session_id, session)) {
-          this.heardHook(projectId, session.repoId, agent);
-          return this.heard(projectId, session.id, payload);
-        }
+        if (!session) continue;
+        this.heardHook(projectId, session.repoId, agent);
+        if (!this.isAnothers(p.session_id, session)) return this.heard(projectId, session.id, payload);
+        others.push(session);
       }
+    }
+    if (made) {
+      // Another conversation in a session's worktree may have been sent by it: both answer for what it does.
+      for (const s of others) this.sessions.hearTickets({ projectId: s.projectId, sessionId: s.id }, payload);
       announce();
       return undefined;
     }

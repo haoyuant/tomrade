@@ -731,9 +731,9 @@ export class CodeLink extends Service implements CodeLinkReader {
         const item = typeof made?.id === "string" && typeof made.projectId === "string" ? this.ctx.items.get(made.projectId, made.id) : null;
         if (!item) return;
         const mcp = call.by === `ai:${MCP_AGENT}`;
-        const announced = mcp ? this.sessions.filers(item.title) : [];
+        const announced = mcp ? this.sessions.filers(item.title) : { all: [], just: [] };
         this.markFiled(item, call, announced);
-        if (mcp && call.projectId === item.projectId) this.filed(item, call.connection, announced.find((s) => s.projectId === item.projectId) ?? announced[0] ?? null);
+        if (mcp && call.projectId === item.projectId) this.filed(item, call.connection, announced.just.find((s) => s.projectId === item.projectId) ?? announced.just[0] ?? null);
       });
       return registerTools(ctx, {
         store: this.store,
@@ -1819,14 +1819,15 @@ export class CodeLink extends Service implements CodeLinkReader {
   /**
    * What an agent files after reading an outsider's ticket may be what that ticket told it to say, so it is marked as
    * an outsider's text too. Every ticket the filer's conversation ever took on counts, for it has read them all; of one
-   * deleted since nobody can tell.
+   * deleted since nobody can tell. Each that announced it is judged, and the call as one nobody announced unless one
+   * `just` did.
    */
-  private markFiled(item: Item, call: ToolCall, announced: Speaker[]): void {
+  private markFiled(item: Item, call: ToolCall, announced: { all: Speaker[]; just: Speaker[] }): void {
     const inbox = contract(this.home, "inbox");
     if (!inbox) return;
     let outside = true;
     try {
-      outside = this.readOutside(item.projectId, call, announced);
+      outside = announced.all.some((s) => this.readOutside(item.projectId, call, [s])) || (!announced.just.length && this.readOutside(item.projectId, call, []));
     } catch (err) {
       // The ticket is filed already: an error here must not say it is not, nor let it pass as the person's.
       this.ctx.logger.warn(`${item.key} is taken for an outsider's text, who filed it could not be told: ${errorMessage(err)}`);
@@ -1846,13 +1847,14 @@ export class CodeLink extends Service implements CodeLinkReader {
     const { projectId = call.projectId, id, patch } = call.args as { projectId?: string; id: string; patch: { title?: string; body?: string | null } };
     const item = projectId ? (this.ctx.items.get(projectId, id) ?? this.ctx.items.getByKey(projectId, id)) : null;
     if (!item || (patch.title === undefined && patch.body === undefined)) return;
-    const announced = this.sessions.editors(item, patch, !mcp);
+    if (call.run) this.sessions.ranEdit(item, patch, call.run.threadId);
+    const announced = mcp ? this.sessions.editors(item, patch) : { sessions: [], sure: false };
     if ((patch.title ?? item.title) === item.title && (patch.body === undefined || (patch.body ?? "") === (item.body ?? ""))) return;
     // Some are known by a line of their description alone, which may be the one that goes. Marked before the write, even
     // if that then fails: a call made at the same time must not find the ticket without both.
     if (inbox.fromOutside(item)) return inbox.markOutside(item);
     const worked = (sessions: Speaker[]) => this.workedOutside(inbox, item, call, sessions);
-    if (!worked(announced.sessions) && (announced.sure || !announced.sessions.length || !worked([]))) return;
+    if (!announced.sessions.some((s) => worked([s])) && ((announced.sure && announced.sessions.length) || !worked([]))) return;
     throw new Error(
       `update_item: nothing was changed. ${item.key} is in the person's own words, and this conversation works, reviews or may have worked a ticket someone outside wrote, so it cannot change that title or description. Tell the person what you would write there and let them change it. Its other fields can be changed in a call without title and body.`
     );
