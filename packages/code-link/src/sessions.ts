@@ -36,7 +36,10 @@ const PLAN_HEARD_MS = 10 * 60 * 1000;
 const CLAIM_TOOL = /(?:^|[_.:/])claim_ticket$/;
 const NO_TICKET_TOOL = /(?:^|[_.:/])work_without_ticket$/;
 /** `tomrade claim <KEY>` in a shell: the claim an agent makes when its MCP connection is missing. */
-const CLAIM_COMMAND = /(?:^|[\s;&|(`/\\])tomrade(?:\.cmd)?["']?\s+claim\s+(?:-\S+\s+)*["']?([A-Za-z][A-Za-z0-9]*-\d+)\b/g;
+const CLAIM_COMMAND = /(?:^|[\s;&|(`/\\])tomrade(?:\.cmd)?["']?\s+claim\s+(?:-\S+\s+)*["']?((?:[A-Za-z][A-Za-z0-9]*-)?\d+)\b/g;
+/** The same for a key held in a variable, as in a loop: which of the command's keys it is, the hook does not say. */
+const CLAIM_VARIABLE = /\btomrade(?:\.cmd)?["']?\s+claim\s+(?:-\S+\s+)*["']?\$/;
+const TICKET_KEY = /\b[A-Za-z][A-Za-z0-9]*-\d+\b/g;
 const FILE_TOOL = /(?:^|[_.:/])create_item$/;
 const EDIT_TOOL = /(?:^|[_.:/])update_item$/;
 /** The same for update_item: longer, for the agent may first ask the person for leave to call it. A create_item is remembered as long, though it vouches for its call no longer than a claim does; so is a claim made from aside. */
@@ -594,9 +597,15 @@ export class Sessions {
     for (const [, key] of shellCommand(p).matchAll(SHOW_COMMAND)) this.options.onRead?.(speaker, key!);
   }
 
-  private hearClaims(from: Announcer, p: HookPayload): void {
+  /** Keeps a hook's word of the tickets its conversation is about to claim. One of a conversation nobody knows is from aside, of no project. */
+  hearClaims(from: Announcer, payload: unknown): void {
+    const p = payload as HookPayload;
+    if (p.hook_event_name !== "PreToolUse") return;
+    for (const [slot, c] of this.claiming) if (Date.now() - c.at > EDIT_HEARD_MS) this.claiming.delete(slot);
     const tool = p.tool_name && CLAIM_TOOL.test(p.tool_name) && typeof p.tool_input?.key === "string" ? [p.tool_input.key] : [];
-    for (const named of [...tool, ...[...shellCommand(p).matchAll(CLAIM_COMMAND)].map(([, key]) => key!)]) {
+    const command = shellCommand(p);
+    const listed = from.aside && CLAIM_VARIABLE.test(command) ? command.match(TICKET_KEY) ?? [] : [];
+    for (const named of [...tool, ...[...command.matchAll(CLAIM_COMMAND)].map(([, key]) => key!), ...listed]) {
       const key = named.trim().toUpperCase();
       this.claiming.set(`${from.aside ?? from.sessionId}\0${key}`, { ...from, key, at: Date.now() });
     }
@@ -632,13 +641,14 @@ export class Sessions {
     if (own >= 0) this.editing.splice(own, 1);
   }
 
-  /** The same for a ticket the run claims. */
+  /** The same for a ticket the run claims, which may be before its agent's own id is known. */
   ranClaim(key: string, threadId: string): void {
-    for (const [slot, c] of this.claiming) if (c.key === key.trim().toUpperCase() && this.isOf(c, threadId)) this.claiming.delete(slot);
+    for (const [slot, c] of this.claiming) if (c.key === key.trim().toUpperCase() && (!c.projectId || this.isOf(c, threadId))) this.claiming.delete(slot);
   }
 
   private isOf(from: Announcer, threadId: string): boolean {
-    return this.speaker(from)?.threadId === threadId || (!!from.aside && !!this.ctx.get("agent")?.store.threadsOfExternal(from.projectId, from.aside).includes(threadId));
+    const speaker = this.speaker(from);
+    return !!speaker && (speaker.threadId === threadId || (!!speaker.externalId && !!this.ctx.get("agent")?.store.threadsOfExternal(from.projectId, speaker.externalId).includes(threadId)));
   }
 
   /** The session whose hooks just announced this very edit_night_shift call, if one did; the announcement is used up. */
@@ -685,20 +695,24 @@ export class Sessions {
   }
 
   /**
-   * Whose hooks announced a claim of this ticket, if any did; the announcement is used up. One from aside may be of
-   * another project than its session's, so it is told by the key as the call `named` it.
+   * Whose hooks announced a claim of this ticket, if any did: the latest, by the ticket's key or as the call `named`
+   * it. One from aside may be of another project than its session's, and may be older, unless the connection is known
+   * for another's (`preferred`). It stands until `claimed` uses it up.
    */
-  claimer(projectId: string, key: string, named: string, preferred: readonly string[] = []): Announcer | null {
-    const wanted = key.trim().toUpperCase();
+  claimer(projectId: string, key: string, named: string, preferred: readonly string[] = []): (Announcer & { slot: string }) | null {
+    const keys = [key, named].map((k) => k.trim().toUpperCase());
+    const ours = (c: Announcer) => preferred.includes(c.sessionId) || (!!c.aside && preferred.includes(c.aside));
     let best: (Announcer & { slot: string; at: number }) | null = null;
     for (const [slot, c] of this.claiming) {
-      if (Date.now() - c.at > (c.aside ? EDIT_HEARD_MS : CLAIM_HEARD_MS)) this.claiming.delete(slot);
-      else if ((c.aside ? c.key === named.trim().toUpperCase() : c.projectId === projectId && c.key === wanted) && (!best
-        || Number(preferred.includes(c.sessionId)) > Number(preferred.includes(best.sessionId))
-        || (preferred.includes(c.sessionId) === preferred.includes(best.sessionId) && c.at > best.at))) best = { ...c, slot };
+      if (Date.now() - c.at > EDIT_HEARD_MS) this.claiming.delete(slot);
+      else if ((c.aside || c.projectId === projectId) && keys.includes(c.key) && (!best || Number(ours(c)) > Number(ours(best)) || (ours(c) === ours(best) && c.at >= best.at))) best = { ...c, slot };
     }
-    if (best) this.claiming.delete(best.slot);
-    return best;
+    return best && (Date.now() - best.at <= CLAIM_HEARD_MS || (best.aside && (!preferred.length || ours(best)))) ? best : null;
+  }
+
+  /** The claim an announcement was of is made. */
+  claimed(slot: string): void {
+    this.claiming.delete(slot);
   }
 
   /** A hook fired in the agent's process: what it says about the session, and Tomrade's answer as the agent reads it. */

@@ -8,7 +8,7 @@ import { remoteIdentity } from "@tomradex/repos";
 import type {} from "@tomradex/storage";
 import type { Item } from "@tomradex/domain";
 import { defineTool, requireProjectId, type ToolInvocation } from "@tomradex/tools";
-import type { Claimant } from "./connections.js";
+import { MCP_AGENT, type Claimant } from "./connections.js";
 import { covered, listDecisions, recordDecision } from "./decisions.js";
 import { DEFAULT_BRANCH_TEMPLATE, branchFor, titleSlug } from "./keys.js";
 import type { RelayMessage, RelayResult, RelayWait } from "./relay.js";
@@ -59,8 +59,10 @@ export interface ToolHost {
   attach(projectId: string, sessionId: string, itemId: string, branch: string, delivery: number, opts?: { replace?: boolean }): void;
   /** The hooks announcement for this ticket, without falling back to a guess. `named`: the key as the call gave it. */
   claimant(projectId: string, repoId: string | null, key: string, named: string, preferred?: readonly string[]): Claimant;
-  /** A run of Tomrade's claims the ticket its own hooks announced. */
-  ranClaim(key: string, threadId: string): void;
+  /** The same for a run of Tomrade's. */
+  runClaimant(projectId: string, repoId: string | null, key: string, threadId: string): Claimant;
+  /** The claim an announcement was of is made: it is nobody else's. */
+  claimed(slot: string): void;
   /** An unclaimed live session on this repository. */
   externalSession(projectId: string, repoId: string): SessionView | null;
   /** The hooks session whose hooks just announced a work_without_ticket call, if one did. */
@@ -621,10 +623,10 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         // One it already works this ticket in, alongside others, is that one again.
         let connected = !tokened && inv.connection ? host.connected(projectId, inv.connection) : null;
         const boundSessions = !tokened && inv.connection ? host.connectedSessions(projectId, inv.connection) : [];
-        const preferred = connected ? [connected.id, ...sameConversation(projectId, connected).map(s => s.id)] : [];
-        if (inv.run) host.ranClaim(args.key, inv.run.threadId);
-        const { session: claimant, aside } = !tokened && !inv.run ? host.claimant(projectId, repoId, item.key, args.key, preferred) : { session: null, aside: null };
-        const announced = aside || !connected?.threadId ? claimant : null;
+        const preferred = connected ? [connected.id, ...sameConversation(projectId, connected).map(s => s.id), ...(connected.externalId ? [connected.externalId] : [])] : [];
+        const { session: announced, aside, slot } = inv.run ? host.runClaimant(projectId, repoId, args.key, inv.run.threadId)
+          : tokened || connected?.threadId ? { session: null, aside: null, slot: null }
+          : host.claimant(projectId, repoId, item.key, args.key, preferred);
         const theirs = (s: SessionView) => (announced ? isSameConversation(s, announced) : !aside || s.externalId === aside);
         // Hooks identify the caller; an old connection guess cannot overrule a different conversation.
         if (connected && !theirs(connected)) connected = null;
@@ -637,10 +639,14 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         let session = tokened ?? again ?? moved ?? connected ?? started ?? announced ?? (repoId && !aside && !inv.run ? host.externalSession(projectId, repoId) : null);
         // The same conversation may already hold this ticket in a row of its own: claimed before Tomrade restarted, whose
         // connection went with it. That row is this claim's, not a new one beside it.
-        const kin = !tokened && !again && session ? sameConversation(projectId, session).find((s) => s.itemIds.includes(item.id)) : undefined;
+        const whose = tokened ? null : aside ?? session?.externalId;
+        const twins = whose ? host.store.sessions(projectId, { itemId: item.id, live: true }).filter((s) => s.externalId === whose && s.threadId === null && s.state !== "lost" && s.endedAt === null) : [];
+        const kin = again ? undefined : twins.find((s) => !session || s.agent === session.agent);
         if (kin) session = kin;
+        // Claimed from aside and now in its own terminal, which takes it.
+        const before = twins.filter((s) => s.agent === MCP_AGENT && s.id !== session?.id);
         // Another session on this ticket is someone's work in progress: say who and change nothing, unless told to take it over.
-        const own = new Set([...(session ? [session.id] : []), ...(!tokened && inv.connection ? host.connectedSessions(projectId, inv.connection).map((s) => s.id) : [])]);
+        const own = new Set([...(session ? [session.id] : []), ...before.map((s) => s.id), ...(!tokened && inv.connection ? host.connectedSessions(projectId, inv.connection).map((s) => s.id) : [])]);
         const holders = workingOn(projectId, item.id).filter((s) => !own.has(s.id));
         if (holders.length && !args.takeOver) {
           return {
@@ -689,6 +695,8 @@ export function registerTools(ctx: Context, host: ToolHost): void {
           session = host.successor(projectId, session, repoId, worktree);
         }
         const switched = (session?.itemIds ?? []).some((id) => id !== item.id);
+        if (slot) host.claimed(slot);
+        for (const s of before) host.letGo(projectId, inv.connection ?? "", s.id, item.id);
         // A client with no hooks is still followed, through its connection, and so is a conversation that speaks from
         // aside: under its own name, never as an idle terminal.
         if (!session && (inv.connection || aside)) session = host.connectionSession(projectId, repoId, worktree, aside);

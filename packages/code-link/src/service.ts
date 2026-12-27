@@ -744,7 +744,8 @@ export class CodeLink extends Service implements CodeLinkReader {
         blockMerge: (projectId, sessionId, reason) => this.sessions.blockMerge(projectId, sessionId, reason),
         attach: (projectId, sessionId, itemId, branch, delivery, opts) => this.attach(projectId, sessionId, itemId, branch, delivery, opts),
         claimant: (projectId, repoId, key, named, preferred) => this.connections.claimant(projectId, repoId, key, named, preferred),
-        ranClaim: (key, threadId) => this.sessions.ranClaim(key, threadId),
+        claimed: (slot) => this.sessions.claimed(slot),
+        runClaimant: (projectId, repoId, key, threadId) => this.connections.runClaimant(projectId, repoId, key, threadId),
         externalSession: (projectId, repoId) => this.externalSession(projectId, repoId),
         excusing: (projectId) => {
           const id = this.sessions.excuser(projectId);
@@ -1806,11 +1807,12 @@ export class CodeLink extends Service implements CodeLinkReader {
     // An epic is planned, never worked: no session claims or delivers it.
     if (item.kind !== "ticket" || !repoId) return;
     const conversation = (s: Speaker) => s.externalId ?? s.id;
-    const live = this.store.sessions(projectId, { live: true }).filter((s) =>
-      s.mode === "terminal" && s.agent !== MCP_AGENT && s.threadId === null && s.repoId === repoId && s.endedAt === null && s.state !== "lost");
+    const open = this.store.sessions(projectId, { live: true }).filter((s) => s.mode === "terminal" && s.threadId === null && s.endedAt === null && s.state !== "lost");
+    const live = open.filter((s) => s.agent !== MCP_AGENT && s.repoId === repoId);
     const bound = connection ? this.connections.connectedSessions(projectId, connection) : [];
     const announcer = bound.length ? null : announced;
     const filer = bound.length ? new Set(bound.map(conversation)) : announcer ? new Set([conversation(announcer)]) : null;
+    if (open.some((s) => s.agent === MCP_AGENT && s.itemIds.length && filer?.has(conversation(s)))) return;
     const theirs = filer ? live.filter((s) => filer.has(conversation(s))) : live;
     if (new Set(theirs.map(conversation)).size !== 1 || theirs.some((s) => s.itemIds.length)) return;
     // One conversation may have left several rows behind: the one its hooks reached last, not the earlier one a restart left standing.
@@ -2018,8 +2020,9 @@ export class CodeLink extends Service implements CodeLinkReader {
     const token = sessionContext.getStore() ?? endedContext.getStore();
     const known: Speaker[] = [
       ...announced,
-      // Its hooks name the conversation: of the rest its connection claimed, only what no other conversation's hooks hold.
-      ...(announced.some(atWork) ? claimed.filter((s) => !s.externalId) : claimed),
+      // Its hooks name the conversation: of the rest its connection claimed, only what no other conversation's hooks
+      // hold. One known by its connection alone may have been given to the wrong conversation.
+      ...(announced.some(atWork) ? claimed.filter((s) => !s.externalId || s.agent === MCP_AGENT) : claimed),
       ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])
     ].filter((s) => s !== null);
     if (folder) known.push(...[...this.store.sessions(folder.projectId, { itemId: folder.itemId }), ...this.store.movedOn(folder.projectId, folder.itemId)].filter(atWork));
@@ -2027,8 +2030,9 @@ export class CodeLink extends Service implements CodeLinkReader {
     // without hooks back on a new connection. A conversation known only by what is over tells no more: what it took on
     // since is on another's row.
     if (known.every((s) => announced.includes(s) && !atWork(s))) {
-      known.push(...this.store.sessions(projectId, { live: true }).filter((s) => atWork(s) && (!named || s.agent === MCP_AGENT)));
-      if (call.connection) known.push(...this.store.sessions(projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter((s) => s.agent === MCP_AGENT));
+      const hookless = (s: SessionView) => s.agent === MCP_AGENT && !(named && s.externalId);
+      known.push(...this.store.sessions(projectId, { live: true }).filter((s) => atWork(s) && (!named || hookless(s))));
+      if (call.connection) known.push(...this.store.sessions(projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter(hookless));
     }
     return [...(folder ? [folder] : []), ...ticketsOf(known)];
   }
