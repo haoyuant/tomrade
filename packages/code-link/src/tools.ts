@@ -58,11 +58,13 @@ export interface ToolHost {
    */
   attach(projectId: string, sessionId: string, itemId: string, branch: string, delivery: number, opts?: { replace?: boolean }): void;
   /** The hooks announcement for this ticket, without falling back to a guess. `named`: the key as the call gave it. */
-  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred?: readonly string[], known?: string | null): Claimant;
+  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred?: readonly string[], known?: string | null, overMcp?: boolean): Claimant;
   /** The conversation a call says it is of: see `Sessions.conversationOf`. */
-  conversationOf(identity: CallIdentity | undefined): string | null | undefined;
+  conversationOf(identity: CallIdentity | undefined, keys?: readonly string[]): string | null | undefined;
   /** Whether a session known by its connection may be another client's than the conversation's whose id it has. */
   mayBeAnothers(sessionId: string, connection: string | undefined, known?: string | null): boolean;
+  /** From now on it is the conversation's whose id it has. */
+  settled(sessionId: string): void;
   /** The same for a run of Tomrade's. */
   runClaimant(projectId: string, repoId: string | null, key: string, threadId: string): Claimant;
   /** The claim an announcement was of is made, or refused for another's: it is nobody else's. */
@@ -72,7 +74,7 @@ export interface ToolHost {
   /** An unclaimed live session on this repository. */
   externalSession(projectId: string, repoId: string): SessionView | null;
   /** Whose work_without_ticket call this is, as its hooks or the call itself say. */
-  excused(projectId: string, known?: string | null): Omit<Claimant, "slot">;
+  excused(projectId: string, known?: string | null): Pick<Claimant, "session" | "aside">;
   /** A terminal session Start made for this ticket with an agent that reaches Tomrade without its token, no connection has joined yet. */
   awaitingClaim(projectId: string, itemId: string): SessionView | null;
   /** The session an outside client's connection last claimed for: the one its calls without a key mean. */
@@ -630,10 +632,10 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         let connected = !tokened && inv.connection ? host.connected(projectId, inv.connection) : null;
         const boundSessions = !tokened && inv.connection ? host.connectedSessions(projectId, inv.connection) : [];
         const preferred = connected ? [connected.id, ...sameConversation(projectId, connected).map(s => s.id), ...(connected.externalId ? [connected.externalId] : [])] : [];
-        const known = inv.run || tokened ? undefined : host.conversationOf(inv.identity);
-        const { session: announced, aside, slot } = inv.run ? host.runClaimant(projectId, repoId, args.key, inv.run.threadId)
-          : tokened || connected?.threadId ? { session: null, aside: null, slot: null }
-          : host.claimant(projectId, repoId, item.key, args.key, preferred, known);
+        const known = inv.run || tokened ? undefined : host.conversationOf(inv.identity, [item.key, args.key]);
+        const { session: announced, aside, slot, sure } = inv.run ? host.runClaimant(projectId, repoId, args.key, inv.run.threadId)
+          : tokened || connected?.threadId ? { session: null, aside: null, slot: null, sure: false }
+          : host.claimant(projectId, repoId, item.key, args.key, preferred, known, !!inv.connection);
         const theirs = (s: SessionView) => (announced ? isSameConversation(s, announced) : !aside || s.externalId === aside);
         // Hooks identify the caller; an old connection guess cannot overrule a different conversation.
         if (connected && !theirs(connected)) connected = null;
@@ -649,7 +651,8 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         // The same conversation may already hold this ticket in a row of its own: claimed before Tomrade restarted, whose
         // connection went with it. That row is this claim's, not a new one beside it.
         const whose = tokened ? null : aside ?? caller?.externalId;
-        const twins = whose ? host.store.sessions(projectId, { itemId: item.id, live: true }).filter((s) => s.externalId === whose && s.threadId === null && s.state !== "lost" && s.endedAt === null && !host.mayBeAnothers(s.id, inv.connection, known)) : [];
+        const twins = whose ? host.store.sessions(projectId, { itemId: item.id, live: true }).filter((s) => s.externalId === whose && s.threadId === null && s.state !== "lost" && s.endedAt === null && (args.takeOver || !host.mayBeAnothers(s.id, inv.connection, known))) : [];
+        if (args.takeOver) for (const s of twins) host.settled(s.id);
         const kin = again ? undefined : twins.find((s) => !session || s.agent === session.agent) ?? (session?.itemIds.some((id) => id !== item.id) ? twins[0] : undefined);
         if (kin) session = kin;
         // Claimed from aside and now in its own terminal, which takes it unless it holds another.
@@ -709,7 +712,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         if (session) for (const s of before) host.takeHome(projectId, s, session, item.id);
         // A client with no hooks is still followed, through its connection, and so is a conversation that speaks from
         // aside: under its own name, never as an idle terminal.
-        if (!session && (inv.connection || aside)) session = host.connectionSession(projectId, repoId, worktree, aside, aside === known);
+        if (!session && (inv.connection || aside)) session = host.connectionSession(projectId, repoId, worktree, aside, sure);
         if (session && !tokened && worktree && session.worktree !== worktree) session = host.store.patchSession(projectId, session.id, { worktree });
         // The client's MCP headers name the pane it runs in: the sidebar's terminal row is this session's from now on, hooks or none.
         if (session && !tokened && inv.pane && !session.herdrPane) session = host.store.patchSession(projectId, session.id, { herdrPane: inv.pane, ...(inv.terminal && !session.terminal ? { terminal: inv.terminal } : {}) });
@@ -810,9 +813,9 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         const { session: announced, aside } = inv.run ? { session: null, aside: null } : host.excused(projectId, known);
         const bySame = inv.connection ? host.connected(projectId, inv.connection) : null;
         const whose = known ?? aside;
-        const connected = whose && bySame?.externalId !== whose ? null : bySame;
+        const connected = whose && bySame?.externalId && bySame.externalId !== whose ? null : bySame;
         const free = () => ctx.repos.list(projectId).map((repo) => host.externalSession(projectId, repo.id)).find((s): s is SessionView => !!s) ?? null;
-        const session = connected ?? announced ?? (aside || inv.run || known === null ? null : free()) ?? (inv.connection ? host.connectionSession(projectId, null, null, aside, aside === known) : null);
+        const session = connected ?? announced ?? (aside || inv.run || known === null ? null : free()) ?? (inv.connection ? host.connectionSession(projectId, null, null, aside, true) : null);
         if (!session) return { recorded: false, message: untracked() };
         if (session.itemIds.length) {
           const keys = session.itemIds.map((id) => ctx.items.get(projectId, id)?.key).filter(Boolean).join(", ");

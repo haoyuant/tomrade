@@ -746,8 +746,9 @@ export class CodeLink extends Service implements CodeLinkReader {
         noteProgress: (projectId, sessionId, text) => this.sessions.touch(projectId, sessionId, { summary: text, state: "running" }),
         blockMerge: (projectId, sessionId, reason) => this.sessions.blockMerge(projectId, sessionId, reason),
         attach: (projectId, sessionId, itemId, branch, delivery, opts) => this.attach(projectId, sessionId, itemId, branch, delivery, opts),
-        claimant: (projectId, repoId, key, named, preferred, known) => this.connections.claimant(projectId, repoId, key, named, preferred, known),
-        conversationOf: (identity) => this.sessions.conversationOf(identity),
+        claimant: (projectId, repoId, key, named, preferred, known, overMcp) => this.connections.claimant(projectId, repoId, key, named, preferred, known, overMcp),
+        settled: (sessionId) => this.connections.settled(sessionId),
+        conversationOf: (identity, keys) => this.sessions.conversationOf(identity, keys),
         mayBeAnothers: (sessionId, connection, known) => this.connections.mayBeAnothers(sessionId, connection, known),
         claimed: (slot, key, named) => this.sessions.claimed(slot, key, named),
         takeHome: (projectId, from, to, itemId) => this.connections.takeHome(projectId, from, to, itemId),
@@ -2070,7 +2071,9 @@ export class CodeLink extends Service implements CodeLinkReader {
       sessions.flatMap((s) => this.connections.conversationOf(s)).flatMap((s) => [...onRow(s), ...this.threadsOf(s).flatMap((t) => ofThread(t.projectId, t.threadId))]);
     if (call.run) {
       const { projectId: home, threadId } = call.run;
-      return [...ofThread(home, threadId), ...ticketsOf(this.store.sessions(home, { threadId }))];
+      // A ticket it claimed with a command is on a session of its agent's own id.
+      const byCommand = this.lineOf(home, threadId).flatMap((id) => Object.values(this.home.get("agent")?.store.external(home, id) ?? {})).flatMap((id) => this.connections.rowsOf(id));
+      return [...ofThread(home, threadId), ...ticketsOf([...this.store.sessions(home, { threadId }), ...byCommand])];
     }
     const folder = folderContext.getStore();
     const claimed = call.connection ? this.connections.everClaimed(call.connection) : [];

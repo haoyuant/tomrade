@@ -28,6 +28,8 @@ export interface Claimant {
   aside: string | null;
   /** The announcement, for `Sessions.claimed`. */
   slot: string | null;
+  /** The call said whose it is, or came as soon as it was announced; else the announcement may be left over from another. */
+  sure: boolean;
 }
 
 export interface ConnectionsDeps {
@@ -70,8 +72,10 @@ export class Connections {
   private readonly connections = new Map<string, { projectId: string; sessionIds: string[]; current: string }>();
   /** Every session a connection claimed for while it is open, ended ones too, with its project. */
   private readonly claimedFor = new Map<string, Map<string, string>>();
-  /** Sessions known by their connection whose conversation was told by an announcement alone. */
+  /** Sessions known by their connection whose conversation was told by an announcement alone, made a while before. */
   private readonly supposed = new Set<string>();
+  /** Conversations begun or resumed aside: one that ends there without having is a terminal's that went there. */
+  private readonly begunAside = new Set<string>();
 
   constructor(deps: ConnectionsDeps) {
     this.ctx = deps.ctx;
@@ -123,33 +127,33 @@ export class Connections {
    * session it is of, and the agent's own id when it came from aside, where there may be no session to give the ticket
    * to, or from a session of another repository or project than the ticket's.
    */
-  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred: readonly string[] = [], known?: string | null): Claimant {
-    const who = this.sessions.claimer(projectId, key, named, preferred, known);
-    if (!who) return { session: null, aside: null, slot: null };
+  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred: readonly string[] = [], known?: string | null, overMcp = false): Claimant {
+    const who = this.sessions.claimer(projectId, key, named, preferred, known, overMcp);
+    if (!who) return { session: null, aside: null, slot: null, sure: false };
     const own = who.aside || !this.ctx.db.has(who.projectId) ? null : this.store.session(who.projectId, who.sessionId);
     const here = (s: SessionView | null) => !!s && s.projectId === projectId && s.repoId === repoId && s.threadId === null && s.endedAt === null && s.state !== "ended" && s.state !== "lost";
     const elsewhere = own?.threadId === null && (own.projectId !== projectId || own.repoId !== repoId);
     const aside = who.aside ?? (elsewhere ? own.externalId : null) ?? null;
     const session = (aside ? this.store.sessions(projectId, { live: true, externalId: aside }).filter((s) => s.agent !== MCP_AGENT) : [own]).find(here) ?? null;
-    return { session, aside: aside ?? (session ? null : (known ?? null)), slot: who.slot };
+    return { session, aside: aside ?? (session ? null : (known ?? null)), slot: who.slot, sure: who.sure };
   }
 
   /** Whose work_without_ticket call this is, the same way: any session of the project's will do. */
-  excused(projectId: string, known?: string | null): Omit<Claimant, "slot"> {
+  excused(projectId: string, known?: string | null): Pick<Claimant, "session" | "aside"> {
     const who = this.sessions.excuser(projectId, known);
-    if (!who?.aside) {
-      const own = who ? this.store.session(projectId, who.sessionId) : null;
-      return { session: own?.threadId === null ? own : null, aside: null };
-    }
-    const session = this.store.sessions(projectId, { live: true, externalId: who.aside }).find((s) => s.agent !== MCP_AGENT && s.threadId === null && s.endedAt === null && s.state !== "lost") ?? null;
-    return { session, aside: who.aside };
+    if (!who) return { session: null, aside: null };
+    const own = who.aside || !this.ctx.db.has(who.projectId) ? null : this.store.session(who.projectId, who.sessionId);
+    if (own?.projectId === projectId) return { session: own, aside: null };
+    const aside = who.aside ?? own?.externalId ?? null;
+    const rows = aside ? this.store.sessions(projectId, { live: true, externalId: aside }).filter((s) => s.agent !== MCP_AGENT && s.endedAt === null && s.state !== "lost") : [];
+    return { session: rows.find((s) => s.threadId === null) ?? rows[0] ?? null, aside };
   }
 
   /** The same for a run of Tomrade's, whose hooks have a session of their own only where it works in the checkout. */
   runClaimant(projectId: string, repoId: string | null, key: string, threadId: string): Claimant {
     const placed = this.sessions.ranClaim(key, threadId);
     const own = placed?.projectId === projectId ? this.store.session(projectId, placed.sessionId) : null;
-    return { session: own && own.repoId === repoId && own.threadId === null && own.endedAt === null && own.state !== "lost" ? own : null, aside: null, slot: null };
+    return { session: own && own.repoId === repoId && own.threadId === null && own.endedAt === null && own.state !== "lost" ? own : null, aside: null, slot: null, sure: true };
   }
 
   /** A conversation's ticket claimed from aside goes on in its own terminal: what that row had of it goes along. */
@@ -262,7 +266,7 @@ export class Connections {
     return [s, ...[...this.claimedFor].filter(([, claimed]) => claimed.has(s.id)).flatMap(([connection]) => this.everClaimed(connection).filter((o) => !o.externalId))];
   }
 
-  private rowsOf(externalId: string): SessionView[] {
+  rowsOf(externalId: string): SessionView[] {
     return this.ctx.db.openIds().flatMap((projectId) => this.store.sessions(projectId, { externalId }));
   }
 
@@ -293,6 +297,21 @@ export class Connections {
    */
   mayBeAnothers(sessionId: string, connection: string | undefined, known?: string | null): boolean {
     return this.supposed.has(sessionId) && (!!known || [...this.connections].some(([id, c]) => id !== connection && !id.startsWith("cli:") && c.sessionIds.includes(sessionId)));
+  }
+
+  /** The person said the ticket is this caller's to take, or the caller is the one supposed. */
+  settled(sessionId: string): void {
+    this.supposed.delete(sessionId);
+  }
+
+  private connectionsOf(sessions: readonly SessionView[]): string[] {
+    return [...this.connections].filter(([id, c]) => !id.startsWith("cli:") && sessions.some((s) => c.sessionIds.includes(s.id))).map(([id]) => id);
+  }
+
+  /** Whether a conversation's session is worked by another process of it than the one these are of: each has a connection of its own. */
+  private otherProcess(session: SessionView, of: readonly SessionView[]): boolean {
+    const [own, theirs] = [this.connectionsOf(of), this.connectionsOf([session])];
+    return own.length > 0 && theirs.length > 0 && !theirs.some((id) => own.includes(id));
   }
 
   boundAnywhere(sessionId: string): boolean {
@@ -401,6 +420,15 @@ export class Connections {
       if (speaker) this.sessions.hearTickets({ ...speaker, aside: p.session_id! }, payload);
       else this.sessions.hearClaims({ projectId: "", sessionId: p.session_id!, aside: p.session_id! }, payload);
     };
+    const endAside = async () => {
+      if (p.hook_event_name === "SessionStart") {
+        this.begunAside.add(p.session_id!);
+        if (this.begunAside.size > 1_000) this.begunAside.delete(this.begunAside.values().next().value!);
+      }
+      if (p.hook_event_name !== "SessionEnd" || this.begunAside.delete(p.session_id!)) return;
+      const aside = this.rowsOf(p.session_id!).filter((s) => s.agent === MCP_AGENT);
+      for (const s of this.ctx.db.openIds().flatMap(mine)) if (!this.otherProcess(s, aside)) await this.heard(s.projectId, s.id, payload);
+    };
     let made = false;
     const others: SessionView[] = [];
     for (const [threadId, dir] of this.worktrees) {
@@ -418,11 +446,12 @@ export class Connections {
       // Another conversation in a session's worktree may have been sent by it: both answer for what it does.
       for (const s of others) this.sessions.hearTickets({ projectId: s.projectId, sessionId: s.id }, payload);
       announce();
+      await endAside();
       return undefined;
     }
     // The agent itself is gone: every session it had, parallel or not, ends with it.
     const deliver = async (projectId: string, sessions: SessionView[]) => {
-      const elsewhere = p.hook_event_name === "SessionEnd" ? this.ctx.db.openIds().flatMap(mine).filter((s) => !sessions.some((o) => o.id === s.id)) : [];
+      const elsewhere = p.hook_event_name === "SessionEnd" ? this.ctx.db.openIds().flatMap(mine).filter((s) => !sessions.some((o) => o.id === s.id) && !this.otherProcess(s, sessions)) : [];
       const replies = await Promise.all([...(p.hook_event_name === "SessionEnd" ? sessions : sessions.slice(0, 1)), ...elsewhere].map((s) => this.heard(s.projectId, s.id, payload)));
       return replies[0];
     };
@@ -455,6 +484,7 @@ export class Connections {
       }
     }
     announce();
+    await endAside();
     void this.placeFrom(cwd).catch((err) => this.ctx.logger.warn(`placing a checkout from ${cwd} failed: ${errorMessage(err)}`));
     return undefined;
   }

@@ -128,12 +128,12 @@ describe("the MCP surface", () => {
     const client = new Client({ name: "a", version: "0" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(ctx.mcp.url!)));
-      for (const _meta of [{ "claudecode/toolUseId": "toolu_1" }, { callId: "call_1", "x-codex-turn-metadata": { session_id: "s-1", thread_id: "t-2" } }, { "claudecode/toolUseId": 7 }, { "x-codex-turn-metadata": "s-1" }, { "x-codex-turn-metadata": null }, undefined]) {
+      for (const _meta of [{ "claudecode/toolUseId": "toolu_1" }, { callId: "call_1", "x-codex-turn-metadata": { session_id: "s-1", thread_id: "t-2" } }, { "claudecode/toolUseId": 7 }, { "claudecode/toolUseId": "x".repeat(201) }, { "x-codex-turn-metadata": "s-1" }, { "x-codex-turn-metadata": null }, undefined]) {
         await client.callTool({ name: "who", arguments: {}, ...(_meta ? { _meta } : {}) });
       }
-      expect(seen).toEqual([{ use: "toolu_1" }, { conversation: "s-1" }, undefined, undefined, undefined, undefined]);
+      expect(seen).toEqual([{ use: "toolu_1" }, { conversation: "s-1" }, undefined, undefined, undefined, undefined, undefined]);
       await ctx.mcp.call("who", {}, { conversation: "s-3" });
-      expect(seen.at(-1)).toEqual({ conversation: "s-3" });
+      expect(seen.at(-1)).toEqual({ shell: "s-3" });
     } finally { await client.close(); await ctx.fiber.dispose(); }
   });
   it("hands every outside client's connection to the tools, the same for all its calls, and says when it closes", async () => {

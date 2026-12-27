@@ -39,10 +39,11 @@ export interface RunHandle {
 }
 
 /**
- * How a call says whose it is: the id its agent gave this very call, which its PreToolUse hook names too, or the
- * agent's own id of the conversation (in the shell it runs a command in, a Codex subagent's own).
+ * How a call says whose it is: the id its agent gave this very call, which its PreToolUse hook names too; the agent's
+ * own id of the conversation; or that id as the shell of a command has it, where it may be inherited or set by hand,
+ * and a Codex subagent's is its own.
  */
-export type CallIdentity = { use: string } | { conversation: string };
+export type CallIdentity = { use: string } | { conversation: string } | { shell: string };
 
 export interface ToolInvocation {
   by: Author;

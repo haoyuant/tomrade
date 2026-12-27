@@ -234,12 +234,14 @@ const sessionIdOf = (req: express.Request): string | undefined => {
   return typeof req.query?.sessionId === "string" ? req.query.sessionId : undefined;
 };
 
+const isId = (value: unknown): value is string => typeof value === "string" && !!value && value.length <= 200;
+
 /** Claude Code names the call as its hook did; Codex names the conversation as its hooks do. */
 const identityOf = (meta: Record<string, unknown> | undefined): { identity?: CallIdentity } => {
   const use = meta?.["claudecode/toolUseId"];
-  if (typeof use === "string" && use) return { identity: { use } };
+  if (isId(use)) return { identity: { use } };
   const conversation = (meta?.["x-codex-turn-metadata"] as { session_id?: unknown } | null | undefined)?.session_id;
-  return typeof conversation === "string" && conversation ? { identity: { conversation } } : {};
+  return isId(conversation) ? { identity: { conversation } } : {};
 };
 
 /**
@@ -548,7 +550,7 @@ export class Mcp extends Service implements McpReader {
     const binding = opts.token ? this.bindings.get(opts.token) : undefined;
     if (!tools.served(binding ? "run" : "public").some((tool) => tool.name === name)) throw new Error(`Unknown tool: ${name}`);
     if (binding) return binding.execute(name, args);
-    const execute = () => tools.execute(name, args, { by: "ai:mcp", projectId: opts.projectId, ...(opts.connection ? { connection: opts.connection } : {}), ...(opts.conversation ? { identity: { conversation: opts.conversation } } : {}) });
+    const execute = () => tools.execute(name, args, { by: "ai:mcp", projectId: opts.projectId, ...(opts.connection ? { connection: opts.connection } : {}), ...(opts.conversation ? { identity: { shell: opts.conversation } } : {}) });
     const ended = opts.token ? this.outlived.get(opts.token) : undefined;
     return ended ? ended.within(execute) : execute();
   }
