@@ -90,12 +90,43 @@ describe("the system proxy", () => {
       }
       expect([http.globalAgent, https.globalAgent]).toEqual(agents);
     } finally {
+      answer = "DIRECT";
+      await vi.advanceTimersByTimeAsync(60_000);
       stop();
       for (const server of servers) {
         server.closeAllConnections();
         server.close();
       }
     }
+  });
+
+  it("stands while the system gives no answer, or one that is no address", async () => {
+    vi.useFakeTimers();
+    const undo = vi.fn();
+    const global = vi.spyOn(http, "setGlobalProxyFromEnv").mockReturnValue(undo);
+    let resolve = async () => "PROXY 127.0.0.1:7900";
+    const env: NodeJS.ProcessEnv = {};
+    const proxy = await followSystemProxy(() => resolve(), { env });
+    const said: string[] = [];
+    proxy.tell((line) => said.push(line));
+    const followed = { ...env };
+    for (const [answer, line] of [
+      [async () => { throw new Error("network service gone"); }, "system proxy: still http://127.0.0.1:7900 (Chromium could not answer: network service gone)"],
+      [async () => "", 'system proxy: still http://127.0.0.1:7900 (Chromium answered "")'],
+      [async () => "PROXY 127.0.0.1:99999", "could not apply the system proxy: Invalid URL"]
+    ] as const) {
+      resolve = answer;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(said.at(-1)).toBe(line);
+      expect(env).toEqual(followed);
+      expect(undo).not.toHaveBeenCalled();
+      expect(global).toHaveBeenCalledTimes(1);
+    }
+    resolve = async () => "DIRECT";
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(env).toEqual({});
+    expect(undo).toHaveBeenCalledTimes(1);
+    proxy.stop();
   });
 
   it("leaves a proxy the person set in their own environment alone", async () => {

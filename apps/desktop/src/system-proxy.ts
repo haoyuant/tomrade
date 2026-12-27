@@ -126,15 +126,21 @@ export async function followSystemProxy(resolve: (url: string) => Promise<string
       source = `Chromium could not answer: ${error instanceof Error ? error.message : String(error)}`;
     }
     let chosen = proxyUrlOf(rules);
+    let answered = rules !== "";
     if (!chosen.url && options.windowsSettings) {
       const settings = await options.windowsSettings().catch(() => null);
+      if (settings && !settings.AutoConfigURL) answered = true;
       const fromWindows = settings ? windowsProxyRules(settings, new URL(TARGET).hostname) : null;
       if (fromWindows) {
         chosen = proxyUrlOf(fromWindows);
         source += `; Windows Internet Settings name "${settings!.ProxyServer}"`;
       }
     }
+    // No answer is not "no proxy": the one followed so far stands until there is one.
+    if (!answered && current) return say(`system proxy: still ${shown(current)} (${source})`);
     const { url, socks } = chosen;
+    // An address that cannot be used throws here, before anything has changed.
+    if (url) new URL(url);
     // Read by the plugin downloads, which say the proxy they could not go through.
     if (socks) env.TOMRADE_SOCKS_PROXY = socks;
     else delete env.TOMRADE_SOCKS_PROXY;
