@@ -22,6 +22,14 @@ const ENDED_TOGETHER_MS = 10_000;
 export const MCP_AGENT = "mcp";
 
 
+/** Who a claim was announced by: see `claimant`. */
+export interface Claimant {
+  session: SessionView | null;
+  aside: string | null;
+  /** The announcement, for `Sessions.claimed`. */
+  slot: string | null;
+}
+
 export interface ConnectionsDeps {
   ctx: Context;
   store: CodeLinkStore;
@@ -108,23 +116,44 @@ export class Connections {
     this.notify(projectId);
   }
 
-  /** An unexpired hooks announcement, preferring the connection's own conversation when several name this ticket. */
-  announcedSession(projectId: string, repoId: string, key: string, preferred: readonly string[] = []): SessionView | null {
-    const asked = this.sessions.claimer(projectId, key, preferred);
-    const s = asked ? this.store.session(projectId, asked) : null;
-    return s && s.repoId === repoId && s.threadId === null && s.endedAt === null && s.state !== "ended" && s.state !== "lost" ? s : null;
+  /**
+   * An unexpired hooks announcement, preferring the connection's own conversation when several name this ticket: the
+   * session it is of, and the agent's own id when it came from aside, where there may be no session to give the ticket
+   * to, or from a session of another repository or project than the ticket's.
+   */
+  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred: readonly string[] = []): Claimant {
+    const who = this.sessions.claimer(projectId, key, named, preferred);
+    if (!who) return { session: null, aside: null, slot: null };
+    const own = who.aside || !this.ctx.db.has(who.projectId) ? null : this.store.session(who.projectId, who.sessionId);
+    const here = (s: SessionView | null) => !!s && s.projectId === projectId && s.repoId === repoId && s.threadId === null && s.endedAt === null && s.state !== "ended" && s.state !== "lost";
+    const elsewhere = own?.threadId === null && (own.projectId !== projectId || own.repoId !== repoId);
+    const aside = who.aside ?? (elsewhere ? own.externalId : null) ?? null;
+    const session = (aside ? this.store.sessions(projectId, { live: true, externalId: aside }).filter((s) => s.agent !== MCP_AGENT) : [own]).find(here) ?? null;
+    return { session, aside, slot: who.slot };
+  }
+
+  /** The same for a run of Tomrade's, whose hooks have a session of their own only where it works in the checkout. */
+  runClaimant(projectId: string, repoId: string | null, key: string, threadId: string): Claimant {
+    const placed = this.sessions.ranClaim(key, threadId);
+    const own = placed?.projectId === projectId ? this.store.session(projectId, placed.sessionId) : null;
+    return { session: own && own.repoId === repoId && own.threadId === null && own.endedAt === null && own.state !== "lost" ? own : null, aside: null, slot: null };
+  }
+
+  /** A conversation's ticket claimed from aside goes on in its own terminal: what that row had of it goes along. */
+  takeHome(projectId: string, from: SessionView, to: SessionView, itemId: string): void {
+    const over = [...this.connections].find(([id, bound]) => !id.startsWith("cli:") && bound.sessionIds.includes(from.id));
+    if (over && !this.boundAnywhere(to.id)) this.bindConnection(projectId, over[0], to.id);
+    if (from.worktree && !to.worktree) this.store.patchSession(projectId, to.id, { worktree: from.worktree });
+    this.letGo(projectId, "", from.id, itemId);
   }
 
   /**
-   * The hooks session a tokenless claim comes from: the one whose PreToolUse just
-   * announced this claim; failing that, a guess — the live one on that repository
-   * that holds no ticket and no client's connection yet, the row its hooks reached
-   * last when one conversation left several behind.
+   * The hooks session a tokenless claim nobody announced comes from, a guess: the live
+   * one on that repository that holds no ticket and no client's connection yet, the row
+   * its hooks reached last when one conversation left several behind.
    * The guess never takes one that already holds a ticket — that is another terminal's.
    */
-  externalSession(projectId: string, repoId: string, key?: string): SessionView | null {
-    const asking = key ? this.announcedSession(projectId, repoId, key) : null;
-    if (asking) return asking;
+  externalSession(projectId: string, repoId: string): SessionView | null {
     const taken = new Set([...this.connections.values()].filter((c) => c.projectId === projectId).flatMap((c) => c.sessionIds));
     const free = this.store.sessions(projectId, { live: true }).find((s) => s.repoId === repoId && s.threadId === null && s.state !== "lost" && !s.itemIds.length && !taken.has(s.id));
     return free ?? null;
@@ -187,12 +216,13 @@ export class Connections {
   }
 
   /**
-   * From now on this connection's calls without a key belong to the session; a connection it had before is let go.
+   * From now on this connection's calls without a key belong to the session; a connection it had before is let go,
+   * but for a command's, which speaks for it beside its own.
    * The connection keeps the other sessions it works tickets in, except the one it is `leaving` for this one.
    */
   bindConnection(projectId: string, connection: string, sessionId: string, leaving?: string): void {
     for (const [other, bound] of this.connections) {
-      if (other === connection || !bound.sessionIds.includes(sessionId)) continue;
+      if (other === connection || connection.startsWith("cli:") || !bound.sessionIds.includes(sessionId)) continue;
       const rest = bound.sessionIds.filter((id) => id !== sessionId);
       if (!rest.length) this.connections.delete(other);
       else this.connections.set(other, { ...bound, sessionIds: rest, current: bound.current === sessionId ? rest[rest.length - 1] : bound.current });
@@ -243,16 +273,18 @@ export class Connections {
   }
 
   boundAnywhere(sessionId: string): boolean {
-    return [...this.connections.values()].some((c) => c.sessionIds.includes(sessionId));
+    // A command's (see ticket-cli) is over with each call, though nothing closes it.
+    return [...this.connections].some(([id, c]) => !id.startsWith("cli:") && c.sessionIds.includes(sessionId));
   }
 
   /**
    * A session for a client that reports no hooks — Cursor, Gemini CLI, any MCP
    * client: followed only through its connection, so its notes and merge
-   * hand-offs still reach the ticket. It ends when the connection closes.
+   * hand-offs still reach the ticket. It ends when the connection closes. `externalId`: whose it is, for a
+   * conversation whose hooks speak from aside; it is known by it on its next connection.
    */
-  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null): SessionView {
-    return this.store.createSession(projectId, { repoId: repoId ?? "", branch: "", itemIds: [], mode: "terminal", agent: MCP_AGENT, threadId: null, device: this.ctx.hub.deviceId, worktree });
+  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null, externalId: string | null = null): SessionView {
+    return this.store.createSession(projectId, { repoId: repoId ?? "", branch: "", itemIds: [], mode: "terminal", agent: MCP_AGENT, threadId: null, device: this.ctx.hub.deviceId, externalId, worktree });
   }
 
   /**
@@ -293,8 +325,9 @@ export class Connections {
   superseded(projectId: string, s: SessionView): boolean {
     if (s.threadId !== null) return false;
     const apart = (o: SessionView) => !!s.worktree && !!o.worktree && s.worktree !== o.worktree;
+    if (s.agent === MCP_AGENT) return !this.boundAnywhere(s.id);
     if (s.externalId) return this.store.sessions(projectId, { live: true }).some((o) => o.id !== s.id && o.agent === s.agent && o.externalId === s.externalId && o.startedAt >= s.startedAt && !apart(o));
-    return s.agent === MCP_AGENT && !this.boundAnywhere(s.id);
+    return false;
   }
 
   disconnected(connection: string): void {
@@ -334,12 +367,14 @@ export class Connections {
     // Resumed, by hand or by herdr after its server restarted, or still going after another process of it ended
     // (`claude --continue` elsewhere): the conversation goes on in the session it had.
     if (p.hook_event_name !== "SessionEnd") this.continueEnded(agent, p.session_id);
+    else for (const s of this.rowsOf(p.session_id)) if (s.agent === MCP_AGENT && !this.boundAnywhere(s.id)) this.sessions.end(s.projectId, s.id, "ended", false, "its agent ended");
     const mine = (projectId: string) => this.store.sessions(projectId, { live: true }).filter((s) => s.threadId === null && s.agent === agent && s.externalId === p.session_id);
     // From a folder of no session or project, or of another's session: a worktree nobody named, or one Tomrade made,
     // where its own runs speak too. Only what it is about to do with tickets is taken in, and no session is made.
     const announce = () => {
       const speaker = namesTicket(payload) ? this.speakerOf(p.session_id!) : null;
       if (speaker) this.sessions.hearTickets({ ...speaker, aside: p.session_id! }, payload);
+      else this.sessions.hearClaims({ projectId: "", sessionId: p.session_id!, aside: p.session_id! }, payload);
     };
     let made = false;
     const others: SessionView[] = [];

@@ -746,8 +746,11 @@ export class CodeLink extends Service implements CodeLinkReader {
         noteProgress: (projectId, sessionId, text) => this.sessions.touch(projectId, sessionId, { summary: text, state: "running" }),
         blockMerge: (projectId, sessionId, reason) => this.sessions.blockMerge(projectId, sessionId, reason),
         attach: (projectId, sessionId, itemId, branch, delivery, opts) => this.attach(projectId, sessionId, itemId, branch, delivery, opts),
-        announcedSession: (projectId, repoId, key, preferred) => this.connections.announcedSession(projectId, repoId, key, preferred),
-        externalSession: (projectId, repoId, key) => this.externalSession(projectId, repoId, key),
+        claimant: (projectId, repoId, key, named, preferred) => this.connections.claimant(projectId, repoId, key, named, preferred),
+        claimed: (slot, key, named) => this.sessions.claimed(slot, key, named),
+        takeHome: (projectId, from, to, itemId) => this.connections.takeHome(projectId, from, to, itemId),
+        runClaimant: (projectId, repoId, key, threadId) => this.connections.runClaimant(projectId, repoId, key, threadId),
+        externalSession: (projectId, repoId) => this.externalSession(projectId, repoId),
         excusing: (projectId) => {
           const id = this.sessions.excuser(projectId);
           return id ? this.store.session(projectId, id) : null;
@@ -758,7 +761,7 @@ export class CodeLink extends Service implements CodeLinkReader {
         connectedSessions: (projectId, connection) => this.connectedSessions(projectId, connection),
         bindConnection: (projectId, connection, sessionId, leaving) => this.bindConnection(projectId, connection, sessionId, leaving),
         bound: (sessionId) => this.boundAnywhere(sessionId),
-        connectionSession: (projectId, repoId, worktree) => this.connectionSession(projectId, repoId, worktree),
+        connectionSession: (projectId, repoId, worktree, externalId) => this.connectionSession(projectId, repoId, worktree, externalId),
         successor: (projectId, from, repoId, worktree) => this.successor(projectId, from, repoId, worktree),
         letGo: (projectId, connection, sessionId, itemId) => this.letGo(projectId, connection, sessionId, itemId),
         rescan: (projectId) => this.rescan(projectId),
@@ -1811,13 +1814,15 @@ export class CodeLink extends Service implements CodeLinkReader {
     // An epic is planned, never worked: no session claims or delivers it.
     if (item.kind !== "ticket" || !repoId) return;
     const conversation = (s: Speaker) => s.externalId ?? s.id;
-    const live = this.store.sessions(projectId, { live: true }).filter((s) =>
-      s.mode === "terminal" && s.agent !== MCP_AGENT && s.threadId === null && s.repoId === repoId && s.endedAt === null && s.state !== "lost");
+    const open = this.store.sessions(projectId, { live: true }).filter((s) => s.mode === "terminal" && s.threadId === null && s.endedAt === null && s.state !== "lost");
+    const live = open.filter((s) => s.agent !== MCP_AGENT && s.repoId === repoId);
     const bound = connection ? this.connections.connectedSessions(projectId, connection) : [];
     const announcer = bound.length ? null : announced;
     const filer = bound.length ? new Set(bound.map(conversation)) : announcer ? new Set([conversation(announcer)]) : null;
     const theirs = filer ? live.filter((s) => filer.has(conversation(s))) : live;
     if (new Set(theirs.map(conversation)).size !== 1 || theirs.some((s) => s.itemIds.length)) return;
+    // It works one it claimed from aside.
+    if (open.some((s) => s.agent === MCP_AGENT && s.itemIds.length && conversation(s) === conversation(theirs[0]!))) return;
     // One conversation may have left several rows behind: the one its hooks reached last, not the earlier one a restart left standing.
     const latest = theirs.reduce((best, s) => ((s.lastEventAt ?? s.startedAt) > (best.lastEventAt ?? best.startedAt) ? s : best), theirs[0]!);
     this.attach(projectId, this.connections.freshest(projectId, latest).id, item.id, "", this.store.ensureActiveDelivery(projectId, item.id, item.updatedAt).sequence);
@@ -2073,8 +2078,9 @@ export class CodeLink extends Service implements CodeLinkReader {
     const token = sessionContext.getStore() ?? endedContext.getStore();
     const known: Speaker[] = [
       ...announced,
-      // Its hooks name the conversation: of the rest its connection claimed, only what no other conversation's hooks hold.
-      ...(announced.some(atWork) ? claimed.filter((s) => !s.externalId) : claimed),
+      // Its hooks name the conversation: of the rest its connection claimed, only what no other conversation's hooks
+      // hold. One known by its connection alone may have been given to the wrong conversation.
+      ...(announced.some(atWork) ? claimed.filter((s) => !s.externalId || s.agent === MCP_AGENT) : claimed),
       ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])
     ].filter((s) => s !== null);
     if (folder) known.push(...[...this.store.sessions(folder.projectId, { itemId: folder.itemId }), ...this.store.movedOn(folder.projectId, folder.itemId)].filter(atWork));
@@ -2082,14 +2088,16 @@ export class CodeLink extends Service implements CodeLinkReader {
     // without hooks back on a new connection. A conversation known only by what is over tells no more: what it took on
     // since is on another's row.
     if (known.every((s) => announced.includes(s) && !atWork(s))) {
-      known.push(...this.store.sessions(projectId, { live: true }).filter((s) => atWork(s) && (!named || s.agent === MCP_AGENT)));
-      if (call.connection) known.push(...this.store.sessions(projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter((s) => s.agent === MCP_AGENT));
+      // One with an id of its own has hooks: of a call that was announced, they would have told.
+      const hookless = (s: SessionView) => s.agent === MCP_AGENT && !(named && announced.length && s.externalId);
+      known.push(...this.store.sessions(projectId, { live: true }).filter((s) => atWork(s) && (!named || hookless(s))));
+      if (call.connection) known.push(...this.store.sessions(projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter(hookless));
     }
     return [...(folder ? [folder] : []), ...ticketsOf(known)];
   }
 
-  externalSession(projectId: string, repoId: string, key?: string): SessionView | null {
-    return this.connections.externalSession(projectId, repoId, key);
+  externalSession(projectId: string, repoId: string): SessionView | null {
+    return this.connections.externalSession(projectId, repoId);
   }
 
   awaitingClaim(projectId: string, itemId: string): SessionView | null {
@@ -2112,8 +2120,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     return this.connections.boundAnywhere(sessionId);
   }
 
-  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null): SessionView {
-    return this.connections.connectionSession(projectId, repoId, worktree);
+  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null, externalId: string | null = null): SessionView {
+    return this.connections.connectionSession(projectId, repoId, worktree, externalId);
   }
 
   successor(projectId: string, from: SessionView, repoId: string | null, worktree: string | null = null): SessionView {
