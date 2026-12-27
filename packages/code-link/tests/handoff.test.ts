@@ -357,6 +357,18 @@ it.skipIf(herdrUnsupported)("starts no agent in a terminal where git no longer w
     expect([...fake.of("workspace.create"), ...fake.of("tab.create")]).toEqual([]);
 
     fs.renameSync(path.join(root, "kept.git"), path.join(checkout, ".git"));
+    // A worktree the person made in the checkout, the session in a folder of it.
+    const worktree = path.join(checkout, ".claude", "worktrees", "a");
+    git(["worktree", "add", "-q", "-b", "a", worktree], checkout);
+    fs.mkdirSync(path.join(worktree, "src"));
+    fs.rmSync(path.join(worktree, ".git"));
+    codeLink.store.patchSession(project.id, session.id, { cwd: path.join(worktree, "src") });
+    const lost = await codeLink.resumeSession(project.id, session.id);
+    expect(lost).toMatchObject({ ok: false, gate: "workdir", message: expect.stringContaining(`${path.join("worktrees", "a")}, its .git`) });
+    expect(lost.ok ? "" : lost.message).toContain("git worktree repair");
+    expect([...fake.of("workspace.create"), ...fake.of("tab.create")]).toEqual([]);
+
+    git(["worktree", "repair"], checkout);
     expect(await codeLink.resumeSession(project.id, session.id)).toMatchObject({ ok: true });
   } finally {
     fake.close();
