@@ -641,9 +641,15 @@ export class Sessions {
     if (own >= 0) this.editing.splice(own, 1);
   }
 
-  /** The same for a ticket the run claims, which may be before its agent's own id is known. */
-  ranClaim(key: string, threadId: string): void {
-    for (const [slot, c] of this.claiming) if (c.key === key.trim().toUpperCase() && (!c.projectId || this.isOf(c, threadId))) this.claiming.delete(slot);
+  /** The same for a ticket the run claims, which may be before its agent's own id is known: the session in its place that announced it, if one did. */
+  ranClaim(key: string, threadId: string): Announcer | null {
+    let placed: Announcer | null = null;
+    for (const [slot, c] of this.claiming) {
+      if (c.key !== key.trim().toUpperCase() || (c.projectId && !this.isOf(c, threadId))) continue;
+      this.claiming.delete(slot);
+      if (!c.aside) placed = c;
+    }
+    return placed;
   }
 
   private isOf(from: Announcer, threadId: string): boolean {
@@ -695,24 +701,25 @@ export class Sessions {
   }
 
   /**
-   * Whose hooks announced a claim of this ticket, if any did: the latest, by the ticket's key or as the call `named`
-   * it. One from aside may be of another project than its session's, and may be older, unless the connection is known
-   * for another's (`preferred`). It stands until `claimed` uses it up.
+   * Whose hooks announced a claim of this ticket, by its key or as the call `named` it: the connection's own
+   * conversation (`preferred`) first, then a session in its place, of this project before another's, then the latest.
+   * One from aside may be older, unless the connection is known for another's; a session in its place that announced it
+   * since is likelier. It stands until `claimed` uses it up.
    */
   claimer(projectId: string, key: string, named: string, preferred: readonly string[] = []): (Announcer & { slot: string }) | null {
     const keys = [key, named].map((k) => k.trim().toUpperCase());
-    const ours = (c: Announcer) => preferred.includes(c.sessionId) || (!!c.aside && preferred.includes(c.aside));
-    let best: (Announcer & { slot: string; at: number }) | null = null;
-    for (const [slot, c] of this.claiming) {
-      if (Date.now() - c.at > EDIT_HEARD_MS) this.claiming.delete(slot);
-      else if ((c.aside || c.projectId === projectId) && keys.includes(c.key) && (!best || Number(ours(c)) > Number(ours(best)) || (ours(c) === ours(best) && c.at >= best.at))) best = { ...c, slot };
-    }
-    return best && (Date.now() - best.at <= CLAIM_HEARD_MS || (best.aside && (!preferred.length || ours(best)))) ? best : null;
+    const place = (c: Announcer) => (c.aside ? 0 : c.projectId === projectId ? 2 : 1);
+    const heard = [...this.claiming].map(([slot, c]) => ({ ...c, slot, age: Date.now() - c.at, ours: preferred.includes(c.sessionId) || (!!c.aside && preferred.includes(c.aside)) }))
+      .filter((c) => c.age <= EDIT_HEARD_MS && keys.includes(c.key))
+      .sort((a, b) => Number(b.ours) - Number(a.ours) || place(b) - place(a) || b.at - a.at);
+    const best = heard.find((c) => c.age <= CLAIM_HEARD_MS || (c.aside && (c.ours || !preferred.length)));
+    return (best?.aside && !best.ours ? heard.find((c) => !c.aside && c.at > best.at) : null) ?? best ?? null;
   }
 
-  /** The claim an announcement was of is made. */
-  claimed(slot: string): void {
-    this.claiming.delete(slot);
+  /** The claim an announcement was of is made, or refused for another's: so is any its conversation announced by another spelling of the key. */
+  claimed(slot: string, key: string, named: string): void {
+    const [who] = slot.split("\0");
+    for (const k of [key, named, key.split("-").pop()!]) this.claiming.delete(`${who}\0${k.trim().toUpperCase()}`);
   }
 
   /** A hook fired in the agent's process: what it says about the session, and Tomrade's answer as the agent reads it. */

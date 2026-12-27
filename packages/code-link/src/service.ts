@@ -744,7 +744,8 @@ export class CodeLink extends Service implements CodeLinkReader {
         blockMerge: (projectId, sessionId, reason) => this.sessions.blockMerge(projectId, sessionId, reason),
         attach: (projectId, sessionId, itemId, branch, delivery, opts) => this.attach(projectId, sessionId, itemId, branch, delivery, opts),
         claimant: (projectId, repoId, key, named, preferred) => this.connections.claimant(projectId, repoId, key, named, preferred),
-        claimed: (slot) => this.sessions.claimed(slot),
+        claimed: (slot, key, named) => this.sessions.claimed(slot, key, named),
+        takeHome: (projectId, from, to, itemId) => this.connections.takeHome(projectId, from, to, itemId),
         runClaimant: (projectId, repoId, key, threadId) => this.connections.runClaimant(projectId, repoId, key, threadId),
         externalSession: (projectId, repoId) => this.externalSession(projectId, repoId),
         excusing: (projectId) => {
@@ -1812,9 +1813,10 @@ export class CodeLink extends Service implements CodeLinkReader {
     const bound = connection ? this.connections.connectedSessions(projectId, connection) : [];
     const announcer = bound.length ? null : announced;
     const filer = bound.length ? new Set(bound.map(conversation)) : announcer ? new Set([conversation(announcer)]) : null;
-    if (open.some((s) => s.agent === MCP_AGENT && s.itemIds.length && filer?.has(conversation(s)))) return;
     const theirs = filer ? live.filter((s) => filer.has(conversation(s))) : live;
     if (new Set(theirs.map(conversation)).size !== 1 || theirs.some((s) => s.itemIds.length)) return;
+    // It works one it claimed from aside.
+    if (open.some((s) => s.agent === MCP_AGENT && s.itemIds.length && conversation(s) === conversation(theirs[0]!))) return;
     // One conversation may have left several rows behind: the one its hooks reached last, not the earlier one a restart left standing.
     const latest = theirs.reduce((best, s) => ((s.lastEventAt ?? s.startedAt) > (best.lastEventAt ?? best.startedAt) ? s : best), theirs[0]!);
     this.attach(projectId, this.connections.freshest(projectId, latest).id, item.id, "", this.store.ensureActiveDelivery(projectId, item.id, item.updatedAt).sequence);
@@ -2030,7 +2032,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     // without hooks back on a new connection. A conversation known only by what is over tells no more: what it took on
     // since is on another's row.
     if (known.every((s) => announced.includes(s) && !atWork(s))) {
-      const hookless = (s: SessionView) => s.agent === MCP_AGENT && !(named && s.externalId);
+      // One with an id of its own has hooks: of a call that was announced, they would have told.
+      const hookless = (s: SessionView) => s.agent === MCP_AGENT && !(named && announced.length && s.externalId);
       known.push(...this.store.sessions(projectId, { live: true }).filter((s) => atWork(s) && (!named || hookless(s))));
       if (call.connection) known.push(...this.store.sessions(projectId, { endedSince: Date.now() - RESUME_WITHIN_MS }).filter(hookless));
     }

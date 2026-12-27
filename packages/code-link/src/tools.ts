@@ -61,8 +61,10 @@ export interface ToolHost {
   claimant(projectId: string, repoId: string | null, key: string, named: string, preferred?: readonly string[]): Claimant;
   /** The same for a run of Tomrade's. */
   runClaimant(projectId: string, repoId: string | null, key: string, threadId: string): Claimant;
-  /** The claim an announcement was of is made: it is nobody else's. */
-  claimed(slot: string): void;
+  /** The claim an announcement was of is made, or refused for another's: it is nobody else's. */
+  claimed(slot: string, key: string, named: string): void;
+  /** A conversation's ticket claimed from aside goes on in its own terminal. */
+  takeHome(projectId: string, from: SessionView, to: SessionView, itemId: string): void;
   /** An unclaimed live session on this repository. */
   externalSession(projectId: string, repoId: string): SessionView | null;
   /** The hooks session whose hooks just announced a work_without_ticket call, if one did. */
@@ -636,19 +638,21 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         // A connection outlives the agent's restarts. When the same conversation has since opened a newer row that holds
         // nothing — Start made one for this very ticket — that row is where the agent works, not the one bound before.
         const moved = connected && !connected.itemIds.includes(item.id) ? host.freeSibling(projectId, connected) : null;
-        let session = tokened ?? again ?? moved ?? connected ?? started ?? announced ?? (repoId && !aside && !inv.run ? host.externalSession(projectId, repoId) : null);
+        const caller = tokened ?? again ?? moved ?? connected ?? started ?? announced;
+        let session = caller ?? (repoId && !aside && !inv.run ? host.externalSession(projectId, repoId) : null);
         // The same conversation may already hold this ticket in a row of its own: claimed before Tomrade restarted, whose
         // connection went with it. That row is this claim's, not a new one beside it.
-        const whose = tokened ? null : aside ?? session?.externalId;
+        const whose = tokened ? null : aside ?? caller?.externalId;
         const twins = whose ? host.store.sessions(projectId, { itemId: item.id, live: true }).filter((s) => s.externalId === whose && s.threadId === null && s.state !== "lost" && s.endedAt === null) : [];
-        const kin = again ? undefined : twins.find((s) => !session || s.agent === session.agent);
+        const kin = again ? undefined : twins.find((s) => !session || s.agent === session.agent) ?? (session?.itemIds.some((id) => id !== item.id) ? twins[0] : undefined);
         if (kin) session = kin;
-        // Claimed from aside and now in its own terminal, which takes it.
+        // Claimed from aside and now in its own terminal, which takes it unless it holds another.
         const before = twins.filter((s) => s.agent === MCP_AGENT && s.id !== session?.id);
         // Another session on this ticket is someone's work in progress: say who and change nothing, unless told to take it over.
         const own = new Set([...(session ? [session.id] : []), ...before.map((s) => s.id), ...(!tokened && inv.connection ? host.connectedSessions(projectId, inv.connection).map((s) => s.id) : [])]);
         const holders = workingOn(projectId, item.id).filter((s) => !own.has(s.id));
         if (holders.length && !args.takeOver) {
+          if (slot) host.claimed(slot, item.key, args.key);
           return {
             claimed: false,
             key: item.key,
@@ -695,8 +699,8 @@ export function registerTools(ctx: Context, host: ToolHost): void {
           session = host.successor(projectId, session, repoId, worktree);
         }
         const switched = (session?.itemIds ?? []).some((id) => id !== item.id);
-        if (slot) host.claimed(slot);
-        for (const s of before) host.letGo(projectId, inv.connection ?? "", s.id, item.id);
+        if (slot) host.claimed(slot, item.key, args.key);
+        if (session) for (const s of before) host.takeHome(projectId, s, session, item.id);
         // A client with no hooks is still followed, through its connection, and so is a conversation that speaks from
         // aside: under its own name, never as an idle terminal.
         if (!session && (inv.connection || aside)) session = host.connectionSession(projectId, repoId, worktree, aside);
