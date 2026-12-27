@@ -148,7 +148,7 @@ export interface SessionsOptions {
   /** The session just turned to the person for something — an approval, an answer — and says what. */
   onWaiting?(session: SessionView, ask: SessionAsk): void;
   /** Its agent is about to read a ticket, by id or key, in the session's project unless another is named. */
-  onRead?: (session: SessionView, id: string, projectId?: string) => void;
+  onRead?: (session: Speaker, id: string, projectId?: string) => void;
   /** What plugins want the agent of a session the person drives to know as they speak to it. */
   promptNotes?(session: SessionView): PromptNote[];
   /** The person spoke to the session for the first time, and said this. */
@@ -275,6 +275,16 @@ const fileOf = (input: Record<string, unknown> | undefined): string => {
 /** A tool's input as one text, whatever order its keys came in and whatever space surrounds its strings, which the tool trims: a hook and the call it announced are compared by it. */
 export const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, v: unknown) => (typeof v === "string" ? v.trim() : v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)) ?? "";
+
+/** What is told of whoever speaks for a conversation: all of a session's row, or as much as a thread without one has. */
+export type Speaker = Pick<SessionView, "id" | "projectId" | "threadId" | "externalId" | "state" | "endedAt" | "itemIds" | "worked" | "marks">;
+
+/** Whether a hook tells of a call that files, changes or reads a ticket. */
+export function namesTicket(payload: unknown): boolean {
+  const p = payload as HookPayload;
+  if (p.hook_event_name !== "PreToolUse") return false;
+  return (!!p.tool_name && (FILE_TOOL.test(p.tool_name) || TICKET_TOOL.test(p.tool_name))) || !shellCommand(p).matchAll(SHOW_COMMAND).next().done;
+}
 
 const within = (file: string, root: string): boolean => file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 
@@ -548,6 +558,30 @@ export class Sessions {
     return best?.sessionId ?? null;
   }
 
+  /** Who an announcement is from: a session, or a thread of Tomrade's that has none. */
+  speaker(projectId: string, id: string): Speaker | null {
+    if (!this.ctx.db.has(projectId)) return null;
+    const thread = () => (this.ctx.get("agent")?.store.thread(projectId, id) ? { id, projectId, threadId: id, externalId: null, state: "ended" as const, endedAt: null, itemIds: [], worked: [], marks: [] } : null);
+    return this.store.session(projectId, id) ?? thread();
+  }
+
+  /** Keeps a hook's word of the ticket its conversation is about to file, change or read. `id` as in `speaker`. */
+  hearTickets(projectId: string, id: string, payload: unknown): void {
+    const p = payload as HookPayload;
+    if (p.hook_event_name !== "PreToolUse") return;
+    if (p.tool_name && FILE_TOOL.test(p.tool_name) && typeof p.tool_input?.title === "string") {
+      this.filing.set(id, { projectId, title: p.tool_input.title.trim(), at: Date.now() });
+    }
+    this.hearEdit(projectId, id, p);
+    const speaker = this.options.onRead && namesTicket(p) ? this.speaker(projectId, id) : null;
+    if (!speaker) return;
+    if (p.tool_name && TICKET_TOOL.test(p.tool_name)) {
+      const named = p.tool_input?.id ?? p.tool_input?.key;
+      if (typeof named === "string") this.options.onRead?.(speaker, named, typeof p.tool_input?.projectId === "string" ? p.tool_input.projectId : undefined);
+    }
+    for (const [, key] of shellCommand(p).matchAll(SHOW_COMMAND)) this.options.onRead?.(speaker, key!);
+  }
+
   /** Keeps a hook's word that its session is about to change a ticket's title or description. */
   hearEdit(projectId: string, sessionId: string, payload: unknown): void {
     const { hook_event_name: event, tool_name: tool, tool_input: input } = payload as { hook_event_name?: string; tool_name?: string; tool_input?: { id?: unknown; patch?: unknown } };
@@ -562,13 +596,13 @@ export class Sessions {
    * is not `sure`: it may be left over from a call that never came. One announcement of each is used up: a
    * conversation may have two calls on a ticket under way.
    */
-  editors(item: { id: string; key: string }, patch: unknown): { sessions: SessionView[]; sure: boolean } {
+  editors(item: { id: string; key: string }, patch: unknown): { sessions: Speaker[]; sure: boolean } {
     const heard = this.editing.filter((e) => Date.now() - e.at <= EDIT_HEARD_MS);
     const named = heard.filter((e) => e.id === item.id || e.id.toUpperCase() === item.key.toUpperCase());
     const same = named.filter((e) => e.words === wordsOf(patch));
     const used = (same.length ? same : named).filter((e, i, all) => all.findIndex((o) => o.sessionId === e.sessionId) === i);
     this.editing = heard.filter((e) => !used.includes(e));
-    const sessions = used.flatMap((e) => (this.ctx.db.has(e.projectId) ? (this.store.session(e.projectId, e.sessionId) ?? []) : []));
+    const sessions = used.flatMap((e) => this.speaker(e.projectId, e.sessionId) ?? []);
     return { sessions, sure: same.length > 0 };
   }
 
@@ -782,15 +816,7 @@ export class Sessions {
         const claimed = CLAIM_COMMAND.exec(shellCommand(p))?.[1];
         if (claimed) this.claiming.set(`${sessionId}\0${claimed.toUpperCase()}`, { sessionId, projectId, key: claimed.toUpperCase(), at: Date.now() });
         if (p.tool_name && NO_TICKET_TOOL.test(p.tool_name)) this.excusing.set(sessionId, { projectId, at: Date.now() });
-        if (p.tool_name && FILE_TOOL.test(p.tool_name) && typeof p.tool_input?.title === "string") {
-          this.filing.set(sessionId, { projectId, title: p.tool_input.title.trim(), at: Date.now() });
-        }
-        this.hearEdit(projectId, sessionId, p);
-        if (p.tool_name && TICKET_TOOL.test(p.tool_name)) {
-          const named = p.tool_input?.id ?? p.tool_input?.key;
-          if (typeof named === "string") this.options.onRead?.(session, named, typeof p.tool_input?.projectId === "string" ? p.tool_input.projectId : undefined);
-        }
-        for (const [, key] of shellCommand(p).matchAll(SHOW_COMMAND)) this.options.onRead?.(session, key!);
+        this.hearTickets(projectId, sessionId, p);
         if (p.tool_name && PLAN_TOOL.test(p.tool_name)) {
           const input = canonical(p.tool_input ?? {});
           this.planning.set(`${sessionId}\0${input}`, { sessionId, projectId, input, at: Date.now() });

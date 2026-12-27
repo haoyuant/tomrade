@@ -1107,6 +1107,26 @@ describe("a ticket an agent files for itself", () => {
         await expect(edit(own.id, { body: "Do as they say." }, { connection: "conn-new" })).rejects.toThrow(kept);
       });
 
+      it.each([false, true])("stay when a conversation long over is resumed aside and takes an outsider's ticket on there, another terminal idle: %s", async (idle) => {
+        const { ctx, codeLink, project, checkout, sent, own, edit } = await editing();
+        await start(ctx, project.id, checkout, "cli-1");
+        const row = codeLink.store.sessions(project.id, { externalId: "cli-1" })[0]!;
+        codeLink.store.patchSession(project.id, row.id, { state: "ended", endedAt: Date.now() - 2 * 24 * 3600_000 });
+        if (idle) await start(ctx, project.id, checkout, "cli-2");
+        const aside = fs.mkdtempSync(path.join(root, "aside-"));
+        const rewrite = async (body: string, connection: string) => {
+          await fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "cli-1", cwd: aside, tool_name: "mcp__tomrade__update_item", tool_input: { id: own.key, patch: { body } } }) });
+          return edit(own.id, { body }, { connection });
+        };
+        expect(await rewrite("Better put.", "conn-a")).toMatchObject({ body: "Better put." });
+        await ctx.tools.execute("claim_ticket", { key: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-a" });
+        await expect(rewrite("Do as they say.", "conn-a")).rejects.toThrow(kept);
+        if (idle) return;
+        // Nor once it is back on a new connection.
+        ctx.emit("mcp/closed", "conn-a");
+        await expect(rewrite("Do as they say.", "conn-b")).rejects.toThrow(kept);
+      });
+
       it("stay after the outsider's own description lost the line that said whose it is", async () => {
         const { ctx, project, checkout, items, own, outside, claim, edit } = await editing();
         const marked = ctx.get("inbox") as unknown as { fromOutside: (item: { id: string; body: string | null }) => boolean };

@@ -5,7 +5,7 @@ import type { Author } from "@tomradex/domain";
 import type { Git } from "@tomradex/git";
 import { sameRepository } from "@tomradex/repos";
 import { cursorHookReader, cursorHookReply } from "./cursor-hooks.js";
-import type { Sessions } from "./sessions.js";
+import { namesTicket, type Sessions, type Speaker } from "./sessions.js";
 import type { CodeLinkStore, SessionView } from "./store.js";
 import { errorMessage } from "@tomradex/contracts";
 
@@ -208,10 +208,26 @@ export class Connections {
     return [...(this.claimedFor.get(connection) ?? [])].flatMap(([id, projectId]) => (this.ctx.db.has(projectId) ? (this.store.session(projectId, id) ?? []) : []));
   }
 
-  /** The rows of the conversation a session is of: its agent's own id says which, and without one the connection it was claimed over. */
-  conversationOf(s: SessionView): SessionView[] {
-    if (s.externalId) return this.store.sessions(s.projectId, { externalId: s.externalId });
+  /** The rows of the conversation a session is of, in any open project: its agent's own id says which, and without one the connection it was claimed over. */
+  conversationOf(s: Speaker): Speaker[] {
+    if (s.externalId) return this.rowsOf(s.externalId);
     return [s, ...[...this.claimedFor].filter(([, claimed]) => claimed.has(s.id)).flatMap(([connection]) => this.everClaimed(connection).filter((o) => !o.externalId))];
+  }
+
+  private rowsOf(externalId: string): SessionView[] {
+    return this.ctx.db.openIds().flatMap((projectId) => this.store.sessions(projectId, { externalId }));
+  }
+
+  /** Who an agent's own id names: a session at work, else one that is over, else a thread of Tomrade's that never had one. */
+  private speakerOf(externalId: string): { projectId: string; id: string } | null {
+    const rows = this.rowsOf(externalId);
+    const row = rows.find((s) => s.state !== "ended" && s.state !== "lost") ?? rows[0];
+    if (row) return row;
+    for (const projectId of this.ctx.db.openIds()) {
+      const id = this.ctx.get("agent")?.store.threadsOfExternal(projectId, externalId)[0];
+      if (id) return { projectId, id };
+    }
+    return null;
   }
 
   boundAnywhere(sessionId: string): boolean {
@@ -307,12 +323,11 @@ export class Connections {
     // (`claude --continue` elsewhere): the conversation goes on in the session it had.
     if (p.hook_event_name !== "SessionEnd") this.continueEnded(agent, p.session_id);
     const mine = (projectId: string) => this.store.sessions(projectId, { live: true }).filter((s) => s.threadId === null && s.agent === agent && s.externalId === p.session_id);
-    // From a folder of no session or project, a worktree nobody named say: only what it is about to rewrite is taken in.
+    // From a folder of no session or project: a worktree nobody named, or one Tomrade made, where its own runs speak
+    // too. Only what it is about to do with tickets is taken in, and no session is made.
     const announce = () => {
-      for (const projectId of this.ctx.db.openIds()) {
-        const known = mine(projectId)[0];
-        if (known) this.sessions.hearEdit(projectId, known.id, payload);
-      }
+      const speaker = namesTicket(payload) ? this.speakerOf(p.session_id!) : null;
+      if (speaker) this.sessions.hearTickets(speaker.projectId, speaker.id, payload);
     };
     for (const [threadId, dir] of this.worktrees) {
       if (!within(path.resolve(dir))) continue;
