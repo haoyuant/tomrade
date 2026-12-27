@@ -24,7 +24,7 @@ import { DEFAULT_MAX_INSERTS, Triage, insertGate, insertedTicket, reportLine, tr
 import { askFirst, excerpt, plain, waitProblems, type AskFirst, type NewTicket, type Wait } from "./replan.js";
 import { match, type MatchDevice } from "@tomradex/dispatch";
 import { PlanReply, placed, planCandidates, planSystem, planUser, readPlan, type Placer, type PlannerDevice, type ShiftPlan } from "./plan.js";
-import { MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, begunLands, failTicket, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
+import { DIRTY_WAIT_MS, MAX_STEPS, MERGE_WAITS, MERGE_WAIT_MS, LISTED_WAIT_MS, REVIEW_QUEUE_WAITS, advance, atGate, awaitsPerson, begunLands, failTicket, heldByChanges, isStuck, outOfEngines, outage, settingsFor, retryLine, stepsBetween, takeOverLine, triedEngines, type Action, type NightShift, type NodeConfig, type ShiftMode, type SessionFacts, type ShiftFinding, type ShiftStep, type ShiftTicket, type TicketFacts, type TicketSettings, type TicketState, type Why } from "./rules.js";
 import { WorkRules, keptFrom, ruleConfig, ruleFor, type WorkRule } from "./work-rules.js";
 import { REFUSED_TO_AGENT, cannotWait, parked, waitLine, waitedLine, type WaitOn, type WaitRefused } from "./wait.js";
 import { NIGHT_SHIFT_WORDS } from "./words.js";
@@ -440,6 +440,7 @@ export class NightShifts extends Service {
       case "gate": return w("gate", { text: why.text });
       case "merge-refused": return w("mergeRefused", { text: why.text });
       case "merge-conflict": return w("mergeConflict", { text: why.text });
+      case "merge-dirty": return w("mergeDirty", { base: why.base, where: why.where });
       case "stopped": return w("stopped");
       case "removed": return w("removed");
       case "edit-late": return w("editLate");
@@ -482,7 +483,7 @@ export class NightShifts extends Service {
     const open = shift.status === "running" && !shift.halt;
     const tickets = shift.tickets.map((t) => ({ ...t, canRetry: open && !this.cannotRetry(shift, t), note: this.note(t.why) ?? (t.limit?.noEngine ? w("noEngineWaits") : null) ?? this.note(moved(t) ? { kind: "switched", ...moved(t)! } : null) ?? (t.engineLost ? w("engineLost", { engine: t.engineLost }) : null) ?? (t.approval === "accepted" ? w("acceptedByModel") : null) }));
     const steps = (shift.steps ?? []).map((step) => ({ ...step, note: this.note(step.why) }));
-    return { ...shift, tickets, steps, found: shift.found ?? [], counts, awaitsYou: shift.tickets.filter((t) => awaitsPerson(t) || atGate(t)).length, costKnown: shift.tickets.every((t) => settingsFor(shift.settings, t).mode === "run") && unpriced === 0 };
+    return { ...shift, tickets, steps, found: shift.found ?? [], counts, awaitsYou: shift.tickets.filter((t) => awaitsPerson(t) || atGate(t) || heldByChanges(t)).length, costKnown: shift.tickets.every((t) => settingsFor(shift.settings, t).mode === "run") && unpriced === 0 };
   }
 
   current(projectId: string): NightShiftView | null {
@@ -1778,7 +1779,7 @@ export class NightShifts extends Service {
       if (this.stopped(shift)) return null;
       const looks = head && head !== ticket.mergeHead ? { mergeHead: head, mergeWaits: 0, reviewWaits: 0, reviewQueued: 0 } : { mergeWaits: ticket.mergeWaits, reviewWaits: ticket.reviewWaits ?? 0, reviewQueued: ticket.reviewQueued ?? 0 };
       const lookAgain = (spent: "checks-timeout" | "checks-unknown" | "review-timeout" = "checks-timeout", inMs = MERGE_WAIT_MS, count: "mergeWaits" | "reviewWaits" | "reviewQueued" = "mergeWaits") =>
-        looks[count] >= (count === "reviewQueued" ? REVIEW_QUEUE_WAITS : MERGE_WAITS) ? refuse({ kind: spent }) : patch({ ...looks, merge: "waiting", mergeAt: now + inMs, [count]: looks[count] + 1 });
+        looks[count] >= (count === "reviewQueued" ? REVIEW_QUEUE_WAITS : MERGE_WAITS) ? refuse({ kind: spent }) : patch({ ...looks, merge: "waiting", mergeAt: now + inMs, why: null, [count]: looks[count] + 1 });
       if (checks === "failed") return refuse({ kind: "checks-failed" });
       if (unread) return lookAgain("checks-unknown");
       if (checks === "unknown") return refuse({ kind: "checks-unknown" });
@@ -1789,11 +1790,12 @@ export class NightShifts extends Service {
       if (review?.state === "waiting") return lookAgain("review-timeout", MERGE_WAIT_MS, review.queued ? "reviewQueued" : "reviewWaits");
       if (review?.state === "errors") return refuse({ kind: "review-errors", n: review.errors });
       if (review?.state === "unfinished") return refuse({ kind: "review-unfinished", text: review.why });
-      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, { head: head ?? (review?.state === "clear" ? review.head : null) });
+      const merged = await this.home.codeLink.merge(shift.projectId, ticket.itemId, { head: head ?? (review?.state === "clear" ? review.head : null), ...(heldByChanges(ticket) ? { again: true } : {}) });
       if (merged.merged) return patch({ merge: "merged", mergeAt: null, why: null });
       // Commits pushed since have checks of their own to wait for.
       if (merged.cause === "moved") return lookAgain();
       if (merged.cause === "conflict") return await this.resolveConflict(shift, ticket, merged.message, now);
+      if (merged.dirty && !shift.halt) return patch({ merge: "waiting", mergeAt: now + DIRTY_WAIT_MS, why: { kind: "merge-dirty", text: merged.message, ...merged.dirty } });
       return refuse({ kind: "merge-refused", text: merged.message });
     } catch (err) {
       return refuse({ kind: "merge-refused", text: errorMessage(err) });

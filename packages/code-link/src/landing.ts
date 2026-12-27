@@ -69,6 +69,8 @@ export interface MergeLocalResult {
   message: string;
   /** Present when nothing was merged. */
   cause?: MergeCause;
+  /** Uncommitted changes stood in the way: the branch it would go into, and the folder that has it checked out. */
+  dirty?: { base: string; where: string };
 }
 
 /** One merge from Tomrade, whichever way it went: the branch here without a remote, or the pull request on GitHub. */
@@ -217,7 +219,7 @@ export class Landing {
     if (cwd) {
       if (!(await holdsBranch(this.git, checkout, cwd, base))) return no(w("mergeBroken", { base, where: cwd, checkout }), "refused");
       const dirty = await this.git(["status", "--porcelain", "--untracked-files=no"], { cwd, ok: true });
-      if (dirty.code !== 0 || dirty.stdout.trim()) return no(w("mergeDirty", { base, where: cwd }), "dirty");
+      if (dirty.code !== 0 || dirty.stdout.trim()) return { ...no(w("mergeDirty", { base, where: cwd }), "dirty"), dirty: { base, where: cwd } };
     } else {
       temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-merge-"));
       cwd = path.join(temporary, "repo");
