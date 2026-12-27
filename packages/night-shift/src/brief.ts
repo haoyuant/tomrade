@@ -159,6 +159,21 @@ const spendText = (line: SpendLine, w: BriefWords): string => {
   return line.unpriced && line.usd !== null ? w("spendPartly", { amount, runs: line.runs, unpriced: line.unpriced }) : w("spendRuns", { amount, runs: line.runs });
 };
 
+/** Whether the goal was reached and on what grounds, what was added for it, and what is the person's. */
+function goalSection(shift: NightShiftView, w: BriefWords): string[] {
+  const { text, checks, outcome } = shift.goal!;
+  const added = shift.tickets.filter((t) => t.forGoal);
+  const last = checks.at(-1);
+  const lines = [`## ${w("goalSection")}`, "", ...text.split("\n").map((line) => `> ${line}`.trimEnd()), "", `**${w(outcome ? `goal_${outcome}` : !last ? "goalHalted" : last.verdict === "more" ? "goalHaltedLater" : "goalHaltedMoved")}**${last?.why ? ` ${last.why}` : ""}`, ""];
+  const list = (title: string, entries: string[]) => {
+    if (entries.length) lines.push(`**${title}**`, "", ...entries.map((entry) => `- ${entry}`), "");
+  };
+  list(w("goalAdded"), added.map((t) => `${t.key} ${t.title}: ${w("goalRound", { n: t.forGoal!.round })}, ${t.forGoal!.why}`));
+  list(w("goalPerson"), last?.person ?? []);
+  list(w("goalLeft"), last?.left ?? []);
+  return lines;
+}
+
 /** The report itself: plain Markdown, and every section is left out when it has nothing to say. */
 export function renderBrief(shift: NightShiftView, deliveries: Map<string, Delivery>, w: BriefWords, dateLabel: string, spend?: BriefSpend): string {
   const of = (...states: NightShiftTicketView["state"][]) => shift.tickets.filter((t) => states.includes(t.state));
@@ -174,6 +189,7 @@ export function renderBrief(shift: NightShiftView, deliveries: Map<string, Deliv
   ];
   const lines = [`# ${w("title", { date: dateLabel })}`, "", facts.join(" · "), ""];
   if (shift.halt) lines.push(w(shift.halt === "stopped" ? "haltStopped" : shift.halt === "deadline" ? "haltDeadline" : shift.halt === "budget" ? "haltBudget" : "haltFailures"), "");
+  if (shift.goal) lines.push(...goalSection(shift, w));
   const toReview = reviewOrder(of("delivered"), deliveries);
   if (toReview.length) {
     lines.push(`## ${w("reviewFirst")}`, "");

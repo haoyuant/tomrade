@@ -1910,6 +1910,11 @@ export class CodeLink extends Service implements CodeLinkReader {
     return [...line];
   }
 
+  /** Whether any conversation on a ticket has read an outsider's: what it delivered or said may be that ticket's words. */
+  heardOutsider(projectId: string, itemId: string): boolean {
+    return [...this.store.sessions(projectId, { itemId }), ...this.store.movedOn(projectId, itemId)].some((s) => this.store.hasReadOutside(projectId, this.connections.conversationOf(s).flatMap((row) => this.readersOf(row))) || (!!s.threadId && this.toldByOutsider(projectId, s.threadId)));
+  }
+
   /** Whether the conversation a call came from has read an outsider's ticket: what it writes may be what that ticket told it to say. */
   private readOutside(projectId: string, call: Pick<ToolCall, "run" | "connection">, announced: SessionView[]): boolean {
     const inbox = contract(this.home, "inbox");
