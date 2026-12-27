@@ -703,14 +703,14 @@ export class Sessions {
   /**
    * Whose hooks announced a claim of this ticket, by its key or as the call `named` it: the connection's own
    * conversation (`preferred`) first, then a session in its place, of this project before another's, then the latest.
-   * One from aside may be older, unless the connection is known for another's; a session in its place that announced it
+   * Another project's counts by the ticket's full key alone. One from aside may be older, unless the connection is known for another's; a session in its place that announced it
    * since is likelier. It stands until `claimed` uses it up.
    */
   claimer(projectId: string, key: string, named: string, preferred: readonly string[] = []): (Announcer & { slot: string }) | null {
     const keys = [key, named].map((k) => k.trim().toUpperCase());
     const place = (c: Announcer) => (c.aside ? 0 : c.projectId === projectId ? 2 : 1);
     const heard = [...this.claiming].map(([slot, c]) => ({ ...c, slot, age: Date.now() - c.at, ours: preferred.includes(c.sessionId) || (!!c.aside && preferred.includes(c.aside)) }))
-      .filter((c) => c.age <= EDIT_HEARD_MS && keys.includes(c.key))
+      .filter((c) => c.age <= EDIT_HEARD_MS && (place(c) === 1 ? c.key === keys[0] : keys.includes(c.key)))
       .sort((a, b) => Number(b.ours) - Number(a.ours) || place(b) - place(a) || b.at - a.at);
     const best = heard.find((c) => c.age <= CLAIM_HEARD_MS || (c.aside && (c.ours || !preferred.length)));
     return (best?.aside && !best.ours ? heard.find((c) => !c.aside && c.at > best.at) : null) ?? best ?? null;

@@ -709,7 +709,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         if (session && !tokened && inv.pane && !session.herdrPane) session = host.store.patchSession(projectId, session.id, { herdrPane: inv.pane, ...(inv.terminal && !session.terminal ? { terminal: inv.terminal } : {}) });
         if (session && (announced || aside) && inv.connection) {
           for (const previous of boundSessions) {
-            if (previous.itemIds.includes(item.id) && !theirs(previous)) host.letGo(projectId, inv.connection, previous.id, item.id);
+            if (previous.id !== session.id && previous.itemIds.includes(item.id) && !theirs(previous)) host.letGo(projectId, inv.connection, previous.id, item.id);
           }
         }
         if (session && !tokened && inv.connection) host.bindConnection(projectId, inv.connection, session.id, leaving);

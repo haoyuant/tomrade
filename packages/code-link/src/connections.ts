@@ -126,9 +126,10 @@ export class Connections {
     if (!who) return { session: null, aside: null, slot: null };
     const own = who.aside || !this.ctx.db.has(who.projectId) ? null : this.store.session(who.projectId, who.sessionId);
     const here = (s: SessionView | null) => !!s && s.projectId === projectId && s.repoId === repoId && s.threadId === null && s.endedAt === null && s.state !== "ended" && s.state !== "lost";
-    const session = (who.aside ? this.store.sessions(projectId, { live: true, externalId: who.aside }).filter((s) => s.agent !== MCP_AGENT) : [own]).find(here) ?? null;
     const elsewhere = own?.threadId === null && (own.projectId !== projectId || own.repoId !== repoId);
-    return { session, aside: who.aside ?? (elsewhere ? own.externalId : null) ?? null, slot: who.slot };
+    const aside = who.aside ?? (elsewhere ? own.externalId : null) ?? null;
+    const session = (aside ? this.store.sessions(projectId, { live: true, externalId: aside }).filter((s) => s.agent !== MCP_AGENT) : [own]).find(here) ?? null;
+    return { session, aside, slot: who.slot };
   }
 
   /** The same for a run of Tomrade's, whose hooks have a session of their own only where it works in the checkout. */
@@ -140,7 +141,8 @@ export class Connections {
 
   /** A conversation's ticket claimed from aside goes on in its own terminal: what that row had of it goes along. */
   takeHome(projectId: string, from: SessionView, to: SessionView, itemId: string): void {
-    for (const connection of [...this.connections].filter(([, bound]) => bound.sessionIds.includes(from.id)).map(([id]) => id)) this.bindConnection(projectId, connection, to.id);
+    const over = [...this.connections].find(([id, bound]) => !id.startsWith("cli:") && bound.sessionIds.includes(from.id));
+    if (over && !this.boundAnywhere(to.id)) this.bindConnection(projectId, over[0], to.id);
     if (from.worktree && !to.worktree) this.store.patchSession(projectId, to.id, { worktree: from.worktree });
     this.letGo(projectId, "", from.id, itemId);
   }
@@ -214,12 +216,13 @@ export class Connections {
   }
 
   /**
-   * From now on this connection's calls without a key belong to the session; a connection it had before is let go.
+   * From now on this connection's calls without a key belong to the session; a connection it had before is let go,
+   * but for a command's, which speaks for it beside its own.
    * The connection keeps the other sessions it works tickets in, except the one it is `leaving` for this one.
    */
   bindConnection(projectId: string, connection: string, sessionId: string, leaving?: string): void {
     for (const [other, bound] of this.connections) {
-      if (other === connection || !bound.sessionIds.includes(sessionId)) continue;
+      if (other === connection || connection.startsWith("cli:") || !bound.sessionIds.includes(sessionId)) continue;
       const rest = bound.sessionIds.filter((id) => id !== sessionId);
       if (!rest.length) this.connections.delete(other);
       else this.connections.set(other, { ...bound, sessionIds: rest, current: bound.current === sessionId ? rest[rest.length - 1] : bound.current });
