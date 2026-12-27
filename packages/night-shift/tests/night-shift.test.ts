@@ -11,7 +11,7 @@ import { Agent } from "@tomradex/agent";
 import { Contributions } from "@tomradex/contributions";
 import { GoalReply, NightShifts, PlanReply, applyEdit, insertGate } from "@tomradex/night-shift";
 
-interface FakeSession { id?: string; itemIds: string[]; state: string; mode: string; startedAt: number; threadId: string | null; blocked: null; ask: null; summary: string | null; lastEventAt?: number | null }
+interface FakeSession { id?: string; itemIds: string[]; state: string; mode: string; startedAt: number; threadId: string | null; blocked: null; ask: null; summary: string | null; lastEventAt?: number | null; herdrPane?: string | null }
 
 /** Stands for code link: the night shift reads sessions and asks it to start and merge, and these tests play the agents. */
 class FakeCodeLink extends Service {
@@ -28,7 +28,7 @@ class FakeCodeLink extends Service {
   resolves: { itemId: string; how: Record<string, unknown> }[] = [];
   resolveFails = false;
   defaults: Record<string, unknown> | null = null;
-  store = { sessions: (_: string, q: { itemId: string }) => this.sessionsList.filter((s) => s.itemIds.includes(q.itemId)), links: () => [{ prUrl: "https://example.com/pr/1" }] };
+  store = { sessions: (_: string, q: { itemId: string }) => this.sessionsList.filter((s) => s.itemIds.includes(q.itemId)), session: (_: string, id: string) => this.sessionsList.find((s) => s.id === id) ?? null, links: () => [{ prUrl: "https://example.com/pr/1" }] };
   constructor(ctx: Context) {
     super(ctx, "codeLink");
   }
@@ -65,8 +65,8 @@ class FakeCodeLink extends Service {
     this.starts.push({ itemId, opts });
     this.meanwhile?.();
     if (this.refuse) return { ok: false, ...this.refuse };
-    this.sessionsList.push({ id: `s-${itemId}`, itemIds: [itemId], state: "running", mode: opts.mode === "terminal" ? "terminal" : "headless", startedAt: Date.now() + 1, threadId: `th-${itemId}`, blocked: null, ask: null, summary: null });
-    return { ok: true, threadId: `th-${itemId}`, branch: `b/${itemId}` };
+    this.sessionsList.push({ id: `s-${itemId}`, itemIds: [itemId], state: "running", mode: opts.mode === "terminal" ? "terminal" : "headless", startedAt: Date.now() + 1, threadId: `th-${itemId}`, blocked: null, ask: null, summary: null, herdrPane: opts.mode === "terminal" ? "w1:p1" : null });
+    return { ok: true, threadId: `th-${itemId}`, sessionId: `s-${itemId}`, branch: `b/${itemId}` };
   }
   stopped: string[] = [];
   async stopSession(_projectId: string, id: string) {
@@ -193,6 +193,74 @@ it("a Stop pressed while the checks are read leaves the pull request unmerged", 
     await t.s.tick();
     expect(t.code.merges).toEqual([]);
     expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", halt: "stopped", tickets: [{ state: "delivered", merge: "none" }] });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("Stop now ends the agents at work and the run with them, after a Stop too, and its report says so", async () => {
+  const t = await boot();
+  try {
+    const [a, b, c, d] = [t.make("A"), t.make("B"), t.make("C"), t.make("D")];
+    const run = t.s.start(t.project.id, { itemIds: [a.id, b.id, c.id, d.id], concurrency: 3 });
+    await t.s.tick();
+    t.items.update(t.project.id, c.id, { status: "verifying" }, "human");
+    const of = (id: string) => t.code.sessionsList.find((s) => s.itemIds.includes(id))!;
+    of(c.id).state = "idle";
+    of(b.id).state = "waiting";
+    t.s.stop(t.project.id, run.id);
+    await t.s.tick();
+    expect(t.s.current(t.project.id)).toMatchObject({ halt: "stopped", waitsFor: [a.key] });
+    expect(t.code.stopped).toEqual([]);
+    const unpark = vi.spyOn(t.ctx.agent, "unpark");
+    t.s.stop(t.project.id, run.id, true);
+    await t.s.tick();
+    // the one that delivered and rests is left open
+    expect(t.code.stopped).toEqual([`s-${a.id}`, `s-${b.id}`]);
+    expect(unpark).toHaveBeenCalledWith(t.project.id, `th-${a.id}`);
+    const last = t.s.list(t.project.id, 1)[0]!;
+    expect(last).toMatchObject({ status: "ended", halt: "stopped", tickets: [{ state: "needs-you", why: { kind: "cut" } }, { state: "needs-you" }, { state: "delivered" }, { state: "skipped" }] });
+    expect(last.tickets[0]!.note).toMatch(/stays on its branch/);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("Stop now pressed while a ticket starts ends that agent as well", async () => {
+  const t = await boot();
+  try {
+    const [a, b] = [t.make("A"), t.make("B")];
+    const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2 });
+    t.code.meanwhile = () => void t.s.stop(t.project.id, run.id, true);
+    await t.s.tick();
+    t.code.meanwhile = null;
+    expect(t.s.current(t.project.id)).toMatchObject({ halt: "stopped", cut: true });
+    await t.s.tick();
+    expect(t.code.starts.map((s) => s.itemId)).toEqual([a.id]);
+    expect(t.code.stopped).toEqual([`s-${a.id}`]);
+    expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", tickets: [{ why: { kind: "cut" } }, { state: "skipped", startedAt: null }] });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("a stopped run lets go of a ticket on a usage limit, and its thread does not go on by itself", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    const run = t.s.start(t.project.id, { itemIds: [a.id], mode: "run" });
+    await t.s.tick();
+    const until = Date.now() + 3_600_000;
+    vi.spyOn(t.ctx.agent, "parked").mockReturnValue({ threadId: `th-${a.id}`, runId: null, until, known: true, resume: true, attempt: 1 });
+    const unpark = vi.spyOn(t.ctx.agent, "unpark");
+    t.code.sessionsList[0]!.state = "idle";
+    await t.s.tick();
+    expect(unpark).not.toHaveBeenCalled();
+    t.s.stop(t.project.id, run.id);
+    await t.s.tick();
+    expect(unpark).toHaveBeenCalledWith(t.project.id, `th-${a.id}`);
+    expect(t.code.stopped).toEqual([]);
+    expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", tickets: [{ state: "needs-you", why: { kind: "limit-left" } }] });
   } finally {
     await t.ctx.fiber.dispose();
   }
@@ -501,14 +569,14 @@ describe("a merge that uncommitted changes stand in the way of", () => {
   });
 
   it("is the person's once the run is stopped or past its time, and holds neither open", async () => {
-    for (const how of ["stopped", "deadline"]) {
+    for (const how of ["stopped", "stopped now", "deadline"]) {
       const { t, id, told, now } = await held({ maxMinutes: 5 });
       try {
         for (let i = 1; i <= 3; i += 1) await t.s.tick(Date.now() + i * 40_000);
         expect(now(), how).toMatchObject({ status: "running", tickets: [{ merge: "waiting" }, { state: "queued" }] });
-        if (how === "stopped") t.s.stop(t.project.id, id);
-        await t.s.tick(Date.now() + (how === "stopped" ? 0 : 6 * 60_000));
-        expect(now(), how).toMatchObject({ status: "ended", halt: how, tickets: [{ state: "delivered", merge: "refused", why: { kind: "merge-refused", text: expect.stringContaining("then merge again") } }, { state: "skipped" }] });
+        if (how !== "deadline") t.s.stop(t.project.id, id, how === "stopped now");
+        await t.s.tick(Date.now() + (how === "deadline" ? 6 * 60_000 : 0));
+        expect(now(), how).toMatchObject({ status: "ended", halt: how === "deadline" ? how : "stopped", tickets: [{ state: "delivered", merge: "refused", why: { kind: "merge-refused", text: expect.stringContaining("then merge again") } }, { state: "skipped" }] });
         expect(told.flatMap((x) => x.notices.map((n) => n.kind)).filter((kind) => kind === "refused"), how).toHaveLength(1);
       } finally {
         await t.ctx.fiber.dispose();
@@ -859,9 +927,193 @@ it("the tools start, read and stop a shift", async () => {
     expect(shift).toMatchObject({ settings: { mode: "terminal", maxMinutes: 120 } });
     expect(await t.ctx.tools.execute("night_shift_status", {}, { by, projectId: t.project.id })).toMatchObject({ id: shift.id, status: "running" });
     expect(await t.ctx.tools.execute("stop_night_shift", {}, { by, projectId: t.project.id })).toMatchObject({ halt: "stopped" });
+    const now = await t.ctx.tools.execute("stop_night_shift", { now: true }, { by, projectId: t.project.id });
+    expect(now).toMatchObject({ halt: "stopped", awaiting: "the person" });
+    expect(t.s.current(t.project.id)?.cut).toBeUndefined();
+    expect(await t.ctx.tools.execute("stop_night_shift", { now: true }, { by, projectId: t.project.id, ask: async () => "Don't" })).toMatchObject({ halt: "stopped", why: expect.stringContaining("said no") });
+    expect(t.s.current(t.project.id)?.cut).toBeUndefined();
+    t.s.decide(t.project.id, t.s.proposal(t.project.id)!.id, true);
+    expect(t.s.current(t.project.id)).toMatchObject({ halt: "stopped", cut: true });
   } finally {
     await t.ctx.fiber.dispose();
   }
+});
+
+describe("Stop now goes by the sessions the run started", () => {
+  const end = async (t: Awaited<ReturnType<typeof boot>>, id: string) => {
+    t.s.stop(t.project.id, id, true);
+    await t.s.tick();
+    return t.s.list(t.project.id, 1)[0]!;
+  };
+
+  it("ends an agent that went on after its ticket went back in the queue or read as failed", async () => {
+    const t = await boot();
+    try {
+      const [a, b, c] = [t.make("A"), t.make("B"), t.make("C")];
+      const run = t.s.start(t.project.id, { itemIds: [a.id, b.id, c.id], concurrency: 3 });
+      await t.s.tick();
+      t.s.wait(t.project.id, a.key, b.key, "needs it");
+      const third = t.code.sessionsList.find((s) => s.itemIds.includes(c.id))!;
+      Object.assign(third, { state: "error", summary: "boom" });
+      await t.s.tick();
+      expect(t.s.current(t.project.id)!.tickets.map((x) => x.state)).toEqual(["queued", "running", "failed"]);
+      third.state = "running";
+      const last = await end(t, run.id);
+      expect(t.code.stopped).toEqual([`s-${a.id}`, `s-${b.id}`, `s-${c.id}`]);
+      expect(last).toMatchObject({ status: "ended", tickets: [{ why: { kind: "cut" } }, { why: { kind: "cut" } }, { state: "needs-you", why: { kind: "cut" } }] });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("leaves the person's own sessions, and one that delivered since the last pass", async () => {
+    const t = await boot();
+    try {
+      const [a, b] = [t.make("A"), t.make("B")];
+      const own = (id: string, itemId: string, state: string, startedAt: number): FakeSession => ({ id, itemIds: [itemId], state, mode: "terminal", startedAt, threadId: null, blocked: null, ask: null, summary: null, herdrPane: "w9:p9" });
+      t.code.sessionsList.push(own("before", a.id, "idle", Date.now() - 1e7));
+      const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2 });
+      await t.s.tick();
+      t.code.sessionsList.push(own("beside", a.id, "running", Date.now() + 5));
+      t.items.update(t.project.id, b.id, { status: "verifying" }, "human");
+      t.code.sessionsList.find((s) => s.itemIds.includes(b.id))!.state = "idle";
+      const last = await end(t, run.id);
+      expect(t.code.stopped).toEqual([`s-${a.id}`]);
+      expect(last.tickets).toMatchObject([{ why: { kind: "cut" } }, { state: "delivered" }]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it.each(["running", "idle"])("says so when the agent sits in a terminal it cannot close: %s", async (state) => {
+    const t = await boot();
+    try {
+      const a = t.make("A");
+      const run = t.s.start(t.project.id, { itemIds: [a.id], mode: "terminal" });
+      await t.s.tick();
+      Object.assign(t.code.sessionsList[0]!, { herdrPane: null, state, lastEventAt: Date.now() });
+      const last = await end(t, run.id);
+      expect(t.code.stopped).toEqual([]);
+      expect(last).toMatchObject({ status: "ended", tickets: [{ state: "needs-you", why: { kind: "cut-open" }, note: expect.stringContaining("End it there") }] });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("ends one that came up late while the run went on, and not one the person started at a gate", async () => {
+    const t = await boot();
+    try {
+      const [a, b] = [t.make("A"), t.make("B")];
+      const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2, maxFailures: 5 });
+      let late: (result: unknown) => void = () => {};
+      vi.spyOn(t.code, "start").mockImplementation(async (_p, itemId, opts) => {
+        if (itemId === b.id) return { ok: false, gate: "agent", message: "no agent" } as never;
+        late = opts.late as typeof late;
+        throw new Error("Start did not finish within 120 seconds");
+      });
+      t.make("C");
+      await t.s.tick();
+      const session = (id: string, itemId: string): FakeSession => ({ id, itemIds: [itemId], state: "running", mode: "headless", startedAt: Date.now() + 1, threadId: `th-${id}`, blocked: null, ask: null, summary: null });
+      t.code.sessionsList.push(session("late", a.id), session("persons", b.id));
+      late({ ok: true, sessionId: "late", threadId: "th-late", branch: "b" });
+      await t.s.tick();
+      await end(t, run.id);
+      expect(t.code.stopped).toEqual(["late"]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("ends agents whose start the app closed under, and keeps each start's session at once", async () => {
+    const t = await boot();
+    try {
+      const [a, b] = [t.make("A"), t.make("B")];
+      const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2 });
+      const real = t.code.start.bind(t.code);
+      let closed = () => {};
+      vi.spyOn(t.code, "start").mockImplementation(async (p, itemId, opts) => {
+        const result = await real(p, itemId, opts);
+        if (itemId === b.id) await new Promise<void>((resolve) => { closed = resolve; });
+        return result;
+      });
+      const pass = t.s.tick();
+      await vi.waitFor(() => expect(t.code.starts).toHaveLength(2));
+      const saved = t.s.current(t.project.id)!;
+      expect(saved.tickets.map((x) => x.threadId)).toEqual([`th-${a.id}`, null]);
+      closed();
+      await pass;
+      // as the row was when the app closed under the second start
+      const { cut: _cut, ...row } = saved;
+      t.ctx.db.for(t.project.id).prepare("UPDATE plugin_nightshift_shifts SET doc_json = ? WHERE id = ?").run(JSON.stringify(row), run.id);
+      const last = await end(t, run.id);
+      expect(t.code.stopped).toEqual([`s-${a.id}`, `s-${b.id}`]);
+      expect(last.tickets).toMatchObject([{ why: { kind: "cut" } }, { why: { kind: "cut" } }]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("says a session of the person's goes on, on a ticket refused at a gate or typed into it", async () => {
+    const t = await boot();
+    try {
+      const [a, b] = [t.make("A"), t.make("B")];
+      const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2, maxFailures: 5 });
+      const theirs = (id: string, itemId: string): FakeSession => ({ id, itemIds: [itemId], state: "running", mode: "terminal", startedAt: Date.now() + 1, threadId: null, blocked: null, ask: null, summary: null, herdrPane: "w9:p9" });
+      vi.spyOn(t.code, "start").mockImplementation(async (_p, itemId) => {
+        if (itemId === a.id) return { ok: false, gate: "agent", message: "no agent" } as never;
+        t.code.sessionsList.push(theirs("typed", itemId));
+        return { ok: true, threadId: null, sessionId: "typed", branch: "b" } as never;
+      });
+      await t.s.tick();
+      t.code.sessionsList.push(theirs("own", a.id));
+      await t.s.tick();
+      expect(t.s.current(t.project.id)!.tickets[0]!.state).toBe("running");
+      const last = await end(t, run.id);
+      expect(t.code.stopped).toEqual([]);
+      expect(last.tickets).toMatchObject([{ why: { kind: "cut-open" } }, { why: { kind: "cut-open" } }]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("leaves a ticket the person took off the run and started again", async () => {
+    const t = await boot();
+    try {
+      const [a, b] = [t.make("A"), t.make("B")];
+      const run = t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 2 });
+      await t.s.tick();
+      t.s.edit(t.project.id, run.id, { remove: [{ itemId: a.id, stop: true }] });
+      await t.s.tick();
+      expect(t.code.stopped).toEqual([`s-${a.id}`]);
+      t.code.sessionsList.push({ ...t.code.sessionsList.find((s) => s.itemIds.includes(a.id))!, id: "again", state: "running" });
+      const last = await end(t, run.id);
+      expect(t.code.stopped).toEqual([`s-${a.id}`, `s-${b.id}`]);
+      expect(last.tickets[0]).toMatchObject({ state: "skipped", why: { kind: "removed" } });
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("ends an agent whose start was given up on, when it comes up after the run", async () => {
+    const t = await boot();
+    try {
+      const a = t.make("A");
+      const run = t.s.start(t.project.id, { itemIds: [a.id] });
+      let late: (result: unknown) => void = () => {};
+      vi.spyOn(t.code, "start").mockImplementation(async (_p, _i, opts) => {
+        late = opts.late as typeof late;
+        throw new Error("Start did not finish within 120 seconds");
+      });
+      await t.s.tick();
+      const last = await end(t, run.id);
+      expect(last.status).toBe("ended");
+      t.code.sessionsList.push({ id: "s-late", itemIds: [a.id], state: "running", mode: "headless", startedAt: Date.now(), threadId: "th-late", blocked: null, ask: null, summary: null });
+      late({ ok: true, sessionId: "s-late", threadId: "th-late", branch: "b" });
+      expect(t.code.stopped).toEqual(["s-late"]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
 });
 
 describe("planning a run", () => {

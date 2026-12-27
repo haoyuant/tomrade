@@ -89,7 +89,7 @@ export type Why =
   | { kind: "no-engine"; engine: string }
   | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
   | { kind: "waits-on"; key: string; text: string }
-  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" | "waits-word" };
+  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" | "waits-word" | "cut" | "cut-open" | "limit-left" };
 
 export interface ShiftTicket {
   itemId: string;
@@ -98,6 +98,10 @@ export interface ShiftTicket {
   state: TicketState;
   why: Why | null;
   threadId: string | null;
+  /** The session it was typed into, one the person had open: there is no thread of the run's then. */
+  sessionId?: string;
+  /** Its start is under way: still set after the app has opened again, nobody heard which session came of it. */
+  starting?: boolean;
   branch: string | null;
   startedAt: number | null;
   /** The last time Tomrade set its agent going: a session that has not spoken since is not yet judged. */
@@ -169,7 +173,7 @@ export interface ShiftStep {
   why: Why | null;
 }
 
-export type StepKind = "started" | "limited" | "outage" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "goal" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched";
+export type StepKind = "started" | "limited" | "outage" | "delivered" | "gate" | "awaits-you" | "accepted" | "merged" | "refused" | "needs-you" | "failed" | "skipped" | "inserted" | "found" | "duplicate" | "joined" | "goal" | "removed" | "retried" | "waits" | "reconfigured" | "edit-refused" | "switched" | "cut";
 
 export interface NightShift {
   id: string;
@@ -181,6 +185,10 @@ export interface NightShift {
   goal?: ShiftGoal;
   /** Why no new ticket starts; null while it goes on, and for a shift that simply finished. */
   halt: Halt | null;
+  /** The person's word, with a stop, to end the agents at work too. */
+  cut?: boolean;
+  /** Keys of the tickets a halted run still waits for. */
+  waitsFor?: string[];
   startedAt: number;
   deadlineAt: number;
   endedAt: number | null;
@@ -220,6 +228,8 @@ export interface TicketFacts {
   outage: boolean;
   /** In review with nothing in git to merge: the submission that awaits a verdict, null when none was made. Absent when git carries the delivery. */
   handover?: { submission: string | null };
+  /** The run was just stopped with its agent at work: ended, or `open` in a terminal window that only the person can close. */
+  cut?: "ended" | "open";
 }
 
 export type Action = { kind: "start" | "continue" | "merge" | "switch" | "approve"; itemId: string };
@@ -289,13 +299,16 @@ export function outage(t: ShiftTicket, text: string, now: number): ShiftTicket {
   return { ...t, state: "limited", why: { kind: "outage", text }, limit: { cause: "outage" }, limitedUntil: now + Math.min(OUTAGE_WAIT_MS * 2 ** (outages - 1), OUTAGE_WAIT_MAX_MS), outages };
 }
 
-function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, stopped: boolean): ShiftTicket {
+function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, stopped: boolean, cut: boolean): ShiftTicket {
   if (t.state === "skipped" || t.state === "done") return t;
   if (f.status === null || f.status === "cancelled") return { ...t, state: "skipped", why: null };
   if (f.status === "done") return { ...t, state: "done", why: null, limitedUntil: null };
   if (f.status === "verifying" && t.state === "needs-you" && t.merge === "refused") return t;
   if (f.status === "verifying") return { ...t, state: "delivered", why: t.state === "delivered" ? t.why : null, limitedUntil: null };
-  if (t.state === "queued") return t;
+  if (cut && (f.cut || WORKING.has(t.state))) return { ...t, state: "needs-you", why: { kind: f.cut === "open" ? "cut-open" : "cut" }, limitedUntil: null };
+  if (cut || t.state === "queued") return t;
+  // Nothing takes it up again but the person.
+  if (t.why?.kind === "limit-left" && f.session?.state !== "running") return t;
 
   if (f.parkedUntil !== null) return { ...t, state: "limited", limitedUntil: f.parkedUntil, why: null, limit: t.limit && t.limit.cause !== "outage" ? t.limit : { cause: "limit" } };
   const s = f.session;
@@ -332,8 +345,13 @@ function read(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, s
 }
 
 /** A conflict its agent could not get past is the person's, however the agent stopped. */
-function settle(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, stopped: boolean): ShiftTicket {
-  const next = read(t, f, now, switching, stopped);
+function settle(t: ShiftTicket, f: TicketFacts, now: number, switching: boolean, stopped: boolean, cut: boolean): ShiftTicket {
+  const next = read(t, f, now, switching, stopped, cut);
+  // A stopped run goes on with nothing once a limit lifts, so it has nothing to wait for. A spent balance is told apart below.
+  if (stopped && next.state === "limited" && next.limit?.cause !== "balance") {
+    const { limit: _left, ...rest } = next;
+    return { ...rest, state: "needs-you", why: { kind: "limit-left" }, limitedUntil: null };
+  }
   if (t.conflictRetried && next.state === "failed") return { ...next, state: "needs-you", why: { kind: "conflict-unresolved" } };
   // It stopped as it was told to: what it said it waits on is the reason, not that it stopped.
   if (next.waitRefused && next.state === "needs-you" && next.why?.kind === "stopped") return { ...next, why: { kind: "wait-refused", ...next.waitRefused } };
@@ -371,7 +389,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
   const switches = (t: ShiftTicket) => settingsFor(settings, t).whenLimited === "switch";
   let failStreak = shift.failStreak;
   let tickets = shift.tickets.map((t) => {
-    const next = { ...settle(t, factsOf(t.itemId), now, switches(t), shift.halt === "stopped") };
+    const next = { ...settle(t, factsOf(t.itemId), now, switches(t), shift.halt === "stopped", !!shift.cut) };
     if (next.dirtyTold && next.state !== "delivered") delete next.dirtyTold;
     if (isFailure(next) && !isFailure(t)) failStreak += 1;
     else if ((next.state === "delivered" || next.state === "done") && t.state !== "delivered" && t.state !== "done") failStreak = 0;
@@ -473,19 +491,21 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     if (halt || held || busy >= settings.concurrency || factsOf(t.itemId).blockers.length || factsOf(t.itemId).rewritten) return { ...t, why: whyWaiting(t) };
     busy += 1;
     actions.push({ kind: "start", itemId: t.itemId });
-    return { ...t, state: "running" as const, why: null, startedAt: now, nudgedAt: now };
+    return { ...t, state: "running" as const, why: null, startedAt: now, nudgedAt: now, starting: true };
   });
 
   for (const t of tickets) byId.set(t.itemId, t);
+  const { waitsFor: _waited, ...rest } = shift;
   // Agents go on past this; only the shift stops waiting for them, so it cannot stay open for good.
   if (now >= shift.deadlineAt + OVERTIME_MS) {
     const closed = tickets.map((t): ShiftTicket => (WORKING.has(t.state) || (t.state === "delivered" && t.merge === "waiting") ? { ...t, state: "needs-you", why: { kind: "overtime" }, limitedUntil: null } : t.state === "queued" ? { ...t, state: "skipped", why: t.why ?? { kind: "halted", halt: "deadline" } } : t));
-    return { shift: { ...shift, ...(shift.goal ? { goal: settledGoal(shift.goal, now) } : {}), tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
+    return { shift: { ...rest, ...(shift.goal ? { goal: settledGoal(shift.goal, now) } : {}), tickets: closed, halt: halt ?? "deadline", failStreak, status: "ended", endedAt: now }, actions: [] };
   }
   // A delivery waiting on the person keeps the run open only for what waits on it; one the model has yet to judge keeps it open itself.
-  const landing = (t: ShiftTicket) => (factsOf(t.itemId).handover ? t.approval === "model" : merging(t) ? willLand(t, new Set()) : factsOf(t.itemId).session?.state === "running");
-  const active = actions.length > 0 || tickets.some((t) => WORKING.has(t.state) || (t.state === "delivered" && landing(t)) || (t.state === "queued" && canStart(t, new Set())));
-  const next: NightShift = { ...shift, tickets, halt, failStreak };
+  const landing = (t: ShiftTicket) => !shift.cut && (factsOf(t.itemId).handover ? t.approval === "model" : merging(t) ? willLand(t, new Set()) : factsOf(t.itemId).session?.state === "running");
+  const working = tickets.filter((t) => WORKING.has(t.state) || (t.state === "delivered" && landing(t)));
+  const active = actions.length > 0 || working.length > 0 || tickets.some((t) => t.state === "queued" && canStart(t, new Set()));
+  const next: NightShift = { ...rest, tickets, halt, failStreak, ...(halt && active ? { waitsFor: working.map((t) => t.key) } : {}) };
   const { goal } = shift;
   if (active) return { shift: goal ? { ...next, goal: atWork(goal) } : next, actions };
   // Nothing is left to do: a run with a goal ends on what the check of it says, never on its list running out. One that may start nothing more has nothing to check it for.
@@ -527,6 +547,7 @@ export function stepsBetween(before: NightShift, after: NightShift, at: number):
     if (t.state === "done" && prior?.state !== "done" && t.approval) return [{ ...step("accepted"), why: t.approval === "accepted" ? { kind: "accepted-by-model" } : null }];
     if (prior?.state === t.state) return [];
     if (t.state === "running") return prior?.state === "queued" ? [step("started")] : [];
+    if (t.state === "needs-you" && (t.why?.kind === "cut" || t.why?.kind === "cut-open" || t.why?.kind === "limit-left")) return [step("cut")];
     const kind = t.state === "limited" && t.limit?.cause === "outage" ? "outage" : STEP_OF[t.state];
     return kind ? [step(kind)] : [];
   });

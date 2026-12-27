@@ -530,7 +530,16 @@ const run = async () => {
   await press(test("plan-change-accept"));
   check("their yes settles it, and it stays in the run", (await waitFor(`!${test("plan-change-asked")}`)) && !ctx.codeLink.rewritten(project.id, press2.id) && planKeys().includes("Send the press note"), planKeys());
   await asksChange({ remove: [direct.created[0].key] });
-  ctx.nightShift.stop(project.id, ctx.nightShift.current(project.id).id);
+
+  // ── stopping it ───────────────────────────────────────────────────────
+  check("with an agent at work, Stop now stands beside Stop", await waitFor(`!!${test("night-shift-stop-now")} && !${test("night-shift-stop")}.disabled`));
+  await press(test("night-shift-stop"));
+  check("a stopping run names what it waits for", await waitFor(`${text("night-shift-going")}.includes('waits for ${keyOf(wanted)}')`), await $(text("night-shift-going")));
+  await sleep(300);
+  await shot("night-shift-stopping");
+  await press(test("night-shift-stop-now"));
+  check("Stop now ends it without waiting", await waitFor(`!${test("night-shift-going")}`) && !ctx.nightShift.current(project.id));
+  check("and the ticket says it was cut off", ctx.nightShift.list(project.id, 1)[0]?.tickets[0]?.why?.kind === "cut", ctx.nightShift.list(project.id, 1)[0]?.tickets);
 
   // ── where a ticket would run ──────────────────────────────────────────
   // The run that was just stopped ends once its tickets are through.
