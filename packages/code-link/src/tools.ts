@@ -58,9 +58,11 @@ export interface ToolHost {
    */
   attach(projectId: string, sessionId: string, itemId: string, branch: string, delivery: number, opts?: { replace?: boolean }): void;
   /** The hooks announcement for this ticket, without falling back to a guess. `named`: the key as the call gave it. */
-  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred?: readonly string[], known?: string | null, overMcp?: boolean): Claimant;
+  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred?: readonly string[], known?: string | null, overMcp?: boolean, shell?: string | null): Claimant;
   /** The conversation a call says it is of: see `Sessions.conversationOf`. */
-  conversationOf(identity: CallIdentity | undefined, keys?: readonly string[]): string | null | undefined;
+  conversationOf(identity: CallIdentity | undefined): string | null | undefined;
+  /** The conversation its shell says it is of: see `Sessions.shellOf`. */
+  shellOf(identity: CallIdentity | undefined): string | null;
   /** Whether a session known by its connection may be another client's than the conversation's whose id it has. */
   mayBeAnothers(sessionId: string, connection: string | undefined, known?: string | null): boolean;
   /** From now on it is the conversation's whose id it has. */
@@ -632,10 +634,10 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         let connected = !tokened && inv.connection ? host.connected(projectId, inv.connection) : null;
         const boundSessions = !tokened && inv.connection ? host.connectedSessions(projectId, inv.connection) : [];
         const preferred = connected ? [connected.id, ...sameConversation(projectId, connected).map(s => s.id), ...(connected.externalId ? [connected.externalId] : [])] : [];
-        const known = inv.run || tokened ? undefined : host.conversationOf(inv.identity, [item.key, args.key]);
+        const known = inv.run || tokened ? undefined : host.conversationOf(inv.identity);
         const { session: announced, aside, slot, sure } = inv.run ? host.runClaimant(projectId, repoId, args.key, inv.run.threadId)
           : tokened || connected?.threadId ? { session: null, aside: null, slot: null, sure: false }
-          : host.claimant(projectId, repoId, item.key, args.key, preferred, known, !!inv.connection);
+          : host.claimant(projectId, repoId, item.key, args.key, preferred, known, !!inv.connection, host.shellOf(inv.identity));
         const theirs = (s: SessionView) => (announced ? isSameConversation(s, announced) : !aside || s.externalId === aside);
         // Hooks identify the caller; an old connection guess cannot overrule a different conversation.
         if (connected && !theirs(connected)) connected = null;

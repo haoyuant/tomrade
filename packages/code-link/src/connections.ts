@@ -127,15 +127,15 @@ export class Connections {
    * session it is of, and the agent's own id when it came from aside, where there may be no session to give the ticket
    * to, or from a session of another repository or project than the ticket's.
    */
-  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred: readonly string[] = [], known?: string | null, overMcp = false): Claimant {
-    const who = this.sessions.claimer(projectId, key, named, preferred, known, overMcp);
+  claimant(projectId: string, repoId: string | null, key: string, named: string, preferred: readonly string[] = [], known?: string | null, overMcp = false, shell: string | null = null): Claimant {
+    const who = this.sessions.claimer(projectId, key, named, preferred, known, overMcp, shell);
     if (!who) return { session: null, aside: null, slot: null, sure: false };
     const own = who.aside || !this.ctx.db.has(who.projectId) ? null : this.store.session(who.projectId, who.sessionId);
     const here = (s: SessionView | null) => !!s && s.projectId === projectId && s.repoId === repoId && s.threadId === null && s.endedAt === null && s.state !== "ended" && s.state !== "lost";
     const elsewhere = own?.threadId === null && (own.projectId !== projectId || own.repoId !== repoId);
     const aside = who.aside ?? (elsewhere ? own.externalId : null) ?? null;
     const session = (aside ? this.store.sessions(projectId, { live: true, externalId: aside }).filter((s) => s.agent !== MCP_AGENT) : [own]).find(here) ?? null;
-    return { session, aside: aside ?? (session ? null : (known ?? null)), slot: who.slot, sure: who.sure };
+    return { session, aside: aside ?? (session ? null : (known ?? shell)), slot: who.slot, sure: who.sure };
   }
 
   /** Whose work_without_ticket call this is, the same way: any session of the project's will do. */
