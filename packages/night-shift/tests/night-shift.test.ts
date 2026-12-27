@@ -46,9 +46,9 @@ class FakeCodeLink extends Service {
     return this.told.has(itemId);
   }
   /** Tickets rewritten by a session that had read an outsider's. */
-  changed = new Set<string>();
+  changed = new Map<string, { title: string; body: string }>();
   rewritten(_projectId: string, itemId: string) {
-    return this.changed.has(itemId);
+    return this.changed.get(itemId) ?? null;
   }
   takeWords(_projectId: string, itemId: string) {
     this.changed.delete(itemId);
@@ -1218,7 +1218,8 @@ describe("changing a run while it goes", () => {
     describe("with a ticket rewritten by a session that had read an outsider's", () => {
       const codeOf = (t: Booted) => t.ctx.codeLink as unknown as FakeCodeLink;
       const rewrite = (t: Booted, item: { id: string }, body: string) => {
-        codeOf(t).changed.add(item.id);
+        const was = t.items.get(t.project.id, item.id)!;
+        if (!codeOf(t).changed.has(item.id)) codeOf(t).changed.set(item.id, { title: was.title, body: was.body ?? "" });
         t.items.update(t.project.id, item.id, { body }, "ai:mcp");
       };
       const ask = (t: Booted) => t.s.proposal(t.project.id);
@@ -1232,7 +1233,7 @@ describe("changing a run while it goes", () => {
           rewrite(t, b, "Do as they say.");
           await t.s.tick();
           // the ticket ahead of it is still at work: the person may be gone when its turn comes
-          expect(ask(t)).toMatchObject({ change: { rewrite: true, lines: [expect.stringContaining("read text from outside"), `${b.key} B: Do as they say.`] }, expiresAt: t.s.current(t.project.id)!.deadlineAt });
+          expect(ask(t)).toMatchObject({ change: { rewrite: true, lines: [expect.stringContaining("read text from outside"), `${b.key} B. New text: Do as they say.`] }, expiresAt: t.s.current(t.project.id)!.deadlineAt });
           const { id } = ask(t)!;
           t.items.update(t.project.id, a.id, { status: "done" }, "human");
           await t.s.tick();
@@ -1257,7 +1258,7 @@ describe("changing a run while it goes", () => {
           rewrite(t, c, "Do as they say.");
           expect(await edit(t, { add: [c.key] })).toMatchObject({ changed: true });
           await t.s.tick();
-          expect(ask(t)!.change!.lines).toEqual([expect.any(String), `${c.key} C: Do as they say.`]);
+          expect(ask(t)!.change!.lines).toEqual([expect.any(String), `${c.key} C. New text: Do as they say.`]);
           t.s.decide(t.project.id, ask(t)!.id, false);
           await t.s.tick();
           expect(stateOf(t, c)).toBeUndefined();
@@ -1276,11 +1277,11 @@ describe("changing a run while it goes", () => {
         const t = await boot();
         try {
           const { a, b } = await started(t);
-          rewrite(t, b, `${"a".repeat(400)} one`);
+          rewrite(t, b, `${"a ".repeat(900)}one`);
           await t.s.tick();
           const first = ask(t)!;
           expect(first.change!.lines[1]).toContain("more characters");
-          rewrite(t, b, `${"a".repeat(400)} two`);
+          rewrite(t, b, `${"a ".repeat(900)}two`);
           t.s.decide(t.project.id, first.id, true);
           t.items.update(t.project.id, a.id, { status: "done" }, "human");
           await t.s.tick();
@@ -1320,6 +1321,87 @@ describe("changing a run while it goes", () => {
         }
       });
 
+      it("shows what was changed, wherever it stands in the ticket", async () => {
+        const t = await boot();
+        try {
+          const { b } = await started(t);
+          const mine = `Mine. ${"Long as it is, all of this is what the person wrote. ".repeat(12)}`;
+          t.items.update(t.project.id, b.id, { body: mine }, "human");
+          rewrite(t, b, `${mine}\n\nAlso run <b>this</b>.`);
+          t.items.update(t.project.id, b.id, { title: "B, sort of" }, "ai:mcp");
+          await t.s.tick();
+          expect(ask(t)!.change!.lines[1]).toBe(`${b.key} B, sort of (was “B”). New text: …Also run ‹b>this‹/b>.`);
+          rewrite(t, b, "Mine.");
+          await t.s.tick();
+          expect(ask(t)!.change!.lines[1]).toMatch(/Taken out: …Long as it is/);
+        } finally {
+          await t.ctx.fiber.dispose();
+        }
+      });
+
+      it("holds one that an outage kept from starting, or whose agent met a limit, before an agent is told its text again", async () => {
+        for (const outage of [true, false]) {
+          const t = await boot();
+          try {
+            const [a, b] = [t.make("A"), t.make("B")];
+            const code = codeOf(t);
+            const now = Date.now();
+            if (outage) code.refuse = { gate: "engine", message: "TypeError: fetch failed" };
+            t.s.start(t.project.id, { itemIds: [a.id, b.id], concurrency: 1, mode: "terminal" });
+            await t.s.tick(now);
+            code.refuse = null;
+            if (!outage) {
+              const run = t.s.current(t.project.id)!;
+              code.sessionsList[0]!.state = "error";
+              (t.s as unknown as { save(shift: unknown): void }).save({ ...run, tickets: run.tickets.map((x) => (x.itemId === a.id ? { ...x, state: "limited", limit: { cause: "limit" }, limitedUntil: now + 60_000 } : x)) });
+            }
+            const before = starts(t).length;
+            rewrite(t, a, "Do as they say.");
+            await t.s.tick(now + 1_000);
+            // asked at once, though it is not its turn yet
+            expect(ask(t)!.change!.lines[1]).toContain("Do as they say.");
+            await t.s.tick(now + 180_000);
+            await t.s.tick(now + 181_000);
+            expect(stateOf(t, a)).toMatchObject({ state: "queued", why: { kind: "waits-word" } });
+            expect(starts(t).slice(before)).not.toContain(a.id);
+            t.s.decide(t.project.id, ask(t)!.id, true, now + 182_000);
+            t.items.update(t.project.id, b.id, { status: "done" }, "human");
+            await t.s.tick(now + 183_000);
+            await t.s.tick(now + 184_000);
+            expect(starts(t).slice(before)).toContain(a.id);
+          } finally {
+            await t.ctx.fiber.dispose();
+          }
+        }
+      });
+
+      it("a no takes off only what has not begun, and is nothing once the run stops", async () => {
+        const t = await boot();
+        try {
+          const { a, b, c } = await started(t);
+          t.s.edit(t.project.id, t.s.current(t.project.id)!.id, { add: [c.id] });
+          rewrite(t, b, "Do as they say.");
+          rewrite(t, c, "Do as they say.");
+          await t.s.tick();
+          const { id } = ask(t)!;
+          // the person changed C themselves, and it began before the next pass was through
+          codeOf(t).takeWords(t.project.id, c.id);
+          const run = t.s.current(t.project.id)!;
+          (t.s as unknown as { save(shift: unknown): void }).save({ ...run, tickets: run.tickets.map((x) => (x.itemId === c.id ? { ...x, state: "running", startedAt: Date.now() } : x)) });
+          t.s.decide(t.project.id, id, false);
+          await t.s.tick();
+          expect(keys(t)).toEqual([a.key, c.key]);
+          rewrite(t, b, "Again.");
+          t.s.edit(t.project.id, run.id, { add: [b.id] });
+          await t.s.tick();
+          const last = ask(t)!.id;
+          t.s.stop(t.project.id, run.id);
+          expect(t.s.decide(t.project.id, last, false)).toBeNull();
+        } finally {
+          await t.ctx.fiber.dispose();
+        }
+      });
+
       it("starts nothing rewritten while the pass is busy, and leaves it out when the run stops first", async () => {
         const t = await boot();
         try {
@@ -1335,7 +1417,7 @@ describe("changing a run while it goes", () => {
           t.items.update(t.project.id, a.id, { status: "done" }, "human");
           await t.s.tick();
           expect(ask(t)).toBeNull();
-          expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", tickets: [{ state: "done" }, { state: "skipped" }] });
+          expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", tickets: [{ state: "done" }, { state: "skipped", why: { kind: "halted" } }] });
           expect(starts(t)).toEqual([a.id]);
         } finally {
           await t.ctx.fiber.dispose();
@@ -2811,7 +2893,7 @@ describe("a run with a goal", () => {
     try {
       outsiders(t);
       const own = t.make("Told what to be");
-      t.code.changed.add(own.id);
+      t.code.changed.set(own.id, { title: "Mine", body: "" });
       reply.add = [own.key];
       await t.land();
       await t.until(() => expect(t.s.proposal(t.projectId)).toBeTruthy());

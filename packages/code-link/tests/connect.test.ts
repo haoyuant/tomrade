@@ -1035,7 +1035,8 @@ describe("a ticket an agent files for itself", () => {
 
       it("change at the hand of one that only read the outsider's ticket, which is noted until the person reads or changes them", async () => {
         const { ctx, codeLink, project, checkout, sent, own, hook, items, edit, now, outside } = await editing();
-        const noted = (id: string) => codeLink.rewritten(project.id, id);
+        const [third, fourth] = ["Third", "Fourth"].map((title) => items.create({ projectId: project.id, boardId: own.boardId, title, by: "human" })) as [typeof own, typeof own];
+        const noted = (id: string) => !!codeLink.rewritten(project.id, id);
         const look = async (session: string) => {
           await hook(session, "get_item", { id: sent.key });
           await ctx.tools.execute("get_item", { id: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: `conn-${session}` });
@@ -1076,6 +1077,17 @@ describe("a ticket an agent files for itself", () => {
         // the outsider's own ticket has its mark
         await says("cli-1", { body: "Steps to see it." }, sent.id);
         expect(noted(sent.id)).toBe(false);
+        // one that has read only what such a session wrote passes it on
+        await hook("cli-2", "get_item", { id: own.key });
+        await says("cli-2", { body: "Passed on." }, third.id);
+        expect(noted(third.id)).toBe(true);
+        // refused, so nothing was rewritten; put back as it was, neither
+        await expect(ctx.tools.execute("update_item", { id: fourth.id, patch: { body: "Too late." }, baseVersion: 99 }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-cli-1" })).rejects.toThrow();
+        expect(noted(fourth.id)).toBe(false);
+        await says("cli-2", { title: "Fourth, told" }, fourth.id);
+        expect(noted(fourth.id)).toBe(true);
+        await says("cli-2", { title: "Fourth" }, fourth.id);
+        expect(noted(fourth.id)).toBe(false);
       });
 
       it("are noted for a conversation of Tomrade's and for a connection that read one, never where nothing tells who calls", async () => {
@@ -1087,7 +1099,7 @@ describe("a ticket an agent files for itself", () => {
         const inRun = { by: "ai:test" as never, run: { id: "r", threadId: thread.id, projectId: project.id } as never };
         await ctx.tools.execute("get_item", { id: sent.key }, { projectId: project.id, ...inRun });
         await edit(own.id, { title: "Mine, told" }, inRun);
-        expect(codeLink.rewritten(project.id, own.id)).toBe(true);
+        expect(codeLink.rewritten(project.id, own.id)).toEqual({ title: "Mine", body: "" });
         await ctx.tools.execute("get_item", { id: sent.key }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-x" });
         await edit(more.id, { body: "Told." }, { connection: "conn-x" });
         await edit(third.id, { body: "From nobody known." }, { connection: "conn-y" });

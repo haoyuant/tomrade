@@ -395,18 +395,24 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
       return t;
     }
     const outaged = t.state === "limited" && t.limit?.cause === "outage";
-    if (t.state === "limited" && t.limit && !outaged && !t.limit.noEngine && switches(t)) {
+    const due = t.state === "limited" ? (outaged || settingsFor(settings, t).mode === "terminal") && (t.limitedUntil ?? 0) <= now : t.state === "running" && f.interrupted && now - (t.nudgedAt ?? 0) > START_GRACE_MS;
+    const switching = t.state === "limited" && !!t.limit && !outaged && !t.limit.noEngine && switches(t);
+    // An agent would be told the ticket's text anew: it goes back in the queue, where it waits for the person's word.
+    if (f.rewritten && !halt && (due || switching)) {
+      const { limit: _lifted, ...rest } = t;
+      return { ...rest, state: "queued" as const, why: null, startedAt: null, nudgedAt: null, limitedUntil: null };
+    }
+    if (switching) {
       if (!halt) {
         actions.push({ kind: "switch", itemId: t.itemId });
         return t;
       }
       // A run past its limits brings in no other agent; a limit is still waited out as it always was.
-      if (t.limit.cause === "balance") {
+      if (t.limit!.cause === "balance") {
         failStreak += 1;
         return outOfEngines(t, f.session?.engine ?? "");
       }
     }
-    const due = t.state === "limited" ? (outaged || settingsFor(settings, t).mode === "terminal") && (t.limitedUntil ?? 0) <= now : t.state === "running" && f.interrupted && now - (t.nudgedAt ?? 0) > START_GRACE_MS;
     if (!due || halt === "stopped") return t;
     // An outage has its own count, spent where it is met.
     if (!outaged && t.resumes >= MAX_RESUMES) {
@@ -447,7 +453,7 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     if (accept.length) return { kind: "waits-accept", keys: accept };
     const elsewhere = keys((u) => !u);
     if (elsewhere.length) return { kind: "waits-elsewhere", keys: elsewhere };
-    return blockers.length ? { kind: "waits-upstream", keys: blockers.map((b) => b.key) } : factsOf(t.itemId).rewritten ? { kind: "waits-word" } : null;
+    return blockers.length ? { kind: "waits-upstream", keys: blockers.map((b) => b.key) } : factsOf(t.itemId).rewritten && !halt ? { kind: "waits-word" } : null;
   };
 
   let busy = tickets.filter((t) => WORKING.has(t.state)).length;

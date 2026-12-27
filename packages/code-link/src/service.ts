@@ -528,6 +528,8 @@ export class CodeLink extends Service implements CodeLinkReader {
   private readonly promptNotes = new Set<(session: SessionView) => PromptNote | null>();
   /** How plugins tell which ticket a conversation of theirs is about when it does not work it, as a review does not. */
   private readonly subjects = new Set<(projectId: string, threadId: string) => string | null>();
+  /** Edits under way by conversations that had read an outsider's ticket, with the ticket as it was. */
+  private readonly rewriting = new WeakMap<ToolCall, Item>();
   /** The clients' connections an outsider's ticket was read over, for those whose hooks do not say which conversation did. */
   private readonly outsideOver = new Set<string>();
   /** Machine-local: each thread's worktree, for the section and the terminal. */
@@ -718,6 +720,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       // the sidebar names the ticket at once and the calls that name it later reach that session.
       ctx.on("tools/result", (call, outcome) => {
         try {
+          this.settleRewrite(call);
           if (outcome.ok) this.noteRead(call, outcome.result);
         } catch (err) {
           // The tool has done its work: an error here must not say it failed.
@@ -1851,12 +1854,12 @@ export class CodeLink extends Service implements CodeLinkReader {
     // Some are known by a line of their description alone, which may be the one that goes. Marked before the write, even
     // if that then fails: a call made at the same time must not find the ticket without both.
     if (inbox.fromOutside(item)) return inbox.markOutside(item);
-    // An announcement that is not sure may be another call's, so what the connection tells counts beside it.
+    // An announcement that is not sure may be another call's, so what the connection tells counts beside it; either is enough.
     const either = (test: (sessions: SessionView[]) => boolean) => test(announced.sessions) || (!announced.sure && announced.sessions.length > 0 && test([]));
     if (!either((sessions) => this.workedOutside(inbox, item, call, sessions))) {
       if (either((sessions) => this.toldOutside(item, call, sessions))) {
-        this.store.noteRewritten(item.projectId, item.id);
-        this.notify(item.projectId);
+        this.rewriting.set(call, item);
+        this.store.noteRewritten(item);
       }
       return;
     }
@@ -1883,8 +1886,9 @@ export class CodeLink extends Service implements CodeLinkReader {
 
   /**
    * Whether the conversation a call came from has read an outsider's ticket without taking it on. Its edit stands, and an
-   * auto run asks the person before an agent works from it. Only a conversation known to have read one counts: where
-   * nothing tells who calls, noting the edit would hold back tickets no outsider's text came near.
+   * auto run asks the person before an agent works from it. Only a conversation known to have read one counts, or one
+   * that says it is about to edit this very ticket: where nothing tells who calls, noting the edit would hold back
+   * tickets no outsider's text came near.
    */
   private toldOutside(item: Item, call: ToolCall, announced: SessionView[]): boolean {
     try {
@@ -1895,14 +1899,31 @@ export class CodeLink extends Service implements CodeLinkReader {
     }
   }
 
-  /** Whether a ticket was rewritten by a conversation that had read an outsider's, and the person has not taken its words as theirs since. */
-  rewritten(projectId: string, itemId: string): boolean {
-    return this.store.isRewritten(projectId, itemId);
+  /**
+   * Noted before the write, so nothing starts on the new words first, and seen to again after it: a write that was
+   * refused changed nothing, and the person may have settled the note while something else held the call.
+   */
+  private settleRewrite(call: ToolCall): void {
+    const was = this.rewriting.get(call);
+    if (!was) return;
+    this.rewriting.delete(call);
+    const { projectId, id } = was;
+    const now = this.ctx.items.get(projectId, id);
+    if (now && (now.title !== was.title || (now.body ?? "") !== (was.body ?? ""))) this.store.noteRewritten(was);
+    if (!this.rewritten(projectId, id)) this.store.clearRewritten(projectId, id);
+    this.notify(projectId);
+  }
+
+  /** How a ticket read before a conversation that had read an outsider's rewrote it; null when none did, or the person has taken its words as theirs since. */
+  rewritten(projectId: string, itemId: string): { title: string; body: string } | null {
+    const was = this.store.rewrittenFrom(projectId, itemId);
+    const now = was && this.ctx.items.get(projectId, itemId);
+    return now && (now.title !== was.title || (now.body ?? "") !== was.body) ? was : null;
   }
 
   /** The person has read a ticket as it stands, or changed it themselves: its words are theirs from here on. */
   takeWords(projectId: string, itemId: string): void {
-    if (!this.store.isRewritten(projectId, itemId)) return;
+    if (!this.store.rewrittenFrom(projectId, itemId)) return;
     this.store.clearRewritten(projectId, itemId);
     this.notify(projectId);
   }
@@ -1913,18 +1934,23 @@ export class CodeLink extends Service implements CodeLinkReader {
     const claimed = call.name === "claim_ticket" ? (call.args as { key?: unknown }).key : undefined;
     const item = typeof claimed === "string" && call.projectId ? this.ctx.items.getByKey(call.projectId, claimed.trim().toUpperCase())
       : given && typeof given === "object" && typeof given.id === "string" && typeof given.projectId === "string" && "body" in given ? this.ctx.items.get(given.projectId, given.id) : null;
-    if (!item || !contract(this.home, "inbox")?.fromOutside(item)) return;
+    if (!item || !this.carriesOutside(item)) return;
     if (call.run) return this.store.readOutside(call.run.projectId, [call.run.threadId]);
     const token = sessionContext.getStore() ?? endedContext.getStore();
     if (token) this.store.readOutside(token.projectId, this.readersOf(this.store.session(token.projectId, token.sessionId)));
     else if (call.connection) this.outsideOver.add(call.connection);
   }
 
+  /** Whether an outsider's words are in a ticket, or may be by way of one who had read them. */
+  private carriesOutside(item: Item): boolean {
+    return !!contract(this.home, "inbox")?.fromOutside(item) || !!this.rewritten(item.projectId, item.id);
+  }
+
   /** The same from a terminal's hooks, which name the conversation where its connection does not, or changes under it. */
   private heardRead(session: SessionView, id: string, projectId = session.projectId): void {
     if (!this.ctx.db.has(projectId)) return;
     const item = this.ctx.items.get(projectId, id) ?? this.ctx.items.getByKey(projectId, id.trim().toUpperCase());
-    if (item && contract(this.home, "inbox")?.fromOutside(item)) this.store.readOutside(session.projectId, this.readersOf(session));
+    if (item && this.carriesOutside(item)) this.store.readOutside(session.projectId, this.readersOf(session));
   }
 
   /** What a conversation is known by, now and once its agent goes on with it in a new row or in the assistant's panel. */

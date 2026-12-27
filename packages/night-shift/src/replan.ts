@@ -89,3 +89,24 @@ export function excerpt(body: string): { text: string; more: number } {
   const all = [...plain(body)];
   return all.length > EXCERPT ? { text: `${all.slice(0, EXCERPT).join("")}…`, more: all.length - EXCERPT } : { text: all.join(""), more: 0 };
 }
+
+const CHANGED = 1200;
+
+/** What a description says now that it did not, from its first change to its last, or what was taken out where nothing was put in. */
+export function difference(was: string, now: string): { text: string; gone: boolean; more: number } {
+  const [a, b] = [[...plain(was)], [...plain(now)]];
+  const shorter = Math.min(a.length, b.length);
+  let start = 0;
+  while (start < shorter && a[start] === b[start]) start += 1;
+  let end = 0;
+  while (end < shorter - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end += 1;
+  const gone = b.length - end <= start;
+  const side = gone ? a : b;
+  // Whole words where the script has them, so a change inside one can be read.
+  const letter = (at: number) => /[\p{L}\p{N}]/u.test(side[at] ?? "") && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(side[at] ?? "");
+  for (let n = 0; n < 40 && start > 0 && letter(start - 1) && letter(start); n += 1) start -= 1;
+  for (let n = 0; n < 40 && end > 0 && letter(side.length - end) && letter(side.length - end - 1); n += 1) end -= 1;
+  const all = side.slice(start, side.length - end);
+  const text = all.slice(0, CHANGED).join("").trim();
+  return { text: text && `${start ? "…" : ""}${text}${end || all.length > CHANGED ? "…" : ""}`, gone, more: Math.max(0, all.length - CHANGED) };
+}

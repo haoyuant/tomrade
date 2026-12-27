@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Db, ProjectDb, Sqlite } from "@tomradex/db";
 import { DeliveryStore } from "@tomradex/db";
-import type { ItemStatus } from "@tomradex/domain";
+import type { Item, ItemStatus } from "@tomradex/domain";
 import type { ChangeRun } from "./changes.js";
 import { DEFAULT_BRANCH_TEMPLATE } from "./keys.js";
 import type { ConnectAgent } from "./connect.js";
@@ -268,8 +268,8 @@ CREATE TABLE plugin_code_link_runs (
   { version: 25, up: "ALTER TABLE plugin_code_link_sessions ADD COLUMN role TEXT" },
   // Conversations that have read an outsider's ticket: a thread, a session row or the agent's own session id.
   { version: 26, up: "CREATE TABLE plugin_code_link_outside_readers (reader TEXT PRIMARY KEY, project_id TEXT NOT NULL, at INTEGER NOT NULL)" },
-  // Tickets such a conversation rewrote, until the person has read or changed them.
-  { version: 27, up: "CREATE TABLE plugin_code_link_rewritten (item_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, at INTEGER NOT NULL)" }
+  // Tickets such a conversation rewrote, with how they read before, until the person has read or changed them.
+  { version: 27, up: "CREATE TABLE plugin_code_link_rewritten (item_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, was_title TEXT NOT NULL, was_body TEXT NOT NULL, at INTEGER NOT NULL)" }
 ];
 
 /** Durable code links travel with the project; running sessions belong to this machine. */
@@ -803,13 +803,14 @@ export class CodeLinkStore {
     return readers.some((reader) => !!this.db(projectId).prepare("SELECT 1 FROM plugin_code_link_outside_readers WHERE reader = ?").get(reader));
   }
 
-  /** A ticket's title or description may carry what an outsider's ticket told its writer to say, and the person has not read it. */
-  noteRewritten(projectId: string, itemId: string): void {
-    this.db(projectId).prepare("INSERT OR IGNORE INTO plugin_code_link_rewritten (item_id, project_id, at) VALUES (?, ?, ?)").run(itemId, projectId, Date.now());
+  /** From here on this ticket's words may be what an outsider's ticket told their writer to say. `was`: as the person last knew it; the earliest one kept. */
+  noteRewritten(was: Pick<Item, "id" | "projectId" | "title" | "body">): void {
+    this.db(was.projectId).prepare("INSERT OR IGNORE INTO plugin_code_link_rewritten (item_id, project_id, was_title, was_body, at) VALUES (?, ?, ?, ?, ?)").run(was.id, was.projectId, was.title, was.body ?? "", Date.now());
   }
 
-  isRewritten(projectId: string, itemId: string): boolean {
-    return !!this.db(projectId).prepare("SELECT 1 FROM plugin_code_link_rewritten WHERE item_id = ?").get(itemId);
+  /** How a ticket noted as rewritten read before. */
+  rewrittenFrom(projectId: string, itemId: string): { title: string; body: string } | null {
+    return (this.db(projectId).prepare("SELECT was_title AS title, was_body AS body FROM plugin_code_link_rewritten WHERE item_id = ?").get(itemId) as { title: string; body: string } | undefined) ?? null;
   }
 
   clearRewritten(projectId: string, itemId: string): void {
