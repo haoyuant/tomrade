@@ -148,6 +148,33 @@ it("in background sessions: a chain delivers, merges and starts its dependant, a
   await t.ctx.fiber.dispose();
 });
 
+it("in background sessions: uncommitted changes on main hold a merge up, and it lands by itself once they are committed", { timeout: 60_000 }, async () => {
+  const t = await machine();
+  const down = t.ticket("Second");
+  const up = t.ticket("First");
+  t.items.update(t.project.id, up.id, { blocks: [down.id] }, "human");
+  fs.writeFileSync(path.join(t.checkout, "package.json"), '{ "name": "mine" }\n');
+  const before = git(["rev-parse", "main"], t.checkout);
+  t.s.start(t.project.id, { itemIds: [up.id, down.id], mode: "run", engine: "fake-code", autoMerge: true });
+  const tickets = () => t.s.list(t.project.id, 1)[0]!.tickets;
+  await until(async () => {
+    await t.s.tick(Date.now() + 120_000);
+    return tickets()[0]!.why?.kind === "merge-dirty";
+  }, 40_000);
+  for (let i = 2; i < 5; i += 1) await t.s.tick(Date.now() + i * 120_000);
+  expect(tickets()).toMatchObject([{ state: "delivered", merge: "waiting" }, { state: "queued", why: { kind: "waits-person" } }]);
+  expect(git(["rev-parse", "main"], t.checkout)).toBe(before);
+  expect(fs.readFileSync(path.join(t.checkout, "package.json"), "utf8")).toContain("mine");
+  git(["commit", "-q", "-am", "mine"], t.checkout);
+  await until(async () => {
+    await t.s.tick(Date.now() + 720_000);
+    return t.s.current(t.project.id) === null;
+  }, 40_000);
+  expect([t.status(up.id), t.status(down.id)]).toEqual(["done", "done"]);
+  expect(git(["log", "--format=%s", "main"], t.checkout)).toContain(up.key);
+  await t.ctx.fiber.dispose();
+});
+
 it("in background sessions: an agent told of report_finding can call it, and with no model what it found stays in the backlog", { timeout: 60_000 }, async () => {
   const t = await machine();
   const finder = t.ticket("Finds a problem");

@@ -2173,12 +2173,15 @@ export class CodeLink extends Service implements CodeLinkReader {
     return this.landing.mergeLocal(projectId, itemId, opts);
   }
 
-  /** The person said to merge: land the delivery, and tell the conversation that asked for the work how it went. */
-  async merge(projectId: string, itemId: string, opts: Pick<MergeOptions, "head"> = {}): Promise<MergeLocalResult> {
+  /**
+   * The person said to merge: land the delivery, and tell the conversation that asked for the work how it went.
+   * `again`: tried again by itself after uncommitted changes stood in the way, which is not said a second time.
+   */
+  async merge(projectId: string, itemId: string, opts: Pick<MergeOptions, "head"> & { again?: boolean } = {}): Promise<MergeLocalResult> {
     const result = await this.landing.merge(projectId, itemId, opts);
     const item = this.ctx.items.get(projectId, itemId);
     // An auto run waits for the newer commit's checks: nothing for the person to do yet.
-    if (item && !(opts.head && result.cause === "moved")) this.reportMerge(projectId, item, result.merged ? "merged" : "refused", result.message, result.cause);
+    if (item && !(opts.head && result.cause === "moved") && !(opts.again && result.dirty)) this.reportMerge(projectId, item, result.merged ? "merged" : "refused", result.message, result.cause);
     return result;
   }
 

@@ -98,7 +98,10 @@ class FakeCodeLink extends Service {
     (this.ctx as Context).items.update(projectId, itemId, { status: "doing" }, "human");
     return { itemId, ok: true, threadId: `th-${itemId}` };
   }
-  async merge(projectId: string, itemId: string, opts: { head?: string | null } = {}) {
+  /** Uncommitted changes sit where the merge would go. */
+  changes = false;
+  agains: boolean[] = [];
+  async merge(projectId: string, itemId: string, opts: { head?: string | null; again?: boolean } = {}) {
     this.heads.push(opts.head);
     if (this.moves > 0) {
       this.moves -= 1;
@@ -107,6 +110,10 @@ class FakeCodeLink extends Service {
     if (this.conflicts > 0) {
       this.conflicts -= 1;
       return { merged: false, sha: null, message: "not mergeable", cause: "conflict" };
+    }
+    if (this.changes) {
+      this.agains.push(opts.again === true);
+      return { merged: false, sha: null, message: "main has uncommitted changes — commit them, then merge again.", cause: "dirty", dirty: { base: "main", where: "/repo" } };
     }
     this.merges.push(itemId);
     (this.ctx as Context).items.update(projectId, itemId, { status: "done" }, "human");
@@ -432,6 +439,130 @@ it("looks again at a commit that has no checks yet, and merges once it counts as
   } finally {
     await t.ctx.fiber.dispose();
   }
+});
+
+describe("a merge that uncommitted changes stand in the way of", () => {
+  /** A delivered and not merged for them, B waiting on it. */
+  const held = async (more: Record<string, unknown> = {}) => {
+    const t = await boot();
+    const b = t.make("B");
+    const a = t.make("A", [b.id]);
+    const told: { notices: { kind: string; body: string }[]; stuck: unknown }[] = [];
+    t.ctx.on("nightShift/step", (_shift, notices, stuck) => told.push({ notices, stuck }));
+    const shift = t.s.start(t.project.id, { itemIds: [a.id, b.id], autoMerge: true, ...more });
+    await t.s.tick();
+    t.code.changes = true;
+    t.items.update(t.project.id, a.id, { status: "verifying" }, "human");
+    t.code.sessionsList[0]!.state = "idle";
+    told.length = 0;
+    await t.s.tick();
+    return { t, a, b, id: shift.id, told, now: () => t.s.list(t.project.id, 1)[0]! };
+  };
+
+  it("is tried again until they are put away, said once, and then what waits on it starts", async () => {
+    const { t, a, b, told, now } = await held();
+    try {
+      expect(now()).toMatchObject({ status: "running", awaitsYou: 1, tickets: [{ state: "delivered", merge: "waiting", note: expect.stringMatching(/main has uncommitted changes.*by itself.*\/repo/) }, { state: "queued" }] });
+      for (let i = 1; i <= 100; i += 1) await t.s.tick(Date.now() + i * 40_000);
+      expect(t.code.agains.length).toBeGreaterThan(90);
+      expect(t.code.agains.slice(0, 2)).toEqual([false, true]);
+      expect(now()).toMatchObject({ status: "running", tickets: [{ merge: "waiting" }, { state: "queued", why: { kind: "waits-person", keys: [a.key] } }] });
+      expect(told.flatMap((x) => x.notices.map((n) => n.kind)).filter((kind) => kind === "refused")).toHaveLength(1);
+      expect(told.filter((x) => x.stuck)).toHaveLength(1);
+      t.code.changes = false;
+      await t.s.tick(Date.now() + 101 * 40_000);
+      await t.s.tick(Date.now() + 102 * 40_000);
+      expect(t.code.merges).toEqual([a.id]);
+      expect(t.code.starts.map((x) => x.itemId)).toEqual([a.id, b.id]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("goes on when the person merged it themselves", async () => {
+    const { t, a, b } = await held();
+    try {
+      for (let i = 1; i <= 3; i += 1) await t.s.tick(Date.now() + i * 40_000);
+      t.items.update(t.project.id, a.id, { status: "done" }, "human");
+      await t.s.tick();
+      expect(t.code.merges).toEqual([]);
+      expect(t.code.starts.map((x) => x.itemId)).toEqual([a.id, b.id]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("is the person's once the run is stopped or past its time, and holds neither open", async () => {
+    for (const how of ["stopped", "deadline"]) {
+      const { t, id, told, now } = await held({ maxMinutes: 5 });
+      try {
+        for (let i = 1; i <= 3; i += 1) await t.s.tick(Date.now() + i * 40_000);
+        expect(now(), how).toMatchObject({ status: "running", tickets: [{ merge: "waiting" }, { state: "queued" }] });
+        if (how === "stopped") t.s.stop(t.project.id, id);
+        await t.s.tick(Date.now() + (how === "stopped" ? 0 : 6 * 60_000));
+        expect(now(), how).toMatchObject({ status: "ended", halt: how, tickets: [{ state: "delivered", merge: "refused", why: { kind: "merge-refused", text: expect.stringContaining("then merge again") } }, { state: "skipped" }] });
+        expect(told.flatMap((x) => x.notices.map((n) => n.kind)).filter((kind) => kind === "refused"), how).toHaveLength(1);
+      } finally {
+        await t.ctx.fiber.dispose();
+      }
+    }
+  });
+
+  it("says it once though a review of the same commit comes in between, also when the run ends in one", async () => {
+    const { t, told, now } = await held({ maxMinutes: 60 });
+    try {
+      let review: Record<string, unknown> = { state: "clear", head: null };
+      t.ctx.provide("changeReview", { standing: async () => review } as never);
+      let at = Date.now();
+      for (let i = 0; i < 3; i += 1) {
+        review = { state: "waiting", queued: false };
+        await t.s.tick((at += 3 * 60_000));
+        expect(now().tickets[0]).toMatchObject({ merge: "waiting", why: null });
+        review = { state: "clear", head: null };
+        await t.s.tick((at += 3 * 60_000));
+        expect(now().tickets[0]).toMatchObject({ merge: "waiting", why: { kind: "merge-dirty" } });
+      }
+      review = { state: "waiting", queued: false };
+      await t.s.tick((at += 3 * 60_000));
+      review = { state: "clear", head: null };
+      await t.s.tick((at += 60 * 60_000));
+      await t.s.tick((at += 60_000));
+      expect(now()).toMatchObject({ status: "ended", halt: "deadline", tickets: [{ merge: "refused", why: { kind: "merge-refused" } }, {}] });
+      expect(told.flatMap((x) => x.notices.map((n) => n.kind)).filter((kind) => kind === "refused")).toHaveLength(1);
+      expect(t.code.agains.slice(1).every(Boolean)).toBe(true);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("says why anew when something else then stands in the way", async () => {
+    for (const why of ["checks-failed", "conflict-unresolved", "merge-conflict"]) {
+      const { t, told, now } = await held({ maxMinutes: 60 });
+      try {
+        let at = Date.now() + 40_000;
+        if (why === "checks-failed") t.code.checks = "failed";
+        else {
+          t.code.changes = false;
+          t.code.conflicts = 1;
+          t.code.resolveFails = true;
+        }
+        if (why === "merge-conflict") {
+          // the run's time is up while a review of it goes on
+          let review: Record<string, unknown> = { state: "waiting", queued: false };
+          t.ctx.provide("changeReview", { standing: async () => review } as never);
+          await t.s.tick(at);
+          review = { state: "clear", head: null };
+          at += 61 * 60_000;
+        }
+        await t.s.tick(at);
+        expect(now().tickets[0]).toMatchObject({ merge: "refused", why: { kind: why } });
+        expect(told.flatMap((x) => x.notices.map((n) => n.kind)).filter((kind) => kind === "refused"), why).toHaveLength(2);
+        expect(told.at(-1)!.stuck).not.toBeNull();
+      } finally {
+        await t.ctx.fiber.dispose();
+      }
+    }
+  });
 });
 
 it("red checks are never merged", async () => {
