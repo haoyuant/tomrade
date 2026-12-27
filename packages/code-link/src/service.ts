@@ -746,22 +746,21 @@ export class CodeLink extends Service implements CodeLinkReader {
         noteProgress: (projectId, sessionId, text) => this.sessions.touch(projectId, sessionId, { summary: text, state: "running" }),
         blockMerge: (projectId, sessionId, reason) => this.sessions.blockMerge(projectId, sessionId, reason),
         attach: (projectId, sessionId, itemId, branch, delivery, opts) => this.attach(projectId, sessionId, itemId, branch, delivery, opts),
-        claimant: (projectId, repoId, key, named, preferred) => this.connections.claimant(projectId, repoId, key, named, preferred),
+        claimant: (projectId, repoId, key, named, preferred, known) => this.connections.claimant(projectId, repoId, key, named, preferred, known),
+        conversationOf: (identity) => this.sessions.conversationOf(identity),
+        mayBeAnothers: (sessionId, connection, known) => this.connections.mayBeAnothers(sessionId, connection, known),
         claimed: (slot, key, named) => this.sessions.claimed(slot, key, named),
         takeHome: (projectId, from, to, itemId) => this.connections.takeHome(projectId, from, to, itemId),
         runClaimant: (projectId, repoId, key, threadId) => this.connections.runClaimant(projectId, repoId, key, threadId),
         externalSession: (projectId, repoId) => this.externalSession(projectId, repoId),
-        excusing: (projectId) => {
-          const id = this.sessions.excuser(projectId);
-          return id ? this.store.session(projectId, id) : null;
-        },
+        excused: (projectId, known) => this.connections.excused(projectId, known),
         awaitingClaim: (projectId, itemId) => this.awaitingClaim(projectId, itemId),
         connected: (projectId, connection) => this.connected(projectId, connection),
         freeSibling: (projectId, session) => this.connections.freeSibling(projectId, session),
         connectedSessions: (projectId, connection) => this.connectedSessions(projectId, connection),
         bindConnection: (projectId, connection, sessionId, leaving) => this.bindConnection(projectId, connection, sessionId, leaving),
         bound: (sessionId) => this.boundAnywhere(sessionId),
-        connectionSession: (projectId, repoId, worktree, externalId) => this.connectionSession(projectId, repoId, worktree, externalId),
+        connectionSession: (projectId, repoId, worktree, externalId, sure) => this.connectionSession(projectId, repoId, worktree, externalId, sure),
         successor: (projectId, from, repoId, worktree) => this.successor(projectId, from, repoId, worktree),
         letGo: (projectId, connection, sessionId, itemId) => this.letGo(projectId, connection, sessionId, itemId),
         rescan: (projectId) => this.rescan(projectId),
@@ -2065,7 +2064,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const onRow = (s: Speaker) => [...s.marks, ...s.worked, ...s.itemIds.map((itemId) => ({ itemId }))].map(({ itemId }) => ({ projectId: s.projectId, itemId }));
     const ofThread = (home: string, threadId: string) => {
       const own = this.home.get("agent")?.store.thread(home, threadId)?.itemId;
-      return [...(own ? [{ projectId: home, itemId: own }] : []), ...this.subjectsOf(home, threadId), ...this.store.sessions(home, { threadId }).flatMap(onRow)];
+      return [...(own ? [{ projectId: home, itemId: own }] : []), ...this.subjectsOf(home, threadId), ...this.lineOf(home, threadId).flatMap((id) => this.store.claimedBy(home, id)), ...this.store.sessions(home, { threadId }).flatMap(onRow)];
     };
     const ticketsOf = (sessions: Speaker[]) =>
       sessions.flatMap((s) => this.connections.conversationOf(s)).flatMap((s) => [...onRow(s), ...this.threadsOf(s).flatMap((t) => ofThread(t.projectId, t.threadId))]);
@@ -2120,8 +2119,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     return this.connections.boundAnywhere(sessionId);
   }
 
-  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null, externalId: string | null = null): SessionView {
-    return this.connections.connectionSession(projectId, repoId, worktree, externalId);
+  connectionSession(projectId: string, repoId: string | null, worktree: string | null = null, externalId: string | null = null, sure = false): SessionView {
+    return this.connections.connectionSession(projectId, repoId, worktree, externalId, sure);
   }
 
   successor(projectId: string, from: SessionView, repoId: string | null, worktree: string | null = null): SessionView {

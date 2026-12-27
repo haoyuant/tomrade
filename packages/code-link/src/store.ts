@@ -269,7 +269,9 @@ CREATE TABLE plugin_code_link_runs (
   // Conversations that have read an outsider's ticket: a thread, a session row or the agent's own session id.
   { version: 26, up: "CREATE TABLE plugin_code_link_outside_readers (reader TEXT PRIMARY KEY, project_id TEXT NOT NULL, at INTEGER NOT NULL)" },
   // Tickets such a conversation rewrote, with how they read before, until the person has read or changed them.
-  { version: 27, up: "CREATE TABLE plugin_code_link_rewritten (item_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, was_title TEXT NOT NULL, was_body TEXT NOT NULL, at INTEGER NOT NULL)" }
+  { version: 27, up: "CREATE TABLE plugin_code_link_rewritten (item_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, was_title TEXT NOT NULL, was_body TEXT NOT NULL, at INTEGER NOT NULL)" },
+  // Tickets a run of Tomrade's claimed itself, which has no session to hold them: whose words its thread worked from.
+  { version: 28, up: "CREATE TABLE plugin_code_link_run_claims (thread_id TEXT NOT NULL, item_project_id TEXT NOT NULL, item_id TEXT NOT NULL, project_id TEXT NOT NULL, PRIMARY KEY (thread_id, item_id))" }
 ];
 
 /** Durable code links travel with the project; running sessions belong to this machine. */
@@ -278,6 +280,7 @@ export const TABLES = {
   plugin_code_link_deliveries: { project: "project_id", export: false },
   plugin_code_link_outside_readers: { project: "project_id", export: false },
   plugin_code_link_rewritten: { project: "project_id", export: false },
+  plugin_code_link_run_claims: { project: "project_id", export: false },
   plugin_code_link_repos: { project: "project_id", export: { order: "repo_id" } },
   plugin_code_link_proposals: { project: "project_id", export: { order: "id" } },
   plugin_code_link_sessions: { project: "project_id", export: false },
@@ -801,6 +804,15 @@ export class CodeLinkStore {
 
   hasReadOutside(projectId: string, readers: readonly string[]): boolean {
     return readers.some((reader) => !!this.db(projectId).prepare("SELECT 1 FROM plugin_code_link_outside_readers WHERE reader = ?").get(reader));
+  }
+
+  /** A run's thread, in `projectId`, claimed this ticket. */
+  noteRunClaim(projectId: string, threadId: string, item: Pick<Item, "id" | "projectId">): void {
+    this.db(projectId).prepare("INSERT OR IGNORE INTO plugin_code_link_run_claims (thread_id, item_project_id, item_id, project_id) VALUES (?, ?, ?, ?)").run(threadId, item.projectId, item.id, projectId);
+  }
+
+  claimedBy(projectId: string, threadId: string): { projectId: string; itemId: string }[] {
+    return this.db(projectId).prepare("SELECT item_project_id AS projectId, item_id AS itemId FROM plugin_code_link_run_claims WHERE thread_id = ?").all(threadId) as { projectId: string; itemId: string }[];
   }
 
   /** From here on this ticket's words may be what an outsider's ticket told their writer to say. `was`: as the person last knew it; the earliest one kept. */

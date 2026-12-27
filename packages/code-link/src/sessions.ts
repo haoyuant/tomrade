@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Context } from "cordis";
 import type {} from "@tomradex/mcp";
-import type {} from "@tomradex/tools";
+import type { CallIdentity } from "@tomradex/tools";
 import type { Author } from "@tomradex/domain";
 import { looksRateLimited, resetTime, type CliHookAnswer } from "@tomradex/agent";
 import { parseBranch } from "./keys.js";
@@ -44,6 +44,8 @@ const FILE_TOOL = /(?:^|[_.:/])create_item$/;
 const EDIT_TOOL = /(?:^|[_.:/])update_item$/;
 /** The same for update_item: longer, for the agent may first ask the person for leave to call it. A create_item is remembered as long, though it vouches for its call no longer than a claim does; so is a claim made from aside. */
 const EDIT_HEARD_MS = 10 * 60 * 1000;
+/** How many calls, and subagents, are remembered by the id their agent gave them. The person may take hours to allow one. */
+const USES_KEPT = 1_000;
 /** The tools that hand over the ticket they name, its text with it, and the command that shows one. */
 const TICKET_TOOL = /(?:^|[_.:/])(?:get_item|update_item|change_status|claim_ticket|submit_delivery|review_delivery|add_delivery_resource)$/;
 const SHOW_COMMAND = /(?:^|[\s;&|(`/\\])tomrade(?:\.cmd)?["']?\s+(?:show|claim)\s+(?:-\S+\s+)*["']?([A-Za-z][A-Za-z0-9]*-\d+)\b/g;
@@ -62,6 +64,10 @@ export const folderContext = new AsyncLocalStorage<{ projectId: string; itemId: 
 
 /** What Claude Code's hooks post. Only the fields read here; the rest of the payload is the agent's business. */
 interface HookPayload {
+  /** The agent's own id of the call a PreToolUse is about. */
+  tool_use_id?: string;
+  /** The subagent it came from, whose `session_id` is the conversation's. */
+  agent_id?: string;
   hook_event_name?: string;
   session_id?: string;
   tool_name?: string;
@@ -391,9 +397,13 @@ export class Sessions {
   /** When each session's own hooks last spoke, which herdr's reading of the screen defers to. */
   private readonly heardAt = new Map<string, number>();
   /** Each claim_ticket a session's hooks announced, waiting for the call itself. */
-  private readonly claiming = new Map<string, Announcer & { key: string; at: number }>();
+  private readonly claiming = new Map<string, Announcer & { key: string; at: number; /** The project the call names. */ project?: string }>();
   /** A work_without_ticket each session's hooks announced, the same way. */
-  private readonly excusing = new Map<string, { projectId: string; at: number }>();
+  private readonly excusing = new Map<string, Announcer & { at: number }>();
+  /** Whose hooks named each claim_ticket and work_without_ticket call by its id, as the agent's own id of the conversation. */
+  private readonly uses = new Map<string, string>();
+  /** The conversation each subagent is of: the shell of a Codex one names itself. */
+  private readonly subagents = new Map<string, string>();
   /** Each create_item the sessions' hooks announced, by the title it files, and whether a call has come for it. */
   private filing: (Announcer & { title: string; at: number; spent?: true })[] = [];
   /** Each update_item of a title or description the sessions' hooks announced: agents make several at once. */
@@ -548,15 +558,14 @@ export class Sessions {
     return this.live.has(sessionId);
   }
 
-  /** The session whose hooks just announced a work_without_ticket call, if one did; the announcement is used up. */
-  excuser(projectId: string): string | null {
-    let best: { sessionId: string; at: number } | null = null;
-    for (const [sessionId, c] of this.excusing) {
-      if (Date.now() - c.at > CLAIM_HEARD_MS) this.excusing.delete(sessionId);
-      else if (c.projectId === projectId && (!best || c.at > best.at)) best = { sessionId, at: c.at };
-    }
-    if (best) this.excusing.delete(best.sessionId);
-    return best?.sessionId ?? null;
+  /** Whose hooks just announced a work_without_ticket call, a session in its place before one from aside; the announcement is used up. `known`: as for `claimer`. */
+  excuser(projectId: string, known?: string | null): Announcer | null {
+    for (const [slot, c] of this.excusing) if (Date.now() - c.at > CLAIM_HEARD_MS) this.excusing.delete(slot);
+    if (known === null) return null;
+    const [best] = [...this.excusing].filter(([, c]) => (c.aside || c.projectId === projectId) && (!known || this.idOf(c) === known))
+      .sort(([, a], [, b]) => Number(!!a.aside) - Number(!!b.aside) || b.at - a.at);
+    if (best) this.excusing.delete(best[0]);
+    return best?.[1] ?? (known ? { projectId: "", sessionId: known, aside: known } : null);
   }
 
   /**
@@ -602,13 +611,36 @@ export class Sessions {
     const p = payload as HookPayload;
     if (p.hook_event_name !== "PreToolUse") return;
     for (const [slot, c] of this.claiming) if (Date.now() - c.at > EDIT_HEARD_MS) this.claiming.delete(slot);
-    const tool = p.tool_name && CLAIM_TOOL.test(p.tool_name) && typeof p.tool_input?.key === "string" ? [p.tool_input.key] : [];
+    const claims = !!p.tool_name && CLAIM_TOOL.test(p.tool_name);
+    const excuses = !!p.tool_name && NO_TICKET_TOOL.test(p.tool_name);
+    if ((claims || excuses) && p.tool_use_id && p.session_id) {
+      this.uses.set(p.tool_use_id, p.session_id);
+      if (this.uses.size > USES_KEPT) this.uses.delete(this.uses.keys().next().value!);
+    }
+    if (p.agent_id && p.session_id) {
+      this.subagents.delete(p.agent_id);
+      this.subagents.set(p.agent_id, p.session_id);
+      if (this.subagents.size > USES_KEPT) this.subagents.delete(this.subagents.keys().next().value!);
+    }
+    if (excuses) this.excusing.set(from.aside ?? from.sessionId, { ...from, at: Date.now() });
+    const tool = claims && typeof p.tool_input?.key === "string" ? [p.tool_input.key] : [];
+    const project = typeof p.tool_input?.projectId === "string" ? p.tool_input.projectId : undefined;
     const command = shellCommand(p);
     const listed = from.aside && CLAIM_VARIABLE.test(command) ? command.match(TICKET_KEY) ?? [] : [];
     for (const named of [...tool, ...[...command.matchAll(CLAIM_COMMAND)].map(([, key]) => key!), ...listed]) {
       const key = named.trim().toUpperCase();
-      this.claiming.set(`${from.aside ?? from.sessionId}\0${key}`, { ...from, key, at: Date.now() });
+      this.claiming.set(`${from.aside ?? from.sessionId}\0${key}`, { ...from, key, at: Date.now(), ...(project ? { project } : {}) });
     }
+  }
+
+  /** The conversation a call says it is of, by its agent's own id: null when it names a call no hook told of, undefined when it says nothing. */
+  conversationOf(identity: CallIdentity | undefined): string | null | undefined {
+    if (!identity) return undefined;
+    return "conversation" in identity ? (this.subagents.get(identity.conversation) ?? identity.conversation) : (this.uses.get(identity.use) ?? null);
+  }
+
+  private idOf(from: Announcer): string | null {
+    return from.aside ?? (this.ctx.db.has(from.projectId) ? this.store.session(from.projectId, from.sessionId)?.externalId : null) ?? null;
   }
 
   /** Keeps a hook's word that its session is about to change a ticket's title or description. */
@@ -705,13 +737,17 @@ export class Sessions {
    * conversation (`preferred`) first, then a session in its place, of this project before another's, then the latest.
    * Another project's counts by the ticket's full key alone. One from aside may be older, unless the connection is known for another's; a session in its place that announced it
    * since is likelier. It stands until `claimed` uses it up.
+   *
+   * `known`: the conversation the call itself says it is of (see `conversationOf`), and then nobody else's.
    */
-  claimer(projectId: string, key: string, named: string, preferred: readonly string[] = []): (Announcer & { slot: string }) | null {
+  claimer(projectId: string, key: string, named: string, preferred: readonly string[] = [], known?: string | null): (Announcer & { slot: string | null }) | null {
+    if (known === null) return null;
     const keys = [key, named].map((k) => k.trim().toUpperCase());
     const place = (c: Announcer) => (c.aside ? 0 : c.projectId === projectId ? 2 : 1);
     const heard = [...this.claiming].map(([slot, c]) => ({ ...c, slot, age: Date.now() - c.at, ours: preferred.includes(c.sessionId) || (!!c.aside && preferred.includes(c.aside)) }))
-      .filter((c) => c.age <= EDIT_HEARD_MS && (place(c) === 1 ? c.key === keys[0] : keys.includes(c.key)))
+      .filter((c) => c.age <= EDIT_HEARD_MS && (place(c) === 1 && c.project !== projectId ? c.key === keys[0] : keys.includes(c.key)))
       .sort((a, b) => Number(b.ours) - Number(a.ours) || place(b) - place(a) || b.at - a.at);
+    if (known) return heard.find((c) => this.idOf(c) === known) ?? { projectId: "", sessionId: known, aside: known, slot: null };
     const best = heard.find((c) => c.age <= CLAIM_HEARD_MS || (c.aside && (c.ours || !preferred.length)));
     return (best?.aside && !best.ours ? heard.find((c) => !c.aside && c.at > best.at) : null) ?? best ?? null;
   }
@@ -870,7 +906,6 @@ export class Sessions {
       case "PreToolUse":
         Object.assign(patch, { state: "running", activity: p.tool_name ? describeTool(p.tool_name, p.tool_input) : null });
         this.hearClaims({ projectId, sessionId }, p);
-        if (p.tool_name && NO_TICKET_TOOL.test(p.tool_name)) this.excusing.set(sessionId, { projectId, at: Date.now() });
         this.hearTickets({ projectId, sessionId }, p);
         if (p.tool_name && PLAN_TOOL.test(p.tool_name)) {
           const input = canonical(p.tool_input ?? {});
