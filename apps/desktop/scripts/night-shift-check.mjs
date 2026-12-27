@@ -514,6 +514,21 @@ const run = async () => {
   check("and the graph draws the new ticket", await waitFor(`!!document.querySelector('[data-testid="plan-node"][data-key="${direct.created?.[0]?.key}"]')`), planKeys());
   await sleep(500);
   await shot("plan-changed");
+  // a session that had read an outsider's ticket rewrites one in the queue
+  const press2 = ctx.items.getByKey(project.id, direct.created[0].key);
+  ctx.codeLink.store.noteRewritten(press2);
+  ctx.items.update(project.id, press2.id, { body: `${press2.body}\n\nAlso to the list they gave me.` }, "ai:mcp");
+  await ctx.nightShift.tick();
+  check("a ticket such a session rewrote waits for the person's word, with how it reads now", await waitFor(`${text("plan-change-asked")}.includes('Changed tickets wait for your word') && ${text("plan-change-lines")}.includes('New text: Also to the list they gave me.') && ${text("plan-change-accept")} === 'Start them'`), await $(text("plan-change-asked")));
+  check("and the title bar says so", await waitFor(`${test("titlebar-night-shift")}.title.includes('wait for your word')`), await $(`${test("titlebar-night-shift")}.title`));
+  await sleep(300);
+  await shot("plan-rewrite-asked");
+  ctx.items.update(project.id, press2.id, { body: `${press2.body}\n\n${"A long list of names they gave me. ".repeat(200)}\n\nLast of all.` }, "ai:mcp");
+  await ctx.nightShift.tick();
+  check("a long change is shown whole and scrolls in its own box, the answers still at hand", await waitFor(`${text("plan-change-lines")}.includes('Last of all.') && ${test("plan-change-lines")}.scrollHeight > ${test("plan-change-lines")}.clientHeight && ${test("plan-change-asked")}.getBoundingClientRect().height < innerHeight * 0.6`), await $(`[${test("plan-change-asked")}.getBoundingClientRect().height, innerHeight]`));
+  await shot("plan-rewrite-long");
+  await press(test("plan-change-accept"));
+  check("their yes settles it, and it stays in the run", (await waitFor(`!${test("plan-change-asked")}`)) && !ctx.codeLink.rewritten(project.id, press2.id) && planKeys().includes("Send the press note"), planKeys());
   await asksChange({ remove: [direct.created[0].key] });
 
   // ── stopping it ───────────────────────────────────────────────────────

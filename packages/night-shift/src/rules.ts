@@ -89,7 +89,7 @@ export type Why =
   | { kind: "no-engine"; engine: string }
   | { kind: "wait-refused"; key: string; reason: WaitRefused; text: string }
   | { kind: "waits-on"; key: string; text: string }
-  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" | "cut" | "cut-open" | "limit-left" };
+  | { kind: "stopped" | "ended" | "never-started" | "checks-failed" | "checks-unknown" | "checks-timeout" | "review-timeout" | "resumes-spent" | "stalled" | "overtime" | "conflict-unresolved" | "removed" | "edit-late" | "accept-yours" | "accept-no-model" | "accept-unmet" | "accept-risk" | "accepted-by-model" | "review-gate" | "waits-word" | "cut" | "cut-open" | "limit-left" };
 
 export interface ShiftTicket {
   itemId: string;
@@ -217,6 +217,8 @@ export interface TicketFacts {
   status: ItemStatus | null;
   /** Tickets that must land first, still open. */
   blockers: { itemId: string; key: string; /** Outside the run and already at work there: Doing or Verifying. */ elsewhere?: boolean }[];
+  /** Its words were changed by a session that had read an outsider's, and the person has yet to read them. */
+  rewritten?: true;
   session: SessionFacts | null;
   parkedUntil: number | null;
   interrupted: boolean;
@@ -377,6 +379,9 @@ export function begunLands(t: ShiftTicket, f: TicketFacts, settings: ShiftSettin
   return settingsFor(settings, t).autoMerge && halt !== "stopped" ? t.merge !== "refused" && (t.merge !== "merged" || !halt) : f.session?.state === "running" || !halt;
 }
 
+/** No agent works or has worked on it since it joined the queue: its first start is still to come, or was cut short by an outage. */
+export const unbegun = (t: Pick<ShiftTicket, "state" | "threadId">): boolean => t.state === "queued" || (t.state === "limited" && !t.threadId);
+
 /** The whole of a shift's judgement: what the world now says of each ticket, and what to do next. */
 export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFacts, now: number): { shift: NightShift; actions: Action[] } {
   if (shift.status === "ended") return { shift, actions: [] };
@@ -431,6 +436,11 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
       }
     }
     const due = t.state === "limited" ? (outaged || settingsFor(settings, t).mode === "terminal") && (t.limitedUntil ?? 0) <= now : t.state === "running" && f.interrupted && now - (t.nudgedAt ?? 0) > START_GRACE_MS;
+    // An outage kept it from starting, so no agent has begun on it: it is held as any in the queue is.
+    if (due && f.rewritten && unbegun(t)) {
+      const { limit: _over, ...rest } = t;
+      return { ...rest, state: "queued" as const, why: null, startedAt: null, nudgedAt: null, limitedUntil: null };
+    }
     if (!due || halt === "stopped") return t;
     // An outage has its own count, spent where it is met.
     if (!outaged && t.resumes >= MAX_RESUMES) {
@@ -471,14 +481,14 @@ export function advance(shift: NightShift, factsOf: (itemId: string) => TicketFa
     if (accept.length) return { kind: "waits-accept", keys: accept };
     const elsewhere = keys((u) => !u);
     if (elsewhere.length) return { kind: "waits-elsewhere", keys: elsewhere };
-    return blockers.length ? { kind: "waits-upstream", keys: blockers.map((b) => b.key) } : null;
+    return blockers.length ? { kind: "waits-upstream", keys: blockers.map((b) => b.key) } : factsOf(t.itemId).rewritten && !halt ? { kind: "waits-word" } : null;
   };
 
   let busy = tickets.filter((t) => WORKING.has(t.state)).length;
   const held = tickets.some((t) => t.state === "limited" && (t.limitedUntil ?? 0) > now);
   tickets = tickets.map((t) => {
     if (t.state !== "queued") return t;
-    if (halt || held || busy >= settings.concurrency || factsOf(t.itemId).blockers.length) return { ...t, why: whyWaiting(t) };
+    if (halt || held || busy >= settings.concurrency || factsOf(t.itemId).blockers.length || factsOf(t.itemId).rewritten) return { ...t, why: whyWaiting(t) };
     busy += 1;
     actions.push({ kind: "start", itemId: t.itemId });
     return { ...t, state: "running" as const, why: null, startedAt: now, nudgedAt: now, starting: true };

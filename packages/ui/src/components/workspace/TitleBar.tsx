@@ -30,8 +30,8 @@ function NightShiftButton({ projectId, onOpen }: { projectId: string; onOpen: ()
   const { select } = useWorkspace();
   // One run a project: while it goes, all an agent can ask for is a change to it.
   const askedToast = t(shift ? "nightShift.changeAskedToast" : "nightShift.askedToast");
-  useEffect(() => subscribe("nightShift.proposed", (id) => {
-    if (id === projectId) toast({ body: askedToast, actions: [{ label: t("nightShift.askedReview"), run: onOpen }] });
+  useEffect(() => subscribe("nightShift.proposed", (id, rewrite) => {
+    if (id === projectId) toast({ body: rewrite ? t("nightShift.rewriteAskedToast") : askedToast, actions: [{ label: t("nightShift.askedReview"), run: onOpen }] });
   }), [projectId, toast, t, askedToast, onOpen]);
   useEffect(() => subscribe("nightShift.step", (id, notices) => {
     const last = notices.at(-1);
@@ -41,7 +41,7 @@ function NightShiftButton({ projectId, onOpen }: { projectId: string; onOpen: ()
   if (!offered) return null;
   const delivered = shift ? shift.counts.delivered + shift.counts.done : 0;
   const waiting = shift ? shift.counts["needs-you"] + shift.awaitsYou : 0;
-  const label = asked ? askedToast : !shift ? t("nightShift.start") : [t("nightShift.going", { done: delivered, total: shift.tickets.length }), ...(waiting ? [t("nightShift.needsYou", { n: waiting })] : [])].join(" · ");
+  const label = asked ? (asked.change?.rewrite ? t("nightShift.rewriteAskedToast") : askedToast) : !shift ? t("nightShift.start") : [t("nightShift.going", { done: delivered, total: shift.tickets.length }), ...(waiting ? [t("nightShift.needsYou", { n: waiting })] : [])].join(" · ");
   return (
     <button type="button" className={`btn btn-ghost no-drag titlebar-night-shift${shift ? " is-going" : ""}`} aria-haspopup="dialog" onClick={onOpen} title={label} aria-label={label} data-testid="titlebar-night-shift">
       <Icon name="i-moon" size={15} />

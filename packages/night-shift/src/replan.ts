@@ -89,3 +89,45 @@ export function excerpt(body: string): { text: string; more: number } {
   const all = [...plain(body)];
   return all.length > EXCERPT ? { text: `${all.slice(0, EXCERPT).join("")}…`, more: all.length - EXCERPT } : { text: all.join(""), more: 0 };
 }
+
+/** Characters nobody sees and a model may read. What emoji are joined and styled with counts only where it is piled up. */
+const HIDDEN = /(?![\u200D\uFE0F\t\n\r])[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u2800]|(?<=\u200D)[\u200D\uFE0F]|(?<=\uFE0F)\uFE0F/gu;
+const MAX_CELLS = 1_000_000;
+
+/** What a rewrite put into a description and what it took out, sentence by sentence, wherever they stand, and how many characters in it cannot be seen. */
+export function difference(was: string, now: string): { added: string; gone: string; hidden: number } {
+  const sentences = (text: string) => text.split(/(?<=[\n。！？；])|(?<=[.!?;]\s)/u).map((one) => one.replace(/\s+/g, " ").trim()).filter(Boolean);
+  let [a, b] = [sentences(was), sentences(now)];
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let end = 0;
+  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end += 1;
+  [a, b] = [a.slice(start, a.length - end), b.slice(start, b.length - end)];
+  const added: string[] = [];
+  const gone: string[] = [];
+  if (a.length * b.length > MAX_CELLS) {
+    added.push(...b);
+    gone.push(...a);
+  } else {
+    // The longest run of sentences both share, in order; the rest is what changed.
+    const common = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+    for (let i = a.length - 1; i >= 0; i -= 1) for (let j = b.length - 1; j >= 0; j -= 1) common[i]![j] = a[i] === b[j] ? common[i + 1]![j + 1]! + 1 : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
+    let [i, j] = [0, 0];
+    while (i < a.length || j < b.length) {
+      if (i < a.length && j < b.length && a[i] === b[j]) [i, j] = [i + 1, j + 1];
+      else if (j < b.length && (i === a.length || common[i]![j + 1]! >= common[i + 1]![j]!)) added.push(b[j++]!);
+      else gone.push(a[i++]!);
+    }
+  }
+  const unseen = (text: string) => text.match(HIDDEN) ?? [];
+  return { added: plain(added.join(" ")), gone: plain(gone.join(" ")), hidden: unseen(now).join("") === unseen(was).join("") ? 0 : unseen(now).length };
+}
+
+// Long enough for nearly any ticket: what is cut may be markdown the ticket itself does not show.
+const [HEAD, TAIL] = [8000, 4000];
+
+/** Both ends of a long change, and how much between them is not shown: nothing is put last to go unseen. */
+export function bothEnds(text: string): { head: string; tail: string; more: number } | null {
+  const all = [...text];
+  return all.length > HEAD + TAIL ? { head: all.slice(0, HEAD).join(""), tail: all.slice(-TAIL).join(""), more: all.length - HEAD - TAIL } : null;
+}

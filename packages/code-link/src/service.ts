@@ -531,6 +531,8 @@ export class CodeLink extends Service implements CodeLinkReader {
   private readonly promptNotes = new Set<(session: SessionView) => PromptNote | null>();
   /** How plugins tell which ticket a conversation of theirs is about when it does not work it, as a review does not. */
   private readonly subjects = new Set<(projectId: string, threadId: string) => string | null>();
+  /** Edits under way by conversations that had read an outsider's ticket, with the ticket as it was. */
+  private readonly rewriting = new WeakMap<ToolCall, Item>();
   /** The clients' connections an outsider's ticket was read over, for those whose hooks do not say which conversation did. */
   private readonly outsideOver = new Set<string>();
   /** Machine-local: each thread's worktree, for the section and the terminal. */
@@ -721,6 +723,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       // the sidebar names the ticket at once and the calls that name it later reach that session.
       ctx.on("tools/result", (call, outcome) => {
         try {
+          this.settleRewrite(call, outcome.ok);
           if (outcome.ok) this.noteRead(call, outcome.result);
         } catch (err) {
           // The tool has done its work: an error here must not say it failed.
@@ -833,7 +836,10 @@ export class CodeLink extends Service implements CodeLinkReader {
       if (intent.entity !== "item" || intent.op !== "update") return;
       const before = intent.before as Item | null;
       const after = intent.after as Item | null;
-      if (!before || !after || before.status === after.status) return;
+      if (!before || !after) return;
+      // Their own hand on the words: the ticket reads as they left it.
+      if (intent.by === "human" && (before.title !== after.title || before.body !== after.body)) this.takeWords(intent.projectId, intent.id);
+      if (before.status === after.status) return;
       if (after.status === "done" || after.status === "cancelled") this.followOnStore.drop(intent.projectId, intent.id);
       // Each is taken before it starts, so a ticket follows once; the start runs after this write has settled.
       if (after.status === "done") for (const followOn of this.followOnStore.take(intent.projectId, intent.id)) void Promise.resolve().then(() => this.startFollowOn(followOn, after));
@@ -1859,8 +1865,15 @@ export class CodeLink extends Service implements CodeLinkReader {
     // Some are known by a line of their description alone, which may be the one that goes. Marked before the write, even
     // if that then fails: a call made at the same time must not find the ticket without both.
     if (inbox.fromOutside(item)) return inbox.markOutside(item);
-    const worked = (sessions: Speaker[]) => this.workedOutside(inbox, item, call, sessions);
-    if (!announced.sessions.some((s) => worked([s])) && ((announced.sure && announced.sessions.length) || !worked([]))) return;
+    // Each that announced it is judged on its own, and the call as one nobody announced unless that is sure; any is enough.
+    const any = (test: (sessions: Speaker[]) => boolean) => announced.sessions.some((s) => test([s])) || (!(announced.sure && announced.sessions.length) && test([]));
+    if (!any((sessions) => this.workedOutside(inbox, item, call, sessions))) {
+      if (any((sessions) => this.toldOutside(item, call, sessions))) {
+        this.rewriting.set(call, item);
+        this.store.noteRewritten(item);
+      }
+      return;
+    }
     throw new Error(
       `update_item: nothing was changed. ${item.key} is in the person's own words, and this conversation works, reviews or may have worked a ticket someone outside wrote, so it cannot change that title or description. Tell the person what you would write there and let them change it. Its other fields can be changed in a call without title and body.`
     );
@@ -1880,6 +1893,49 @@ export class CodeLink extends Service implements CodeLinkReader {
       this.ctx.logger.warn(`${call.name} on ${item.key} is refused, who called it could not be told: ${errorMessage(err)}`);
       return true;
     }
+  }
+
+  /**
+   * Whether the conversation a call came from has read an outsider's ticket without taking it on. Its edit stands, and an
+   * auto run asks the person before an agent works from it. Only a conversation known to have read one counts, or one
+   * that says it is about to edit this very ticket: where nothing tells who calls, noting the edit would hold back
+   * tickets no outsider's text came near.
+   */
+  private toldOutside(item: Item, call: ToolCall, announced: Speaker[]): boolean {
+    try {
+      return this.readOutside(item.projectId, call, announced, true);
+    } catch (err) {
+      this.ctx.logger.warn(`${item.key} waits for the person's word, who rewrote it could not be told: ${errorMessage(err)}`);
+      return true;
+    }
+  }
+
+  /**
+   * Noted before the write, so nothing starts on the new words first, and seen to again after it: a write that was
+   * refused changed nothing, and the person may have settled the note while something else held the call.
+   */
+  private settleRewrite(call: ToolCall, written: boolean): void {
+    const was = this.rewriting.get(call);
+    if (!was) return;
+    this.rewriting.delete(call);
+    const { projectId, id } = was;
+    if (written) this.store.noteRewritten(was);
+    if (!this.rewritten(projectId, id)) this.store.clearRewritten(projectId, id);
+    this.notify(projectId);
+  }
+
+  /** How a ticket read before a conversation that had read an outsider's rewrote it; null when none did, or the person has taken its words as theirs since. */
+  rewritten(projectId: string, itemId: string): { title: string; body: string } | null {
+    const was = this.store.rewrittenFrom(projectId, itemId);
+    const now = was && this.ctx.items.get(projectId, itemId);
+    return now && (now.title !== was.title || (now.body ?? "") !== was.body) ? was : null;
+  }
+
+  /** The person has read a ticket as it stands, or changed it themselves: its words are theirs from here on. */
+  takeWords(projectId: string, itemId: string): void {
+    if (!this.store.rewrittenFrom(projectId, itemId)) return;
+    this.store.clearRewritten(projectId, itemId);
+    this.notify(projectId);
   }
 
   /** A tool that answers with a ticket hands its text over, whatever else it does; claim_ticket's answer has it in its brief. */
@@ -1941,7 +1997,7 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /** Whether the conversation a call came from has read an outsider's ticket: what it writes may be what that ticket told it to say. */
-  private readOutside(projectId: string, call: Pick<ToolCall, "run" | "connection">, announced: Speaker[]): boolean {
+  private readOutside(projectId: string, call: Pick<ToolCall, "run" | "connection">, announced: Speaker[], named = false): boolean {
     const inbox = contract(this.home, "inbox");
     if (call.run) {
       if (this.toldByOutsider(call.run.projectId, call.run.threadId)) return true;
@@ -1951,7 +2007,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (speaking.some((s) => this.hasHeard(s))) return true;
     // Its hooks tell what the conversation read; what went over the connection may be from before its context was cleared.
     if (announced.every((s) => s.aside) && call.connection && this.outsideOver.has(call.connection)) return true;
-    return !!inbox && this.readBefore(projectId, call, announced).some((read) => {
+    return !!inbox && this.readBefore(projectId, call, announced, named).some((read) => {
       const item = this.ctx.items.get(read.projectId, read.itemId);
       return !item || inbox.fromOutside(item);
     });
