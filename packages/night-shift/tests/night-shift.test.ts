@@ -2530,6 +2530,26 @@ describe("a run with a goal", () => {
     }
   });
 
+  it("files nothing behind a ticket of the run that was opened again after it merged", async () => {
+    const reply = { met: false, why: "Missing", tickets: [{ ref: "f", title: "Follow", body: "x" }], waits: [{ ticket: "f", on: "" }] };
+    const t = await scene([reply]);
+    try {
+      reply.waits[0]!.on = t.a.key;
+      const own = t.make("The person's own");
+      t.s.edit(t.projectId, t.shift.id, { add: [own.id] });
+      await t.s.tick();
+      t.f.items.update(t.projectId, t.a.id, { status: "done" }, "human");
+      await t.s.tick();
+      t.f.items.update(t.projectId, t.a.id, { status: "todo" }, "human");
+      t.f.items.update(t.projectId, own.id, { status: "done" }, "human");
+      await t.ended();
+      expect(t.titles()).not.toContain("Follow");
+      expect(t.last().goal).toMatchObject({ rounds: 0, outcome: "stuck", checks: [{ left: ["Follow"] }] });
+    } finally {
+      await t.dispose();
+    }
+  });
+
   it("takes the first five of a round, never one without what it waits on", async () => {
     const piece = (n: number) => ({ ref: `p${n}`, title: `Piece ${n}`, body: "x" });
     const t = await scene([{ met: false, why: "Missing", tickets: [1, 2, 3, 4, 5, 6].map(piece), waits: [{ ticket: "p1", on: "p6" }] }]);

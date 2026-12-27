@@ -1386,9 +1386,12 @@ export class NightShifts extends Service {
       else if (typeof taken === "string") left.add(taken);
       else add.add(item.id);
     };
-    for (const key of reply.add) {
+    // More than a round takes, so one that must stay out leaves room for the next, and no more than can be weighed at once.
+    for (const [at, key] of reply.add.entries()) {
       const item = named(key);
-      if (item && !inRun.has(item.id)) join(item);
+      if (!item || inRun.has(item.id)) continue;
+      if (at < 4 * ROUND_TICKETS) join(item);
+      else left.add(nameOf(item));
     }
 
     /** Each ref the reply uses, as an id or the ref of a ticket to file. What does not stand cannot be waited on. */
@@ -1441,7 +1444,7 @@ export class NightShifts extends Service {
       const mine = inRun.get(item.id);
       if (!mine) return item.status === "doing" || item.status === "verifying";
       if (mine.state === "queued") return waitsOf(item.id).every((id) => lands(id, [...seen, item.id]));
-      return mine.state === "done" || begunLands(mine, factsOf(item.id), shift.settings, shift.halt);
+      return begunLands(mine, factsOf(item.id), shift.settings, shift.halt);
     };
     const drop = (one: string) => {
       const at = create.findIndex((made) => made.ref === one);
