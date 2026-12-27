@@ -49,14 +49,15 @@ jobs:
   build:
     name: ${{ matrix.name }}
     needs: draft
-    # Every build is on a hosted arm64 Mac: the Windows and Linux ones are
-    # cross-built there as they were on the self-hosted Mac (docs/ops/releasing.md, local only).
-    runs-on: macos-15
+    # Only the Mac apps need a Mac, to sign and notarize: hosted ones run short,
+    # and a job that gets none in 15 minutes is cancelled.
+    runs-on: ${{ matrix.os }}
     environment: release
     timeout-minutes: 60
     env:
-      # The Windows build's macOS makensis aborts on an include path of 265
-      # characters or more; pnpm's folder for app-builder-lib alone is over 100.
+      # The Windows build's makensis, Linux's like the Mac's, aborts on an include
+      # path of 265 characters or more; pnpm's folder for app-builder-lib alone
+      # is over 100.
       # An environment variable, so every later pnpm command sees what the
       # install did and doesn't try to reinstall.
       pnpm_config_virtual_store_dir_max_length: 60
@@ -64,17 +65,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS arm64, slug: mac-arm64, args: --mac --arm64 }
+          - { name: macOS arm64, slug: mac-arm64, os: macos-15, args: --mac --arm64 }
           # Built on the arm64 Mac: pnpm installs both arches' native packages
           # and the app keeps its own (apps/desktop/scripts/after-pack.cjs).
-          - { name: macOS x64, slug: mac-x64, args: --mac --x64, install: --cpu=arm64 --cpu=x64 }
-          # Cross-built: the build's own tools need the Mac's packages, the app
-          # keeps only Windows x64's.
-          - { name: Windows x64, slug: win-x64, args: --win --x64, install: --os=darwin --os=win32 --cpu=arm64 --cpu=x64 }
-          # Cross-built the same way. Nothing is compiled, so the build machine's
-          # glibc doesn't matter.
-          - { name: Linux x64, slug: linux-x64, args: --linux --x64, install: --os=darwin --os=linux --cpu=arm64 --cpu=x64 }
-          - { name: Linux arm64, slug: linux-arm64, args: --linux --arm64, install: --os=darwin --os=linux --cpu=arm64 }
+          - { name: macOS x64, slug: mac-x64, os: macos-15, args: --mac --x64, install: --cpu=arm64 --cpu=x64 }
+          # Cross-built, without Wine (patches/app-builder-lib@26.15.3.patch): the
+          # build's own tools need Linux's packages, the app keeps only Windows x64's.
+          - { name: Windows x64, slug: win-x64, os: ubuntu-latest, args: --win --x64, install: --os=linux --os=win32 --cpu=x64 }
+          # Nothing is compiled, so the build machine's glibc doesn't matter.
+          - { name: Linux x64, slug: linux-x64, os: ubuntu-latest, args: --linux --x64 }
+          - { name: Linux arm64, slug: linux-arm64, os: ubuntu-latest, args: --linux --arm64, install: --cpu=x64 --cpu=arm64 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -101,9 +101,8 @@ jobs:
 
       - run: pnpm install --frozen-lockfile ${{ matrix.install }}
 
-      # Fails rather than ship an unsigned Mac build. By slug, not runner.os:
-      # the Windows and Linux builds run on a Mac too. A keychain of the
-      # build's own, which the machine throws away with everything else.
+      # Fails rather than ship an unsigned Mac build. A keychain of the build's
+      # own, which the machine throws away with everything else.
       - name: Signing credentials
         if: startsWith(matrix.slug, 'mac-')
         env:

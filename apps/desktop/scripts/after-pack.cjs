@@ -1,7 +1,6 @@
-// CI builds on one arm64 Mac, where pnpm installs more than one platform's
-// optional packages: both arches for the x64 Mac (pnpm install --cpu=arm64
-// --cpu=x64), and the Mac's own beside Windows' or Linux's for the cross-built
-// apps. Each app keeps only its own esbuild.
+// A cross-built app's build installs more than one platform's optional
+// packages: the build machine's own beside the app's (release.yml). Each app
+// keeps only its own esbuild.
 //
 // better-sqlite3 brings a prebuilt binary for every platform and SQLite's
 // sources to compile one; each app keeps only the binary it loads. node-pty
