@@ -324,14 +324,13 @@ export class Review {
     // A session on several tickets names one delivery for all of them: what it said is told by its time instead.
     const held = store.sessions(projectId, { itemId }).filter((s) => !delivery || s.delivery === delivery.sequence || s.itemIds.length > 1);
     const out: Said[] = [];
+    // One record or one thread may be several sessions': each is read once.
     const seen = new Set<string>();
     for (const session of [...held, ...store.movedOn(projectId, itemId, delivery?.sequence)]) {
-      const conversation = session.externalId ?? session.threadId ?? session.id;
-      if (seen.has(conversation)) continue;
-      const lines = this.conversationOf(projectId, session);
-      if (lines) {
-        seen.add(conversation);
-        out.push(...this.wordsOn(projectId, session, itemId, lines, since));
+      const source = this.sourceOf(projectId, session);
+      if (source) {
+        if (!seen.has(source.id)) out.push(...this.wordsOn(projectId, session, itemId, source.lines, since));
+        seen.add(source.id);
       } else if (session.summary && session.itemIds.length === 1 && session.itemIds[0] === itemId) {
         // The line kept of a session on several tickets may be about any of them.
         out.push({ at: session.lastEventAt ?? session.startedAt, text: session.summary });
@@ -344,14 +343,14 @@ export class Review {
 
   /**
    * The one place a session's words are read from, never two put together: its record; for one in the background with
-   * none, its thread, which holds all of it. Null for a terminal without a record: a thread there ends where it began.
+   * none, its thread. Null for a terminal without a record: a thread never holds what was said in a terminal.
    */
-  private conversationOf(projectId: string, session: SessionView): RecordLine[] | null {
-    const read = this.readOf(projectId, session);
-    if (read?.lines.length) return read.lines;
+  private sourceOf(projectId: string, session: SessionView): { id: string; lines: RecordLine[] } | null {
+    const record = session.externalId ? this.deps.read(projectId, session.id) : null;
+    if (record?.lines.length) return { id: `record:${session.externalId}`, lines: record.lines };
     const agent = this.deps.ctx.get("agent");
     if (session.mode !== "headless" || !session.threadId || !agent) return null;
-    return threadLines(agent.store.messages(projectId, session.threadId));
+    return { id: `thread:${session.threadId}`, lines: threadLines(agent.store.messages(projectId, session.threadId)) };
   }
 
   /** What the agent said on this ticket in one conversation from `since` on, each stretch between two of its steps as one. */

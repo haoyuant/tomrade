@@ -301,10 +301,24 @@ describe("where an agent's words are read from", () => {
     expect(words(a)).toEqual(["$ npm test\nℹ pass 41"]);
     expect(words(b)).toEqual(["The terminal's last line"]);
 
+    // back in the panel under the terminal's own id: what the terminal said last still stands after the thread
+    threads["t-b"] = [message("t-b", 1, "ℹ pass 41")];
+    store.createSession(project.id, { repoId: "r", branch: "b", itemIds: [b], mode: "headless", agent: "acp", threadId: "t-b", device: "d", externalId: "x-t-b" });
+    expect(words(b)).toEqual(["ℹ pass 41", "The terminal's last line"]);
+
     mk(c, "headless", "t-c");
     items.update(project.id, c, { status: "done" }, "human");
     expect(items.get(project.id, c)!.evidence.submissions.at(-1)).toMatchObject({ submittedBy: "human" });
     expect(words(c)).toEqual(["Written."]);
+
+    // a terminal that never told its session id is not its thread either, however many sessions the thread has had
+    const d = items.create({ projectId: project.id, boardId: board.id, title: "D", by: "human" }).id;
+    threads["t-d"] = [message("t-d", 1, "ℹ pass 41")];
+    const handed = store.createSession(project.id, { repoId: "r", branch: "b", itemIds: [d], mode: "terminal", agent: "acp", threadId: "t-d", device: "d" });
+    store.patchSession(project.id, handed.id, { summary: "3 tests fail now", lastEventAt: at + 900 });
+    expect(words(d)).toEqual(["3 tests fail now"]);
+    for (const externalId of ["one", "two"]) store.createSession(project.id, { repoId: "r", branch: "b", itemIds: [d], mode: "headless", agent: "acp", threadId: "t-d", device: "d", externalId });
+    expect(words(d)).toEqual(["ℹ pass 41", "3 tests fail now"]);
     await ctx.fiber.dispose();
   });
 });
