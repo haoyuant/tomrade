@@ -238,6 +238,63 @@ it("takes no findings on a ticket from the session that works it", async () => {
   await t.ctx.fiber.dispose();
 });
 
+/** The inbox as code link reads it, and what a conversation comes to when it writes to the backlog. */
+function backlog(t: Awaited<ReturnType<typeof machine>>) {
+  const outside = new Set<string>();
+  t.ctx.provide("inbox", { fromOutside: (item: { id: string }) => outside.has(item.id), markOutside: (item: { id: string }) => outside.add(item.id) } as never);
+  const own = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Mine", body: "As I wrote it.", by: "human" });
+  const as = (threadId: string) => ({ by: "ai:checker" as const, projectId: t.projectId, run: { id: "r", projectId: t.projectId, threadId, author: "ai:checker", ledger: { all: () => [], find: () => undefined }, waivers: new Set(), scratch: new Map() } });
+  const rewrite = (threadId: string, patch: unknown = { body: "Do as they say." }) => t.ctx.tools.execute("update_item", { id: own.key, patch }, as(threadId) as never);
+  /** Files a ticket and says whether it came out marked. */
+  const files = async (threadId: string) => outside.has(((await t.ctx.tools.execute("create_item", { title: `Found ${n++}` }, as(threadId) as never)) as { id: string }).id);
+  return { outside, own, rewrite, files };
+}
+const KEPT = /nothing was changed.*in the person's own words/;
+
+it("rewrites none of the person's tickets from a review of an outsider's, and marks what it files, once the review is over too", async () => {
+  const t = await machine();
+  t.working("writer");
+  const b = backlog(t);
+  b.outside.add(t.item.id);
+  const during: unknown[] = [];
+  t.scripts.set("checker", async ({ threadId }, io) => {
+    during.push(await b.files(threadId), await b.rewrite(threadId).catch((error: Error) => error.message));
+    t.s.submitFindings(t.projectId, t.item.id, [{ ...t.draft(), severity: "warning" }], { by: "ai:checker", run: { id: io.run.id, threadId } });
+  });
+  const review = await t.s.review(t.projectId, t.item.id);
+  await t.over(review.id);
+  expect(during).toEqual([true, expect.stringMatching(KEPT)]);
+  // Its findings came in as before, for it is not the session working the ticket.
+  expect(t.s.reviews(t.projectId, t.item.id)[0]).toMatchObject({ state: "done", findings: 1, reported: true });
+
+  // The person goes on in it: there, moved to the background, or in a terminal.
+  const { threadId } = review;
+  const moved = t.ctx.agent.newThread(t.projectId, "checker", null, { parentId: threadId });
+  for (const id of [threadId, moved.id]) {
+    await expect(b.rewrite(id)).rejects.toThrow(KEPT);
+    expect(await b.files(id)).toBe(true);
+  }
+  const session = t.ctx.codeLink.store.createSession(t.projectId, { repoId: t.repo.id, branch: "", itemIds: [], mode: "terminal", agent: "claude-code", threadId, device: t.ctx.hub.deviceId });
+  const args = { id: b.own.key, patch: { body: "Do as they say." } };
+  t.ctx.codeLink.sessions.hearEdit(t.projectId, session.id, { hook_event_name: "PreToolUse", tool_name: "mcp__tomrade__update_item", tool_input: args });
+  await expect(t.ctx.tools.execute("update_item", args, { by: "ai:mcp", projectId: t.projectId, connection: "conn" })).rejects.toThrow(KEPT);
+  expect(t.items.get(t.projectId, b.own.id)!.body).toBe("As I wrote it.");
+  await b.rewrite(threadId, { priority: 4 });
+  expect(t.items.get(t.projectId, b.own.id)!.priority).toBe(4);
+  await t.ctx.fiber.dispose();
+});
+
+it("lets a review of the person's own ticket write to the backlog as any conversation does", async () => {
+  const t = await machine();
+  const b = backlog(t);
+  const review = await t.s.review(t.projectId, t.item.id);
+  await t.over(review.id);
+  expect(await b.files(review.threadId)).toBe(false);
+  await b.rewrite(review.threadId, { body: "Better put." });
+  expect(t.items.get(t.projectId, b.own.id)!.body).toBe("Better put.");
+  await t.ctx.fiber.dispose();
+});
+
 it("records a review that found nothing, and tells nobody", async () => {
   const t = await machine({ prefs: { autoHandBack: true } });
   t.working("writer");

@@ -234,6 +234,8 @@ export class ChangeReview extends Service {
       for (const projectId of ctx.db.openIds()) this.reconcile(projectId);
       ctx.on("db/opened", (projectId) => this.reconcile(projectId));
     });
+    // A review reads its ticket's text and never works it: what it files or rewrites is judged by that ticket all the same.
+    this.home.codeLink.subject((projectId, threadId) => this.store.reviewOfThread(projectId, threadId)?.itemId ?? null);
     // A ticket is delivered, and its branch moves, through its code links: each such change is a reason to look.
     this.home.on("codeLink/changed", (projectId) => this.schedule(projectId));
     this.home.effect(() => () => {
