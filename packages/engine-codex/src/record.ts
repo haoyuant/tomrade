@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { EngineRecord, RecordSession } from "@tomradex/agent";
-import { blocksText, clipDetail, clipLine, countJsonlUsage, isMachinery, promptTitle, readAt, readJsonlRecord, sessionIdShape, toolLine, type JsonlReader, type RecordCallLine, type UsageEntry } from "@tomradex/engine-kit";
+import { agentLine, blocksText, clipDetail, clipLine, countJsonlUsage, isMachinery, promptTitle, readAt, readJsonlRecord, sessionIdShape, toolLine, type JsonlReader, type RecordCallLine, type UsageEntry } from "@tomradex/engine-kit";
 import { codexHome } from "./account.js";
 
 /** How much of a rollout's head is read for its first prompt. */
@@ -20,8 +20,7 @@ function codexRolloutLines(o: Record<string, unknown>): RecordCallLine[] {
   const p = (o.payload ?? {}) as { type?: string; role?: string; content?: { type?: string; text?: string }[]; name?: string; arguments?: string; input?: unknown; call_id?: unknown };
   const call = typeof p.call_id === "string" ? { call: p.call_id } : {};
   if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
-    const who = p.role === "user" ? "person" : "agent";
-    return (p.content ?? []).flatMap((b) => (b.text && !isMachinery(b.text) ? [{ who, text: clipLine(b.text.trim()) } as RecordCallLine] : []));
+    return (p.content ?? []).flatMap((b): RecordCallLine[] => (b.text && !isMachinery(b.text) ? [p.role === "user" ? { who: "person", text: clipLine(b.text.trim()) } : agentLine(b.text.trim())] : []));
   }
   if (p.type === "function_call" && p.name) {
     let args: unknown = {};

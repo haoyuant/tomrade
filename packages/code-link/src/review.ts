@@ -1,7 +1,7 @@
 import type { Context } from "cordis";
 import type { ItemStatus } from "@tomradex/domain";
 import { PANEL_SURFACES, type RecordLine, type RecordRead, type ThreadMessage, type ThreadSummary } from "@tomradex/agent";
-import { clipDetail, clipLine, toolLine } from "@tomradex/engine-kit";
+import { agentLine, clipDetail, clipLine, toolLine, wholeLine } from "@tomradex/engine-kit";
 import type { PrState } from "./rules.js";
 import type { CodeLinkStore, CodeLinkView, SessionCursor, SessionMark, SessionView } from "./store.js";
 import { cutFrom } from "./segments.js";
@@ -15,6 +15,12 @@ export const REVIEW_SAID_MAX = 40;
 const SAID_MAX = 512 * 1024;
 /** How long the line a search found may be, as the list quotes it. */
 const SAID_LINE = 120;
+
+/** Something an agent said, and when. */
+export interface Said {
+  at: number;
+  text: string;
+}
 
 /** What a search for words found: the conversations, and for each the line that says the words. */
 export interface ReviewSaid {
@@ -175,9 +181,9 @@ export function threadLines(messages: ThreadMessage[]): RecordLine[] {
       // The brief a Start writes is long and machine-made: the ticket's stretch says what it was about.
       if (/^(Implement|Continue|Bootstrap) [A-Z][A-Z0-9]*-\d+ — /.test(b.text)) continue;
       out.push({ who: "person", text: clipLine(b.text), at: m.at });
-    } else if (m.role === "agent" && b.type === "text") out.push({ who: "agent", text: clipLine(b.text), at: m.at });
-    else if (m.role === "agent" && b.type === "question") out.push({ who: "agent", text: clipLine(b.text), at: m.at });
-    else if (m.role === "agent" && b.type === "error") out.push({ who: "agent", text: clipLine(b.text), at: m.at });
+    } else if (m.role === "agent" && b.type === "text") out.push({ ...agentLine(b.text), at: m.at });
+    else if (m.role === "agent" && b.type === "question") out.push({ ...agentLine(b.text), at: m.at });
+    else if (m.role === "agent" && b.type === "error") out.push({ ...agentLine(b.text), at: m.at });
     else if (m.role === "agent" && b.type === "trace") {
       const args = (b.args && typeof b.args === "object" ? b.args : {}) as Record<string, unknown>;
       const input = typeof args.command === "string" ? `$ ${args.command}` : JSON.stringify(b.args ?? {}, null, 2);
@@ -304,6 +310,71 @@ export class Review {
       return lines.length ? [this.segment(c.itemId, ticketOf(c.itemId), lines)] : [];
     });
     return { row, segments, cut: false, unreadable: false, raw: false };
+  }
+
+  /**
+   * What an agent said on a ticket's current delivery, whole and by when it said it, the last thing last: each stretch
+   * between two of its steps, and the report it handed in. The line kept of a terminal session stands in where its
+   * conversation cannot be read.
+   */
+  lastWords(projectId: string, itemId: string): Said[] {
+    const { ctx, store } = this.deps;
+    const delivery = store.currentDelivery(projectId, itemId);
+    const since = delivery && delivery.sequence > 1 ? delivery.startedAt : 0;
+    // A session on several tickets names one delivery for all of them: what it said is told by its time instead.
+    const held = store.sessions(projectId, { itemId }).filter((s) => !delivery || s.delivery === delivery.sequence || s.itemIds.length > 1);
+    const out: Said[] = [];
+    // One record or one thread may be several sessions': each is read once.
+    const seen = new Set<string>();
+    for (const session of [...held, ...store.movedOn(projectId, itemId, delivery?.sequence)]) {
+      const source = this.sourceOf(projectId, session);
+      if (source) {
+        if (!seen.has(source.id)) out.push(...this.wordsOn(projectId, session, itemId, source.lines, since));
+        seen.add(source.id);
+      } else if (session.summary && session.itemIds.length === 1 && session.itemIds[0] === itemId) {
+        // The line kept of a session on several tickets may be about any of them.
+        out.push({ at: session.lastEventAt ?? session.startedAt, text: session.summary });
+      }
+    }
+    const report = ctx.items.get(projectId, itemId)?.evidence.submissions.filter((s) => s.submittedBy !== "human" && (!delivery || s.deliveryId === delivery.id)).at(-1);
+    if (report) out.push({ at: report.submittedAt, text: report.report });
+    return out.filter((w) => w.at >= since && w.text.trim()).sort((a, b) => a.at - b.at);
+  }
+
+  /**
+   * The one place a session's words are read from, never two put together: its record; for one in the background with
+   * none, its thread. Null for a terminal without a record: a thread never holds what was said in a terminal.
+   */
+  private sourceOf(projectId: string, session: SessionView): { id: string; lines: RecordLine[] } | null {
+    const record = session.externalId ? this.deps.read(projectId, session.id) : null;
+    if (record?.lines.length) return { id: `record:${session.externalId}`, lines: record.lines };
+    const agent = this.deps.ctx.get("agent");
+    if (session.mode !== "headless" || !session.threadId || !agent) return null;
+    return { id: `thread:${session.threadId}`, lines: threadLines(agent.store.messages(projectId, session.threadId)) };
+  }
+
+  /** What the agent said on this ticket in one conversation from `since` on, each stretch between two of its steps as one. */
+  private wordsOn(projectId: string, session: SessionView, itemId: string, lines: RecordLine[], since: number): Said[] {
+    const { ctx, store } = this.deps;
+    // One conversation may be several sessions, each on its own ticket: what it said on another is not about this one.
+    const rows = [session, ...(session.externalId ? store.sessions(projectId, { externalId: session.externalId }) : []), ...(session.threadId ? store.sessions(projectId, { threadId: session.threadId }) : [])];
+    const marks = [...new Map(rows.flatMap((s) => s.marks).map((m) => [`${m.itemId}:${m.at}`, m])).values()];
+    const others = rows.some((s) => [...s.itemIds, ...s.worked.map((w) => w.itemId), ...s.marks.map((m) => m.itemId)].some((id) => id !== itemId));
+    const cuts = others ? cutByTicket(lines, marks, (key) => ctx.items.getByKey(projectId, key)?.id ?? null).filter((c) => c.itemId === itemId) : [{ lines }];
+    const out: Said[] = [];
+    // A line its record did not stamp was said no earlier than the one before it.
+    let at = session.startedAt;
+    for (const cut of cuts) {
+      let open = false;
+      for (const line of cut.lines) {
+        at = line.at ?? at;
+        const text = line.who === "agent" && at >= since ? wholeLine(line).trim() : "";
+        if (text && open) out.push({ at, text: `${out.pop()!.text}\n\n${text}` });
+        else if (text) out.push({ at, text });
+        open = !!text;
+      }
+    }
+    return out;
   }
 
   /** The tickets a session worked, with what their code came to — for a running session cut by ticket. Reads no record. */

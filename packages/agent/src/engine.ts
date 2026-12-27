@@ -350,6 +350,8 @@ export interface EngineApproval {
 export interface RecordLine {
   who: "person" | "agent" | "tool";
   text: string;
+  /** What `text`, cut short with an ellipsis, leaves out of a long message. */
+  rest?: string;
   /** A tool call's whole input, and its output once the record holds it. */
   detail?: { input: string; output?: string };
   /** When the record wrote it, where the record says. */

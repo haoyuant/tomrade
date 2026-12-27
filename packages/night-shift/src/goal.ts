@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Item } from "@tomradex/domain";
-import type { Delivery } from "./brief.js";
+import { ends, type AgentWords, type Delivery } from "./brief.js";
 import type { NewTicket, Wait } from "./replan.js";
 import type { NightShift, TicketState } from "./rules.js";
 
@@ -121,11 +121,11 @@ export type GoalReply = z.output<typeof GoalReply>;
 export const goalSystem = (language: string): string =>
   [
     "You check whether an unattended run of coding agents has reached the goal a person gave it. The run has nothing left to do. Nobody is watching.",
-    "Judge only from what you are given: each ticket's state, what was seen in its delivery, its changed files, and what its agent said. An agent saying it is done is no proof. A ticket that is merged or accepted counts for what its delivery shows.",
+    "Judge only from what you are given: each ticket's state, what was seen in its delivery, its changed files, and what its agent said. An agent saying it is done, or that the tests pass, is no proof. The output of a command, copied into what it said or named as evidence in its delivery, does show what that command did, as far as it goes; when the verdict rests on such output, why says that the agent copied it. Output it said earlier, before its last work, counts as long as nothing said later speaks against it. A ticket that is merged or accepted counts for what its delivery shows.",
     "- met: true only when the material shows every part of the goal reached, with nothing left for anyone. When it does not show, it is false.",
     "- why: one to three sentences: what the verdict rests on, naming ticket keys, and when it is not met, what is missing.",
-    `- tickets: the work still missing that an agent can do alone, at most ${ROUND_TICKETS}, the ones that matter most first. Only what the goal needs: no improvements, cleanups or extras. Each has a ref (a short name used in waits), a title, a body with the outcome and its acceptance criteria (all its agent has to go on), and workType: coding, or general for a document an agent can write.`,
-    `- add: keys under OPEN TICKETS OUTSIDE THE RUN that already describe missing work an agent can do alone, the ones that matter most first; with tickets, at most ${ROUND_TICKETS} join now. Prefer them to a new ticket. Never file again what a ticket listed anywhere here covers, in other words or in smaller pieces, nor what the person cancelled, took off this run or said no to. What is done outside the run is filed anew only when the goal needs that work done again.`,
+    `- tickets: the work still missing that an agent can do alone, at most ${ROUND_TICKETS}, the ones that matter most first. Only what the goal needs: no improvements, cleanups or extras. Each has a ref (a short name used in waits), a title, a body with the outcome and its acceptance criteria (all its agent has to go on), and workType: coding, or general for a document an agent can write. Where a coding ticket has to show that a command passes, its body asks for the output in the agent's last message, never in a submitted delivery: that would wait for a person.`,
+    `- add: keys under OPEN TICKETS OUTSIDE THE RUN that already describe missing work an agent can do alone, the ones that matter most first; with tickets, at most ${ROUND_TICKETS} join now. Prefer them to a new ticket. Never file again what a ticket listed anywhere here covers, in other words or in smaller pieces, nor what the person cancelled, took off this run or said no to. Work that an agent's words propose is filed only when the goal itself needs it. What is done outside the run is filed anew only when the goal needs that work done again.`,
     "- An open ticket that waits on another starts only once that one has landed. When nobody works on the one it waits on, put both in add if an agent can do both alone; if that one is the person's, leave both out and name it under person.",
     "- waits: a ticket that truly must land after another: ticket and on are each a ref or a key. The one that waits must be in tickets or add.",
     "- person: what only a person can do for the goal, one plain line each, naming ticket keys: a decision, an account, money, a signature, a merge or an acceptance the run leaves to them, a ticket that failed or whose agent waits for an answer. Name again what earlier checks left to them and is still open. Never guess a decision that is theirs, and never file a ticket for one.",
@@ -144,7 +144,7 @@ export interface GoalTicket {
   merged: boolean;
   round: number | null;
   body: string | null;
-  said: string | null;
+  said: AgentWords | null;
   delivery: Delivery | undefined;
 }
 
@@ -160,15 +160,36 @@ const MAX_OPEN = 80;
 const MAX_CLOSED = 60;
 const cut = (text: string, length: number) => (text.length > length ? `${text.slice(0, length)}…` : text);
 
+/** An agent's words in quotes, both ends kept, no longer than `room` once quoted; empty when that is too little to say anything. */
+const quote = (text: string, room: number): string => {
+  const whole = flat(text);
+  for (let size = whole.length; size >= 40; size = Math.min(size - 1, Math.floor(size * 0.8))) {
+    const out = JSON.stringify(ends(whole, Math.floor(size / 3), Math.ceil((size * 2) / 3)).replace(/\n/g, " "));
+    if (out.length <= room) return out;
+    if (size > room) size = Math.floor(room / 0.8);
+  }
+  return whole.length < 40 && whole.length + 2 <= room ? JSON.stringify(whole) : "";
+};
+
+const MET_ORDER = { no: 0, unknown: 1, yes: 2 };
+
 const ticketText = (t: GoalTicket, room: number): string => {
   const judged = t.delivery?.judgement;
+  const seen = judged && [...judged.criteria].sort((a, b) => MET_ORDER[a.met] - MET_ORDER[b.met]).map((c) => `[${c.met}] ${flat(c.text)}${c.evidence ? ` (${flat(c.evidence)})` : ""}`).join("; ");
+  // The verdicts come before the ticket's own words, what is not met first, so a long ticket is what a tight limit cuts.
+  const head = [
+    `- ${t.key} (${t.merged ? "merged" : t.state}${t.round ? `, added in round ${t.round}` : ""}): ${cut(t.title, 200)}`,
+    ...(t.note ? [`  Standing: ${cut(flat(t.note), 300)}`] : []),
+    ...(judged ? [`  Seen in its delivery: ${cut(seen || "it states no criteria", Math.floor(room * 0.4))}`, ...(judged.unverified.length ? [`  Not shown to work: ${cut(judged.unverified.map(flat).join("; "), Math.floor(room * 0.1))}`] : [])] : [])
+  ];
+  const left = room - head.join("\n").length;
+  const last = t.said ? quote(t.said.last, Math.min(2400, Math.floor(left * 0.6))) : "";
+  const earlier = t.said?.earlier ? quote(t.said.earlier.slice(-1200), Math.min(1200, Math.floor(left * 0.25))) : "";
   const lines = [
-    `- ${t.key} (${t.merged ? "merged" : t.state}${t.round ? `, added in round ${t.round}` : ""}): ${t.title}`,
-    ...(t.note ? [`  Standing: ${flat(t.note)}`] : []),
-    // The verdicts come before the ticket's own words, so a long ticket is what a tight limit cuts.
-    ...(judged ? [`  Seen in its delivery: ${judged.criteria.map((c) => `[${c.met}] ${flat(c.text)}${c.evidence ? ` (${flat(c.evidence)})` : ""}`).join("; ") || "it states no criteria"}`, ...(judged.unverified.length ? [`  Not shown to work: ${judged.unverified.map(flat).join("; ")}`] : [])] : []),
+    ...head,
+    ...(last ? [`  Its agent said last, in its own words: ${last}`] : []),
+    ...(earlier ? [`  It said earlier, before its last work: ${earlier}`] : []),
     ...(t.delivery?.stat ? [`  Changed files: ${cut(flat(t.delivery.stat), 1200)}`] : []),
-    ...(t.said ? [`  Its agent said: ${cut(flat(t.said), 800)}`] : []),
     ...(t.body?.trim() ? [`  The ticket: ${cut(flat(t.body), 1500)}`] : [])
   ];
   return cut(lines.join("\n"), room);

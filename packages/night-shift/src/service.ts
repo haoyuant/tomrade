@@ -16,7 +16,7 @@ import type { LlmService } from "@tomradex/llm";
 import type {} from "@tomradex/settings";
 import { contract, errorMessage, localeOf } from "@tomradex/contracts";
 import { defineTool, requireProjectId } from "@tomradex/tools";
-import { HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, judgeUser, leftToPerson, renderBrief, type BriefSpend, type Delivery, type HandoverFile, type SpendLine } from "./brief.js";
+import { agentWords, HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, judgeUser, leftToPerson, renderBrief, type BriefSpend, type Delivery, type HandoverFile, type SpendLine, type AgentWords } from "./brief.js";
 import { aheadFacts } from "./digest.js";
 import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js";
 import { DEFAULT_MAX_ROUNDS, GOAL_CHARS, GoalReply, ROUND_TICKETS, atWork, concluded, goalMark, goalSystem, goalUser, newGoal, sameTitle, type ClosedTicket, type GoalAsk, type GoalCheck, type GoalPlan, type GoalVerdict } from "./goal.js";
@@ -1459,7 +1459,7 @@ export class NightShifts extends Service {
       merged: t.state === "done",
       round: t.forGoal?.round ?? null,
       body: items.get(projectId, t.itemId)?.body ?? null,
-      said: codeLink.store.sessions(projectId, { itemId: t.itemId }).sort((a, b) => b.startedAt - a.startedAt)[0]?.summary ?? null,
+      said: this.saidOn(projectId, t.itemId),
       delivery: deliveries.get(t.itemId)
     }));
     const reply = await llm.completeJson(GoalReply, { system: goalSystem(languageName(this.locale())), user: goalUser(goal, material, open, closed, this.home.agent.brief(projectId)), maxTokens: 6000, timeoutMs: PLAN_TIMEOUT_MS, signal, purpose: "night-shift", ...this.defaultAgent() });
@@ -1679,6 +1679,16 @@ export class NightShifts extends Service {
     this.home.emit("nightShift/step", view, notices, stuck);
   }
 
+  /** What a ticket's agent said, as a model may be shown it; nothing when it cannot be read, which costs no report. */
+  private saidOn(projectId: string, itemId: string): AgentWords | null {
+    try {
+      return agentWords(this.home.codeLink.review.lastWords(projectId, itemId));
+    } catch (err) {
+      this.home.logger.warn(`reading what an agent said last failed: ${errorMessage(err)}`);
+      return null;
+    }
+  }
+
   /** One model call per delivery, all at once and within one deadline, and a report that stands without any of them. */
   private async deliveries(shift: NightShiftView, signal?: AbortSignal): Promise<Map<string, Delivery>> {
     const { codeLink, items } = this.home;
@@ -1694,9 +1704,8 @@ export class NightShifts extends Service {
         let judgement: Judgement | null = ticket.judgement ?? null;
         if (!judgement && llm && worker?.ok && diff) {
           const item = items.get(shift.projectId, ticket.itemId);
-          const said = codeLink.store.sessions(shift.projectId, { itemId: ticket.itemId }).sort((a, b) => b.startedAt - a.startedAt)[0]?.summary ?? null;
           judgement = await llm
-            .completeJson(Judgement, { system: judgeSystem(languageName(this.locale())), user: judgeUser({ key: ticket.key, title: ticket.title, body: item?.body ?? null }, said, diff), maxTokens: 2000, timeoutMs: 120_000, signal: deadline, purpose: "night-shift", ...this.defaultAgent() })
+            .completeJson(Judgement, { system: judgeSystem(languageName(this.locale())), user: judgeUser({ key: ticket.key, title: ticket.title, body: item?.body ?? null }, this.saidOn(shift.projectId, ticket.itemId), diff), maxTokens: 2000, timeoutMs: 120_000, signal: deadline, purpose: "night-shift", ...this.defaultAgent() })
             .catch((err: unknown) => {
               this.home.logger.warn(`night shift report on ${ticket.key}: ${deadline.aborted ? "not judged in time" : errorMessage(err)}`);
               return null;
