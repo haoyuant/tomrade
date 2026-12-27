@@ -523,6 +523,10 @@ const run = async () => {
   check("and the title bar says so", await waitFor(`${test("titlebar-night-shift")}.title.includes('wait for your word')`), await $(`${test("titlebar-night-shift")}.title`));
   await sleep(300);
   await shot("plan-rewrite-asked");
+  ctx.items.update(project.id, press2.id, { body: `${press2.body}\n\n${"A long list of names they gave me. ".repeat(200)}\n\nLast of all.` }, "ai:mcp");
+  await ctx.nightShift.tick();
+  check("a long change is shown whole and scrolls in its own box, the answers still at hand", await waitFor(`${text("plan-change-lines")}.includes('Last of all.') && ${test("plan-change-lines")}.scrollHeight > ${test("plan-change-lines")}.clientHeight && ${test("plan-change-asked")}.getBoundingClientRect().height < innerHeight * 0.6`), await $(`[${test("plan-change-asked")}.getBoundingClientRect().height, innerHeight]`));
+  await shot("plan-rewrite-long");
   await press(test("plan-change-accept"));
   check("their yes settles it, and it stays in the run", (await waitFor(`!${test("plan-change-asked")}`)) && !ctx.codeLink.rewritten(project.id, press2.id) && planKeys().includes("Send the press note"), planKeys());
   await asksChange({ remove: [direct.created[0].key] });

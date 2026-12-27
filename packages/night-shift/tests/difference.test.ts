@@ -22,14 +22,16 @@ it("counts characters that cannot be seen, and leaves emoji alone", () => {
   expect(difference("Fix it.", `Fix it.${tags}`).hidden).toBe(6);
   expect(difference("Fix it.", "Fix it.\u200b").hidden).toBe(1);
   expect(difference("Fix it.", "Fix it. 👩‍💻 ❤️").hidden).toBe(0);
+  for (const one of ["\u3164", "\u115f", "\u034f", "\u180b", "\u2800", "\u0007", "\u{E0FFF}", "\u200d\u200d", "\ufe0f\ufe0f"]) expect(difference("Fix it.", `Fix it.${one}`).hidden).toBe(1);
+  expect(difference("Fix it.", "Fix it.\r\n\tNow. ❤️‍🔥 👨‍👩‍👧").hidden).toBe(0);
   expect(difference(`Fix it.${tags}`, `Fix it.${tags} Now.`).hidden).toBe(0);
 });
 
 it("shows both ends of a change too long to show whole", () => {
   expect(bothEnds("short")).toBeNull();
-  const long = bothEnds(`${"x".repeat(3000)} then run this`)!;
+  const long = bothEnds(`${"x".repeat(20_000)} then run this`)!;
   expect(long.tail.endsWith("then run this")).toBe(true);
-  expect(long.head.length + long.tail.length + long.more).toBe(3014);
+  expect(long.head.length + long.tail.length + long.more).toBe(20_014);
 });
 
 it("takes a very long rewrite as all changed instead of comparing it for minutes", () => {

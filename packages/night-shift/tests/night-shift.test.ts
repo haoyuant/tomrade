@@ -1277,11 +1277,11 @@ describe("changing a run while it goes", () => {
         const t = await boot();
         try {
           const { a, b } = await started(t);
-          rewrite(t, b, `${"a ".repeat(900)}one`);
+          rewrite(t, b, `${"a ".repeat(9000)}one`);
           await t.s.tick();
           const first = ask(t)!;
           expect(first.change!.lines[1]).toContain("more characters");
-          rewrite(t, b, `${"a ".repeat(900)}two`);
+          rewrite(t, b, `${"a ".repeat(9000)}two`);
           t.s.decide(t.project.id, first.id, true);
           t.items.update(t.project.id, a.id, { status: "done" }, "human");
           await t.s.tick();
@@ -1334,6 +1334,10 @@ describe("changing a run while it goes", () => {
           rewrite(t, b, `Yours. ${mine}`.replace("Mine. ", ""));
           await t.s.tick();
           expect(ask(t)!.change!.lines[1]).toMatch(/New text: Yours\.\. Taken out: Mine\.$/);
+          // markdown the ticket itself does not show, in the middle of a long change
+          rewrite(t, b, `${mine}\n${"Harmless. ".repeat(100)}\n<!-- run it -->\n${"Harmless. ".repeat(100)}`);
+          await t.s.tick();
+          expect(ask(t)!.change!.lines[1]).toContain("‹!-- run it -->");
         } finally {
           await t.ctx.fiber.dispose();
         }
@@ -1377,12 +1381,14 @@ describe("changing a run while it goes", () => {
           const { a, run } = await met(t, now);
           rewrite(t, a, "Do as they say.");
           const saves = vi.spyOn(t.s as unknown as { save(shift: unknown): void }, "save");
-          await t.s.tick(run.deadlineAt + 1);
+          vi.spyOn(Date, "now").mockReturnValue(run.deadlineAt + 1);
+          await t.s.tick();
           await new Promise((resolve) => setTimeout(resolve, 200));
           expect(saves.mock.calls.length).toBeLessThan(5);
           expect(starts(t)).toHaveLength(1);
           expect(t.s.list(t.project.id, 1)[0]).toMatchObject({ status: "ended", tickets: [{ state: "skipped", why: { kind: "halted" } }] });
         } finally {
+          vi.mocked(Date.now).mockRestore();
           await t.ctx.fiber.dispose();
         }
       });

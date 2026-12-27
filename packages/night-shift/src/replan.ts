@@ -90,13 +90,13 @@ export function excerpt(body: string): { text: string; more: number } {
   return all.length > EXCERPT ? { text: `${all.slice(0, EXCERPT).join("")}…`, more: all.length - EXCERPT } : { text: all.join(""), more: 0 };
 }
 
-/** Characters nobody sees and a model may read; the joiner emoji are made with is not one of them. */
-const HIDDEN = /(?!\u200D)[\p{Cf}\u{FE00}-\u{FE0E}\u{E0100}-\u{E01EF}]/gu;
+/** Characters nobody sees and a model may read. What emoji are joined and styled with counts only where it is piled up. */
+const HIDDEN = /(?![\u200D\uFE0F\t\n\r])[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u2800]|(?<=\u200D)[\u200D\uFE0F]|(?<=\uFE0F)\uFE0F/gu;
 const MAX_CELLS = 1_000_000;
 
 /** What a rewrite put into a description and what it took out, sentence by sentence, wherever they stand, and how many characters in it cannot be seen. */
 export function difference(was: string, now: string): { added: string; gone: string; hidden: number } {
-  const sentences = (text: string) => text.split(/(?<=[\n。！？!?；;])|(?<=\.\s)/u).map((one) => one.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const sentences = (text: string) => text.split(/(?<=[\n。！？；])|(?<=[.!?;]\s)/u).map((one) => one.replace(/\s+/g, " ").trim()).filter(Boolean);
   let [a, b] = [sentences(was), sentences(now)];
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
@@ -123,7 +123,8 @@ export function difference(was: string, now: string): { added: string; gone: str
   return { added: plain(added.join(" ")), gone: plain(gone.join(" ")), hidden: unseen(now).join("") === unseen(was).join("") ? 0 : unseen(now).length };
 }
 
-const [HEAD, TAIL] = [800, 400];
+// Long enough for nearly any ticket: what is cut may be markdown the ticket itself does not show.
+const [HEAD, TAIL] = [8000, 4000];
 
 /** Both ends of a long change, and how much between them is not shown: nothing is put last to go unseen. */
 export function bothEnds(text: string): { head: string; tail: string; more: number } | null {
