@@ -129,6 +129,25 @@ describe("the system proxy", () => {
     proxy.stop();
   });
 
+  it("takes Windows' settings for an answer only when they were read and name no PAC file", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(http, "setGlobalProxyFromEnv").mockReturnValue(() => {});
+    let answer = "PROXY 127.0.0.1:7900";
+    let settings: Record<string, string> | null = null;
+    const env: NodeJS.ProcessEnv = {};
+    const { stop } = await followSystemProxy(async () => answer, { env, windowsSettings: async () => settings });
+    answer = "";
+    for (const unknown of [null, { ProxyEnable: "0x0", AutoConfigURL: "http://127.0.0.1:7900/pac" }]) {
+      settings = unknown;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:7900");
+    }
+    settings = { ProxyEnable: "0x0" };
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(env.HTTPS_PROXY).toBeUndefined();
+    stop();
+  });
+
   it("leaves a proxy the person set in their own environment alone", async () => {
     const global = vi.spyOn(http, "setGlobalProxyFromEnv");
     const env: NodeJS.ProcessEnv = { https_proxy: "http://mine:8080" };
