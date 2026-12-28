@@ -136,7 +136,7 @@ export function StorageBlock({ projectId }: { projectId: string }) {
         </div>
         <p className="meta-txt dense stg-origin" style={{ marginTop: "var(--space-2)" }}>
           {git === "none" && t("storageBlock.originNone")}
-          {git === "dedicated" && t("storageBlock.originDedicated")}
+          {git === "dedicated" && status.data?.state !== "error" && t("storageBlock.originDedicated")}
           {git === "shared" &&
             tx("storageBlock.originShared", {
               url: <span className="num">{info.data?.origin?.url ?? t("storageBlock.noRemote")}</span>,
@@ -165,7 +165,7 @@ export function StorageBlock({ projectId }: { projectId: string }) {
         (git === "shared" ? (
           <SharedRemoteNote />
         ) : (
-          <RemoteSection projectId={projectId} bound={info.data?.remote ?? null} location={status.data?.location ?? null} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
+          <RemoteSection projectId={projectId} bound={git === "dedicated" ? (info.data?.remote ?? null) : null} location={status.data?.location ?? null} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
         ))}
 
       {/* ── what travels ──────────────────────────────────────────────── */}

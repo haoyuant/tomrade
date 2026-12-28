@@ -93,6 +93,15 @@ describe("three-way merge", () => {
     expect(merge(base, both, both).merged.tables.deliveries).toHaveLength(1);
   });
 
+  it("without a common state, takes the later row where no log speaks: a delivery closed and followed by another stays closed", () => {
+    const delivery = (sequence: number, state: string, updated_at: number) => ({ id: `a:delivery:${sequence}`, item_id: "a", sequence, state, updated_at });
+    const ours = state([item("a", 1)], { deliveries: [delivery(1, "completed", 20), delivery(2, "active", 20)] });
+    const theirs = state([item("a", 1)], { deliveries: [delivery(1, "active", 10)] });
+    const states = (merged: MergeState) => merged.tables.deliveries!.map((d) => d.state);
+    expect(states(merge(null, ours, theirs).merged)).toEqual(["completed", "active"]);
+    expect(states(merge(null, theirs, ours).merged)).toEqual(["completed", "active"]);
+  });
+
   it("commits an undo that orphans a concurrently submitted file reference and flags it", () => {
     const resource = { id: "r", role: "output", deliveryId: "d", createdAt: 1 };
     const evidence = (resources: unknown[], submissions: unknown[]) => JSON.stringify({ resources, submissions, reviews: [] });

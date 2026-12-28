@@ -3,6 +3,14 @@ import { execFile } from "node:child_process";
 /** A remote URL with any credential removed, for display and for identity. */
 export const cleanRemote = (remote: string): string => remote.replace(/\/\/[^@/]*@/, "//");
 
+/** A remote as told to a person or an agent: where it is, without a credential, a query or anything that is no address. */
+export const shownRemote = (remote: string): string =>
+  remote
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .replace(/^([a-z][a-z0-9+.-]*:\/\/)(?:.*@)?([^?#]*).*$/i, "$1$2")
+    .slice(0, 200)
+    .trim();
+
 /** Two spellings of one repository read the same: no credential, no trailing `.git`, no trailing slash. */
 export const normalizeRemote = (remote: string): string => cleanRemote(remote.trim()).replace(/\/+$/, "").replace(/\.git$/, "");
 

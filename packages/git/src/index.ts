@@ -256,11 +256,16 @@ export class GitFolder {
     return r.code === 0 ? cleanRemote(r.stdout.trim()) : null;
   }
 
-  /** Origin as the config holds it and as git reads it, which a person's `url.<base>.insteadOf` may rewrite; none without one. */
-  async originSpellings(): Promise<string[]> {
-    const held = await this.git(["config", "--get", "remote.origin.url"], { cwd: this.dir, ok: true });
-    const read = held.stdout.trim() ? await this.remoteUrl() : null;
-    return read === null ? [] : [cleanRemote(held.stdout.trim()), read];
+  /** Every address origin is fetched from or pushed to, as the config holds them: `insteadOf` may have git answer others. */
+  async originUrls(): Promise<string[]> {
+    const held = await this.git(["config", "-z", "--get-regexp", "^remote\\.origin\\.(url|pushurl)$"], { cwd: this.dir, ok: true });
+    return held.stdout.split("\0").filter(Boolean).map((line) => line.slice(line.indexOf("\n") + 1));
+  }
+
+  /** The subjects of the commits this history began with, one for each history joined into it; none before a commit. */
+  async firstSubjects(): Promise<string[]> {
+    const said = await this.git(["log", "--max-parents=0", "--format=%s", "HEAD"], { cwd: this.dir, ok: true });
+    return said.code === 0 ? said.stdout.split("\n").filter(Boolean) : [];
   }
 
   /**
