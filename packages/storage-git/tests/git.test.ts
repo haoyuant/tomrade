@@ -16,6 +16,9 @@ import storageGit from "@tomradex/storage-git";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-git-"));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
+/** Whether this disk takes two spellings in capitals for one folder. */
+const foldsCase = fs.existsSync(path.join(path.dirname(root), path.basename(root).toUpperCase()));
+
 const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
 
 let n = 0;
@@ -91,6 +94,26 @@ describe("a dedicated repository", () => {
     expect(entry.git).toBe("dedicated");
     expect(entry.remote).toEqual({ provider: "git", config: { remote, branch: "main" } });
     expect(entry.dir.startsWith(path.join(b.hubDir, "projects"))).toBe(true);
+  });
+
+  it.runIf(foldsCase)("binds a project and the Hub, and changes the remote, where the folder is recorded with other capitals than on disk", async () => {
+    const hubDir = path.join(root, `capitals-${n++}`);
+    fs.mkdirSync(hubDir);
+    const respelled = path.join(root, path.basename(hubDir).toUpperCase());
+    const bag = await fresh({ hubDir: respelled, plugins: [[Storage, QUIET], storageGit] });
+    await settle();
+    const { storage } = bag.ctx;
+    await storage.ready;
+    const dir = bag.hub.catalog.project(bag.project.id)!.dir!;
+    expect(dir.startsWith(respelled)).toBe(true);
+    for (const remote of [bareRemote(), bareRemote()]) {
+      expect((await storage.bind(bag.project.id, "git", { remote, branch: "main" })).state).toBe("synced");
+      expect(git(["ls-tree", "--name-only", "main", ".tomrade/"], remote)).toContain(".tomrade/project.json");
+    }
+    for (const remote of [bareRemote(), bareRemote()]) {
+      await storage.bindHub("git", { remote, branch: "main" });
+      expect(git(["ls-tree", "--name-only", "main"], remote)).toContain("hub.json");
+    }
   });
 
   it("brings a teammate's push in on sync, and publishes nothing when nothing changed", async () => {

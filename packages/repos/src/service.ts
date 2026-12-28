@@ -8,7 +8,7 @@ import type { Hub } from "@tomradex/hub";
 import type {} from "@tomradex/boards";
 import { InUseError, NotFoundError, repoSubfolder, type CreateRepoInput, type Repo, type RepoPatch } from "@tomradex/domain";
 import type {} from "@tomradex/ipc";
-import { GitError, GitFolder, cloneInto, gitRunner, isWorktreeRoot, type Git } from "@tomradex/git";
+import { GitError, GitFolder, cloneInto, gitRunner, isWorktreeRoot, sameFolder, type Git } from "@tomradex/git";
 import { slugOf } from "@tomradex/storage";
 import { defineTool, requireProjectId } from "@tomradex/tools";
 import { isLocalRemote, normalizeRemote, sameRepository } from "./remotes.js";
@@ -293,13 +293,10 @@ export class Repos extends Service implements ReposReader {
     const dir = path.resolve(rawDir);
     if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`${dir} is not an existing folder`);
     const g = new GitFolder(this.runGit, dir);
-    let top = await g.toplevel();
+    const top = await g.toplevel();
     const initialised = !top;
-    if (!top) {
-      await g.init("main");
-      top = fs.realpathSync(dir);
-    }
-    if (top !== fs.realpathSync(dir)) throw new Error(`${dir} is inside the repository at ${top} — choose that folder, then point the workstream at the subfolder`);
+    if (!top) await g.init("main");
+    else if (!sameFolder(top, dir)) throw new Error(`${dir} is inside the repository at ${top} — choose that folder, then point the workstream at the subfolder`);
     const committed = await this.commitUnborn(g);
     const origin = await g.remoteUrl();
     let known: Repo | undefined;

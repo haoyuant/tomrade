@@ -230,6 +230,16 @@ describe("repositories", () => {
     expect(hub.catalog.repo(normalizeRemote(code.remote))?.checkout).toBe(code.checkout);
   });
 
+  it("adds a folder chosen with other capitals than on disk, and still refuses one inside a repository", async (test) => {
+    const { repos, project } = await machine();
+    const { checkout } = codeRepo();
+    const respelled = path.join(path.dirname(checkout), path.basename(checkout).toUpperCase());
+    test.skip(!fs.existsSync(respelled), "this disk tells capitals apart");
+    expect((await repos.addFromFolder(project.id, respelled)).view.problem).toBeUndefined();
+    fs.mkdirSync(path.join(checkout, "deeper"));
+    await expect(repos.addFromFolder(project.id, path.join(respelled, "deeper"))).rejects.toThrow(/is inside the repository/);
+  });
+
   it("adds a folder with no remote as a local repository, and takes the origin it gains later", async () => {
     const { repos, boards, project, board } = await machine();
     const folder = path.join(root, `local-app-${n++}`);

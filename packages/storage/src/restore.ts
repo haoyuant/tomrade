@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { RemoteRef } from "@tomradex/hub";
-import { GitFolder, cleanRemote, cloneBranch, probeUrl, type Git } from "@tomradex/git";
+import { GitFolder, cleanRemote, cloneBranch, probeUrl, sameFolder, type Git } from "@tomradex/git";
 import type { HubManifest, HubProject } from "./hub.js";
 import { ARTIFACT_DIR, MANIFEST, projectIdOf, readClone, type ProjectState } from "./state.js";
 import type { RemoteTarget, StorageProvider } from "./types.js";
@@ -331,7 +331,7 @@ export class Restorer {
   private async holds(dir: string, url: string): Promise<boolean> {
     const g = new GitFolder(this.host.git, dir);
     const top = await g.toplevel().catch(() => null);
-    if (!top || top !== fs.realpathSync(dir)) return false;
+    if (!top || !sameFolder(top, dir)) return false;
     const origin = await g.remoteUrl().catch(() => null);
     return origin !== null && sameRemote(origin, url);
   }

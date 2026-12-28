@@ -153,6 +153,26 @@ describe("restoring the projects the Hub names", () => {
     expect(b.items.list({ projectId: a.project.id }).map((i) => i.title)).toEqual(["Published late"]);
   });
 
+  it("knows a copy already on disk for the remote's when the Hub's folder is spelled with other capitals", async (test) => {
+    const a = await machine("a");
+    const remote = bareRemote();
+    a.items.create({ title: "Already here", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+
+    const hubDir = path.join(root, `capitals-${n++}`);
+    const copy = path.join(hubDir, "projects", "kept");
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    const respelled = path.join(root, path.basename(hubDir).toUpperCase());
+    test.skip(!fs.existsSync(respelled), "this disk tells capitals apart");
+    git(["clone", "-q", remote, copy], root);
+    const b = await fresh({ hubDir: respelled, plugins: [[Storage, QUIET], storageGit] });
+    await settle();
+    await b.ctx.storage.ready;
+    names(respelled, record(a.project.id, { remote: viaGit(remote) }));
+    expect(await b.ctx.storage.attachAll()).toEqual([a.project.id]);
+    expect(b.hub.catalog.project(a.project.id)).toMatchObject({ git: "dedicated", dir: path.join(respelled, "projects", "kept") });
+  });
+
   it("adopts a copy already on disk instead of cloning again, and settles it with the remote", async () => {
     const a = await machine("disk-a");
     const remote = bareRemote();
