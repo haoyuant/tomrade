@@ -8,6 +8,7 @@ import { agoLabel } from "~/lib/domain";
 import { useI18n, type MessageKey } from "~/lib/i18n";
 import {
   useBindStorage,
+  useClaimRepository,
   useRebuildStorage,
   useSetAutoCommit,
   useSetExports,
@@ -143,6 +144,7 @@ export function StorageBlock({ projectId }: { projectId: string }) {
               branch: <span className="num">{info.data?.origin?.branch ?? "—"}</span>
             })}
         </p>
+        {info.data?.claimable && <ClaimRepository projectId={projectId} disabled={busy} />}
         {git === "shared" && (
           <div className="cfg-row" style={{ marginTop: "var(--space-2)" }}>
             <Icon name="i-pen" size={15} style={{ color: info.data?.autoCommit ? "var(--accent)" : "var(--meta)" }} />
@@ -244,6 +246,38 @@ export function StorageBlock({ projectId }: { projectId: string }) {
             <p style={{ fontSize: 14, lineHeight: "var(--leading-dense)", color: "var(--fg-2)" }}>{t("storageBlock.divergedWarning")}</p>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** Nothing tells whose the folder's repository is, so the person does; it is spelled out first, for everything in it goes along. */
+function ClaimRepository({ projectId, disabled }: { projectId: string; disabled: boolean }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const claim = useClaimRepository(projectId);
+  const [asking, setAsking] = useState(false);
+  if (!asking)
+    return (
+      <button type="button" className="btn btn-ghost stg-claim" style={{ marginTop: "var(--space-2)" }} disabled={disabled} onClick={() => setAsking(true)}>
+        {t("storageBlock.claim")}
+      </button>
+    );
+  return (
+    <div className="stg-claiming" style={{ marginTop: "var(--space-2)" }}>
+      <p className="meta-txt dense">{t("storageBlock.claimConfirm")}</p>
+      <div className="row" style={{ gap: "var(--space-2)", marginTop: "var(--space-2)", flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className="btn btn-secondary stg-claim-yes"
+          disabled={disabled || claim.isPending}
+          onClick={() => claim.mutate(undefined, { onSettled: () => setAsking(false), onError: (error) => toast({ body: message(error) }) })}
+        >
+          {claim.isPending ? t("storageBlock.claiming") : t("storageBlock.claimYes")}
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={claim.isPending} onClick={() => setAsking(false)}>
+          {t("storageBlock.cancel")}
+        </button>
       </div>
     </div>
   );

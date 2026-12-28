@@ -258,38 +258,37 @@ export class GitFolder {
 
   /**
    * What the repository's own config says about whose it is: every address origin is fetched from or pushed to, as held
-   * there (`insteadOf` may have git answer others), whether it has other remotes, and what `claim` wrote.
+   * there (`insteadOf` may have git answer others), and the project `mark` wrote, unless it was written in another folder.
    */
-  async ownership(): Promise<{ origin: string[]; others: boolean; project: string | null; remote: string | null }> {
-    const held = await this.git(["config", "-z", "--get-regexp", "^(remote\\..*\\.(url|pushurl)|tomrade\\.(project|remote))$"], { cwd: this.dir, ok: true });
-    const out = { origin: [] as string[], others: false, project: null as string | null, remote: null as string | null };
+  async ownership(): Promise<{ origin: string[]; project: string | null }> {
+    const held = await this.git(["config", "-z", "--get-regexp", "^(remote\\.origin\\.(url|pushurl)|tomrade\\.(project|folder))$"], { cwd: this.dir, ok: true });
+    const origin: string[] = [];
+    let project: string | null = null;
+    let folder: string | null = null;
     for (const line of held.stdout.split("\0").filter(Boolean)) {
       const at = line.indexOf("\n");
       const [key, value] = at < 0 ? [line, ""] : [line.slice(0, at), line.slice(at + 1)];
-      if (key === "tomrade.project") out.project = value;
-      else if (key === "tomrade.remote") out.remote = value;
-      else if (/^remote\.origin\.(url|pushurl)$/.test(key)) out.origin.push(value);
-      else out.others = true;
+      if (key === "tomrade.project") project = value;
+      else if (key === "tomrade.folder") folder = value;
+      else origin.push(value);
     }
-    return out;
+    return { origin, project: folder !== null && sameFolder(folder, this.dir) ? project : null };
   }
 
-  /** Written into this repository's config, which no copy of its files, clone or merge carries along. */
-  async claim(project: string, remote: string | null): Promise<void> {
+  /** Mark this repository as a project's own, in its config: no clone or merge carries that along, and a copy of the whole folder is told by the folder. */
+  async mark(project: string): Promise<void> {
+    await this.git(["config", "--local", "tomrade.folder", fs.realpathSync(this.dir)], { cwd: this.dir });
     await this.git(["config", "--local", "tomrade.project", project], { cwd: this.dir });
-    if (remote) await this.git(["config", "--local", "tomrade.remote", cleanRemote(remote)], { cwd: this.dir });
+  }
+
+  async unmark(): Promise<void> {
+    await this.git(["config", "--local", "--remove-section", "tomrade"], { cwd: this.dir, ok: true });
   }
 
   /** The address git reaches for a remote written this way, after a person's `url.<base>.insteadOf`. */
   async reached(url: string): Promise<string> {
-    const said = await this.git(["ls-remote", "--get-url", url], { cwd: this.dir, ok: true });
+    const said = await this.git(["ls-remote", "--get-url", "--", url], { cwd: this.dir, ok: true });
     return said.code === 0 ? said.stdout.trim() : url;
-  }
-
-  /** The subjects of the commits this history began with, one for each history joined into it; none before a commit. */
-  async firstSubjects(): Promise<string[]> {
-    const said = await this.git(["log", "--max-parents=0", "--format=%s", "HEAD"], { cwd: this.dir, ok: true });
-    return said.code === 0 ? said.stdout.split("\n").filter(Boolean) : [];
   }
 
   /**
@@ -379,11 +378,6 @@ export class GitFolder {
   async tip(branch: string, name = "origin"): Promise<string | null> {
     const r = await this.git(["rev-parse", "-q", "--verify", `refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;
-  }
-
-  /** Whether anything is committed here. */
-  async hasCommits(): Promise<boolean> {
-    return (await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: this.dir, ok: true })).code === 0;
   }
 
   /** `ok`: an unreachable remote is an answer, not a failure. With `onStderr`, git reports its progress there. */

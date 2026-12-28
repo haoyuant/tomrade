@@ -29,6 +29,15 @@ export function useSetFolder(projectId: string) {
   });
 }
 
+/** The person's word that the folder's repository is the project's own. */
+export function useClaimRepository(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => invoke("storage.claim", projectId),
+    onSettled: () => invalidateProject(qc, projectId)
+  });
+}
+
 export function useSetAutoCommit(projectId: string) {
   const qc = useQueryClient();
   return useMutation({

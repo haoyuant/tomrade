@@ -209,8 +209,6 @@ export class Storage extends Service implements StorageReader {
   private digests = new LocalDigests();
   /** The last reason a project's folder was not read or written, so the log says it once rather than on every try. */
   private gaveUpWhy = new Map<string, string>();
-  /** Repositories this run has marked as their project's own. */
-  private claimed = new Set<string>();
   private closing = false;
   private hubBackend: HubBackend | null = null;
   private restorer!: Restorer;
@@ -283,6 +281,7 @@ export class Storage extends Service implements StorageReader {
       ctx.ipc.handle("storage.status", (projectId) => ctx.storage.statusFor(projectId));
       ctx.ipc.handle("storage.attention", (projectId) => ctx.storage.attentionViews(projectId));
       ctx.ipc.handle("storage.setFolder", (projectId, dir) => ctx.storage.setFolder(projectId, dir));
+      ctx.ipc.handle("storage.claim", (projectId) => ctx.storage.claim(projectId));
       ctx.ipc.handle("storage.setAutoCommit", (projectId, on) => ctx.storage.setAutoCommit(projectId, on));
       ctx.ipc.handle("storage.setExports", (projectId, namespaces) => ctx.storage.setExports(projectId, namespaces));
       ctx.ipc.handle("storage.bind", (projectId, providerId, config) => ctx.storage.bind(projectId, providerId, config));
@@ -745,25 +744,19 @@ export class Storage extends Service implements StorageReader {
   }
 
   /**
-   * Whether the repository in a project's folder is the project's own, which no mark in `.tomrade` tells: that can be
-   * copied, and another repository can take the folder's place. Its origin is the project's `remote`. Without an origin,
-   * or while the remote's provider is not here to say where that is, what `claim` wrote into the repository tells. One
-   * made before there was a claim is known, in the folder the project is in, by a history Tomrade began.
+   * What tells that the repository in `dir` is the project's own, to be committed and pushed whole; null when nothing
+   * does, and only a person can say (`claim`). Nothing under `.tomrade` tells, nor the history: both can be copied or merged
+   * into a person's own. The mark does, and in the folder the project is in already, an origin that is its remote. Any
+   * address of origin that is not its remote speaks against both.
    */
-  private async isOwn(projectId: string, dir: string, remote: RemoteRef | null): Promise<boolean> {
+  private async ownBy(entry: CatalogProject, dir: string): Promise<"mark" | "origin" | null> {
     const g = this.git(dir);
-    if ((await g.origin(true)) === "shared") return false;
-    const { origin, others, project, remote: claimed } = await g.ownership();
-    const url = await this.urlOf(remote);
-    if (origin.length && (url || !remote)) return url !== null && this.isOrigin(g, origin, url);
-    if (project !== null) return project === projectId && (!origin.length || (claimed !== null && (await this.isOrigin(g, origin, claimed))));
-    // The folder the project is in, or was in before a person moved it here.
-    const known = this.mustEntry(projectId).dir;
-    if (!known || (fs.existsSync(known) && !sameFolder(known, dir))) return false;
-    // Nothing committed yet: a first commit that failed.
-    if (!(await g.hasCommits())) return hasArtifact(dir);
-    const manifest = others ? null : await g.show("HEAD", `${ARTIFACT_DIR}/${MANIFEST}`);
-    return manifest !== null && projectInManifest(manifest) === projectId && (await g.firstSubjects()).some((subject) => subject.startsWith(COMMIT_PREFIX));
+    if ((await g.origin(true)) !== "dedicated") return null;
+    const { origin, project } = await g.ownership();
+    const url = origin.length ? await this.urlOf(entry.remote) : null;
+    if (url !== null && !(await this.isOrigin(g, origin, url))) return null;
+    if (project === entry.id) return "mark";
+    return url !== null && entry.git === "dedicated" && !!entry.dir && sameFolder(entry.dir, dir) ? "origin" : null;
   }
 
   /** Where the project's remote is; null without one, and while its provider is not here to say. */
@@ -783,25 +776,45 @@ export class Storage extends Service implements StorageReader {
     return (await sameRepository(spelling, url)) || (await sameRepository(await g.reached(spelling), url));
   }
 
-  /** Mark a repository just found to be the project's own, once a run. */
-  private async claim(projectId: string, dir: string, remote: RemoteRef | null): Promise<void> {
-    const url = await this.urlOf(remote);
-    const key = JSON.stringify([projectId, dir, url]);
-    if (this.claimed.has(key)) return;
-    await this.git(dir).claim(projectId, url);
-    this.claimed.add(key);
+  private async mark(projectId: string, dir: string): Promise<void> {
+    await bestEffort(this.git(dir).mark(projectId), this.home.logger, `marking the repository of ${projectId}`);
   }
 
   /** What to do about a repository in the project's folder that is not its own, for its status and for a refusal. */
-  private async notOwn(dir: string, remote: RemoteRef | null): Promise<string> {
+  private async notOwn(entry: CatalogProject, dir: string): Promise<string> {
     const w = STORAGE_WORDS(localeOf(this.home));
     const g = this.git(dir);
-    const { origin } = await g.ownership();
-    if (!origin.length) return w("personsLocalRepository");
-    const url = await this.urlOf(remote);
-    const strays: string[] = [];
-    for (const each of origin) if (!url || !(await this.reaches(g, each, url))) strays.push(each);
-    return w(strays.length < origin.length ? "strayAddress" : "personsRepository", { origin: shownRemote(strays[0] ?? origin[0]!) });
+    const { origin, project } = await g.ownership();
+    if (project !== entry.id) return w("unclaimedRepository");
+    const url = await this.urlOf(entry.remote);
+    for (const each of origin) if (!url || !(await this.reaches(g, each, url))) return w("otherOrigin", { origin: shownRemote(each) });
+    return w("unclaimedRepository");
+  }
+
+  /** A repository that begins in the project's folder and that nothing says is its own: a person can say so. */
+  private async claimable(entry: CatalogProject): Promise<boolean> {
+    if (!entry.dir || !fs.existsSync(entry.dir)) return false;
+    try {
+      const g = this.git(entry.dir);
+      if ((await g.origin(true)) !== "dedicated") return false;
+      return entry.git !== "dedicated" || ((await g.ownership()).project !== entry.id && (await this.ownBy(entry, entry.dir)) === null);
+    } catch {
+      return false;
+    }
+  }
+
+  /** The person says the repository in the project's folder is the project's own: from now on it is committed and pushed whole. */
+  async claim(projectId: string): Promise<StorageInfo> {
+    const { dir } = this.mustEntry(projectId);
+    if (!dir) throw new HubUnconfiguredError();
+    if ((await this.git(dir).origin(true)) !== "dedicated") throw new SharedCheckoutError(dir);
+    await this.git(dir).mark(projectId);
+    this.hub.catalog.patchProject(projectId, { git: "dedicated" });
+    this.pushFailed.delete(projectId);
+    this.scheduleHubWrite();
+    await this.publish(projectId, "claim");
+    this.notify(projectId);
+    return this.info(projectId);
   }
 
   async info(projectId: string): Promise<StorageInfo> {
@@ -824,6 +837,7 @@ export class Storage extends Service implements StorageReader {
       autoCommit: entry.autoCommit,
       exports: entry.exports,
       exportable: this.exportable(),
+      claimable: await this.claimable(entry),
       visibility: entry.git === "dedicated" && entry.remote ? entry.visibility : null,
       logWindowDays: DEFAULT_LOG_WINDOW_DAYS
     };
@@ -1110,8 +1124,9 @@ export class Storage extends Service implements StorageReader {
    * remote moved since the fetch goes again once, after taking that news, rather than waiting for the next sweep.
    */
   private async pushDedicated(projectId: string, entry: CatalogProject, summary: string, again = false): Promise<boolean> {
-    if (!(await this.isOwn(projectId, entry.dir!, entry.remote))) return false;
-    await this.claim(projectId, entry.dir!, entry.remote);
+    const own = await this.ownBy(entry, entry.dir!);
+    if (!own) return false;
+    if (own === "origin") await this.mark(projectId, entry.dir!);
     const g = this.git(entry.dir!);
     const recorder = this.recorders.get(projectId);
     recorder?.step("saving");
@@ -1164,7 +1179,7 @@ export class Storage extends Service implements StorageReader {
    * it, so a quit never waits on a fetch or a merge.
    */
   private async pushOnLeaving(projectId: string, entry: CatalogProject, summary: string): Promise<boolean> {
-    if (!(await this.isOwn(projectId, entry.dir!, entry.remote))) return false;
+    if (!(await this.ownBy(entry, entry.dir!))) return false;
     const g = this.git(entry.dir!);
     const committed = await g.commit(summary);
     const remote = await this.remoteOf(entry);
@@ -1413,7 +1428,7 @@ export class Storage extends Service implements StorageReader {
   private async refreshInTurn(projectId: string): Promise<void> {
     const entry = this.entry(projectId);
     if (!entry?.dir || !fs.existsSync(entry.dir)) return;
-    if (entry.git === "dedicated" && entry.remote && (await this.isOwn(projectId, entry.dir, entry.remote))) {
+    if (entry.git === "dedicated" && entry.remote && (await this.ownBy(entry, entry.dir))) {
       const remote = await this.remoteOf(entry);
       if (remote) {
         const g = this.git(entry.dir);
@@ -1635,7 +1650,7 @@ export class Storage extends Service implements StorageReader {
     let transport: { state: SyncState; detail?: string } = { state: "synced" };
     if (entry.git === "dedicated") {
       try {
-        if (!(await this.isOwn(projectId, entry.dir, entry.remote))) return this.remember(projectId, { state: "error", location, detail: await this.notOwn(entry.dir, entry.remote), lastSyncAt: entry.lastSyncAt });
+        if (!(await this.ownBy(entry, entry.dir))) return this.remember(projectId, { state: "error", location, detail: await this.notOwn(entry, entry.dir), lastSyncAt: entry.lastSyncAt });
         const remote = await this.remoteOf(entry);
         if (remote) {
           location = `${shownRemote(remote.url).replace(/^https?:\/\//, "").replace(/\.git$/, "")} · ${remote.branch}`;
@@ -1679,11 +1694,8 @@ export class Storage extends Service implements StorageReader {
   async setFolder(projectId: string, rawDir: string): Promise<StorageInfo> {
     const entry = this.mustEntry(projectId);
     const dir = path.resolve(rawDir);
-    const taken = async (git: GitOrigin) => git === "dedicated" && !(await this.isOwn(projectId, dir, entry.remote).catch((error) => {
-      if (error instanceof GitMissingError) return true; // nothing can be committed without git
-      throw error;
-    }));
-    if (entry.dir && path.resolve(entry.dir) === dir && !this.lost(entry) && !(await taken(entry.git))) return this.info(projectId);
+    const own = async () => (await this.ownBy(entry, dir).catch(() => "origin")) !== null; // without git nothing is committed
+    if (entry.dir && path.resolve(entry.dir) === dir && !this.lost(entry) && (entry.git !== "dedicated" || (await own()))) return this.info(projectId);
     if (hasArtifact(dir)) {
       const { state, problem } = this.readFolder(dir);
       if (problem) throw new Error(problem.detail);
@@ -1691,10 +1703,12 @@ export class Storage extends Service implements StorageReader {
     }
     fs.mkdirSync(dir, { recursive: true });
     this.unwatch(projectId);
-    // Only the folder it is in now keeps the entry's word: a repository elsewhere is somebody's, and is never committed or pushed whole.
-    const marked = hasArtifact(dir) ? this.readFolder(dir).state?.manifest.repo === "dedicated" : entry.git === "dedicated" && !!entry.dir && sameFolder(entry.dir, dir);
-    const found = await this.detectOrigin(dir, marked);
-    const git = (await taken(found)) ? "shared" : found;
+    // A repository that is not known for the project's own is somebody's, and is never committed or pushed whole.
+    const found = await this.detectOrigin(dir, true);
+    const git = found === "dedicated" && !(await own()) ? "shared" : found;
+    this.pushFailed.delete(projectId);
+    // Left, or taken back by the person: coming here again asks them again.
+    if (entry.dir && fs.existsSync(entry.dir) && (git === "shared" || !sameFolder(entry.dir, dir))) await bestEffort(this.git(entry.dir).unmark(), this.home.logger, `unmarking the repository of ${projectId}`);
     // A folder without the project is claimed afresh: nothing published there yet.
     this.hub.catalog.patchProject(projectId, { dir, git, exports: git === "shared" ? [] : entry.exports, ...(hasArtifact(dir) ? {} : { lastPublishedDigest: null }) });
     this.scheduleHubWrite();
@@ -1729,24 +1743,32 @@ export class Storage extends Service implements StorageReader {
     const provider = this.get(providerId);
     const config = provider.configSchema.parse(rawConfig) as Record<string, unknown>;
     const target = await provider.toRemote(config);
-    const origin = await this.detectOrigin(entry.dir, entry.git === "dedicated");
-    if (origin === "shared") throw new SharedCheckoutError(entry.dir);
-    const g = this.git(entry.dir);
-    // Naming the repository's own origin says it is the project's; any other would be written over a person's.
-    if (origin === "dedicated" && !(await this.isOwn(projectId, entry.dir, entry.remote)) && !(await this.isOrigin(g, (await g.ownership()).origin, target.url))) throw new Error(await this.notOwn(entry.dir, entry.remote));
-    if (origin === "none") await g.init(target.branch);
+    const { dir } = entry;
+    const g = this.git(dir);
+    const found = await this.detectOrigin(dir, true);
+    if (found === "none") {
+      await g.init(target.branch);
+      await g.mark(projectId);
+      this.hub.catalog.patchProject(projectId, { git: "dedicated" });
+    } else {
+      const { origin, project } = await g.ownership();
+      const own = await this.ownBy(entry, dir);
+      if (found === "shared" || (entry.git === "shared" && project !== projectId)) throw new SharedCheckoutError(dir);
+      // An origin nobody named for the project is not written over.
+      const free = !origin.length || (own !== null && entry.remote !== null) || (await this.isOrigin(g, origin, target.url));
+      if ((!own && project !== projectId) || !free) throw new Error(await this.notOwn(entry, dir));
+    }
     await provider.ensureRemote?.(config);
+    // The remote may already hold this project (a second machine binding to the same repository); one that holds another is told before anything here points at it.
+    if ((await g.probe(target.branch, target.url)) === "exists" && (await g.fetch(target.branch, target.url))) {
+      const theirs = projectInManifest((await g.show("FETCH_HEAD", `${ARTIFACT_DIR}/${MANIFEST}`)) ?? "");
+      if (theirs !== null && theirs !== projectId) throw new ForeignProjectError(projectId, theirs);
+    }
     await g.setRemote(target.url);
     this.hub.catalog.patchProject(projectId, { git: "dedicated", remote: { provider: providerId, config }, visibility: null, visibilityAt: null });
     this.scheduleHubWrite();
     await this.checkVisibility(projectId, true);
-    // The remote may already hold this project (a second machine binding to the same repository).
     if ((await g.probe(target.branch)) === "exists" && (await g.fetch(target.branch))) {
-      const theirs = projectInManifest((await g.show(`origin/${target.branch}`, `${ARTIFACT_DIR}/${MANIFEST}`)) ?? "");
-      if (theirs !== null && theirs !== projectId) {
-        this.hub.catalog.patchProject(projectId, { remote: null, visibility: null, visibilityAt: null });
-        throw new ForeignProjectError(projectId, theirs);
-      }
       const counts = await g.aheadBehind(target.branch);
       // What was written while nothing was committed here would stand in its way; committed, the publish below merges it.
       if (counts && counts.behind > 0 && counts.ahead === 0 && !(await g.commit(`${COMMIT_PREFIX}bind`))) {
@@ -1763,7 +1785,15 @@ export class Storage extends Service implements StorageReader {
   async unbind(projectId: string): Promise<StorageInfo> {
     const entry = this.mustEntry(projectId);
     const { dir, remote } = entry;
-    if (dir && entry.git === "dedicated") await bestEffort(this.isOwn(projectId, dir, remote).then((own) => (own ? this.git(dir).removeRemote() : undefined)), this.home.logger, `removing the remote of ${projectId}`);
+    if (dir && entry.git === "dedicated") {
+      // Marked first: without its origin, an older repository would have nothing left that tells.
+      const forget = async () => {
+        const own = await this.ownBy(entry, dir);
+        if (own === "origin") await this.git(dir).mark(projectId);
+        if (own && remote) await this.git(dir).removeRemote();
+      };
+      await bestEffort(forget(), this.home.logger, `removing the remote of ${projectId}`);
+    }
     this.hub.catalog.patchProject(projectId, { remote: null, visibility: null, visibilityAt: null });
     this.lastState.delete(projectId);
     this.scheduleHubWrite();
@@ -1788,7 +1818,8 @@ export class Storage extends Service implements StorageReader {
       pool.remove(projectId);
       throw error;
     }
-    const git = await this.detectOrigin(dir, state.manifest.repo === "dedicated");
+    // A repository somebody else put there is theirs until they say otherwise, whatever the folder says of itself.
+    const git = await this.detectOrigin(dir, (await this.git(dir).ownership().catch(() => null))?.project === projectId);
     const digest = state.manifest.snapshot?.digest ?? digestState(state);
     this.hub.catalog.upsertProject({
       id: projectId,
@@ -1964,7 +1995,7 @@ export class Storage extends Service implements StorageReader {
     if (remote) Object.assign(patch, { git: "dedicated", remote });
     if (how.withheld?.length) patch.withheld = how.withheld;
     if (Object.keys(patch).length) this.hub.catalog.patchProject(projectId, patch);
-    if (remote) await bestEffort(this.claim(projectId, dir, remote), this.home.logger, `marking the repository of ${projectId}`);
+    if (remote) await this.mark(projectId, dir);
     if (remote) this.scheduleHubWrite();
     // A copy that was already on disk may be behind its remote, or ahead of it.
     if (how.found && remote) await this.sync(projectId).catch((e) => this.warn(projectId, e));
@@ -2109,7 +2140,7 @@ export class Storage extends Service implements StorageReader {
     if (!entry?.dir || entry.git !== "dedicated") return Promise.resolve();
     const dir = entry.dir;
     return this.inTurn(projectId, async () => {
-      if ((await this.isOwn(projectId, dir, entry.remote).catch(() => false)) && (await clearStaleIndexLock(dir))) this.home.logger.warn(`storage: ${projectId}: removed a stale git index.lock`);
+      if ((await this.ownBy(entry, dir).catch(() => null)) && (await clearStaleIndexLock(dir))) this.home.logger.warn(`storage: ${projectId}: removed a stale git index.lock`);
     });
   }
 

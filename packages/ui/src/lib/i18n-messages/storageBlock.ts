@@ -11,6 +11,10 @@ export const storageBlock = {
     originDedicated: "Tomrade's own repository — it commits and pushes for you.",
     originShared: "Inside your repository {{url}} · {{branch}} — Tomrade writes .tomrade here and never pushes; your own git carries it.",
     noRemote: "(no origin)",
+    claim: "This repository is the project's own…",
+    claimConfirm: "Tomrade will commit and push everything in this folder, not only .tomrade: files you have not committed too. Do this only if the folder is for this project alone.",
+    claimYes: "Commit and push the whole folder",
+    claiming: "Confirming…",
     autoCommitLabel: "Commit .tomrade after each change",
     autoCommitAria: "Commit the .tomrade subtree after publishing",
 
@@ -84,6 +88,10 @@ export const storageBlock = {
     originDedicated: "Tomrade 自己的仓库——由它替你提交和推送。",
     originShared: "在你的代码仓库里 {{url}} · {{branch}}——Tomrade 只在这里写入 .tomrade，从不推送；由你自己的 git 带走。",
     noRemote: "（没有 origin）",
+    claim: "这个仓库专门用于这个项目…",
+    claimConfirm: "Tomrade 会提交并推送这个文件夹里的所有内容，不只是 .tomrade，也包括你还没有提交的文件。只有这个文件夹专门用于这个项目时才这样做。",
+    claimYes: "提交并推送整个文件夹",
+    claiming: "正在确认…",
     autoCommitLabel: "每次变更后提交 .tomrade",
     autoCommitAria: "发布后提交 .tomrade 子树",
 

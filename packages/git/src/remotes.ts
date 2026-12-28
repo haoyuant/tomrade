@@ -20,10 +20,11 @@ const addressOf = (text: string): string => {
     // A password with a "/" in it, which ends the authority early.
     return /:(?!\d*$)/.test(authority.replace(/^\[[^\]]*\]/, "")) ? `${scheme}${path.slice(path.lastIndexOf("@") + 1)}` : `${scheme}${authority}${path}`;
   }
-  const scp = /^(?:([^/@:]+)(?::[^/@]*)?@)?([^/@:]{2,}:(?![/:]).*)$/.exec(text);
-  if (scp) return `${scp[1] === "git" ? "git@" : ""}${scp[2]}`;
-  // Any other scheme or a remote helper: which part of it is secret is not known.
-  return /^[a-z][a-z0-9+.-]+:/i.test(text) ? `${text.slice(0, text.indexOf(":"))}:…` : text;
+  // A remote helper, or a scheme written wrong: which part of it is secret is not known.
+  const odd = /^(?:(?:https?|ssh|git|ftps?|file):|[a-z][a-z0-9+.-]*::)/i.exec(text);
+  if (odd) return `${odd[0].replace(/:+$/, "")}:…`;
+  const scp = /^(?:([^/@:]+)(?::[^/@]*)?@)?([^/@:]{2,}:.*)$/.exec(text);
+  return scp ? `${scp[1] === "git" ? "git@" : ""}${scp[2]}` : text;
 };
 
 /** Two spellings of one repository read the same: no credential, no trailing `.git`, no trailing slash. */

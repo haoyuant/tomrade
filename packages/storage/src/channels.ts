@@ -18,6 +18,8 @@ declare module "@tomradex/ipc" {
     "storage.attention": (projectId: string) => AttentionView[];
     /** Re-point the project at a folder: empty → written; holding this project → adopted; holding another → refused. */
     "storage.setFolder": (projectId: string, dir: string) => StorageInfo;
+    /** The person says the repository in the project's folder is the project's own, to be committed and pushed whole. */
+    "storage.claim": (projectId: string) => StorageInfo;
     "storage.setAutoCommit": (projectId: string, on: boolean) => StorageInfo;
     "storage.setExports": (projectId: string, namespaces: string[]) => StorageInfo;
     /** Give a dedicated repository a remote and push. Refused for a shared checkout. */
