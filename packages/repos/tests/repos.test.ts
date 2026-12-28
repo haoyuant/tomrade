@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { InUseError } from "@tomradex/domain";
 import { Repos, CheckoutUnsetError, RepoPathOutsideError, normalizeRemote, sameRepository } from "@tomradex/repos";
 import { Storage } from "@tomradex/storage";
@@ -228,6 +228,35 @@ describe("repositories", () => {
     const fresh = await repos.addFromFolder(project.id, code.checkout);
     expect(fresh).toMatchObject({ local: false, existing: false, repo: { remote: normalizeRemote(code.remote), name: path.basename(code.remote, ".git"), defaultBranch: "main" } });
     expect(hub.catalog.repo(normalizeRemote(code.remote))?.checkout).toBe(code.checkout);
+  });
+
+  it("adds a folder chosen with other capitals than on disk, and still refuses one inside a repository", async (test) => {
+    const { repos, project } = await machine();
+    const { checkout } = codeRepo();
+    const respelled = path.join(path.dirname(checkout), path.basename(checkout).toUpperCase());
+    test.skip(!fs.existsSync(respelled), "this disk tells capitals apart");
+    expect((await repos.addFromFolder(project.id, respelled)).view.problem).toBeUndefined();
+    fs.mkdirSync(path.join(checkout, "deeper"));
+    await expect(repos.addFromFolder(project.id, path.join(respelled, "deeper"))).rejects.toThrow(/is inside the repository/);
+  });
+
+  it("adds a local repository once however its folder is spelled, and looks for no path another machine wrote", async () => {
+    const { repos, project } = await machine();
+    const elsewhere = path.join(root, `elsewhere-${n++}`);
+    repos.create({ projectId: project.id, remote: elsewhere });
+    const folder = path.join(root, `local-once-${n++}`);
+    fs.mkdirSync(folder);
+    const added = await repos.addFromFolder(project.id, folder);
+    const link = path.join(root, `link-${n++}`);
+    fs.symlinkSync(folder, link, "junction");
+    const respelled = path.join(root, path.basename(folder).toUpperCase());
+    const looked = vi.spyOn(fs.realpathSync, "native");
+    for (const spelling of [folder, link, ...(fs.existsSync(respelled) ? [respelled] : [])]) {
+      expect(await repos.addFromFolder(project.id, spelling)).toMatchObject({ existing: true, repo: { id: added.repo.id } });
+    }
+    expect(looked.mock.calls.length).toBeGreaterThan(0);
+    expect(looked.mock.calls.flat()).not.toContain(elsewhere);
+    looked.mockRestore();
   });
 
   it("adds a folder with no remote as a local repository, and takes the origin it gains later", async () => {

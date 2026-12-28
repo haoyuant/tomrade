@@ -12,7 +12,7 @@ import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/projects";
 import type {} from "@tomradex/write";
 import type {} from "./channels.js";
-import { GitFolder, GitMissingError, SyncRecorder, clearStaleIndexLock, cleanRemote, gitRunner, type Git, type GitCredential, type PushResult, type SyncTrace } from "@tomradex/git";
+import { GitFolder, GitMissingError, SyncRecorder, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, type Git, type GitCredential, type PushResult, type SyncTrace } from "@tomradex/git";
 import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, readHubManifest, sameHubProject, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
 import { CORE_RULES, evidenceAttention, mergeStates, type Attention, type ConflictNote, type LogOp, type MergeState, type Renumbered, type TableRule } from "./merge.js";
@@ -1612,7 +1612,8 @@ export class Storage extends Service implements StorageReader {
     }
     fs.mkdirSync(dir, { recursive: true });
     this.unwatch(projectId);
-    const marked = hasArtifact(dir) ? this.readFolder(dir).state?.manifest.repo === "dedicated" : entry.git === "dedicated";
+    // Only the folder it is in now keeps the entry's word: a repository elsewhere is somebody's, and is never committed or pushed whole.
+    const marked = hasArtifact(dir) ? this.readFolder(dir).state?.manifest.repo === "dedicated" : entry.git === "dedicated" && !!entry.dir && sameFolder(entry.dir, dir);
     const git = await this.detectOrigin(dir, marked);
     // A folder without the project is claimed afresh: nothing published there yet.
     this.hub.catalog.patchProject(projectId, { dir, git, exports: git === "shared" ? [] : entry.exports, ...(hasArtifact(dir) ? {} : { lastPublishedDigest: null }) });
@@ -2189,7 +2190,7 @@ export class Storage extends Service implements StorageReader {
     const target = await provider.toRemote(config);
     const g = this.git(dir);
     const top = await g.toplevel();
-    if (top && top !== fs.realpathSync(dir)) throw new SharedCheckoutError(dir);
+    if (top && !sameFolder(top, dir)) throw new SharedCheckoutError(dir);
     if (!top) await g.init(target.branch);
     await provider.ensureRemote?.(config);
     await g.setRemote(target.url);

@@ -16,6 +16,9 @@ import storageGit from "@tomradex/storage-git";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-git-"));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
+/** Whether this disk takes two spellings in capitals for one folder. */
+const foldsCase = fs.existsSync(path.join(path.dirname(root), path.basename(root).toUpperCase()));
+
 const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
 
 let n = 0;
@@ -91,6 +94,26 @@ describe("a dedicated repository", () => {
     expect(entry.git).toBe("dedicated");
     expect(entry.remote).toEqual({ provider: "git", config: { remote, branch: "main" } });
     expect(entry.dir.startsWith(path.join(b.hubDir, "projects"))).toBe(true);
+  });
+
+  it.runIf(foldsCase)("binds a project and the Hub, and changes the remote, where the folder is recorded with other capitals than on disk", async () => {
+    const hubDir = path.join(root, `capitals-${n++}`);
+    fs.mkdirSync(hubDir);
+    const respelled = path.join(root, path.basename(hubDir).toUpperCase());
+    const bag = await fresh({ hubDir: respelled, plugins: [[Storage, QUIET], storageGit] });
+    await settle();
+    const { storage } = bag.ctx;
+    await storage.ready;
+    const dir = bag.hub.catalog.project(bag.project.id)!.dir!;
+    expect(dir.startsWith(respelled)).toBe(true);
+    for (const remote of [bareRemote(), bareRemote()]) {
+      expect((await storage.bind(bag.project.id, "git", { remote, branch: "main" })).state).toBe("synced");
+      expect(git(["ls-tree", "--name-only", "main", ".tomrade/"], remote)).toContain(".tomrade/project.json");
+    }
+    for (const remote of [bareRemote(), bareRemote()]) {
+      await storage.bindHub("git", { remote, branch: "main" });
+      expect(git(["ls-tree", "--name-only", "main"], remote)).toContain("hub.json");
+    }
   });
 
   it("brings a teammate's push in on sync, and publishes nothing when nothing changed", async () => {
@@ -475,6 +498,37 @@ describe("a dedicated repository", () => {
     expect(git(["status", "--porcelain", "--", "wip.ts"], checkout)).toMatch(/^\?\? wip\.ts/);
     expect(git(["rev-parse", "main"], remote)).toBe(pushed);
     await expect(a.storage.bind(a.project.id, "git", { remote, branch: "main" })).rejects.toThrow(/never pushes/);
+  });
+
+  it("a project with a repository of its own, moved into someone's checkout, leaves their files and remote alone", async () => {
+    const a = await machine("moved");
+    await a.storage.bind(a.project.id, "git", { remote: bareRemote(), branch: "main" });
+    const theirs = bareRemote();
+    const checkout = path.join(root, `theirs-${n++}`);
+    git(["init", "-q", "-b", "main", checkout], root);
+    git(["config", "user.email", "dev@localhost"], checkout);
+    git(["config", "user.name", "Dev"], checkout);
+    git(["remote", "add", "origin", theirs], checkout);
+    git(["commit", "-q", "--allow-empty", "-m", "code"], checkout);
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], checkout);
+    const head = git(["rev-parse", "HEAD"], checkout);
+    fs.writeFileSync(path.join(checkout, "wip.ts"), "export {};\n");
+
+    const info = await a.storage.setFolder(a.project.id, checkout);
+    await a.storage.sync(a.project.id);
+    expect(git(["rev-parse", "HEAD"], checkout)).toBe(head);
+    expect(git(["rev-parse", "main"], theirs)).toBe(head);
+    expect(git(["status", "--porcelain", "wip.ts"], checkout)).toBe("?? wip.ts");
+    expect(info.git).toBe("shared");
+  });
+
+  it("a project's own repository that lost its .tomrade is still its own when the same folder is chosen again", async () => {
+    const a = await machine("lost");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    fs.rmSync(path.join(a.dir, ARTIFACT_DIR), { recursive: true });
+    expect((await a.storage.setFolder(a.project.id, a.dir)).git).toBe("dedicated");
+    expect(git(["ls-tree", "--name-only", "main", ".tomrade/"], remote)).toContain(".tomrade/project.json");
   });
 
   it("a push turned away because a teammate pushed after our fetch goes again at once, merged; with nothing of ours to push, none goes", async () => {

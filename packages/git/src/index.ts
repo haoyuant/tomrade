@@ -190,6 +190,15 @@ const realpath = (p: string): string => {
   }
 };
 
+/** Whether two paths are one folder. Git spells a folder as the disk does; a person or a setting may use other capitals. */
+export const sameFolder = (a: string, b: string): boolean => {
+  try {
+    return fs.realpathSync.native(a) === fs.realpathSync.native(b);
+  } catch {
+    return realpath(a) === realpath(b);
+  }
+};
+
 /**
  * Whether the folder of a worktree Tomrade made is still one to git, whatever branch it is on: without a usable `.git`,
  * git fails there or finds itself deep inside the repository around it. Not for a folder within a bare repository or a
@@ -221,7 +230,7 @@ export class GitFolder {
   async origin(markedDedicated: boolean): Promise<GitOrigin> {
     const top = await this.toplevel();
     if (!top) return "none";
-    return top === realpath(this.dir) && markedDedicated ? "dedicated" : "shared";
+    return sameFolder(top, this.dir) && markedDedicated ? "dedicated" : "shared";
   }
 
   async init(branch: string): Promise<void> {
