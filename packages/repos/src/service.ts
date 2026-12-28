@@ -299,9 +299,14 @@ export class Repos extends Service implements ReposReader {
     else if (!sameFolder(top, dir)) throw new Error(`${dir} is inside the repository at ${top} — choose that folder, then point the workstream at the subfolder`);
     const committed = await this.commitUnborn(g);
     const origin = await g.remoteUrl();
+    // Where this machine has it: the row's own path is shared data, and a network path in it must not be reached for.
+    const isHere = (remote: string) => {
+      const at = isLocalRemote(remote) ? this.checkout(remote).checkout : null;
+      return normalizeRemote(remote) === normalizeRemote(dir) || (at !== null && sameFolder(at, dir));
+    };
     let known: Repo | undefined;
     for (const row of this.list(projectId)) {
-      if (origin ? await sameRepository(origin, row.remote) : normalizeRemote(row.remote) === normalizeRemote(dir) || (isLocalRemote(row.remote) && sameFolder(row.remote, dir))) {
+      if (origin ? await sameRepository(origin, row.remote) : isHere(row.remote)) {
         known = row;
         break;
       }
