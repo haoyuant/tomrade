@@ -82,7 +82,7 @@ export function writeHubManifest(dir: string, manifest: HubManifest): boolean {
 
 /** What this machine contributes: every catalogued project, with its remote when it has a portable one. */
 export function hubProjectOf(entry: CatalogProject, origin: { url: string | null; branch: string | null } | null, at: number): HubProject {
-  const portable = entry.git === "dedicated" && entry.remote ? entry.remote : null;
+  const portable = entry.git !== "none" && entry.remote ? entry.remote : null; // in a repository not claimed yet, still where the project is backed up
   // Where it was last seen, without the branch: a checkout changes branch all day, and each change would be a write every machine sees.
   const hint = !portable && origin?.url ? origin.url : null;
   return { id: entry.id, name: entry.name, keyPrefix: entry.keyPrefix, remote: portable, hint, updatedAt: at };

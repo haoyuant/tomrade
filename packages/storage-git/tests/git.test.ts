@@ -793,6 +793,41 @@ describe("a dedicated repository", () => {
       });
     }
 
+    for (const kind of ["bare", "without a HEAD"]) {
+      it(`that git finds no checkout of (${kind}) is not started over from a folder inside it either`, async () => {
+        const a = await bound("odd-inside");
+        const outer = path.join(root, `odd-${n++}`);
+        theirCode(outer);
+        fs.mkdirSync(path.join(outer, "docs"));
+        fs.writeFileSync(path.join(outer, "docs", "secret.env"), "KEY=1\n");
+        if (kind === "bare") git(["config", "core.bare", "true"], outer);
+        else fs.rmSync(path.join(outer, ".git", "HEAD"));
+        const chosen = await a.storage.setFolder(a.project.id, path.join(outer, "docs")).catch(() => null);
+        if (chosen) await expect(a.storage.bind(a.project.id, "git", { remote: a.remote, branch: "main" })).rejects.toThrow();
+        expect(fs.existsSync(path.join(outer, "docs", ".git"))).toBe(false);
+        expect(git(["ls-tree", "-r", "--name-only", "main"], a.remote)).not.toContain("secret.env");
+      });
+    }
+
+    it("is asked about once the remote its origin did not match is forgotten", async () => {
+      const a = await bound("forgotten");
+      git(["remote", "set-url", "origin", bareRemote()], a.dir);
+      await a.storage.unbind(a.project.id);
+      fs.writeFileSync(path.join(a.dir, "secret.env"), "KEY=1\n");
+      await a.edit("After");
+      expect(git(["status", "--porcelain", "--", "secret.env"], a.dir)).toContain("??");
+      expect((await a.storage.info(a.project.id)).claimable).toBe(true);
+    });
+
+    it("is not taken for the project's by a rewrite that leads the project's address to it", async () => {
+      const a = await bound("rewritten");
+      fs.rmSync(a.dir, { recursive: true });
+      const theirs = theirCode(a.dir);
+      git(["config", `url.${theirs.remote}.insteadOf`, a.remote], a.dir);
+      await a.edit("Private");
+      theirs.untouched();
+    });
+
     it("is not pushed to where only pushes are sent elsewhere", async () => {
       const a = await bound("push-instead");
       const theirs = bareRemote();
@@ -892,7 +927,20 @@ describe("a dedicated repository", () => {
     fs.renameSync(a.dir, moved);
     await a.storage.setFolder(a.project.id, moved);
     expect((await a.storage.info(a.project.id)).exports).toEqual([]);
+    expect((await a.storage.statusFor(a.project.id)).state).toBe("error");
     await a.storage.claim(a.project.id);
+    expect(manifest().exports).toEqual(["agent"]);
+
+    // A clone opened by hand carries it from the start, and may be moved before it is claimed.
+    const b = await machine("exports-b");
+    const clone = path.join(root, `clone-${n++}`);
+    git(["clone", "-q", remote, clone], root);
+    const id = await b.storage.attach(clone);
+    const elsewhere = path.join(root, `clone-${n++}`);
+    fs.renameSync(clone, elsewhere);
+    await b.storage.setFolder(id, elsewhere);
+    await b.storage.claim(id);
+    await b.storage.bind(id, "git", { remote, branch: "main" });
     expect(manifest().exports).toEqual(["agent"]);
   });
 
@@ -900,10 +948,12 @@ describe("a dedicated repository", () => {
     const a = await machine("no-origin-left");
     const remote = bareRemote();
     await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
-    git(["remote", "remove", "origin"], a.dir);
-    a.items.create({ title: "Goes out", projectId: a.project.id, boardId: a.board.id, by: "human" });
-    expect((await a.storage.sync(a.project.id)).state).toBe("synced");
-    expect(git(["show", "main:.tomrade/state/items.jsonl"], remote)).toContain("Goes out");
+    for (const [title, gone] of [["Whole", ["remote", "remove", "origin"]], ["Address", ["config", "--unset", "remote.origin.url"]]] as const) {
+      git([...gone], a.dir);
+      a.items.create({ title, projectId: a.project.id, boardId: a.board.id, by: "human" });
+      expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+      expect(git(["show", "main:.tomrade/state/items.jsonl"], remote)).toContain(title);
+    }
     fs.rmSync(path.join(a.dir, ".git"), { recursive: true });
     expect((await a.storage.statusFor(a.project.id)).detail).toMatch(/no git repository in this folder/);
     expect((await a.storage.bind(a.project.id, "git", { remote, branch: "main" })).state).toBe("synced");

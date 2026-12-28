@@ -15,7 +15,7 @@ export const STORAGE_WORDS = defineWords("storage", {
     tornDetail:
       "The files in .tomrade have not matched project.json for {{minutes}} min, so Tomrade neither reads nor writes this folder. A sync tool or a hand edit usually changed them without the manifest. Let the sync finish, or restore .tomrade from git in {{dir}} (git status, then git checkout -- .tomrade), then choose Sync now.",
     noRepository:
-      "There is no git repository in this folder any more, so nothing is committed or pushed. Set the project's remote again under Remote, or choose this folder again to go on without one.",
+      "There is no git repository in this folder any more, so nothing is committed or pushed. Forget the remote under Remote, then set it again, or choose this folder again to go on without one.",
     providerOff:
       "The plugin that connects this project's remote ({{provider}}) is off, and without it Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. Turn the plugin on again.",
     unclaimedRepository:
@@ -37,7 +37,7 @@ export const STORAGE_WORDS = defineWords("storage", {
     tornDetail:
       ".tomrade 里的文件已有 {{minutes}} 分钟和 project.json 对不上，Tomrade 暂不读取也不写入这个文件夹。通常是同步工具或手动编辑改了文件、却没有更新清单。请等同步完成，或在 {{dir}} 里用 git 恢复 .tomrade（先 git status，再 git checkout -- .tomrade），然后点“立即同步”。",
     noRepository:
-      "这个文件夹里已经没有 git 仓库了，所以不会提交也不会推送。请在“远端”处重新设置项目的远端；不需要远端的话，请重新选择这个文件夹。",
+      "这个文件夹里已经没有 git 仓库了，所以不会提交也不会推送。请在“远端”处先忘记远端，再重新设置；不需要远端的话，请重新选择这个文件夹。",
     providerOff:
       "连接这个项目远端的插件（{{provider}}）没有启用，Tomrade 因此无法确定这个文件夹里的仓库是不是项目专用的，所以不在这里提交也不推送。请重新启用这个插件。",
     unclaimedRepository:

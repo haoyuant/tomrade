@@ -21,11 +21,11 @@ const addressOf = (text: string): string => {
     return /:(?!\d*$)/.test(authority.replace(/^\[[^\]]*\]/, "")) ? `${scheme}${path.slice(path.lastIndexOf("@") + 1)}` : `${scheme}${authority}${path}`;
   }
   // A remote helper, or a scheme written wrong: which part of it is secret is not known.
-  const odd = /^(?:(?:https?|ssh|git|ftps?|file):|[a-z][a-z0-9+.-]*::)/i.exec(text);
-  if (odd) return `${odd[0].replace(/:+$/, "")}:…`;
+  const odd = /^(?:(?:https?|ssh|git|ftps?|file)(?::|\/\/)|[a-z][a-z0-9+.-]*::)/i.exec(text);
+  if (odd) return `${odd[0].replace(/[:/]+$/, "")}:…`;
   const scp = /^(?:([^/@:]+)(?::[^/@]*)?@)?([^/@:]{2,}:.*)$/.exec(text);
   // "user:password@host/path", its scheme forgotten.
-  if (!scp || (!scp[1] && /^[^/]*@/.test(text))) return text.replace(/^[^/]*@/, "");
+  if (!scp || (!scp[1] && /^[^/]*@/.test(text))) return text.replace(/^(\/\/)?[^/]*@/, "$1");
   return `${scp[1] === "git" ? "git@" : ""}${scp[2]}`;
 };
 

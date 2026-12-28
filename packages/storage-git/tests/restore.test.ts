@@ -214,6 +214,10 @@ describe("restoring the projects the Hub names", () => {
     expect(git(["ls-tree", "--name-only", "main"], remote)).not.toContain("secret.env");
     expect(git(["status", "--porcelain", "--", "secret.env"], clone)).toContain("??");
     expect(await b.storage.info(a.project.id)).toMatchObject({ dir: clone, git: "shared", claimable: true });
+    // Nothing goes to the remote meanwhile, and the status says so; the Hub still tells the other machines where it is.
+    expect(await b.storage.statusFor(a.project.id)).toMatchObject({ state: "error", detail: expect.stringMatching(/confirm it under Folder/) });
+    await b.storage.writeHub();
+    expect(readHubManifest(b.hubDir)!.projects.find((p) => p.id === a.project.id)!.remote).toMatchObject(viaGit(remote));
     await b.storage.claim(a.project.id);
     expect((await b.storage.statusFor(a.project.id)).state).toBe("synced");
     expect(git(["ls-tree", "--name-only", "main"], remote)).toContain("secret.env");
