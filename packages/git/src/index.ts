@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { cleanRemote } from "./remotes.js";
 
 export interface ExecGitOptions {
   cwd?: string;
@@ -150,9 +151,6 @@ export const shortHash = (value: string): string => {
   return h.toString(16).padStart(8, "0");
 };
 
-/** A remote URL with any credential removed, for display and for identity. */
-export const cleanRemote = (remote: string): string => remote.replace(/\/\/[^@/]*@/, "//");
-
 export type GitOrigin = "dedicated" | "shared" | "none";
 
 /** How much one `cat-file --batch` reads: well under what a git call hands back (16 MB). */
@@ -258,6 +256,13 @@ export class GitFolder {
     return r.code === 0 ? cleanRemote(r.stdout.trim()) : null;
   }
 
+  /** Origin as the config holds it and as git reads it, which a person's `url.<base>.insteadOf` may rewrite; none without one. */
+  async originSpellings(): Promise<string[]> {
+    const held = await this.git(["config", "--get", "remote.origin.url"], { cwd: this.dir, ok: true });
+    const read = held.stdout.trim() ? await this.remoteUrl() : null;
+    return read === null ? [] : [cleanRemote(held.stdout.trim()), read];
+  }
+
   /**
    * Point origin at `url` when it names the same repository with a credential
    * written into it, as remotes once were. A different repository is left
@@ -345,6 +350,11 @@ export class GitFolder {
   async tip(branch: string, name = "origin"): Promise<string | null> {
     const r = await this.git(["rev-parse", "-q", "--verify", `refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;
+  }
+
+  /** Whether anything is committed here. */
+  async hasCommits(): Promise<boolean> {
+    return (await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: this.dir, ok: true })).code === 0;
   }
 
   /** `ok`: an unreachable remote is an answer, not a failure. With `onStderr`, git reports its progress there. */
@@ -574,6 +584,7 @@ export async function cloneInto(git: Git, url: string, branch: string, dir: stri
 }
 
 export * from "./progress.js";
+export * from "./remotes.js";
 
 export const hasConflictMarkers = (text: string): boolean => /^(<{7}|={7}|>{7})( |$)/m.test(text);
 

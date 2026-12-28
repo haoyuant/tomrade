@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { cleanRemote } from "@tomradex/git";
+
+/** A remote URL with any credential removed, for display and for identity. */
+export const cleanRemote = (remote: string): string => remote.replace(/\/\/[^@/]*@/, "//");
 
 /** Two spellings of one repository read the same: no credential, no trailing `.git`, no trailing slash. */
 export const normalizeRemote = (remote: string): string => cleanRemote(remote.trim()).replace(/\/+$/, "").replace(/\.git$/, "");

@@ -8,10 +8,9 @@ import type { Hub } from "@tomradex/hub";
 import type {} from "@tomradex/boards";
 import { InUseError, NotFoundError, repoSubfolder, type CreateRepoInput, type Repo, type RepoPatch } from "@tomradex/domain";
 import type {} from "@tomradex/ipc";
-import { GitError, GitFolder, cloneInto, gitRunner, isWorktreeRoot, sameFolder, type Git } from "@tomradex/git";
+import { GitError, GitFolder, cloneInto, gitRunner, isLocalRemote, isWorktreeRoot, normalizeRemote, sameFolder, sameRepository, type Git } from "@tomradex/git";
 import { slugOf } from "@tomradex/storage";
 import { defineTool, requireProjectId } from "@tomradex/tools";
-import { isLocalRemote, normalizeRemote, sameRepository } from "./remotes.js";
 import { contract, type BrokenFolder, type ReposReader } from "@tomradex/contracts";
 
 declare module "cordis" {

@@ -115,6 +115,16 @@ export const DEFAULT_LOG_WINDOW_DAYS = 30;
 
 export const projectIdOf = (state: ProjectState): string => String(state.manifest.project.id);
 
+/** The project a manifest's text names, or null when it reads as none. */
+export const projectInManifest = (text: string): string | null => {
+  try {
+    const id = (JSON.parse(text) as { project?: { id?: unknown } } | null)?.project?.id;
+    return id === undefined ? null : String(id);
+  } catch {
+    return null;
+  }
+};
+
 /** Rows in declared column order, so `JSON.stringify` is canonical. */
 function pick(row: Record<string, unknown>, columns: readonly string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
