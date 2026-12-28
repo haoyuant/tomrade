@@ -30,6 +30,8 @@ export const CatalogProject = z.object({
   visibilityAt: z.number().nullable().default(null),
   /** Plugin namespaces whose tables travel in this project's folder. */
   exports: z.array(z.string()).default([]),
+  /** What travelled before the project moved into a person's checkout, where nothing does by itself: back once it leaves, or the repository is the project's after all. */
+  keptExports: z.array(z.string()).nullable().default(null),
   /** In a shared checkout: commit the `.tomrade` subtree after publishing. Never push. */
   autoCommit: z.boolean().default(false),
   lastPublishedDigest: z.string().nullable().default(null),

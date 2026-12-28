@@ -758,6 +758,64 @@ describe("a dedicated repository", () => {
       expect((await a.storage.info(a.project.id)).claimable).toBe(true);
     });
 
+    for (const kind of ["with worktrees beside a bare one", "set bare", "without a HEAD"]) {
+      it(`that git finds no checkout of (${kind}) is not started over, chosen or in the folder's place`, async () => {
+        const a = await bound("odd");
+        const make = (dir: string) => {
+          const theirs = theirCode(dir);
+          const config = () => fs.readFileSync(path.join(dir, kind.includes("beside") ? ".bare" : ".git", "config"), "utf8");
+          if (kind.includes("beside")) {
+            fs.renameSync(path.join(dir, ".git"), path.join(dir, ".bare"));
+            git(["config", "core.bare", "true"], path.join(dir, ".bare"));
+            fs.writeFileSync(path.join(dir, ".git"), "gitdir: ./.bare\n");
+          } else if (kind === "set bare") git(["config", "core.bare", "true"], dir);
+          else fs.rmSync(path.join(dir, ".git", "HEAD"));
+          const before = config();
+          return { remote: theirs.remote!, tip: git(["rev-parse", "main"], theirs.remote!), untouched: () => expect(config()).toBe(before) };
+        };
+        const tree = git(["ls-tree", "-r", "--name-only", "main"], a.remote);
+        const inPlace = () => a.storage.bind(a.project.id, "git", { remote: a.remote, branch: "main" });
+
+        const chosen = path.join(root, `odd-${n++}`);
+        const first = make(chosen);
+        await a.storage.setFolder(a.project.id, chosen).catch(() => null);
+        if (a.hub.catalog.project(a.project.id)!.dir === chosen) await expect(inPlace()).rejects.toThrow();
+        first.untouched();
+
+        await a.storage.setFolder(a.project.id, a.dir);
+        a.hub.catalog.patchProject(a.project.id, { git: "none" });
+        fs.rmSync(a.dir, { recursive: true });
+        const second = make(a.dir);
+        await expect(inPlace()).rejects.toThrow();
+        second.untouched();
+        expect(git(["rev-parse", "main"], second.remote)).toBe(second.tip);
+        expect(git(["ls-tree", "-r", "--name-only", "main"], a.remote)).toBe(tree);
+      });
+    }
+
+    it("is not pushed to where only pushes are sent elsewhere", async () => {
+      const a = await bound("push-instead");
+      const theirs = bareRemote();
+      git(["config", `url.${theirs}.pushInsteadOf`, a.remote], a.dir);
+      await a.edit("Private");
+      expect(git(["for-each-ref"], theirs)).toBe("");
+      expect((await a.storage.statusFor(a.project.id)).detail).toContain(path.basename(theirs));
+    });
+
+    it("in place of the project's origin keeps it while the remote's provider is off, whatever is bound or forgotten", async () => {
+      const a = await bound("off-origin");
+      const theirs = bareRemote();
+      git(["remote", "set-url", "origin", theirs], a.dir);
+      const registry = (a.storage as unknown as { registry: Map<string, unknown> }).registry;
+      const provider = registry.get("git") as object;
+      registry.delete("git");
+      registry.set("other", { ...provider, id: "other" });
+      expect((await a.storage.statusFor(a.project.id)).detail).toMatch(/is off/);
+      await expect(a.storage.bind(a.project.id, "other", { remote: bareRemote(), branch: "main" })).rejects.toThrow();
+      await a.storage.unbind(a.project.id);
+      expect(git(["remote", "get-url", "origin"], a.dir)).toBe(theirs);
+    });
+
     it("keeps its origin when the project forgets its remote", async () => {
       const a = await bound("forgets");
       fs.rmSync(a.dir, { recursive: true });
@@ -821,6 +879,44 @@ describe("a dedicated repository", () => {
 
     await a.storage.setFolder(a.project.id, path.join(root, `plain-${n++}`));
     expect(await a.storage.setFolder(a.project.id, copy)).toMatchObject({ git: "shared", claimable: true });
+  });
+
+  it("moved by hand and claimed goes on carrying what it carried, for the other machines too", async () => {
+    const a = await machine("exports-a");
+    const remote = bareRemote();
+    a.hub.catalog.patchProject(a.project.id, { exports: ["agent"] });
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const manifest = () => JSON.parse(git(["show", "main:.tomrade/project.json"], remote)) as { exports: string[] };
+    expect(manifest().exports).toEqual(["agent"]);
+    const moved = path.join(root, `moved-${n++}`);
+    fs.renameSync(a.dir, moved);
+    await a.storage.setFolder(a.project.id, moved);
+    expect((await a.storage.info(a.project.id)).exports).toEqual([]);
+    await a.storage.claim(a.project.id);
+    expect(manifest().exports).toEqual(["agent"]);
+  });
+
+  it("whose origin is gone gets it back, and says so when there is no repository any more", async () => {
+    const a = await machine("no-origin-left");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    git(["remote", "remove", "origin"], a.dir);
+    a.items.create({ title: "Goes out", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+    expect(git(["show", "main:.tomrade/state/items.jsonl"], remote)).toContain("Goes out");
+    fs.rmSync(path.join(a.dir, ".git"), { recursive: true });
+    expect((await a.storage.statusFor(a.project.id)).detail).toMatch(/no git repository in this folder/);
+    expect((await a.storage.bind(a.project.id, "git", { remote, branch: "main" })).state).toBe("synced");
+  });
+
+  it("left for another folder keeps the mark of a project it holds", async () => {
+    const a = await machine("outer");
+    await a.storage.bind(a.project.id, "git", { remote: bareRemote(), branch: "main" });
+    const inner = path.join(a.dir, "inner");
+    const other = a.projects.create({ name: "Inner", keyPrefix: "IN" });
+    await a.storage.setFolder(other.id, inner);
+    await a.storage.setFolder(other.id, path.join(root, `plain-${n++}`));
+    expect(git(["config", "tomrade.project"], a.dir)).toBe(a.project.id);
   });
 
   it("cannot be claimed when it begins above the project's folder", async () => {

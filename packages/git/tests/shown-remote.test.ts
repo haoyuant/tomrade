@@ -17,6 +17,7 @@ describe("a remote as it is shown", () => {
     ["SECRET@github.com:me/app.git", "github.com:me/app.git"],
     ["me:SECRET@host.example:me/app", "host.example:me/app"],
     ["nas:/srv/git/app.git", "nas:/srv/git/app.git"],
+    ["me:SECRET@github.com/me/app.git", "github.com/me/app.git"],
     ["https:/me:SECRET@host.example/x", "https:…"],
     ["ext::sh -c SECRET", "ext:…"],
     ["C:\\\\repos\\\\app.git", "C:\\\\repos\\\\app.git"],

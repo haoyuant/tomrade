@@ -49,6 +49,12 @@ const names = (hubDir: string, ...projects: HubProject[]) => writeHubManifest(hu
 
 const staged = (hubDir: string) => fs.readdirSync(path.join(hubDir, "projects")).filter((name) => name.startsWith("."));
 
+/** As a repository Tomrade made in this folder is. */
+function markAsTomrades(dir: string, projectId: string): void {
+  git(["config", "tomrade.project", projectId], dir);
+  git(["config", "tomrade.folder", fs.realpathSync(dir)], dir);
+}
+
 describe("restoring the projects the Hub names", () => {
   it("brings every project back unprompted, and the untouched first-run project makes way", async () => {
     const a = await machine("a");
@@ -165,6 +171,7 @@ describe("restoring the projects the Hub names", () => {
     const respelled = path.join(root, path.basename(hubDir).toUpperCase());
     test.skip(!fs.existsSync(respelled), "this disk tells capitals apart");
     git(["clone", "-q", remote, copy], root);
+    markAsTomrades(copy, a.project.id);
     const b = await fresh({ hubDir: respelled, plugins: [[Storage, QUIET], storageGit] });
     await settle();
     await b.ctx.storage.ready;
@@ -182,6 +189,7 @@ describe("restoring the projects the Hub names", () => {
     const b = await machine("disk-b");
     const leftover = path.join(b.hubDir, "projects", "from-an-earlier-install");
     fs.cpSync(a.dir, leftover, { recursive: true });
+    markAsTomrades(leftover, a.project.id);
     a.items.update(a.project.id, item.id, { title: "After" }, "human");
     await a.storage.publish(a.project.id);
 
@@ -190,6 +198,33 @@ describe("restoring the projects the Hub names", () => {
     expect(b.hub.catalog.project(a.project.id)!.dir).toBe(leftover);
     expect(b.items.get(a.project.id, item.id)?.title).toBe("After");
     expect(fs.readdirSync(path.join(b.hubDir, "projects"))).toEqual(["from-an-earlier-install"]);
+  });
+
+  it("opens a clone a person made in the Hub's folder without committing or pushing anything of theirs until they claim it", async () => {
+    const a = await machine("clone-a");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const b = await machine("clone-b");
+    const clone = path.join(b.hubDir, "projects", "mine");
+    git(["clone", "-q", remote, clone], root);
+    fs.writeFileSync(path.join(clone, "secret.env"), "KEY=1\n");
+    names(b.hubDir, record(a.project.id, { remote: viaGit(remote) }));
+    expect(await b.storage.attachAll()).toEqual([a.project.id]);
+    await b.storage.sync(a.project.id);
+    expect(git(["ls-tree", "--name-only", "main"], remote)).not.toContain("secret.env");
+    expect(git(["status", "--porcelain", "--", "secret.env"], clone)).toContain("??");
+    expect(await b.storage.info(a.project.id)).toMatchObject({ dir: clone, git: "shared", claimable: true });
+    await b.storage.claim(a.project.id);
+    expect((await b.storage.statusFor(a.project.id)).state).toBe("synced");
+    expect(git(["ls-tree", "--name-only", "main"], remote)).toContain("secret.env");
+  });
+
+  it("runs nothing a Hub's catalog puts in a remote's place", async () => {
+    const b = await machine("option");
+    const ran = path.join(root, "ran");
+    names(b.hubDir, record("planted", { remote: viaGit(`--upload-pack=touch ${ran};`) }));
+    expect(await b.storage.attachAll()).toEqual([]);
+    expect(fs.existsSync(ran)).toBe(false);
   });
 
   it("opens the folder the person points at for a project with no remote, and refuses another project's", async () => {

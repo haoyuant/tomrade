@@ -227,7 +227,12 @@ export class GitFolder {
   /** Whether the folder is a repository root, inside one, or neither. `dedicated` needs the manifest's word too. */
   async origin(markedDedicated: boolean): Promise<GitOrigin> {
     const top = await this.toplevel();
-    if (!top) return "none";
+    if (!top) {
+      if (!fs.existsSync(path.join(this.dir, ".git"))) return "none";
+      // A repository git finds no checkout of from here (bare, or worktrees beside it) is somebody's; one git refuses says why.
+      await this.git(["rev-parse", "--git-dir"], { cwd: this.dir });
+      return "shared";
+    }
     return sameFolder(top, this.dir) && markedDedicated ? "dedicated" : "shared";
   }
 
@@ -258,31 +263,39 @@ export class GitFolder {
 
   /**
    * What the repository's own config says about whose it is: every address origin is fetched from or pushed to, as held
-   * there (`insteadOf` may have git answer others), and the project `mark` wrote, unless it was written in another folder.
+   * there (`insteadOf` may have git answer others) and as pushed to, and the project and its remote `mark` wrote, unless
+   * that was in another folder.
    */
-  async ownership(): Promise<{ origin: string[]; project: string | null }> {
-    const held = await this.git(["config", "-z", "--get-regexp", "^(remote\\.origin\\.(url|pushurl)|tomrade\\.(project|folder))$"], { cwd: this.dir, ok: true });
+  async ownership(): Promise<{ origin: string[]; project: string | null; remote: string | null }> {
+    const held = await this.git(["config", "-z", "--get-regexp", "^(remote\\.origin\\.(url|pushurl)|tomrade\\.(project|folder|remote))$"], { cwd: this.dir, ok: true });
     const origin: string[] = [];
     let project: string | null = null;
     let folder: string | null = null;
+    let remote: string | null = null;
     for (const line of held.stdout.split("\0").filter(Boolean)) {
       const at = line.indexOf("\n");
       const [key, value] = at < 0 ? [line, ""] : [line.slice(0, at), line.slice(at + 1)];
       if (key === "tomrade.project") project = value;
       else if (key === "tomrade.folder") folder = value;
+      else if (key === "tomrade.remote") remote = value;
       else origin.push(value);
     }
-    return { origin, project: folder !== null && sameFolder(folder, this.dir) ? project : null };
+    if (origin.length) {
+      const pushed = await this.git(["remote", "get-url", "--push", "--all", "origin"], { cwd: this.dir, ok: true });
+      for (const url of pushed.stdout.split("\n")) if (url && !origin.includes(url)) origin.push(url);
+    }
+    return folder !== null && sameFolder(folder, this.dir) ? { origin, project, remote } : { origin, project: null, remote: null };
   }
 
   /** Mark this repository as a project's own, in its config: no clone or merge carries that along, and a copy of the whole folder is told by the folder. */
-  async mark(project: string): Promise<void> {
+  async mark(project: string, remote: string | null): Promise<void> {
     await this.git(["config", "--local", "tomrade.folder", fs.realpathSync(this.dir)], { cwd: this.dir });
+    if (remote) await this.git(["config", "--local", "tomrade.remote", cleanRemote(remote)], { cwd: this.dir });
     await this.git(["config", "--local", "tomrade.project", project], { cwd: this.dir });
   }
 
-  async unmark(): Promise<void> {
-    await this.git(["config", "--local", "--remove-section", "tomrade"], { cwd: this.dir, ok: true });
+  async unmark(project: string): Promise<void> {
+    if ((await this.ownership()).project === project) await this.git(["config", "--local", "--remove-section", "tomrade"], { cwd: this.dir, ok: true });
   }
 
   /** The address git reaches for a remote written this way, after a person's `url.<base>.insteadOf`. */
@@ -309,6 +322,11 @@ export class GitFolder {
     const existing = await this.git(["remote", "get-url", name], { cwd: this.dir, ok: true });
     if (existing.code !== 0) await this.git(["remote", "add", name, url], { cwd: this.dir });
     else if (existing.stdout.trim() !== url) await this.git(["remote", "set-url", name, url], { cwd: this.dir });
+  }
+
+  /** Put origin back where it is gone; one that is there is left as it is. */
+  async keepRemote(url: string): Promise<void> {
+    if ((await this.remoteUrl()) === null) await this.setRemote(url);
   }
 
   async removeRemote(name = "origin"): Promise<void> {
@@ -369,7 +387,7 @@ export class GitFolder {
    * last is "offline"; an empty repository is where every project starts.
    */
   async probe(branch: string, name = "origin", onStderr?: (text: string) => void): Promise<"exists" | "absent" | "offline"> {
-    const r = await this.git(["ls-remote", "--exit-code", name, `refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.ask });
+    const r = await this.git(["ls-remote", "--exit-code", "--", name, `refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.ask });
     if (r.code === 0) return "exists";
     return r.code === 2 ? "absent" : "offline";
   }
@@ -382,7 +400,7 @@ export class GitFolder {
 
   /** `ok`: an unreachable remote is an answer, not a failure. With `onStderr`, git reports its progress there. */
   async fetch(branch: string, name = "origin", onStderr?: (text: string) => void): Promise<boolean> {
-    const r = await this.git(["fetch", onStderr ? "--progress" : "-q", name, branch], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    const r = await this.git(["fetch", onStderr ? "--progress" : "-q", "--", name, branch], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
     return r.code === 0;
   }
 
@@ -577,7 +595,7 @@ const pushWords = (stderr: string): string | undefined =>
 export type PushResult = { ok: true } | { ok: false; reach: "offline" | "denied"; detail?: string; stale?: true };
 
 export async function probeUrl(git: Git, url: string, branch: string): Promise<{ reach: RemoteReach; detail?: string }> {
-  const r = await git(["ls-remote", "--exit-code", url, `refs/heads/${branch}`], { ok: true, timeout: REMOTE_TIMEOUT_MS.ask });
+  const r = await git(["ls-remote", "--exit-code", "--", url, `refs/heads/${branch}`], { ok: true, timeout: REMOTE_TIMEOUT_MS.ask });
   if (r.code === 0) return { reach: "exists" };
   if (r.code === 2 && !r.timedOut) return { reach: "absent" };
   const detail = lastWords(r.stderr ?? "");
@@ -587,7 +605,7 @@ export async function probeUrl(git: Git, url: string, branch: string): Promise<{
 /** Clone one branch, or say why not without leaving a half-made folder behind. */
 export async function cloneBranch(git: Git, url: string, branch: string, dir: string): Promise<{ ok: true } | { ok: false; reach: "offline" | "denied"; detail?: string }> {
   fs.mkdirSync(path.dirname(dir), { recursive: true });
-  const r = await git(["clone", "-q", "--branch", branch, "--single-branch", url, dir], { ok: true, timeout: REMOTE_TIMEOUT_MS.clone });
+  const r = await git(["clone", "-q", "--branch", branch, "--single-branch", "--", url, dir], { ok: true, timeout: REMOTE_TIMEOUT_MS.clone });
   if (r.code === 0) return { ok: true };
   fs.rmSync(dir, { recursive: true, force: true });
   const detail = lastWords(r.stderr ?? "");
@@ -596,7 +614,7 @@ export async function cloneBranch(git: Git, url: string, branch: string, dir: st
 
 export async function cloneInto(git: Git, url: string, branch: string, dir: string): Promise<void> {
   fs.mkdirSync(path.dirname(dir), { recursive: true });
-  const r = await git(["clone", "-q", "--branch", branch, "--single-branch", url, dir], { ok: true, timeout: REMOTE_TIMEOUT_MS.clone });
+  const r = await git(["clone", "-q", "--branch", branch, "--single-branch", "--", url, dir], { ok: true, timeout: REMOTE_TIMEOUT_MS.clone });
   if (r.code === 0) return;
   // An empty repository, or a branch that does not exist yet: start it here.
   fs.mkdirSync(dir, { recursive: true });

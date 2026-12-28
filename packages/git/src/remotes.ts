@@ -24,7 +24,9 @@ const addressOf = (text: string): string => {
   const odd = /^(?:(?:https?|ssh|git|ftps?|file):|[a-z][a-z0-9+.-]*::)/i.exec(text);
   if (odd) return `${odd[0].replace(/:+$/, "")}:…`;
   const scp = /^(?:([^/@:]+)(?::[^/@]*)?@)?([^/@:]{2,}:.*)$/.exec(text);
-  return scp ? `${scp[1] === "git" ? "git@" : ""}${scp[2]}` : text;
+  // "user:password@host/path", its scheme forgotten.
+  if (!scp || (!scp[1] && /^[^/]*@/.test(text))) return text.replace(/^[^/]*@/, "");
+  return `${scp[1] === "git" ? "git@" : ""}${scp[2]}`;
 };
 
 /** Two spellings of one repository read the same: no credential, no trailing `.git`, no trailing slash. */
