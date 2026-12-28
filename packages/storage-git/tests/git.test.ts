@@ -670,10 +670,68 @@ describe("a dedicated repository", () => {
       await a.edit("Private");
       expect(git(["for-each-ref"], theirs)).toBe("");
       expect((await a.storage.statusFor(a.project.id)).state).toBe("error");
-      git(["config", "--unset-all", "remote.origin.pushurl"], a.dir);
-      await a.storage.reconcile(a.project.id);
-      expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+      const { detail } = await a.storage.statusFor(a.project.id);
+      expect(detail).toContain(path.basename(theirs));
+      expect(detail).not.toContain(path.basename(a.remote));
+      const restored = async () => {
+        git(["config", "--unset-all", "remote.origin.pushurl"], a.dir);
+        await a.storage.reconcile(a.project.id);
+      };
+      await restored();
       expect(git(["show", "main:.tomrade/state/items.jsonl"], a.remote)).toContain("Private");
+      // And with a teammate's change to the same files in between.
+      git(["remote", "set-url", "--add", "--push", "origin", theirs], a.dir);
+      await a.edit("Held");
+      teammateEdits(a.remote, (dir) => {
+        const state = readArtifact(dir)!;
+        state.tables.items.find((r) => r.title === "Private")!.title = "Shared";
+        state.manifest.snapshot!.digest = digestState(state);
+        writeArtifact(dir, state);
+      });
+      await restored();
+      expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+      const items = git(["show", "main:.tomrade/state/items.jsonl"], a.remote);
+      expect(items).toContain("Held");
+      expect(items).toContain("Shared");
+    });
+
+    it("is left alone after the project's history was merged into it", async () => {
+      const a = await bound("merged-in");
+      const checkout = path.join(root, `theirs-${n++}`);
+      fs.mkdirSync(checkout);
+      git(["init", "-q", "-b", "main"], checkout);
+      git(["config", "user.email", "dev@localhost"], checkout);
+      git(["config", "user.name", "Dev"], checkout);
+      fs.writeFileSync(path.join(checkout, "app.ts"), "export {};\n");
+      git(["add", "-A"], checkout);
+      git(["commit", "-q", "-m", "code"], checkout);
+      git(["remote", "add", "upstream", bareRemote()], checkout);
+      git(["pull", "-q", "--no-rebase", "--no-edit", "--allow-unrelated-histories", a.remote, "main"], checkout);
+      fs.writeFileSync(path.join(checkout, "secret.env"), "KEY=1\n");
+      expect((await a.storage.setFolder(a.project.id, checkout)).git).toBe("shared");
+      await a.edit("Not theirs");
+      // As an earlier build left it.
+      a.hub.catalog.patchProject(a.project.id, { git: "dedicated", remote: null });
+      await a.edit("Nor this");
+      expect(git(["log", "--all", "--format=", "--name-only"], checkout)).not.toContain("secret.env");
+    });
+
+    it("keeps its origin and its files while the remote's provider is off", async () => {
+      const a = await bound("off");
+      const checkout = path.join(root, `theirs-${n++}`);
+      git(["clone", "-q", a.remote, checkout], root);
+      const theirs = bareRemote();
+      git(["remote", "set-url", "origin", theirs], checkout);
+      fs.writeFileSync(path.join(checkout, "secret.env"), "KEY=1\n");
+      (a.storage as unknown as { registry: Map<string, unknown> }).registry.delete("git");
+      git(["remote", "set-url", "origin", theirs], a.dir);
+      const head = git(["rev-parse", "HEAD"], a.dir);
+      await a.edit("Not to theirs");
+      expect(git(["rev-parse", "HEAD"], a.dir)).toBe(head);
+      expect((await a.storage.setFolder(a.project.id, checkout)).git).toBe("shared");
+      await a.storage.unbind(a.project.id);
+      expect(git(["remote", "get-url", "origin"], checkout).trim()).toBe(theirs);
+      expect(git(["log", "--all", "--format=", "--name-only"], checkout)).not.toContain("secret.env");
     });
 
     it("has its origin named without a credential or anything but an address", async () => {
@@ -719,6 +777,56 @@ describe("a dedicated repository", () => {
     registry.set("git", provider);
     expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
     expect((await a.storage.bind(a.project.id, "git", { remote: bareRemote(), branch: "main" })).state).toBe("synced");
+  });
+
+  it("whose history a teammate squashed can forget its remote and be bound again", async () => {
+    const a = await machine("squash-a");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const work = path.join(root, `squash-${n++}`);
+    git(["clone", "-q", remote, work], root);
+    const commit = git(["-c", "user.email=m@localhost", "-c", "user.name=M", "commit-tree", "HEAD^{tree}", "-m", "squashed"], work).trim();
+    git(["push", "-q", "-f", "origin", `${commit}:refs/heads/main`], work);
+    const b = await machine("squash-b");
+    const id = await b.storage.attachRemote("git", { remote, branch: "main" });
+    await b.storage.unbind(id);
+    expect((await b.storage.statusFor(id)).state).toBe("synced");
+    expect((await b.storage.bind(id, "git", { remote, branch: "main" })).state).toBe("synced");
+  });
+
+  it("moved by hand and chosen again goes on being the project's", async () => {
+    const a = await machine("by-hand");
+    await a.storage.bind(a.project.id, "git", { remote: bareRemote(), branch: "main" });
+    await a.storage.unbind(a.project.id);
+    // As one made before repositories were marked.
+    git(["config", "--remove-section", "tomrade"], a.dir);
+    const moved = path.join(root, `moved-${n++}`);
+    fs.renameSync(a.dir, moved);
+    expect((await a.storage.setFolder(a.project.id, moved)).git).toBe("dedicated");
+  });
+
+  it("whose origin is written in a person's shorthand is still the project's", async () => {
+    const a = await machine("shorthand");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    git(["config", `url.${path.dirname(remote)}/.insteadOf`, "mine:"], a.dir);
+    git(["config", "remote.origin.url", `mine:${path.basename(remote)}`], a.dir);
+    a.items.create({ title: "By shorthand", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    expect((await a.storage.publish(a.project.id)).state).toBe("synced");
+    expect(git(["show", "main:.tomrade/state/items.jsonl"], remote)).toContain("By shorthand");
+  });
+
+  it("bound to a remote that holds another project commits nothing and forgets it", async () => {
+    const a = await machine("foreign-a");
+    const b = await machine("foreign-b");
+    const remote = bareRemote();
+    await b.storage.bind(b.project.id, "git", { remote, branch: "main" });
+    await a.storage.bind(a.project.id, "git", { remote: bareRemote(), branch: "main" });
+    fs.writeFileSync(path.join(a.dir, "loose.md"), "x\n");
+    const head = git(["rev-parse", "HEAD"], a.dir);
+    await expect(a.storage.bind(a.project.id, "git", { remote, branch: "main" })).rejects.toThrow();
+    expect(git(["rev-parse", "HEAD"], a.dir)).toBe(head);
+    expect((await a.storage.info(a.project.id)).remote).toBeNull();
   });
 
   it("forgets its remote, and takes its folder again, when the folder is gone", async () => {

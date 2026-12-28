@@ -165,7 +165,7 @@ export function StorageBlock({ projectId }: { projectId: string }) {
         (git === "shared" ? (
           <SharedRemoteNote />
         ) : (
-          <RemoteSection projectId={projectId} bound={git === "dedicated" ? (info.data?.remote ?? null) : null} location={status.data?.location ?? null} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
+          <RemoteSection projectId={projectId} bound={git === "dedicated" ? (info.data?.remote ?? null) : null} location={status.data?.location ?? null} failing={status.data?.state === "error"} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
         ))}
 
       {/* ── what travels ──────────────────────────────────────────────── */}
@@ -271,6 +271,7 @@ function RemoteSection({
   projectId,
   bound,
   location,
+  failing,
   disabled,
   info,
   onToggle
@@ -278,6 +279,7 @@ function RemoteSection({
   projectId: string;
   bound: { provider: string; config: Record<string, unknown> } | null;
   location: string | null;
+  failing: boolean;
   disabled: boolean;
   info: StorageInfo | null;
   onToggle: (namespace: string, on: boolean) => void;
@@ -348,9 +350,11 @@ function RemoteSection({
               {unbind.isPending ? t("storageBlock.forgetting") : t("storageBlock.forgetRemote")}
             </button>
           </div>
-          <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
-            {t("storageBlock.remoteBoundNote")}
-          </p>
+          {!failing && (
+            <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
+              {t("storageBlock.remoteBoundNote")}
+            </p>
+          )}
           {info?.visibility === "public" && privates.length > 0 && (
             <div className="dangerbar stg-public" style={{ marginTop: "var(--space-3)" }}>
               <Icon className="b-mark" name="i-warn" size={15} />

@@ -133,8 +133,10 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 function arbitrate(rule: TableRule, table: string, row: Row, other: Row, field: string, input: MergeInput): { took: "ours" | "theirs"; reason: string } {
   const entity = rule.entity;
   const id = rule.idColumn ? String(row[rule.idColumn]) : null;
-  // Two histories that never met: a row no log speaks for is told by its own clock.
-  const silent = !input.base && Number(row.updated_at ?? 0) > Number(other.updated_at ?? 0) ? ({ took: "ours", reason: "later" } as const) : ({ took: "theirs", reason: "no-log" } as const);
+  // Two histories that never met: a row no log speaks for is told by its own clock, but a delivery once closed is closed.
+  const closed = (r: Row) => table === "deliveries" && r.state !== "active";
+  const ours = closed(row) !== closed(other) ? closed(row) : Number(row.updated_at ?? 0) > Number(other.updated_at ?? 0);
+  const silent = !input.base && ours ? ({ took: "ours", reason: "later" } as const) : ({ took: "theirs", reason: "no-log" } as const);
   if (!entity || !id) return silent;
   const logField = table === "item_values" ? `fields.${String(row.field_id)}` : (rule.fieldMap?.[field] ?? field);
   const o = lastTouch(input.logs.ours, entity, id, logField);

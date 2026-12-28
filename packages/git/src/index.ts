@@ -256,10 +256,34 @@ export class GitFolder {
     return r.code === 0 ? cleanRemote(r.stdout.trim()) : null;
   }
 
-  /** Every address origin is fetched from or pushed to, as the config holds them: `insteadOf` may have git answer others. */
-  async originUrls(): Promise<string[]> {
-    const held = await this.git(["config", "-z", "--get-regexp", "^remote\\.origin\\.(url|pushurl)$"], { cwd: this.dir, ok: true });
-    return held.stdout.split("\0").filter(Boolean).map((line) => line.slice(line.indexOf("\n") + 1));
+  /**
+   * What the repository's own config says about whose it is: every address origin is fetched from or pushed to, as held
+   * there (`insteadOf` may have git answer others), whether it has other remotes, and what `claim` wrote.
+   */
+  async ownership(): Promise<{ origin: string[]; others: boolean; project: string | null; remote: string | null }> {
+    const held = await this.git(["config", "-z", "--get-regexp", "^(remote\\..*\\.(url|pushurl)|tomrade\\.(project|remote))$"], { cwd: this.dir, ok: true });
+    const out = { origin: [] as string[], others: false, project: null as string | null, remote: null as string | null };
+    for (const line of held.stdout.split("\0").filter(Boolean)) {
+      const at = line.indexOf("\n");
+      const [key, value] = at < 0 ? [line, ""] : [line.slice(0, at), line.slice(at + 1)];
+      if (key === "tomrade.project") out.project = value;
+      else if (key === "tomrade.remote") out.remote = value;
+      else if (/^remote\.origin\.(url|pushurl)$/.test(key)) out.origin.push(value);
+      else out.others = true;
+    }
+    return out;
+  }
+
+  /** Written into this repository's config, which no copy of its files, clone or merge carries along. */
+  async claim(project: string, remote: string | null): Promise<void> {
+    await this.git(["config", "--local", "tomrade.project", project], { cwd: this.dir });
+    if (remote) await this.git(["config", "--local", "tomrade.remote", cleanRemote(remote)], { cwd: this.dir });
+  }
+
+  /** The address git reaches for a remote written this way, after a person's `url.<base>.insteadOf`. */
+  async reached(url: string): Promise<string> {
+    const said = await this.git(["ls-remote", "--get-url", url], { cwd: this.dir, ok: true });
+    return said.code === 0 ? said.stdout.trim() : url;
   }
 
   /** The subjects of the commits this history began with, one for each history joined into it; none before a commit. */

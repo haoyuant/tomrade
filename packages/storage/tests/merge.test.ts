@@ -100,6 +100,9 @@ describe("three-way merge", () => {
     const states = (merged: MergeState) => merged.tables.deliveries!.map((d) => d.state);
     expect(states(merge(null, ours, theirs).merged)).toEqual(["completed", "active"]);
     expect(states(merge(null, theirs, ours).merged)).toEqual(["completed", "active"]);
+    // Whatever the clock of the machine that still has it open says.
+    const ahead = state([item("a", 1)], { deliveries: [delivery(1, "active", 99)] });
+    expect(states(merge(null, ours, ahead).merged)).toEqual(["completed", "active"]);
   });
 
   it("commits an undo that orphans a concurrently submitted file reference and flags it", () => {

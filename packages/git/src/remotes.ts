@@ -4,12 +4,27 @@ import { execFile } from "node:child_process";
 export const cleanRemote = (remote: string): string => remote.replace(/\/\/[^@/]*@/, "//");
 
 /** A remote as told to a person or an agent: where it is, without a credential, a query or anything that is no address. */
-export const shownRemote = (remote: string): string =>
-  remote
-    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-    .replace(/^([a-z][a-z0-9+.-]*:\/\/)(?:.*@)?([^?#]*).*$/i, "$1$2")
-    .slice(0, 200)
-    .trim();
+export const shownRemote = (remote: string): string => {
+  const text = remote.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  return addressOf(text).slice(0, 200).trim();
+};
+
+const addressOf = (text: string): string => {
+  const url = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)/i.exec(text);
+  if (url) {
+    const [, scheme, authority, path] = url as unknown as [string, string, string, string];
+    const at = authority.lastIndexOf("@");
+    const user = authority.slice(0, Math.max(at, 0));
+    // SSH signs in by key: its user belongs to the address.
+    if (at >= 0) return `${scheme}${/ssh/i.test(scheme) && /^[\w.-]+$/.test(user) ? `${user}@` : ""}${authority.slice(at + 1)}${path}`;
+    // A password with a "/" in it, which ends the authority early.
+    return /:(?!\d*$)/.test(authority.replace(/^\[[^\]]*\]/, "")) ? `${scheme}${path.slice(path.lastIndexOf("@") + 1)}` : `${scheme}${authority}${path}`;
+  }
+  const scp = /^(?:([^/@:]+)(?::[^/@]*)?@)?([^/@:]{2,}:(?![/:]).*)$/.exec(text);
+  if (scp) return `${scp[1] === "git" ? "git@" : ""}${scp[2]}`;
+  // Any other scheme or a remote helper: which part of it is secret is not known.
+  return /^[a-z][a-z0-9+.-]+:/i.test(text) ? `${text.slice(0, text.indexOf(":"))}:…` : text;
+};
 
 /** Two spellings of one repository read the same: no credential, no trailing `.git`, no trailing slash. */
 export const normalizeRemote = (remote: string): string => cleanRemote(remote.trim()).replace(/\/+$/, "").replace(/\.git$/, "");
