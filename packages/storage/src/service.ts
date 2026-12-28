@@ -1612,7 +1612,8 @@ export class Storage extends Service implements StorageReader {
     }
     fs.mkdirSync(dir, { recursive: true });
     this.unwatch(projectId);
-    const marked = hasArtifact(dir) ? this.readFolder(dir).state?.manifest.repo === "dedicated" : entry.git === "dedicated";
+    // Only the folder it is in now keeps the entry's word: a repository elsewhere is somebody's, and is never committed or pushed whole.
+    const marked = hasArtifact(dir) ? this.readFolder(dir).state?.manifest.repo === "dedicated" : entry.git === "dedicated" && !!entry.dir && sameFolder(entry.dir, dir);
     const git = await this.detectOrigin(dir, marked);
     // A folder without the project is claimed afresh: nothing published there yet.
     this.hub.catalog.patchProject(projectId, { dir, git, exports: git === "shared" ? [] : entry.exports, ...(hasArtifact(dir) ? {} : { lastPublishedDigest: null }) });

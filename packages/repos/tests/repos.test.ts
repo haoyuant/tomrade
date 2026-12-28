@@ -236,6 +236,9 @@ describe("repositories", () => {
     const respelled = path.join(path.dirname(checkout), path.basename(checkout).toUpperCase());
     test.skip(!fs.existsSync(respelled), "this disk tells capitals apart");
     expect((await repos.addFromFolder(project.id, respelled)).view.problem).toBeUndefined();
+    git(["remote", "remove", "origin"], checkout);
+    const local = await repos.addFromFolder(project.id, checkout);
+    expect(await repos.addFromFolder(project.id, respelled)).toMatchObject({ existing: true, repo: { id: local.repo.id } });
     fs.mkdirSync(path.join(checkout, "deeper"));
     await expect(repos.addFromFolder(project.id, path.join(respelled, "deeper"))).rejects.toThrow(/is inside the repository/);
   });

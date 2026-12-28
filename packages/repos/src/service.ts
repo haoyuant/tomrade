@@ -301,7 +301,7 @@ export class Repos extends Service implements ReposReader {
     const origin = await g.remoteUrl();
     let known: Repo | undefined;
     for (const row of this.list(projectId)) {
-      if (origin ? await sameRepository(origin, row.remote) : normalizeRemote(row.remote) === normalizeRemote(dir)) {
+      if (origin ? await sameRepository(origin, row.remote) : normalizeRemote(row.remote) === normalizeRemote(dir) || (isLocalRemote(row.remote) && sameFolder(row.remote, dir))) {
         known = row;
         break;
       }
