@@ -2807,6 +2807,7 @@ export const zhHant: PartialMessages = {
     noVersions: "尚未儲存為版本",
     olderVersion: "較早的版本，儲存於 {{when}}。",
     backToLatest: "回到最新",
+    windowBack: "返回",
     pinnedBanner: "工單釘選的版本：{{path}} · {{version}}。",
     openCurrent: "開啟目前檔案",
     missingVersion: "該版本無法使用——檔案歷史已遺失，或檔案外掛已關閉。",

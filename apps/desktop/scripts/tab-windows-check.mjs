@@ -6,6 +6,9 @@
  *   window and let go there moves too.
  * - The new window starts on that tab with a strip of its own, the assistant
  *   folded, and never writes over the main window's remembered tabs.
+ * - A file linked from a ticket opens in a window that holds the file alone,
+ *   and the ticket's panel stays; asked for again, that window comes forward.
+ *   It never leads.
  * - The next one opens where the last was left, stepped off one still there.
  * - App-wide prompts land in the leading window only; closing it hands the
  *   role to the next oldest.
@@ -13,12 +16,13 @@
  *   pnpm build:backend && pnpm dev:ui   then
  *   pnpm --filter @tomrade/desktop test:tab-windows
  */
-import { app } from "electron";
+import { app, BrowserWindow } from "electron";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { boot } from "../dist/boot.js";
+import { bringForward } from "../dist/main-window.js";
 import { TomradeWindows } from "../dist/windows.js";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -53,6 +57,12 @@ const run = async () => {
   const placesFile = path.join(work, "window-places.json");
   const windows = new TomradeWindows(ctx, { preload: path.join(dir, "../preload.cjs"), uiIndex: "", icon: path.join(dir, "../assets/icon.png"), devServerUrl: `${base}#/p/${project.id}` }, placesFile);
   ctx.ipc.handle("windows.openTab", (tab) => void windows.open(tab));
+  let broughtForward = null;
+  // As main.ts answers it.
+  ctx.ipc.handle("windows.openFile", (route) => {
+    const { win, opened } = windows.openFile(route);
+    if (!opened) bringForward((broughtForward = win));
+  });
 
   const main = windows.open();
   const on = (win) => {
@@ -201,6 +211,89 @@ const run = async () => {
   main.webContents.sendInputEvent({ type: "mouseUp", x: readme.x + 60, y: readme.y + 200, button: "left", clickCount: 1 });
   await sleep(600);
   check("a drag let go inside the window opens nothing", windows.all().length === n && (await m.route()).endsWith("/f/readme.md"), await m.route());
+
+  // ── a ticket's file links ─────────────────────────────────────────────
+  const name = "设计 稿 (v1)+#2.md";
+  const linkedFile = await ctx.files.write(project.id, `docs/${name}`, "# First\n\nSee [the brief](brief.md).\n");
+  const ticket = ctx.items.create({ projectId: project.id, boardId: board.id, title: "Reads a file", body: `See [the design](tomrade-file://${linkedFile.fileId}).`, by: "human" });
+  await ctx.files.attach(project.id, ticket.id, { path: `docs/${name}`, role: "input" });
+  await ctx.files.write(project.id, `docs/${name}`, "# Second\n\nSee [the brief](brief.md).\n");
+  await m.$(`location.hash = '#/p/${project.id}/v/${views[0].id}'; true`);
+  const card = `[...document.querySelectorAll('.card')].find((n) => n.textContent.includes('Reads a file'))`;
+  await wait(() => m.$(`!!${card}`), "the ticket's card");
+  await m.$(`${card}.click(); true`);
+  const link = "[data-testid='issue-body'] a.md-attachment";
+  await wait(() => m.has(link), "the ticket's link");
+  const place = await m.route();
+  const everyWindow = () => BrowserWindow.getAllWindows();
+  const fileWindowOf = async (before) => {
+    await wait(async () => everyWindow().length > before.length, "a file window");
+    const win = everyWindow().find((w) => !before.includes(w));
+    if (!win) return null;
+    logErrors(win);
+    const w = on(win);
+    await wait(() => w.has(".file-window :is(.file-view, .note-editor)"), "the file");
+    await sleep(400);
+    return { ...w, text: () => w.$(`document.querySelector('.md-view')?.textContent ?? ''`) };
+  };
+  before = everyWindow();
+  // a double click asks twice
+  await m.$(`document.querySelector("${link}").click(); document.querySelector("${link}").click(); true`);
+  const design = await fileWindowOf(before);
+  check("a file linked in a ticket opens in a window of its own", !!design && (await design.text()).includes("Second"));
+  if (!design) return;
+  check("with the file alone: no sidebar, tabs, assistant, status bar or versions", !(await design.$(`[...document.querySelectorAll('.sidebar, .side-rail, .tab-strip, .ai, .ai-rail, .statusbar, .files-rail')].some((n) => n.offsetParent !== null)`)));
+  check("the window is named after the file", design.win.getTitle() === name, design.win.getTitle());
+  check("a double click opens one window", everyWindow().length === before.length + 1, everyWindow().length - before.length);
+  check("the ticket's panel stays open behind it", (await m.has(link)) && (await m.route()) === place, await m.route());
+  await m.shot("tab-windows-03-ticket");
+  await design.shot("tab-windows-04-linked-file");
+  broughtForward = null;
+  await m.$(`document.querySelector("${link}").click(); true`);
+  await wait(async () => broughtForward, "the window to come forward");
+  check("asked for again, that window comes forward", broughtForward === design.win && everyWindow().length === before.length + 1);
+  await design.$(`document.querySelector('.md-view a').click(); true`);
+  check("a link in it is followed in place", await wait(async () => (await design.has(".file-window")) && design.win.getTitle() === "brief.md" && (await design.text()).includes("first draft")), await design.route());
+  await design.shot("tab-windows-05-followed");
+  await design.$(`document.querySelector('.file-window .titlebar button').click(); true`);
+  check("and Back returns to the file", await wait(async () => design.win.getTitle() === name && (await design.text()).includes("Second")), await design.route());
+
+  before = everyWindow();
+  await m.$(`document.querySelector('.file-ref').click(); true`);
+  const pinned = await fileWindowOf(before);
+  check("a ticket's material opens in a window at the version it pinned", !!pinned && (await pinned.has('[data-testid="pinned-banner"]')) && (await pinned.text()).includes("First"), pinned && (await pinned.route()));
+  check("and the panel still stays", (await m.has(link)) && (await m.route()) === place, await m.route());
+  await pinned?.shot("tab-windows-06-pinned");
+  // Not awaited: the page is gone before it can answer.
+  void pinned?.$(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', metaKey: ${process.platform === "darwin"}, ctrlKey: ${process.platform !== "darwin"}, bubbles: true, cancelable: true })); true`).catch(() => {});
+  check("⌘W closes the window", !!pinned && (await wait(async () => pinned.win.isDestroyed(), "the window to close")));
+  // A clash with somebody else's write, still unanswered when the window closes: by ⌘W, then by its own button.
+  const clash = async (w, mine, theirs) => {
+    await w.$(`document.querySelector('.files-mode button:nth-child(2)').click(); true`);
+    await wait(() => w.has(".note-editor .cm-content"), "the editor");
+    await w.$(`document.querySelector('.note-editor .cm-content').focus(); true`);
+    await w.win.webContents.insertText(mine);
+    await ctx.files.write(project.id, `docs/${name}`, theirs);
+    return wait(() => w.has(".files-edit-conflict"), "the clash");
+  };
+  const kept = async (mine) => {
+    for (const e of await ctx.files.list(project.id, "docs")) if (e.name !== name && (await ctx.files.read(project.id, e.path))?.body.includes(mine)) return true;
+    return false;
+  };
+  check("a write from elsewhere stops the editor's save", await clash(design, "Mine by key ", "# Theirs\n"));
+  void design.$(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', metaKey: ${process.platform === "darwin"}, ctrlKey: ${process.platform !== "darwin"}, bubbles: true, cancelable: true })); true`).catch(() => {});
+  check("⌘W still closes the window", await wait(async () => design.win.isDestroyed(), "the window to close"));
+  check("and the edits are kept beside the file", await wait(() => kept("Mine by key"), "the copy"));
+  before = everyWindow();
+  await m.$(`document.querySelector("${link}").click(); true`);
+  const again = await fileWindowOf(before);
+  await clash(again, "Mine by button ", "# Theirs again\n");
+  again.win.close();
+  check("closed by its own button, they are kept too", (await wait(async () => again.win.isDestroyed(), "the window to close")) && (await wait(() => kept("Mine by button"), "the copy")));
+  before = everyWindow();
+  await m.$(`document.querySelector("${link}").click(); true`);
+  const last = await fileWindowOf(before);
+  check("a file's window is no Tomrade window the shell may lead with", !windows.all().includes(last.win));
 
   // ── the lead passes on ────────────────────────────────────────────────
   main.close();

@@ -34,3 +34,8 @@ it("the first time, fills another screen than the one the tab came from; with on
   expect(placeTabWindow({ saved: null, from: { x: 1500, y: 40, width: 1600, height: 1000 }, areas: [laptop, monitor], taken: [] })).toEqual({ x: 120, y: 53, width: 1200, height: 820, maximized: true });
   expect(placeTabWindow({ saved: null, from: { x: 100, y: 60, width: 1000, height: 700 }, areas: [laptop], taken: [] })).toEqual({ x: 156, y: 80, width: 1200, height: 820 });
 });
+
+it("opens a file's window at its own size beside the one it came from, never filling another screen", () => {
+  const file = { first: { width: 860, height: 820 }, fills: false };
+  expect(placeTabWindow({ saved: null, from: mainWindow, areas: [laptop, monitor], taken: [], ...file })).toEqual({ x: 56, y: 53, width: 860, height: 820 });
+});

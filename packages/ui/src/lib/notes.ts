@@ -144,3 +144,13 @@ export const useNotesSearchState = (): SearchState =>
     },
     () => searchState
   );
+
+/** The saves editors make as they close: a window waits for them before it goes too. */
+const closing = new Set<Promise<unknown>>();
+export const lastSaves = {
+  add: (save: Promise<unknown>): void => {
+    closing.add(save);
+    void save.catch(() => {}).finally(() => closing.delete(save));
+  },
+  landed: (): Promise<unknown> => Promise.allSettled([...closing])
+};

@@ -164,3 +164,13 @@
   .files-outline-toggle { display: inline-flex; }
 }
 @container board (max-width: 480px) { .files-minimap { display: none; } }
+/* A window that holds one file: a slim bar with its name, then the file; its outline is a menu, as on a narrow Files screen. */
+.app.file-window { grid-template-rows: var(--titlebar-h) minmax(0, 1fr); }
+.file-window .files-region { min-width: 0; }
+.file-window-name { flex-shrink: 0; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: var(--fg); }
+.file-window-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-window .files-rail { display: none; }
+.file-window .files-strip:not([data-map]) { display: flex; }
+.file-window .files-outline-toggle { display: inline-flex; }
+/* The search a tag opens is in the sidebar, which this window does not have. */
+.file-window .hashtag { pointer-events: none; }

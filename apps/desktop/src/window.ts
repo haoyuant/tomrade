@@ -38,7 +38,7 @@ export interface WindowOptions {
   icon: string;
   devServerUrl?: string;
   /** A window a tab moved into: the route it opens on and where it stands. */
-  detached?: { route: string; place: WindowPlace };
+  detached?: { route: string; place: WindowPlace; min?: { width: number; height: number } };
   /** Whether this window leads, asked each time it is told. */
   lead: (win: BrowserWindow) => boolean;
 }
@@ -59,8 +59,8 @@ export function createWindow(ctx: Context, opts: WindowOptions): BrowserWindow {
   const place = opts.detached?.place;
   const win = new BrowserWindow({
     ...(place ? { x: place.x, y: place.y, width: place.width, height: place.height } : { width: 1440, height: 900 }),
-    minWidth: 900,
-    minHeight: 600,
+    minWidth: opts.detached?.min?.width ?? 900,
+    minHeight: opts.detached?.min?.height ?? 600,
     title: "Tomrade",
     icon: opts.icon,
     titleBarStyle: "hiddenInset",

@@ -2755,6 +2755,7 @@ export const ja: PartialMessages = {
     noVersions: "まだバージョンとして保存されていません",
     olderVersion: "{{when}} の古いバージョンです。",
     backToLatest: "最新に戻る",
+    windowBack: "戻る",
     pinnedBanner: "チケットが固定したバージョン: {{path}} · {{version}}。",
     openCurrent: "現在のファイルを開く",
     missingVersion: "このバージョンは利用できません — ファイルの履歴が失われたか、ファイル機能がオフになっています。",

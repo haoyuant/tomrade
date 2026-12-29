@@ -18,7 +18,7 @@ import { registerExtensionResolution } from "./extension-resolve.js";
 import { clearSwitchOffOnce } from "./loader.js";
 import { installAppMenu } from "./menu.js";
 import { loginItem } from "./login-item.js";
-import { askForMainWindow, provideMainWindow } from "./main-window.js";
+import { askForMainWindow, bringForward, provideMainWindow } from "./main-window.js";
 import { nodeRuntime } from "./node-runtime.js";
 import { registerPluginFilesScheme, servePluginFiles } from "./plugin-files.js";
 import { finishQuit, leaveOnSignal, leaving, prepareToQuit, quitApproved } from "./quit.js";
@@ -282,6 +282,11 @@ app.whenReady().then(async () => {
     return win;
   };
   ctx.ipc.handle("windows.openTab", (tab) => void openMain(tab));
+  ctx.ipc.handle("windows.openFile", (route) => {
+    const { win, opened } = windows.openFile(route);
+    if (opened) cameBack(win);
+    else bringForward(win);
+  });
   // Reached only with background running on: any other last close became a quit.
   app.on("window-all-closed", () => {});
   // The start got as far as a window that loaded, or as far as it goes without one.

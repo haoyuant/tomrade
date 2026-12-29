@@ -127,7 +127,7 @@ function EntryPolicyLine({ syncActions, agentActions, entry }: { syncActions: Sy
 }
 
 /** A version a ticket pinned: read from the history, never from the working copy, and honest when it is gone. */
-function PinnedVersion({ projectId, ref }: { projectId: string; ref: FileReference }) {
+export function PinnedVersion({ projectId, ref }: { projectId: string; ref: FileReference }) {
   const { t } = useI18n();
   const { openFile } = useWorkspace();
   const version = useFileVersion(projectId, ref);

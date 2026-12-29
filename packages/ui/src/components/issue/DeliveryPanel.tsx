@@ -6,6 +6,7 @@ import { FilePickerDialog } from "~/components/files/FilePickerDialog";
 import { Icon } from "~/components/icons";
 import { invoke } from "~/lib/api";
 import { useAttachFiles, useImportForTicket, useTicketFolder } from "~/lib/files";
+import { useFileWindow } from "~/lib/fileWindow";
 import { invalidateWorkspace, keys } from "~/lib/queries";
 import { errorSpec, readableError, useToast } from "~/lib/toast";
 import { useI18n } from "~/lib/i18n";
@@ -14,8 +15,21 @@ import { reportAction } from "~/lib/analytics";
 
 /** A resource opens the version it pinned, never the file's current head. */
 function ResourceLink({ item, resource }: { item: Item; resource: DeliveryResource }) {
+  const openFile = useFileWindow(item.projectId);
+  const pin = { id: resource.file.fileId, v: resource.file.versionId };
   return (
-    <Link className="file-ref" to="/p/$projectId/f/$" params={{ projectId: item.projectId, _splat: "" }} search={{ id: resource.file.fileId, v: resource.file.versionId }} title={resource.file.versionId} data-resource={resource.id}>
+    <Link
+      className="file-ref"
+      to="/p/$projectId/f/$"
+      params={{ projectId: item.projectId, _splat: "" }}
+      search={pin}
+      title={resource.file.versionId}
+      data-resource={resource.id}
+      onClick={(e) => {
+        e.preventDefault();
+        openFile("", pin);
+      }}
+    >
       <Icon name="i-file" size={12} />
       {resource.name}
     </Link>

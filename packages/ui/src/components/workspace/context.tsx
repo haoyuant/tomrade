@@ -297,6 +297,7 @@ export function WorkspaceProvider({
   viewId,
   boardId,
   filePath,
+  fileWindow = false,
   routines = false,
   children
 }: {
@@ -305,6 +306,8 @@ export function WorkspaceProvider({
   viewId?: string;
   boardId?: string;
   filePath?: string;
+  /** In a window that holds one file: what it opens stays in that window, bare. */
+  fileWindow?: boolean;
   /** The Routines screen, which names no view either. */
   routines?: boolean;
   children: (value: WorkspaceValue) => ReactNode;
@@ -474,7 +477,7 @@ export function WorkspaceProvider({
     },
     [navigate, projectId]
   );
-  const openFile = useCallback((path: string) => void navigate({ to: "/p/$projectId/f/$", params: { projectId, _splat: path } }), [navigate, projectId]);
+  const openFile = useCallback((path: string) => void navigate({ to: fileWindow ? "/file/$projectId/$" : "/p/$projectId/f/$", params: { projectId, _splat: path } }), [navigate, projectId, fileWindow]);
   const openRoutines = useCallback(() => void navigate({ to: "/p/$projectId/r", params: { projectId } }), [navigate, projectId]);
 
   const refetchItems = items.refetch;
@@ -639,10 +642,10 @@ export function WorkspaceProvider({
   // pick a surviving one. Deleting the project strands that loader too, and
   // then only home is left.
   useEffect(() => {
-    if (!settled) return;
+    if (!settled || fileWindow) return;
     if (!project) void navigate({ to: "/", replace: true });
     else if (!view) void navigate({ to: "/p/$projectId", params: { projectId }, replace: true });
-  }, [settled, project, view, navigate, projectId]);
+  }, [settled, fileWindow, project, view, navigate, projectId]);
 
   if (!value) {
     const gone = settled && !project;
@@ -659,9 +662,11 @@ export function WorkspaceProvider({
                 <button type="button" className="btn btn-primary" disabled={failed.some((q) => q.isFetching)} onClick={() => failed.forEach((q) => void q.refetch())}>
                   {t("common.tryAgain")}
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={() => void navigate({ to: "/" })}>
-                  {t("common.backToProjects")}
-                </button>
+                {!fileWindow && (
+                  <button type="button" className="btn btn-ghost" onClick={() => void navigate({ to: "/" })}>
+                    {t("common.backToProjects")}
+                  </button>
+                )}
               </div>
             </div>
           ) : (

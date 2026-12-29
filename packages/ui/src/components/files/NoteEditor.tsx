@@ -16,7 +16,7 @@ import { editorTheme, markdownHighlight } from "~/lib/editorStyle";
 import { nameOf, parentOf } from "~/lib/files";
 import { useI18n } from "~/lib/i18n";
 import { pinnedTop, scrollParent, watchScroller, type LineNav } from "~/lib/lineNav";
-import { freeCopyName } from "~/lib/notes";
+import { freeCopyName, lastSaves } from "~/lib/notes";
 import { errorSpec, useToast } from "~/lib/toast";
 
 /** A pause this long after the last keystroke is a save — each one a version, so not every key. */
@@ -317,13 +317,14 @@ export function NoteEditor({ projectId, content, paths, tags, resolve, onOpenLin
     const editor = new EditorView({ state, parent: host.current! });
     view.current = editor;
     if (autoFocus) editor.focus();
-    const flush = () => void saveRef.current();
+    // The page is going: a known clash keeps its copy now, or never.
+    const flush = () => void saveRef.current({ final: true });
     window.addEventListener("beforeunload", flush);
     return () => {
       window.removeEventListener("beforeunload", flush);
       if (redrawTimer.current) clearTimeout(redrawTimer.current);
       // Closing the file is a save, not a loss.
-      void saveRef.current({ final: true }, editor).finally(() => editor.destroy());
+      lastSaves.add(saveRef.current({ final: true }, editor).finally(() => editor.destroy()));
       view.current = null;
     };
     // One editor per file; the parent keys it by path.
