@@ -67,8 +67,6 @@ const COMMIT_PREFIX = "tomrade: ";
 /** Of how many folders a project left the last state there is kept. */
 const LEFT_KEPT = 5;
 
-const digestOf = (state: ProjectState): string => state.manifest.snapshot?.digest ?? digestState(state);
-
 // "synced" with writes still waiting reads as ahead.
 const STATE_WORD: Record<SyncState, Extract<Parameters<ReturnType<typeof STORAGE_WORDS>>[0], `state${string}`>> = {
   local: "stateLocal",
@@ -1063,7 +1061,9 @@ export class Storage extends Service implements StorageReader {
    */
   private baseFor(projectId: string, before: CatalogProject, left: ProjectState | null, state: ProjectState, logs: DeviceLog[]): { base: ProjectState | null; whole: boolean } {
     const published = this.loadPublished(projectId);
-    const same = [left, published].find((of) => of && digestOf(of) === digestOf(state));
+    // Told by the rows, not by the digest a manifest claims for them.
+    const held = digestState(state);
+    const same = [left, published].find((of) => of && digestState(of) === held);
     if (same) return { base: same, whole: true };
 
     // An undone op's number is given out again, so numbers tell nothing where the two sides have others under them.
@@ -1663,7 +1663,9 @@ export class Storage extends Service implements StorageReader {
     const logs = readLogs(dir);
     const left = this.leftIn(projectId, dir);
     const { base, whole } = this.baseFor(projectId, before, left, state, logs);
-    const exports = this.travelsOn(before, placed, left, state);
+    // As on any refresh: what travels is what the folder says, unless it holds just what was published last.
+    const there = (state.manifest.snapshot?.digest ?? digestState(state)) === before.lastPublishedDigest ? undefined : state.manifest.exports;
+    const exports = there ? this.allowedExports(there, before.visibility) : (placed.exports ?? before.exports);
     const entry = { ...before, ...placed, exports };
     // Its log has nothing of ours from the time in between.
     const own = this.hub.deviceId;
@@ -1676,21 +1678,6 @@ export class Storage extends Service implements StorageReader {
     if (!unloaded.length) return;
     const held = { ...state, plugins: { ...state.plugins, ...Object.fromEntries(unloaded.map((ns) => [ns, merged.plugins[ns]])) } };
     this.savePublished(projectId, { ...held, manifest: { ...state.manifest, snapshot: { ...state.manifest.snapshot!, digest: digestState(held) } } });
-  }
-
-  /**
-   * The plugins whose data travels in a folder taken in: what is chosen here stands, but for what was ticked or unticked
-   * there since the project left it. A person's checkout goes on with what it holds already, and gets nothing new.
-   */
-  private travelsOn(before: CatalogProject, placed: Partial<CatalogProject>, left: ProjectState | null, state: ProjectState): string[] {
-    const there = state.manifest.exports ?? [];
-    const then = left?.manifest.exports ?? there;
-    const shared = placed.git === "shared";
-    if (shared && digestOf(state) === before.lastPublishedDigest) return [];
-    const here = (shared ? placed.keptExports : placed.exports) ?? before.exports;
-    const kept = here.filter((ns) => there.includes(ns) || (!shared && (!left || !then.includes(ns))));
-    const ticked = there.filter((ns) => !then.includes(ns));
-    return this.allowedExports([...new Set([...kept, ...ticked])].sort(), before.visibility);
   }
 
   /** What the last merge left for a person to settle, minus what has been settled since. */

@@ -307,7 +307,8 @@ function renumberKeys(items: Row[], oursCreated: Set<string>): Renumbered[] {
   return renumbered;
 }
 
-export function mergeStates(input: MergeInput): MergeResult {
+export function mergeStates(given: MergeInput): MergeResult {
+  const input = withSameLabels(given);
   const conflicts: ConflictNote[] = [];
   const tables: Record<string, Row[]> = {};
   const names = [...new Set([...Object.keys(input.rules), ...Object.keys(input.ours.tables), ...Object.keys(input.theirs.tables)])].sort();
@@ -315,7 +316,6 @@ export function mergeStates(input: MergeInput): MergeResult {
     const rule = input.rules[table] ?? { key: ["id"], mode: "rows" as const };
     tables[table] = mergeTable(table, rule, input, conflicts);
   }
-  foldLabels(tables);
 
   // Rows that cannot satisfy the store's unique indexes are not committed: both
   // snapshots stay intact and the sync reports an error for reconciliation.
@@ -344,15 +344,25 @@ export function mergeStates(input: MergeInput): MergeResult {
   return { merged: { project, tables }, conflicts, renumbered, attention };
 }
 
-/** A name made into a label on both sides is one label: the lesser id stands, so every machine picks the same. */
-function foldLabels(tables: Record<string, Row[]>): void {
-  const byName = new Map<unknown, string>();
-  for (const { id, name } of tables.labels ?? []) if (!byName.has(name) || String(id) < byName.get(name)!) byName.set(name, String(id));
-  const nameOf = new Map((tables.labels ?? []).map((r) => [r.id, r.name]));
-  if (byName.size === nameOf.size) return;
-  tables.labels = tables.labels!.filter((r) => byName.get(r.name) === r.id);
-  const worn = (tables.item_labels ?? []).map((r) => (nameOf.has(r.label_id) ? { ...r, label_id: byName.get(nameOf.get(r.label_id))! } : r));
-  tables.item_labels = [...byKey(worn, ["item_id", "label_id"]).values()];
+/**
+ * A label made under one name on both sides is one label. Every side is read with the least id a name has on any of them,
+ * so each machine picks the same, and a ticket labelled under an id another machine has let go keeps its label.
+ */
+function withSameLabels(input: MergeInput): MergeInput {
+  const least = new Map<unknown, string>();
+  for (const side of [input.base, input.ours, input.theirs]) {
+    for (const { id, name } of side?.tables.labels ?? []) if (!least.has(name) || String(id) < least.get(name)!) least.set(name, String(id));
+  }
+  const read = (state: MergeState): MergeState => {
+    const { labels, item_labels: worn } = state.tables;
+    const idOf = new Map((labels ?? []).map((r) => [r.id, least.get(r.name)!]));
+    if ([...idOf].every(([id, stands]) => id === stands)) return state;
+    const folded = labels!.map((r): Row => ({ ...r, id: idOf.get(r.id)! }));
+    const tables: MergeState["tables"] = { ...state.tables, labels: [...byKey(folded, ["id"]).values()] };
+    if (worn) tables.item_labels = [...byKey(worn.map((r): Row => ({ ...r, label_id: idOf.get(r.label_id) ?? r.label_id })), ["item_id", "label_id"]).values()];
+    return { ...state, tables };
+  };
+  return { ...input, base: input.base && read(input.base), ours: read(input.ours), theirs: read(input.theirs) };
 }
 
 /** The tables whose every change is in the logs, with the item, board or view it was made to. */

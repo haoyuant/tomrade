@@ -1128,29 +1128,6 @@ describe("a dedicated repository", () => {
     expect(pushed).not.toContain("Gone");
   });
 
-  it("chosen again and claimed, does not push a plugin's data that was unticked meanwhile", async () => {
-    const a = await machine("unticked");
-    const remote = bareRemote();
-    a.ctx.db.migrate("demo", [{ version: 1, up: "CREATE TABLE plugin_demo_notes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
-      tables: { plugin_demo_notes: { project: "project_id", export: { order: "id" } } }
-    });
-    const id = a.project.id;
-    const note = (body: string) => a.db.prepare("INSERT INTO plugin_demo_notes (id, project_id, body) VALUES (?, ?, ?)").run(body, id, body);
-    note("shared");
-    await a.storage.setExports(id, ["demo"]);
-    await a.storage.bind(id, "git", { remote, branch: "main" });
-    await a.storage.setFolder(id, path.join(root, `plain-${n++}`));
-    await a.storage.setExports(id, []);
-    note("private since");
-    await a.storage.setFolder(id, a.dir);
-    await a.storage.claim(id);
-    expect((await a.storage.sync(id)).state).toBe("synced");
-    expect(a.storage.entry(id)!.exports).toEqual([]);
-    const pushed = git(["log", "-p", "--all"], remote);
-    expect(pushed).toContain('"shared"');
-    expect(pushed).not.toContain("private since");
-  });
-
   it("forgets its remote, and takes its folder again, when the folder is gone", async () => {
     const a = await machine("gone");
     await a.storage.bind(a.project.id, "git", { remote: bareRemote(), branch: "main" });

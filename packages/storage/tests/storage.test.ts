@@ -745,11 +745,9 @@ describe("ctx.storage", () => {
       const copy = tmp("copy");
       fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(copy, ARTIFACT_DIR), { recursive: true });
       a.work();
-      await a.storage.setExports(a.id, []);
       await a.storage.setFolder(a.id, copy);
       expect(a.titles()).toEqual(after);
       expect(a.written(copy)).toEqual(after);
-      expect(a.storage.entry(a.id)!.exports).toEqual([]);
     });
 
     it("and that somebody went on writing in, is merged: what either side made, changed or deleted stays so", async () => {
@@ -903,21 +901,15 @@ describe("ctx.storage", () => {
       expect(a.db.prepare("SELECT body FROM plugin_demo_notes").all()).toEqual([{ body: "new" }]);
     });
 
-    it.each(["as it was", "written in since", "a copy"])("does not make a plugin's data travel again that was unticked meanwhile: %s", async (how) => {
+    it("with a digest in its manifest that its rows do not have, is not taken for the one published last", async () => {
       const a = await used(tmp("cache"));
-      const home = a.dir;
-      if (how === "a copy") {
-        a.dir = tmp("copy");
-        fs.cpSync(path.join(home, ARTIFACT_DIR), path.join(a.dir, ARTIFACT_DIR), { recursive: true });
-      } else await a.storage.setFolder(a.id, tmp("next"));
-      await a.storage.setExports(a.id, []);
-      a.note("private since");
-      a.add("New");
-      if (how !== "as it was") await teammate(a.dir, (b) => void a.add("Theirs", b));
-      await a.storage.setFolder(a.id, a.dir);
-      expect(a.storage.entry(a.id)!.exports).toEqual([]);
-      expect(JSON.stringify(readArtifact(a.dir)!.plugins)).not.toContain("private since");
-      expect(a.db.prepare("SELECT body FROM plugin_demo_notes").all()).toEqual([{ body: "private since" }]);
+      const copy = tmp("copy");
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(copy, ARTIFACT_DIR), { recursive: true });
+      const manifest = path.join(copy, ARTIFACT_DIR, "project.json");
+      fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, "utf8")), v: 1 }));
+      fs.writeFileSync(path.join(copy, ARTIFACT_DIR, "state", "items.jsonl"), "");
+      await a.storage.setFolder(a.id, copy);
+      expect(a.titles()).toEqual(["Gone", "Kept"]);
     });
 
     it("with lines in its logs that are none, is taken in without them", async () => {

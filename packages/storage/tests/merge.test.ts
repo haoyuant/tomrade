@@ -53,6 +53,29 @@ describe("two states with no recorded common one", () => {
   });
 });
 
+describe("a label both sides made", () => {
+  const label = (id: string) => ({ id, project_id: "p", name: "ui" });
+  const worn = (itemId: string, labelId: string) => ({ item_id: itemId, label_id: labelId });
+  const items = [item("a", 1), item("b", 2)];
+
+  it("is one, and a ticket labelled under the id another machine let go keeps it", () => {
+    const base = state(items, { labels: [label("f")], item_labels: [worn("a", "f")] });
+    const ours = state(items, { labels: [label("f")], item_labels: [worn("a", "f"), worn("b", "f")] });
+    const theirs = state(items, { labels: [label("0")], item_labels: [worn("a", "0")] });
+    for (const { merged } of [merge(base, ours, theirs), merge(base, theirs, ours)]) {
+      expect(merged.tables.labels).toEqual([label("0")]);
+      expect(merged.tables.item_labels).toEqual([worn("a", "0"), worn("b", "0")]);
+    }
+  });
+
+  it("stays off a ticket it was taken from meanwhile", () => {
+    const base = state(items, { labels: [label("f")], item_labels: [worn("a", "f")] });
+    const ours = state(items, { labels: [label("f")], item_labels: [] });
+    const theirs = state(items, { labels: [label("0")], item_labels: [worn("a", "0")] });
+    expect(merge(base, ours, theirs).merged.tables.item_labels).toEqual([]);
+  });
+});
+
 describe("three-way merge", () => {
   it("takes a row changed on one side exactly as that side has it, version included", () => {
     const base = state([item("a", 1)]);
