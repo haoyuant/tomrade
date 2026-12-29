@@ -80,9 +80,12 @@ export function writeHubManifest(dir: string, manifest: HubManifest): boolean {
   return true;
 }
 
-/** What this machine contributes: every catalogued project, with its remote when it has a portable one. */
-export function hubProjectOf(entry: CatalogProject, origin: { url: string | null; branch: string | null } | null, at: number): HubProject {
-  const portable = entry.git === "dedicated" && entry.remote ? entry.remote : null;
+/**
+ * What this machine contributes: every catalogued project, with its remote when it has a portable one. In a person's
+ * repository nothing goes to the remote from here, so what the Hub says of it (`was`) is neither added to nor taken back.
+ */
+export function hubProjectOf(entry: CatalogProject, origin: { url: string | null; branch: string | null } | null, at: number, was: HubProject["remote"] = null): HubProject {
+  const portable = !entry.remote || entry.git === "none" ? null : entry.git === "dedicated" ? entry.remote : was;
   // Where it was last seen, without the branch: a checkout changes branch all day, and each change would be a write every machine sees.
   const hint = !portable && origin?.url ? origin.url : null;
   return { id: entry.id, name: entry.name, keyPrefix: entry.keyPrefix, remote: portable, hint, updatedAt: at };

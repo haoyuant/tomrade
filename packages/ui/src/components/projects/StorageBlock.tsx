@@ -8,6 +8,7 @@ import { agoLabel } from "~/lib/domain";
 import { useI18n, type MessageKey } from "~/lib/i18n";
 import {
   useBindStorage,
+  useClaimRepository,
   useRebuildStorage,
   useSetAutoCommit,
   useSetExports,
@@ -136,13 +137,14 @@ export function StorageBlock({ projectId }: { projectId: string }) {
         </div>
         <p className="meta-txt dense stg-origin" style={{ marginTop: "var(--space-2)" }}>
           {git === "none" && t("storageBlock.originNone")}
-          {git === "dedicated" && t("storageBlock.originDedicated")}
+          {git === "dedicated" && status.data?.state !== "error" && t("storageBlock.originDedicated")}
           {git === "shared" &&
             tx("storageBlock.originShared", {
               url: <span className="num">{info.data?.origin?.url ?? t("storageBlock.noRemote")}</span>,
               branch: <span className="num">{info.data?.origin?.branch ?? "—"}</span>
             })}
         </p>
+        {info.data?.claimable && <ClaimRepository projectId={projectId} disabled={busy} />}
         {git === "shared" && (
           <div className="cfg-row" style={{ marginTop: "var(--space-2)" }}>
             <Icon name="i-pen" size={15} style={{ color: info.data?.autoCommit ? "var(--accent)" : "var(--meta)" }} />
@@ -165,7 +167,7 @@ export function StorageBlock({ projectId }: { projectId: string }) {
         (git === "shared" ? (
           <SharedRemoteNote />
         ) : (
-          <RemoteSection projectId={projectId} bound={info.data?.remote ?? null} location={status.data?.location ?? null} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
+          <RemoteSection projectId={projectId} bound={git === "dedicated" ? (info.data?.remote ?? null) : null} location={status.data?.location ?? null} failing={status.data?.state === "error"} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
         ))}
 
       {/* ── what travels ──────────────────────────────────────────────── */}
@@ -249,6 +251,38 @@ export function StorageBlock({ projectId }: { projectId: string }) {
   );
 }
 
+/** Nothing tells whose the folder's repository is, so the person does; it is spelled out first, for everything in it goes along. */
+function ClaimRepository({ projectId, disabled }: { projectId: string; disabled: boolean }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const claim = useClaimRepository(projectId);
+  const [asking, setAsking] = useState(false);
+  if (!asking)
+    return (
+      <button type="button" className="btn btn-ghost stg-claim" style={{ marginTop: "var(--space-2)" }} disabled={disabled} onClick={() => setAsking(true)}>
+        {t("storageBlock.claim")}
+      </button>
+    );
+  return (
+    <div className="stg-claiming" style={{ marginTop: "var(--space-2)" }}>
+      <p className="meta-txt dense">{t("storageBlock.claimConfirm")}</p>
+      <div className="row" style={{ gap: "var(--space-2)", marginTop: "var(--space-2)", flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className="btn btn-secondary stg-claim-yes"
+          disabled={disabled || claim.isPending}
+          onClick={() => claim.mutate(undefined, { onSettled: () => setAsking(false), onError: (error) => toast({ body: message(error) }) })}
+        >
+          {claim.isPending ? t("storageBlock.claiming") : t("storageBlock.claimYes")}
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={claim.isPending} onClick={() => setAsking(false)}>
+          {t("storageBlock.cancel")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** Inside someone's own repository the git is theirs; Tomrade says so instead of offering a picker. */
 function SharedRemoteNote() {
   const { t } = useI18n();
@@ -271,6 +305,7 @@ function RemoteSection({
   projectId,
   bound,
   location,
+  failing,
   disabled,
   info,
   onToggle
@@ -278,6 +313,7 @@ function RemoteSection({
   projectId: string;
   bound: { provider: string; config: Record<string, unknown> } | null;
   location: string | null;
+  failing: boolean;
   disabled: boolean;
   info: StorageInfo | null;
   onToggle: (namespace: string, on: boolean) => void;
@@ -348,9 +384,11 @@ function RemoteSection({
               {unbind.isPending ? t("storageBlock.forgetting") : t("storageBlock.forgetRemote")}
             </button>
           </div>
-          <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
-            {t("storageBlock.remoteBoundNote")}
-          </p>
+          {!failing && (
+            <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
+              {t("storageBlock.remoteBoundNote")}
+            </p>
+          )}
           {info?.visibility === "public" && privates.length > 0 && (
             <div className="dangerbar stg-public" style={{ marginTop: "var(--space-3)" }}>
               <Icon className="b-mark" name="i-warn" size={15} />

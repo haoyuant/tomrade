@@ -13,7 +13,15 @@ export const STORAGE_WORDS = defineWords("storage", {
     unsynced: "{{n}} unsynced",
     tornTitle: "{{name}} has stopped syncing",
     tornDetail:
-      "The files in .tomrade have not matched project.json for {{minutes}} min, so Tomrade neither reads nor writes this folder. A sync tool or a hand edit usually changed them without the manifest. Let the sync finish, or restore .tomrade from git in {{dir}} (git status, then git checkout -- .tomrade), then choose Sync now."
+      "The files in .tomrade have not matched project.json for {{minutes}} min, so Tomrade neither reads nor writes this folder. A sync tool or a hand edit usually changed them without the manifest. Let the sync finish, or restore .tomrade from git in {{dir}} (git status, then git checkout -- .tomrade), then choose Sync now.",
+    noRepository:
+      "There is no git repository in this folder any more, so nothing is committed or pushed. Forget the remote under Remote, then set it again, or choose this folder again to go on without one.",
+    providerOff:
+      "The plugin that connects this project's remote ({{provider}}) is off, and without it Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. Turn the plugin on again.",
+    unclaimedRepository:
+      "Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. If it is, confirm it under Folder: Tomrade then commits and pushes everything in the folder. If it is your own code, choose this folder again: Tomrade then writes only .tomrade, and your own git carries it.",
+    otherOrigin:
+      "The repository in this folder also goes to {{origin}}, which is not the project's remote, so Tomrade commits and pushes nothing here. If the project belongs there, set that as its remote. If not, take the address out of origin (git remote -v lists them), then choose Sync now."
   },
   zh: {
     stateLocal: "仅本机",
@@ -27,6 +35,14 @@ export const STORAGE_WORDS = defineWords("storage", {
     unsynced: "{{n}} 条未同步",
     tornTitle: "{{name}} 已停止同步",
     tornDetail:
-      ".tomrade 里的文件已有 {{minutes}} 分钟和 project.json 对不上，Tomrade 暂不读取也不写入这个文件夹。通常是同步工具或手动编辑改了文件、却没有更新清单。请等同步完成，或在 {{dir}} 里用 git 恢复 .tomrade（先 git status，再 git checkout -- .tomrade），然后点“立即同步”。"
+      ".tomrade 里的文件已有 {{minutes}} 分钟和 project.json 对不上，Tomrade 暂不读取也不写入这个文件夹。通常是同步工具或手动编辑改了文件、却没有更新清单。请等同步完成，或在 {{dir}} 里用 git 恢复 .tomrade（先 git status，再 git checkout -- .tomrade），然后点“立即同步”。",
+    noRepository:
+      "这个文件夹里已经没有 git 仓库了，所以不会提交也不会推送。请在“远端”处先忘记远端，再重新设置；不需要远端的话，请重新选择这个文件夹。",
+    providerOff:
+      "连接这个项目远端的插件（{{provider}}）没有启用，Tomrade 因此无法确定这个文件夹里的仓库是不是项目专用的，所以不在这里提交也不推送。请重新启用这个插件。",
+    unclaimedRepository:
+      "Tomrade 无法确定这个文件夹里的仓库是不是这个项目专用的，所以不在这里提交也不推送。如果是，请在“文件夹”处确认：之后 Tomrade 会提交并推送这个文件夹里的所有内容。如果这是你自己的代码，请重新选择这个文件夹：之后 Tomrade 只写入 .tomrade，由你自己的 git 带走。",
+    otherOrigin:
+      "这个文件夹里的仓库还连着 {{origin}}，那不是这个项目的远端，所以 Tomrade 不在这里提交也不推送。如果项目应该放在那里，请把它设为项目的远端。如果不是，请把这个地址从 origin 里去掉（用 git remote -v 查看），然后点“立即同步”。"
   }
 });

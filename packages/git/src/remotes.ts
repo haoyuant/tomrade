@@ -1,5 +1,33 @@
 import { execFile } from "node:child_process";
-import { cleanRemote } from "@tomradex/git";
+
+/** A remote URL with any credential removed, for display and for identity. */
+export const cleanRemote = (remote: string): string => remote.replace(/\/\/[^@/]*@/, "//");
+
+/** A remote as told to a person or an agent: where it is, without a credential, a query or anything that is no address. */
+export const shownRemote = (remote: string): string => {
+  const text = remote.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  return addressOf(text).slice(0, 200).trim();
+};
+
+const addressOf = (text: string): string => {
+  const url = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)/i.exec(text);
+  if (url) {
+    const [, scheme, authority, path] = url as unknown as [string, string, string, string];
+    const at = authority.lastIndexOf("@");
+    const user = authority.slice(0, Math.max(at, 0));
+    // SSH signs in by key: its user belongs to the address.
+    if (at >= 0) return `${scheme}${/ssh/i.test(scheme) && /^[\w.-]+$/.test(user) ? `${user}@` : ""}${authority.slice(at + 1)}${path}`;
+    // A password with a "/" in it, which ends the authority early.
+    return /:(?!\d*$)/.test(authority.replace(/^\[[^\]]*\]/, "")) ? `${scheme}${path.slice(path.lastIndexOf("@") + 1)}` : `${scheme}${authority}${path}`;
+  }
+  // A remote helper, or a scheme written wrong: which part of it is secret is not known.
+  const odd = /^(?:(?:https?|ssh|git|ftps?|file)(?::|\/\/)|[a-z][a-z0-9+.-]*::)/i.exec(text);
+  if (odd) return `${odd[0].replace(/[:/]+$/, "")}:…`;
+  const scp = /^(?:([^/@:]+)(?::[^/@]*)?@)?([^/@:]{2,}:.*)$/.exec(text);
+  // "user:password@host/path", its scheme forgotten.
+  if (!scp || (!scp[1] && /^[^/]*@/.test(text))) return text.replace(/^(\/\/)?[^/]*@/, "$1");
+  return `${scp[1] === "git" ? "git@" : ""}${scp[2]}`;
+};
 
 /** Two spellings of one repository read the same: no credential, no trailing `.git`, no trailing slash. */
 export const normalizeRemote = (remote: string): string => cleanRemote(remote.trim()).replace(/\/+$/, "").replace(/\.git$/, "");

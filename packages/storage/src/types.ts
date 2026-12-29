@@ -47,6 +47,8 @@ export interface StorageInfo {
   exports: string[];
   /** `private`: declared for the people the project is shared with only, so it never travels to a public remote. */
   exportable: { namespace: string; tables: string[]; private: boolean }[];
+  /** The folder is a repository that nothing says is the project's own: the person can say so, and it is then committed and pushed whole. */
+  claimable: boolean;
   /** Who can read the dedicated repository's remote, as its provider last said; null without a remote or before it was asked. */
   visibility: RemoteVisibility | null;
   logWindowDays: number;
