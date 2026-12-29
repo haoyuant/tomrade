@@ -67,6 +67,8 @@ const COMMIT_PREFIX = "tomrade: ";
 /** Of how many folders a project left the last state there is kept. */
 const LEFT_KEPT = 5;
 
+const digestOf = (state: ProjectState): string => state.manifest.snapshot?.digest ?? digestState(state);
+
 // "synced" with writes still waiting reads as ahead.
 const STATE_WORD: Record<SyncState, Extract<Parameters<ReturnType<typeof STORAGE_WORDS>>[0], `state${string}`>> = {
   local: "stateLocal",
@@ -1044,36 +1046,47 @@ export class Storage extends Service implements StorageReader {
     }
   }
 
-  /**
-   * The last state a folder about to be the project's has in common with this machine, so that what is older there is
-   * told from what somebody changed. `sure`: what the folder held when the project left it, or what was published last,
-   * where the folder is that one moved by hand. Otherwise the state speaks only for what the logs cover (see
-   * `commonState`), and null for nothing at all.
-   */
-  private baseFor(projectId: string, before: CatalogProject, dir: string, state: ProjectState, logs: DeviceLog[]): { base: ProjectState | null; sure: boolean } {
-    const at = (of: ProjectState) => of.manifest.snapshot?.at ?? 0;
-    const holds = state.manifest.snapshot?.checkpoint ?? {};
-    /** Whether the folder went on from there: another line of work lacks some of it, and that is no deletion. */
-    const goesOn = (from: ProjectState) => at(state) >= at(from) && Object.entries(from.manifest.snapshot?.checkpoint ?? {}).every(([device, seq]) => (holds[device] ?? 0) >= seq);
-    let left: ProjectState | null = null;
+  /** What the project last wrote to or read from a folder it left, or null. */
+  private leftIn(projectId: string, dir: string): ProjectState | null {
     try {
       const kept = this.leftDir(projectId, dir);
-      left = kept ? readArtifact(kept) : null;
+      return kept ? readArtifact(kept) : null;
     } catch {
-      // cut short, or from another build
+      return null; // cut short, or from another build
     }
-    if (left && goesOn(left)) return { base: left, sure: true };
+  }
+
+  /**
+   * The last state a folder about to be the project's has in common with this machine, so that what is older there is
+   * told from what somebody changed. `whole` where the folder is exactly as it was then. Otherwise the state speaks only
+   * for what the logs cover (see `commonState`), and null for nothing at all.
+   */
+  private baseFor(projectId: string, before: CatalogProject, left: ProjectState | null, state: ProjectState, logs: DeviceLog[]): { base: ProjectState | null; whole: boolean } {
     const published = this.loadPublished(projectId);
-    if (published && goesOn(published)) return { base: published, sure: !before.dir || !hasArtifact(before.dir) };
+    const same = [left, published].find((of) => of && digestOf(of) === digestOf(state));
+    if (same) return { base: same, whole: true };
+
+    // An undone op's number is given out again, so numbers tell nothing where the two sides have others under them.
+    const op = this.db(projectId).prepare("SELECT entity_id, at FROM oplog WHERE device = ? AND device_seq = ?");
+    const theirs = logs.flatMap((log) => log.ops).flatMap((line) => ({ ...parseOpId(line.id), line })).filter((o) => o.device !== undefined) as { device: string; seq: number; line: LogLine }[];
+    const agree = theirs.every(({ device, seq, line }) => {
+      const here = op.get(device, seq) as { entity_id: string; at: number } | undefined;
+      return !here || (here.entity_id === line.entityId && here.at === line.at);
+    });
+    if (!agree || !state.manifest.snapshot) return { base: null, whole: false };
+
+    const { at, checkpoint: holds } = state.manifest.snapshot;
+    /** Whether the folder went on from there: another line of work lacks some of it, and that is no deletion. */
+    const goesOn = (from: ProjectState) => at >= (from.manifest.snapshot?.at ?? 0) && Object.entries(from.manifest.snapshot?.checkpoint ?? {}).every(([device, seq]) => (holds[device] ?? 0) >= seq);
+    if (left && goesOn(left)) return { base: left, whole: false };
+    // The project's own folder, moved by hand and written in since.
+    if (published && before.dir && !hasArtifact(before.dir) && goesOn(published)) return { base: published, whole: false };
 
     const taken = this.checkpointOf(projectId);
     const last = published?.manifest.snapshot?.checkpoint ?? {};
     const known = (device: string, seq: number) => seq <= Math.max(taken[device] ?? 0, last[device] ?? 0);
-    const older = !!state.manifest.snapshot && Object.entries(holds).every(([device, seq]) => known(device, seq)) && logs.every((log) => log.ops.every((op) => {
-      const id = parseOpId(op.id);
-      return !id || known(id.device, id.seq);
-    }));
-    return { base: older ? state : null, sure: false };
+    const older = Object.entries(holds).every(([device, seq]) => known(device, seq)) && theirs.every(({ device, seq }) => known(device, seq));
+    return { base: older ? state : null, whole: false };
   }
 
   /**
@@ -1576,10 +1589,10 @@ export class Storage extends Service implements StorageReader {
   /**
    * Three-way merge of the cache (ours) with the folder or remote (theirs) over
    * the last common state, settled field by field with the logs as referee;
-   * the result replaces the cache, every contested field leaves a note. Where the common state is not `sure`, `base`
+   * the result replaces the cache, every contested field leaves a note. Where the common state is not `whole`, `base`
    * speaks only for what the logs cover.
    */
-  private mergeWith(projectId: string, entry: CatalogProject, base: ProjectState | null, theirs: ProjectState, theirLogs: DeviceLog[], taking: { sure: boolean; placed?: Partial<CatalogProject> } = { sure: true }): ProjectState {
+  private mergeWith(projectId: string, entry: CatalogProject, base: ProjectState | null, theirs: ProjectState, theirLogs: DeviceLog[], taking: { whole: boolean; placed?: Partial<CatalogProject> } = { whole: true }): ProjectState {
     const own = this.hub.deviceId;
     // What travels on either side is merged, ours included even if unticked here; what travels on neither stays out
     // of it — merging it would read as every row of it deleted.
@@ -1628,7 +1641,7 @@ export class Storage extends Service implements StorageReader {
     }
     const sides = { ours: this.toMergeState(ours), theirs: this.toMergeState(moving(theirs)) };
     const last = base ? this.toMergeState(moving(base)) : null;
-    const result = mergeStates({ base: taking.sure ? last : commonState(last, sides.ours, sides.theirs, rules), ...sides, logs: { ours: ourOps, theirs: theirOps }, rules });
+    const result = mergeStates({ base: taking.whole ? last : commonState(last, sides.ours, sides.theirs, rules), ...sides, logs: { ours: ourOps, theirs: theirOps }, rules });
     const merged = this.fromMergeState(result.merged, ours, theirs);
     // Recording the merge as the base would make the folder's older snapshot
     // read, on the next refresh, as theirs having deleted every row we added.
@@ -1640,36 +1653,44 @@ export class Storage extends Service implements StorageReader {
 
   /**
    * Take in a folder that holds the project already and is to be its folder from now on (`placed`). It may be older than
-   * what is here, so it replaces that only where nothing changed here since their last common state; else the two are
-   * merged. The project moves once that is done, so a folder that cannot be taken in changes nothing.
+   * what is here, so the two are merged. The project moves once that is done, so a folder that cannot be taken in
+   * changes nothing.
    */
   private takeIn(projectId: string, dir: string, placed: Partial<CatalogProject>): void {
     const before = this.mustEntry(projectId);
     const { state, problem } = this.readFolder(dir);
     if (problem || !state) throw new Error(problem?.detail ?? `${dir} holds no Tomrade project`);
-    const digestOf = (of: ProjectState) => of.manifest.snapshot?.digest ?? digestState(of);
-    const travelling = (of: ProjectState) => JSON.stringify(of.manifest.exports ?? []);
     const logs = readLogs(dir);
-    const { base, sure } = this.baseFor(projectId, before, dir, state, logs);
-    const entry = { ...before, ...placed };
-    // What travels is chosen here too, unless the folder says otherwise since; a person's checkout goes on as it is.
-    const untouched = base !== null && digestOf(base) === digestOf(state) && travelling(base) === travelling(state);
-    const settled = digestOf(state) === before.lastPublishedDigest || (untouched && entry.git !== "shared") || !state.manifest.exports;
+    const left = this.leftIn(projectId, dir);
+    const { base, whole } = this.baseFor(projectId, before, left, state, logs);
+    const exports = this.travelsOn(before, placed, left, state);
+    const entry = { ...before, ...placed, exports };
     // Its log has nothing of ours from the time in between.
     const own = this.hub.deviceId;
     const ours = logs.find((log) => log.device === own)?.ops ?? [];
     const logged = ours.reduce((top, op) => Math.max(top, parseOpId(op.id)?.seq ?? 0), state.manifest.snapshot?.checkpoint[own] ?? 0);
     const upTo = this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog WHERE device = ? AND device_seq <= ?").get(own, logged) as { m: number | null };
-    const { exports, ...rest } = placed;
-    const moved = { ...rest, ...(settled ? { exports } : {}), lastLoggedSeq: upTo.m ?? 0 };
-
-    if (base && sure && this.localDigest(projectId, before) === digestOf(base)) return this.importInto(projectId, entry, state, state, moved);
-    const merged = this.mergeWith(projectId, entry, base, state, logs, { sure, placed: moved });
+    const merged = this.mergeWith(projectId, entry, base, state, logs, { whole, placed: { ...placed, exports, lastLoggedSeq: upTo.m ?? 0 } });
     // Rows of a plugin that is not loaded live in the published copy alone; the folder's may be older.
     const unloaded = this.unimportedOf(merged);
     if (!unloaded.length) return;
     const held = { ...state, plugins: { ...state.plugins, ...Object.fromEntries(unloaded.map((ns) => [ns, merged.plugins[ns]])) } };
     this.savePublished(projectId, { ...held, manifest: { ...state.manifest, snapshot: { ...state.manifest.snapshot!, digest: digestState(held) } } });
+  }
+
+  /**
+   * The plugins whose data travels in a folder taken in: what is chosen here stands, but for what was ticked or unticked
+   * there since the project left it. A person's checkout goes on with what it holds already, and gets nothing new.
+   */
+  private travelsOn(before: CatalogProject, placed: Partial<CatalogProject>, left: ProjectState | null, state: ProjectState): string[] {
+    const there = state.manifest.exports ?? [];
+    const then = left?.manifest.exports ?? there;
+    const shared = placed.git === "shared";
+    if (shared && digestOf(state) === before.lastPublishedDigest) return [];
+    const here = (shared ? placed.keptExports : placed.exports) ?? before.exports;
+    const kept = here.filter((ns) => there.includes(ns) || (!shared && (!left || !then.includes(ns))));
+    const ticked = there.filter((ns) => !then.includes(ns));
+    return this.allowedExports([...new Set([...kept, ...ticked])].sort(), before.visibility);
   }
 
   /** What the last merge left for a person to settle, minus what has been settled since. */

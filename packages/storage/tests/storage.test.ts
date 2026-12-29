@@ -839,6 +839,50 @@ describe("ctx.storage", () => {
       expect(a.titles()).toEqual(["Gone", "Kept", "Ours", "Theirs"]);
     });
 
+    it("and that holds another line of work by now, is no word on what no log tells of either", async () => {
+      const a = await used(tmp("cache"));
+      const early = tmp("early");
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(early, ARTIFACT_DIR), { recursive: true });
+      a.ctx.fields.create({ projectId: a.id, name: "Mine", type: "text" });
+      a.note("mine");
+      await a.storage.publish(a.id);
+      await a.storage.setFolder(a.id, tmp("next"));
+      await teammate(early, (b) => void a.add("Theirs", b));
+      fs.rmSync(path.join(a.dir, ARTIFACT_DIR), { recursive: true });
+      fs.cpSync(path.join(early, ARTIFACT_DIR), path.join(a.dir, ARTIFACT_DIR), { recursive: true });
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.titles()).toEqual(["Gone", "Kept", "Theirs"]);
+      expect(a.ctx.fields.list(a.id).map((f) => f.name)).toContain("Mine");
+      expect(a.db.prepare("SELECT body FROM plugin_demo_notes").all()).toEqual([{ body: "mine" }]);
+    });
+
+    it("loses nothing made here under the numbers of work that was undone", async () => {
+      const a = await used(tmp("cache"));
+      const runId = "run-1";
+      for (const title of ["Run 1", "Run 2"]) a.db.prepare("UPDATE oplog SET run_id = ? WHERE entity_id = ?").run(runId, a.add(title).id);
+      await a.storage.publish(a.id);
+      const copy = tmp("copy");
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(copy, ARTIFACT_DIR), { recursive: true });
+      expect(a.ctx.oplog.undoRun(a.id, runId).reverted).toBe(2);
+      a.add("New 1");
+      a.add("New 2");
+      await a.storage.publish(a.id);
+      await teammate(copy, (b) => void a.add("Theirs", b));
+      await a.storage.setFolder(a.id, copy);
+      expect(a.titles()).toEqual(expect.arrayContaining(["Gone", "Kept", "New 1", "New 2", "Theirs"]));
+    });
+
+    it("can be chosen where both made a label of the same name", async () => {
+      const a = await used(tmp("cache"));
+      await a.storage.setFolder(a.id, tmp("next"));
+      const label = (m: { items: typeof a.items }, title: string) => m.items.create({ title, projectId: a.id, boardId: a.board.id, labels: ["ui"], by: "human" });
+      label(a, "Mine");
+      await teammate(a.dir, (b) => void label(b, "Theirs"));
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.items.list({ projectId: a.id }).filter((i) => i.labels.includes("ui")).map((i) => i.title).sort()).toEqual(["Mine", "Theirs"]);
+      expect(readArtifact(a.dir)!.tables.labels.filter((l) => l.name === "ui")).toHaveLength(1);
+    });
+
     it("is not told by what it held the time before the last", async () => {
       const a = await used(tmp("cache"));
       const next = tmp("next");
@@ -859,12 +903,17 @@ describe("ctx.storage", () => {
       expect(a.db.prepare("SELECT body FROM plugin_demo_notes").all()).toEqual([{ body: "new" }]);
     });
 
-    it("does not make a plugin's data travel again that was unticked meanwhile", async () => {
+    it.each(["as it was", "written in since", "a copy"])("does not make a plugin's data travel again that was unticked meanwhile: %s", async (how) => {
       const a = await used(tmp("cache"));
-      await a.storage.setFolder(a.id, tmp("next"));
+      const home = a.dir;
+      if (how === "a copy") {
+        a.dir = tmp("copy");
+        fs.cpSync(path.join(home, ARTIFACT_DIR), path.join(a.dir, ARTIFACT_DIR), { recursive: true });
+      } else await a.storage.setFolder(a.id, tmp("next"));
       await a.storage.setExports(a.id, []);
       a.note("private since");
       a.add("New");
+      if (how !== "as it was") await teammate(a.dir, (b) => void a.add("Theirs", b));
       await a.storage.setFolder(a.id, a.dir);
       expect(a.storage.entry(a.id)!.exports).toEqual([]);
       expect(JSON.stringify(readArtifact(a.dir)!.plugins)).not.toContain("private since");

@@ -315,6 +315,7 @@ export function mergeStates(input: MergeInput): MergeResult {
     const rule = input.rules[table] ?? { key: ["id"], mode: "rows" as const };
     tables[table] = mergeTable(table, rule, input, conflicts);
   }
+  foldLabels(tables);
 
   // Rows that cannot satisfy the store's unique indexes are not committed: both
   // snapshots stay intact and the sync reports an error for reconciliation.
@@ -341,6 +342,17 @@ export function mergeStates(input: MergeInput): MergeResult {
   const project = same(input.ours.project, input.theirs.project) ? input.ours.project : mergeRow("projects", projectRule, input.base?.project, input.ours.project, input.theirs.project, input, conflicts);
 
   return { merged: { project, tables }, conflicts, renumbered, attention };
+}
+
+/** A name made into a label on both sides is one label: the lesser id stands, so every machine picks the same. */
+function foldLabels(tables: Record<string, Row[]>): void {
+  const byName = new Map<unknown, string>();
+  for (const { id, name } of tables.labels ?? []) if (!byName.has(name) || String(id) < byName.get(name)!) byName.set(name, String(id));
+  const nameOf = new Map((tables.labels ?? []).map((r) => [r.id, r.name]));
+  if (byName.size === nameOf.size) return;
+  tables.labels = tables.labels!.filter((r) => byName.get(r.name) === r.id);
+  const worn = (tables.item_labels ?? []).map((r) => (nameOf.has(r.label_id) ? { ...r, label_id: byName.get(nameOf.get(r.label_id))! } : r));
+  tables.item_labels = [...byKey(worn, ["item_id", "label_id"]).values()];
 }
 
 /** The tables whose every change is in the logs, with the item, board or view it was made to. */
