@@ -1,6 +1,5 @@
 export const storageBlock = {
   en: {
-    folderLabel: "Folder",
     noFolderYet: "No folder yet — choose the Hub folder first",
     changeFolder: "Change…",
     choosing: "Choosing…",
@@ -18,7 +17,6 @@ export const storageBlock = {
     autoCommitLabel: "Commit .tomrade after each change",
     autoCommitAria: "Commit the .tomrade subtree after publishing",
 
-    remoteLabel: "Remote",
     remoteKindLabel: "Where it is pushed",
     noRemoteOption: "Nowhere yet",
     remoteDescFallback: "A remote makes this folder Tomrade's own repository: it commits and pushes the text for you.",
@@ -43,9 +41,9 @@ export const storageBlock = {
     includePrivateNote: "It travels with the project to this repository, where anyone who can read the repository can read it. A public repository never gets it.",
     exportCodeLink: "Code links",
 
-    stateLabel: "State",
     syncing: "Syncing…",
     syncNow: "Sync now",
+    folderSync: "The folder and Tomrade",
     rebuildCache: "Rebuild cache",
     rebuilding: "Rebuilding…",
     rebuildConfirm: "Write this machine's latest edits to the folder, then drop the cache and read the folder again?",
@@ -59,7 +57,7 @@ export const storageBlock = {
 
     stateLocalLabel: "This machine",
     stateLocalHint: "The project has no folder yet; the cache is the only copy.",
-    stateSyncedLabel: "In step",
+    stateSyncedLabel: "Synced",
     stateSyncedHint: "The folder holds exactly what this project holds.",
     stateAheadLabel: "Not yet written",
     stateAheadHint: "Local changes are waiting to be written to the folder.",
@@ -77,7 +75,6 @@ export const storageBlock = {
     stateUnavailableHint: "The folder or git could not be found."
   },
   zh: {
-    folderLabel: "文件夹",
     noFolderYet: "尚无文件夹——请先选择主目录",
     changeFolder: "更换…",
     choosing: "选择中…",
@@ -95,7 +92,6 @@ export const storageBlock = {
     autoCommitLabel: "每次变更后提交 .tomrade",
     autoCommitAria: "发布后提交 .tomrade 子树",
 
-    remoteLabel: "远端",
     remoteKindLabel: "推送到哪里",
     noRemoteOption: "暂无",
     remoteDescFallback: "指定远端后，这个文件夹就成为 Tomrade 自己的仓库：由它替你提交并推送文本。",
@@ -120,9 +116,9 @@ export const storageBlock = {
     includePrivateNote: "它会随项目同步到这个仓库，能读取这个仓库的人都能看到。公开仓库永远不会收到它。",
     exportCodeLink: "代码关联",
 
-    stateLabel: "状态",
     syncing: "同步中…",
     syncNow: "立即同步",
+    folderSync: "文件夹与 Tomrade",
     rebuildCache: "重建缓存",
     rebuilding: "重建中…",
     rebuildConfirm: "先把本机最新的编辑写入文件夹，再丢弃缓存并重新读取文件夹？",
@@ -135,7 +131,7 @@ export const storageBlock = {
 
     stateLocalLabel: "此设备",
     stateLocalHint: "这个项目还没有文件夹，缓存是唯一的副本。",
-    stateSyncedLabel: "一致",
+    stateSyncedLabel: "已同步",
     stateSyncedHint: "文件夹里的内容与此项目完全一致。",
     stateAheadLabel: "尚未写入",
     stateAheadHint: "本地的更改正等待写入文件夹。",

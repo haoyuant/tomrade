@@ -47,6 +47,7 @@ export {
   type AttentionView,
   type ConnectionState,
   type GitOrigin,
+  type LocalOnly,
   type ProviderConnection,
   type RemoteTarget,
   type RemoteVisibility,

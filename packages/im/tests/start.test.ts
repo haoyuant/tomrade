@@ -424,7 +424,7 @@ describe("starting a ticket from IM", () => {
     const w = await boot();
     w.code.gate = { gate: "workdir", message: "Docs has no repository yet", board: { name: "Docs" }, cause: { code: "no-board-repo" } };
     await w.receive(say("a", `/start ${w.item.key} model=fast`));
-    await w.said(/: the workstream “Docs” has no repository yet — link one under Repositories on the desktop\./);
+    await w.said(/: the workstream “Docs” has no repository yet — link one under Project settings → Storage & sync on the desktop\./);
 
     const held = await boot();
     held.code.gate = { gate: "workdir", message: "held", cause: { code: "branch-in-use", branch: "tom-1/x", heldAt: "/work/other" } };

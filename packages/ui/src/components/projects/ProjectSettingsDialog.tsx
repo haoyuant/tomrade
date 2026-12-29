@@ -8,17 +8,20 @@ import { confirmationMatches } from "~/lib/confirmation";
 import { useI18n, type MessageKey } from "~/lib/i18n";
 import { closedWindowOf, wholeOrNull, withClosedWindow } from "~/lib/closedWindow";
 import { useAllItems, useBoards, useLabels, useRemoveProject, useSaveSettings, useSettings, useStorageInfo, useUpdateProject, useViews } from "~/lib/queries";
-import { FilesBlock } from "~/components/files/FilesBlock";
-import { RepositoriesBlock } from "./RepositoriesBlock";
+import { AutosaveInput } from "~/components/ui/AutosaveInput";
+import { PlacesBlock, PlacesSummary } from "./PlacesBlock";
+import { SetupFace } from "./SetupFace";
 import { RulesBlock } from "./RulesBlock";
 import { RolesBlock } from "./RolesBlock";
 import { PickupBlock } from "./PickupBlock";
 import { ReviewBlock } from "./ReviewBlock";
 import { BriefBlock } from "./BriefBlock";
-import { StorageBlock } from "./StorageBlock";
 import { errorSpec, useToast } from "~/lib/toast";
 import { keyLabel } from "~/lib/keybindings";
 import { isCommitKey } from "~/lib/keys";
+import { countNeeds, type PlaceKind } from "~/lib/places";
+import { usePlaces } from "~/lib/usePlaces";
+import { logQuietly } from "~/lib/api";
 import { useReportOpen } from "~/lib/analytics";
 
 type T = (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -87,12 +90,32 @@ export function ProjectSettingsDialog({
   onOpenChange: (open: boolean) => void;
   /** Ran after the delete lands: leave the project, or render a dead route. */
   onDeleted?: (project: Project) => void;
-  /** Opens scrolled to one block — the assistant sends you to Repositories when a workstream has no checkout here. */
-  section?: ProjectSettingsPane;
+  /** Opens on one of the project's places — the assistant sends you to its repositories when a workstream has no checkout here. */
+  section?: ProjectSettingsSection;
 }) {
   useReportOpen("project.settings", project !== null);
   const { t } = useI18n();
-  const [confirming, setConfirming] = useState(false);
+  const [face, setFace] = useState<"settings" | "setup" | "delete">("settings");
+  const confirming = face === "delete";
+  const [active, setActive] = useState<ProjectSettingsPane>("overview");
+  /** The row of Storage & sync that is unfolded. */
+  const [place, setPlace] = useState<PlaceKind | null>(null);
+  const openPlace = (kind: PlaceKind | null) => {
+    setActive("storage");
+    setPlace(kind);
+  };
+
+  // Each opening starts anew: on the overview, or on the place it was opened for.
+  const id = project?.id ?? null;
+  useEffect(() => {
+    if (!id) return;
+    setFace("settings");
+    if (section) openPlace(section === "files" ? "files" : "code");
+    else {
+      setActive("overview");
+      setPlace(null);
+    }
+  }, [id, section]);
 
   // `open`, not a `null` return: the shared Dialog hands focus back to whatever
   // opened it on the open -> false transition, and a sheet that closes by
@@ -100,12 +123,11 @@ export function ProjectSettingsDialog({
   return (
     <Dialog
       open={!!project}
-      // On the confirmation face, Escape and the close button step back rather
+      // On a second face, Escape and the close button step back rather
       // than out: nothing destructive is one keystroke away, and nothing is lost
       // by asking again.
       onOpenChange={(open) => {
-        if (!open && confirming) return setConfirming(false);
-        setConfirming(false);
+        if (!open && face !== "settings") return setFace("settings");
         onOpenChange(open);
       }}
       label={
@@ -123,27 +145,45 @@ export function ProjectSettingsDialog({
             key={project.id}
             project={project}
             last={projects.length <= 1}
-            onCancel={() => setConfirming(false)}
+            onCancel={() => setFace("settings")}
             onDeleted={() => {
-              setConfirming(false);
+              setFace("settings");
               onOpenChange(false);
               onDeleted?.(project);
+            }}
+          />
+        ) : face === "setup" ? (
+          <SetupFace
+            key={project.id}
+            project={project}
+            onLeave={() => setFace("settings")}
+            onOwn={(kind) => {
+              setFace("settings");
+              openPlace(kind);
             }}
           />
         ) : (
           <SettingsFace
             key={project.id}
             project={project}
-            section={section}
+            active={active}
+            onActive={(pane) => {
+              setActive(pane);
+              setPlace(null);
+            }}
+            place={place}
+            onPlace={openPlace}
             onClose={() => onOpenChange(false)}
-            onRequestDelete={() => setConfirming(true)}
+            onSetUp={() => setFace("setup")}
+            onRequestDelete={() => setFace("delete")}
           />
         ))}
     </Dialog>
   );
 }
 
-type ProjectSettingsPane = "overview" | "closed" | "rules" | "roles" | "pickup" | "review" | "brief" | "storage" | "repositories" | "files" | "lifecycle";
+type ProjectSettingsPane = "overview" | "storage" | "brief" | "rules" | "roles" | "pickup" | "review" | "closed" | "lifecycle";
+export type ProjectSettingsSection = "repositories" | "files";
 
 /** What the closed-days switch turns on with. */
 const DEFAULT_CLOSED_DAYS = 30;
@@ -151,240 +191,246 @@ const DEFAULT_CLOSED_DAYS = 30;
 interface ProjectPane {
   id: ProjectSettingsPane;
   label: string;
+  /** What waits for the person there. */
+  badge?: number;
   icon: IconId;
   render: () => ReactNode;
 }
 
-function SettingsFace({ project, onClose, onRequestDelete, section }: { project: Project; onClose: () => void; onRequestDelete: () => void; section?: ProjectSettingsPane }) {
+function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSetUp, onRequestDelete }: {
+  project: Project;
+  active: ProjectSettingsPane;
+  onActive: (pane: ProjectSettingsPane) => void;
+  place: PlaceKind | null;
+  onPlace: (kind: PlaceKind | null) => void;
+  onClose: () => void;
+  onSetUp: () => void;
+  onRequestDelete: () => void;
+}) {
   const { t, tx } = useI18n();
-  const [active, setActive] = useState<ProjectSettingsPane>(section ?? "overview");
   const update = useUpdateProject();
   const toast = useToast();
   const facts = useFacts(project.id);
-  /* A draft: Save writes it, Cancel discards it. */
-  const [name, setName] = useState(project.name);
-  const [description, setDescription] = useState(project.description ?? "");
-  const [archived, setArchived] = useState(project.archived);
+  const needs = countNeeds(usePlaces(project.id));
   const settings = useSettings();
   const saveSettings = useSaveSettings({ reportErrors: false });
-  const savedWindow = closedWindowOf(settings.data, project.id);
-  const [closedDraft, setClosedDraft] = useState<ClosedWindow | null>(null);
-  const closed = closedDraft ?? savedWindow;
+  const closed = closedWindowOf(settings.data, project.id);
+  const archived = project.archived;
 
-  const save = () => {
-    const trimmed = name.trim() || project.name;
-    if (settings.data && closedDraft && (closedDraft.limit !== savedWindow.limit || closedDraft.days !== savedWindow.days)) {
-      saveSettings.mutate(withClosedWindow(settings.data, project.id, closedDraft) as typeof settings.data, { onError: (err) => toast(errorSpec(err)) });
-    }
-    // "Saved" only once it is: a refused save keeps the sheet open with the draft
-    update.mutate(
-      { id: project.id, patch: { name: trimmed, description: description.trim() || null, archived } },
-      {
-        onSuccess: () => {
-          onClose();
-          toast({ body: <>{tx("projectSettingsDialog.savedToast", { name: <span className="num">{trimmed}</span> })}</> });
-        },
-        onError: (err) => toast(errorSpec(err))
-      }
-    );
+  // Nothing here waits for a Save: each field is written as it is left, and only a refusal is worth a word.
+  const save = (patch: { name?: string; description?: string | null; archived?: boolean }) => update.mutate({ id: project.id, patch }, { onError: (err) => toast(errorSpec(err)) });
+  const saveClosed = (next: ClosedWindow) => {
+    if (settings.data) saveSettings.mutate(withClosedWindow(settings.data, project.id, next) as typeof settings.data, { onError: (err) => toast(errorSpec(err)) });
   };
 
-  useEffect(() => {
-    if (section) setActive(section);
-  }, [section]);
-
-  const panes: ProjectPane[] = [
+  const groups: { id: string; label?: string; panes: ProjectPane[] }[] = [
     {
-      id: "overview",
-      label: t("projectSettingsDialog.overviewLabel"),
-      icon: "i-panel",
-      render: () => (
-        <>
-          <SectionHead title={t("projectSettingsDialog.overviewLabel")}>
-            {t("projectSettingsDialog.overviewLede")}
-          </SectionHead>
-          <div className="project-settings-fields">
-            <div className="field">
-              <label htmlFor="psName">{t("projectSettingsDialog.projectNameLabel")}</label>
-              <input id="psName" autoFocus className="input" value={name} onChange={(e) => setName(e.target.value)} />
-            </div>
-            <div className="field">
-              <label htmlFor="psDesc">{t("projectSettingsDialog.descriptionLabel")}</label>
-              <input id="psDesc" className="input" placeholder={t("projectSettingsDialog.descriptionPlaceholder")} value={description} onChange={(e) => setDescription(e.target.value)} />
-            </div>
-            <div className="grid-2">
-              <div className="field">
-                <label htmlFor="psPrefix">{t("projectSettingsDialog.issueKeyPrefixLabel")}</label>
-                <input id="psPrefix" className="input num" readOnly value={project.keyPrefix} />
-                <span className="meta-txt">{t(facts.issues === 1 ? "projectSettingsDialog.keyPrefixNoteOne" : "projectSettingsDialog.keyPrefixNoteMany", { n: facts.issues })}</span>
+      id: "project",
+      label: t("projectSettingsDialog.groupProject"),
+      panes: [
+        {
+          id: "overview",
+          label: t("projectSettingsDialog.overviewLabel"),
+          icon: "i-panel",
+          render: () => (
+            <>
+              <SectionHead title={t("projectSettingsDialog.overviewLabel")}>{t("projectSettingsDialog.overviewLede")}</SectionHead>
+              <div className="project-settings-fields">
+                <div className="field">
+                  <label htmlFor="psName">{t("projectSettingsDialog.projectNameLabel")}</label>
+                  <AutosaveInput id="psName" value={project.name} onSave={(name) => save({ name })} />
+                </div>
+                <div className="field">
+                  <label htmlFor="psDesc">{t("projectSettingsDialog.descriptionLabel")}</label>
+                  <AutosaveInput id="psDesc" allowEmpty placeholder={t("projectSettingsDialog.descriptionPlaceholder")} value={project.description ?? ""} onSave={(next) => save({ description: next || null })} />
+                </div>
               </div>
-              <div className="field">
-                <label htmlFor="psId">{t("projectSettingsDialog.projectIdLabel")}</label>
-                <input id="psId" className="input num" readOnly value={project.id} />
-                <span className="meta-txt">{tx("projectSettingsDialog.projectIdNote", { cmd: <Num>list_items projectId</Num> })}</span>
+              <div className="project-settings-section stack-2">
+                <Eyebrow>{t("places.label")}</Eyebrow>
+                <PlacesSummary projectId={project.id} onOpen={onPlace} />
               </div>
-            </div>
-          </div>
-          <div className="project-settings-section project-settings-facts">
-            <Eyebrow>{t("projectSettingsDialog.whatProjectHolds")}</Eyebrow>
-            <p className="meta-txt dense">
-              {tx("projectSettingsDialog.holdsSummary", {
-                workstreams: <Num>{facts.workstreams}</Num>, views: <Num>{facts.views}</Num>, issues: <Num>{facts.issues}</Num>, open: <Num>{facts.open}</Num>,
-                epicsClause: facts.epics > 0 ? tx("projectSettingsDialog.epicsClause", { n: <Num>{facts.epics}</Num> }) : "",
-                labels: <Num>{facts.labels}</Num>, lastWriteClause: facts.lastWrite ? tx("projectSettingsDialog.lastWriteClause", { when: <Num>{agoLabel(facts.lastWrite)}</Num> }) : ""
-              })}
-            </p>
-            <p className="meta-txt dense">{t("projectSettingsDialog.boardNote")}</p>
-          </div>
-        </>
-      )
+              <dl className="project-settings-section project-facts">
+                <dt>{t("projectSettingsDialog.issueKeyPrefixLabel")}</dt>
+                <dd>
+                  <span className="num" id="psPrefix">{project.keyPrefix}</span> <span className="meta-txt">{t("projectSettingsDialog.keyPrefixFixed")}</span>
+                </dd>
+                <dt>{t("projectSettingsDialog.projectIdLabel")}</dt>
+                <dd>
+                  <span className="num" id="psId">{project.id}</span>
+                  <button type="button" className="btn btn-icon" title={t("projectSettingsDialog.copyId")} aria-label={t("projectSettingsDialog.copyId")}
+                    onClick={() => void navigator.clipboard?.writeText(project.id).then(() => toast({ body: t("projectSettingsDialog.copiedId") })).catch(logQuietly("clipboard"))}>
+                    <Icon name="i-copy" size={13} />
+                  </button>
+                </dd>
+                <dt>{t("projectSettingsDialog.whatProjectHolds")}</dt>
+                <dd>
+                  {tx("projectSettingsDialog.holdsSummary", {
+                    workstreams: <Num>{facts.workstreams}</Num>, views: <Num>{facts.views}</Num>, issues: <Num>{facts.issues}</Num>, open: <Num>{facts.open}</Num>,
+                    epicsClause: facts.epics > 0 ? tx("projectSettingsDialog.epicsClause", { n: <Num>{facts.epics}</Num> }) : "",
+                    labels: <Num>{facts.labels}</Num>, lastWriteClause: facts.lastWrite ? tx("projectSettingsDialog.lastWriteClause", { when: <Num>{agoLabel(facts.lastWrite)}</Num> }) : ""
+                  })}
+                </dd>
+              </dl>
+            </>
+          )
+        },
+        {
+          id: "storage",
+          label: t("places.label"),
+          icon: "i-sync",
+          badge: needs,
+          render: () => <><SectionHead title={t("places.label")}>{t("places.lede")}</SectionHead><PlacesBlock project={project} open={place} onOpen={onPlace} onSetUp={onSetUp} /></>
+        }
+      ]
     },
     {
-      id: "closed",
-      label: t("projectSettingsDialog.closedLabel"),
-      icon: "i-board",
-      render: () => (
-        <>
-          <SectionHead title={t("projectSettingsDialog.closedLabel")}>{t("projectSettingsDialog.closedLede")}</SectionHead>
-          <div className="project-settings-fields">
-            <div className="field">
-              <label htmlFor="psClosedLimit">{t("projectSettingsDialog.closedLimitLabel")}</label>
-              <input
-                id="psClosedLimit"
-                className="input num"
-                type="number"
-                min={1}
-                placeholder={t("projectSettingsDialog.closedLimitPlaceholder")}
-                value={closed.limit ?? ""}
-                onChange={(e) => setClosedDraft({ ...closed, limit: wholeOrNull(e.target.value) })}
-              />
-              <span className="meta-txt">{t("projectSettingsDialog.closedLimitNote")}</span>
-            </div>
-            <div className="field">
-              <div className="cfg-row">
-                <span className="cfg-name">{t("projectSettingsDialog.closedDaysLabel")}</span>
-                <button
-                  type="button"
-                  className="switch"
-                  role="switch"
-                  aria-checked={closed.days !== null}
-                  aria-label={t("projectSettingsDialog.closedDaysAria")}
-                  onClick={() => setClosedDraft({ ...closed, days: closed.days === null ? DEFAULT_CLOSED_DAYS : null })}
-                />
+      id: "agents",
+      label: t("projectSettingsDialog.groupAgents"),
+      panes: [
+        {
+          id: "brief",
+          label: t("projectBrief.label"),
+          icon: "i-file",
+          render: () => <><SectionHead title={t("projectBrief.label")}>{t("projectBrief.lede")}</SectionHead><BriefBlock projectId={project.id} /></>
+        },
+        {
+          id: "rules",
+          label: t("projectRules.label"),
+          icon: "i-pen",
+          render: () => <><SectionHead title={t("projectRules.label")}>{t("projectRules.lede")}</SectionHead><RulesBlock projectId={project.id} /></>
+        },
+        {
+          id: "roles",
+          label: t("roles.label"),
+          icon: "i-tag",
+          render: () => <><SectionHead title={t("roles.label")}>{t("roles.lede")}</SectionHead><RolesBlock projectId={project.id} /></>
+        },
+        {
+          id: "pickup",
+          label: t("pickup.label"),
+          icon: "i-inbox",
+          render: () => <><SectionHead title={t("pickup.label")}>{t("pickup.lede")}</SectionHead><PickupBlock projectId={project.id} onLeave={onClose} /></>
+        },
+        {
+          id: "review",
+          label: t("codeLink.projectReviewLabel"),
+          icon: "i-eye",
+          render: () => <><SectionHead title={t("codeLink.projectReviewLabel")}>{t("codeLink.projectReviewLede")}</SectionHead><ReviewBlock projectId={project.id} /></>
+        }
+      ]
+    },
+    {
+      id: "board",
+      label: t("projectSettingsDialog.groupBoard"),
+      panes: [
+        {
+          id: "closed",
+          label: t("projectSettingsDialog.closedLabel"),
+          icon: "i-board",
+          render: () => (
+            <>
+              <SectionHead title={t("projectSettingsDialog.closedLabel")}>{t("projectSettingsDialog.closedLede")}</SectionHead>
+              <div className="project-settings-fields">
+                <div className="field">
+                  <label htmlFor="psClosedLimit">{t("projectSettingsDialog.closedLimitLabel")}</label>
+                  <AutosaveInput
+                    id="psClosedLimit"
+                    allowEmpty
+                    className="input num"
+                    type="number"
+                    min={1}
+                    placeholder={t("projectSettingsDialog.closedLimitPlaceholder")}
+                    value={closed.limit === null ? "" : String(closed.limit)}
+                    onSave={(next) => saveClosed({ ...closed, limit: wholeOrNull(next) })}
+                  />
+                  <span className="meta-txt">{t("projectSettingsDialog.closedLimitNote")}</span>
+                </div>
+                <div className="field">
+                  <div className="cfg-row">
+                    <span className="cfg-name">{t("projectSettingsDialog.closedDaysLabel")}</span>
+                    <button
+                      type="button"
+                      className="switch"
+                      role="switch"
+                      aria-checked={closed.days !== null}
+                      aria-label={t("projectSettingsDialog.closedDaysAria")}
+                      onClick={() => saveClosed({ ...closed, days: closed.days === null ? DEFAULT_CLOSED_DAYS : null })}
+                    />
+                  </div>
+                  {closed.days !== null && (
+                    <AutosaveInput
+                      id="psClosedDays"
+                      className="input num"
+                      type="number"
+                      min={1}
+                      aria-label={t("projectSettingsDialog.closedDaysInput")}
+                      value={String(closed.days)}
+                      onSave={(next) => saveClosed({ ...closed, days: wholeOrNull(next) ?? 1 })}
+                    />
+                  )}
+                  <span className="meta-txt">{t("projectSettingsDialog.closedDaysNote")}</span>
+                </div>
               </div>
-              {closed.days !== null && (
-                <input
-                  id="psClosedDays"
-                  className="input num"
-                  type="number"
-                  min={1}
-                  aria-label={t("projectSettingsDialog.closedDaysInput")}
-                  value={closed.days}
-                  onChange={(e) => setClosedDraft({ ...closed, days: wholeOrNull(e.target.value) ?? 1 })}
-                />
-              )}
-              <span className="meta-txt">{t("projectSettingsDialog.closedDaysNote")}</span>
-            </div>
-          </div>
-          <p className="meta-txt dense project-settings-section">{t("projectSettingsDialog.closedReach")}</p>
-        </>
-      )
+              <p className="meta-txt dense project-settings-section">{t("projectSettingsDialog.closedReach")}</p>
+            </>
+          )
+        }
+      ]
     },
     {
-      id: "rules",
-      label: t("projectRules.label"),
-      icon: "i-pen",
-      render: () => <><SectionHead title={t("projectRules.label")}>{t("projectRules.lede")}</SectionHead><RulesBlock projectId={project.id} /></>
-    },
-    {
-      id: "roles",
-      label: t("roles.label"),
-      icon: "i-tag",
-      render: () => <><SectionHead title={t("roles.label")}>{t("roles.lede")}</SectionHead><RolesBlock projectId={project.id} /></>
-    },
-    {
-      id: "pickup",
-      label: t("pickup.label"),
-      icon: "i-inbox",
-      render: () => <><SectionHead title={t("pickup.label")}>{t("pickup.lede")}</SectionHead><PickupBlock projectId={project.id} onLeave={onClose} /></>
-    },
-    {
-      id: "review",
-      label: t("codeLink.projectReviewLabel"),
-      icon: "i-eye",
-      render: () => <><SectionHead title={t("codeLink.projectReviewLabel")}>{t("codeLink.projectReviewLede")}</SectionHead><ReviewBlock projectId={project.id} /></>
-    },
-    {
-      id: "brief",
-      label: t("projectBrief.label"),
-      icon: "i-file",
-      render: () => <><SectionHead title={t("projectBrief.label")}>{t("projectBrief.lede")}</SectionHead><BriefBlock projectId={project.id} /></>
-    },
-    {
-      id: "storage",
-      label: t("projectSettingsDialog.storageLabel"),
-      icon: "i-sync",
-      render: () => <><SectionHead title={t("projectSettingsDialog.storageLabel")}>{t("projectSettingsDialog.storageLede")}</SectionHead><StorageBlock projectId={project.id} /></>
-    },
-    {
-      id: "repositories",
-      label: t("projectSettingsDialog.repositoriesLabel"),
-      icon: "i-branch",
-      render: () => <><SectionHead title={t("projectSettingsDialog.repositoriesLabel")}>{t("projectSettingsDialog.repositoriesLede")}</SectionHead><RepositoriesBlock projectId={project.id} /></>
-    },
-    {
-      id: "files",
-      label: t("projectSettingsDialog.filesLabel"),
-      icon: "i-folder",
-      render: () => <><SectionHead title={t("projectSettingsDialog.filesLabel")}>{t("projectSettingsDialog.filesLede")}</SectionHead><FilesBlock projectId={project.id} /></>
-    },
-    {
-      id: "lifecycle",
-      label: t("projectSettingsDialog.lifecycleLabel"),
-      icon: "i-archive",
-      render: () => (
-        <>
-          <SectionHead title={t("projectSettingsDialog.lifecycleLabel")}>{t("projectSettingsDialog.lifecycleLede")}</SectionHead>
-          <div className="project-settings-section project-settings-copy">
-            <Eyebrow>{t("projectSettingsDialog.archiveLabel")}</Eyebrow>
-            <div className="cfg-row">
-              <Icon name={archived ? "i-archive" : "i-stack"} size={15} style={{ color: archived ? "var(--meta)" : "var(--accent)" }} />
-              <span className="cfg-name">{archived ? t("projectSettingsDialog.archived") : t("projectSettingsDialog.active")}</span>
-              <button type="button" className="switch" role="switch" aria-checked={archived} aria-label={t("projectSettingsDialog.archiveAria")} onClick={() => setArchived((v) => !v)} />
-            </div>
-            <p className="meta-txt dense">{t("projectSettingsDialog.archiveNote")}</p>
-          </div>
-          <div className="project-settings-section project-settings-copy">
-            <Eyebrow style={{ color: "var(--danger)" }}>{t("projectSettingsDialog.deleteThisProject")}</Eyebrow>
-            <p className="meta-txt dense">{tx("projectSettingsDialog.deleteWarning", { cmdz: <Num>{keyLabel("undo")}</Num> })}</p>
-            <button type="button" className="btn btn-danger del-proj" aria-haspopup="dialog" onClick={onRequestDelete}><Icon name="i-trash" size={13} />{t("projectSettingsDialog.deleteButton")}</button>
-          </div>
-        </>
-      )
+      id: "end",
+      panes: [
+        {
+          id: "lifecycle",
+          label: t("projectSettingsDialog.lifecycleLabel"),
+          icon: "i-archive",
+          render: () => (
+            <>
+              <SectionHead title={t("projectSettingsDialog.lifecycleLabel")}>{t("projectSettingsDialog.lifecycleLede")}</SectionHead>
+              <div className="project-settings-section project-settings-copy">
+                <Eyebrow>{t("projectSettingsDialog.archiveLabel")}</Eyebrow>
+                <div className="cfg-row">
+                  <Icon name={archived ? "i-archive" : "i-stack"} size={15} style={{ color: archived ? "var(--meta)" : "var(--accent)" }} />
+                  <span className="cfg-name">{archived ? t("projectSettingsDialog.archived") : t("projectSettingsDialog.active")}</span>
+                  <button type="button" className="switch" role="switch" aria-checked={archived} aria-label={t("projectSettingsDialog.archiveAria")} disabled={update.isPending} onClick={() => save({ archived: !archived })} />
+                </div>
+                <p className="meta-txt dense">{t("projectSettingsDialog.archiveNote")}</p>
+              </div>
+              <div className="project-settings-section project-settings-copy">
+                <Eyebrow style={{ color: "var(--danger)" }}>{t("projectSettingsDialog.deleteThisProject")}</Eyebrow>
+                <p className="meta-txt dense">{tx("projectSettingsDialog.deleteWarning", { cmdz: <Num>{keyLabel("undo")}</Num> })}</p>
+                <button type="button" className="btn btn-danger del-proj" aria-haspopup="dialog" onClick={onRequestDelete}><Icon name="i-trash" size={13} />{t("projectSettingsDialog.deleteButton")}</button>
+              </div>
+            </>
+          )
+        }
+      ]
     }
   ];
-  const current = panes.find((pane) => pane.id === active) ?? panes[0];
+  const panes = groups.flatMap((group) => group.panes);
+  const current = panes.find((pane) => pane.id === active) ?? panes[0]!;
 
   return (
     <>
-      <DialogHead title={t("projectSettingsDialog.headTitle")} aside={<Tag tone="neutral">{name.trim() || project.name}</Tag>} />
+      <DialogHead title={t("projectSettingsDialog.headTitle")} aside={<Tag tone="neutral">{project.name}</Tag>} />
       <div className="dlg-split project-settings-split">
-        <nav className="dlg-nav" aria-label={t("projectSettingsDialog.navAriaLabel")}>
-          <div className="side-group">
-            <Eyebrow className="side-label">{t("projectSettingsDialog.groupProject")}</Eyebrow>
-            {panes.map((pane) => <button key={pane.id} type="button" className="side-row" aria-current={pane.id === current.id} onClick={() => setActive(pane.id)}><Icon className="ico" name={pane.icon} size={14} /><span className="side-name">{pane.label}</span></button>)}
-          </div>
+        <nav className="dlg-nav project-settings-nav" aria-label={t("projectSettingsDialog.navAriaLabel")}>
+          {groups.map((group) => (
+            <div key={group.id} className="side-group" data-group={group.id}>
+              {group.label && <Eyebrow className="side-label">{group.label}</Eyebrow>}
+              {group.panes.map((pane) => (
+                <button key={pane.id} type="button" className="side-row" data-pane={pane.id} aria-current={pane.id === current.id} onClick={() => onActive(pane.id)}>
+                  <Icon className="ico" name={pane.icon} size={14} />
+                  <span className="side-name">{pane.label}</span>
+                  {!!pane.badge && <span className="side-badge num" aria-label={t("places.needs", { n: pane.badge })}>{pane.badge}</span>}
+                </button>
+              ))}
+            </div>
+          ))}
         </nav>
-        <DialogBody className="project-settings-body">{current.render()}</DialogBody>
+        {/* Keyed by pane, so a field left by changing pane is written before it goes. */}
+        <DialogBody key={current.id} className="project-settings-body">{current.render()}</DialogBody>
       </div>
-      <DialogFoot>
-        <button type="button" className="btn btn-ghost" onClick={onClose}>
-          {t("projectSettingsDialog.cancel")}
-        </button>
-        <button type="button" className="btn btn-secondary" onClick={save}>
-          {t("projectSettingsDialog.saveProject")}
-        </button>
-      </DialogFoot>
     </>
   );
 }

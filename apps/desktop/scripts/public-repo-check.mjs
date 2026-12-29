@@ -123,7 +123,9 @@ const run = async () => {
   const openStorage = async (name) => {
     await press(`[...document.querySelectorAll('.proj-cell')].find(c => c.querySelector('.proj-name')?.textContent === ${JSON.stringify(name)})?.querySelector('.proj-gear')`);
     await sleep(900);
-    await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find(r => /^(Storage|存储)$/.test(r.textContent.trim()))`);
+    await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+    await sleep(500);
+    await press(`document.querySelector('[data-place="data"] .places__row')`);
     await sleep(700);
   };
   const closeSheet = async () => {
@@ -133,6 +135,8 @@ const run = async () => {
   const include = `document.querySelector('.stg-include[data-namespace="agent"] input')`;
   const travelsBox = `document.querySelector('.stg-export[data-namespace="agent"] input')`;
   const connectTo = async (repo) => {
+    await press(`document.querySelector('.place-choose')`);
+    await until(`!!document.querySelector('#stgProvider')`);
     await pick(`document.querySelector('#stgProvider')`, "github");
     await until(`!!document.querySelector('#sf-stg-owner')`);
     await typeInto("#sf-stg-owner", "me");

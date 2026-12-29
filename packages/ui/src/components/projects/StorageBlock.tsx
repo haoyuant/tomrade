@@ -1,10 +1,9 @@
 import { useState } from "react";
 import type { StorageInfo, StorageProviderView, SyncState } from "@tomradex/storage";
 import { Icon } from "~/components/icons";
-import { Eyebrow, Tag } from "~/components/ui/atoms";
+import { Eyebrow } from "~/components/ui/atoms";
 import { SyncActivity } from "~/components/ui/SyncActivity";
 import { SchemaField, defaultsOf, fieldsOf, type JsonSchema } from "~/components/ui/schema-form";
-import { agoLabel } from "~/lib/domain";
 import { useI18n, type MessageKey } from "~/lib/i18n";
 import {
   useBindStorage,
@@ -13,6 +12,7 @@ import {
   useSetAutoCommit,
   useSetExports,
   useSetFolder,
+  useSetLocalOnly,
   useStorageConnection,
   useStorageInfo,
   useStorageProviders,
@@ -20,26 +20,25 @@ import {
   useSyncStorage,
   useUnbindStorage
 } from "~/lib/queries";
+import { dataPlace } from "~/lib/places";
 import { pickDirectory, reveal, revealLabel } from "~/lib/shell";
 import { useToast } from "~/lib/toast";
 import { useSyncProgress } from "~/lib/syncProgress";
 import { ConnectionPanel, DestinationPicker, message } from "./destination";
+import { NoRemote, PlaceMore, PlaceSide, PlaceStatus } from "./PlaceParts";
 
-/**
- * State is shape-coded first: an icon and a word carry it, and the tone only
- * confirms. Those that need a human say so.
- */
-function stateOf(t: (key: MessageKey) => string): Record<SyncState, { label: string; tone: "faint" | "neutral" | "strong"; hint: string; warn?: boolean }> {
+/** The finer reading of a state, in the words of a hint; `PlaceStatus` carries the word and the shape. */
+function stateOf(t: (key: MessageKey) => string): Record<SyncState, { label: string; hint: string; hintShown?: boolean }> {
   return {
-    local: { label: t("storageBlock.stateLocalLabel"), tone: "neutral", hint: t("storageBlock.stateLocalHint") },
-    synced: { label: t("storageBlock.stateSyncedLabel"), tone: "faint", hint: t("storageBlock.stateSyncedHint") },
-    ahead: { label: t("storageBlock.stateAheadLabel"), tone: "neutral", hint: t("storageBlock.stateAheadHint") },
-    behind: { label: t("storageBlock.stateBehindLabel"), tone: "neutral", hint: t("storageBlock.stateBehindHint") },
-    diverged: { label: t("storageBlock.stateDivergedLabel"), tone: "strong", hint: t("storageBlock.stateDivergedHint"), warn: true },
-    syncing: { label: t("storageBlock.stateSyncingLabel"), tone: "neutral", hint: t("storageBlock.stateSyncingHint") },
-    offline: { label: t("storageBlock.stateOfflineLabel"), tone: "strong", hint: t("storageBlock.stateOfflineHint"), warn: true },
-    error: { label: t("storageBlock.stateErrorLabel"), tone: "strong", hint: t("storageBlock.stateErrorHint"), warn: true },
-    unavailable: { label: t("storageBlock.stateUnavailableLabel"), tone: "strong", hint: t("storageBlock.stateUnavailableHint"), warn: true }
+    local: { label: t("storageBlock.stateLocalLabel"), hint: t("storageBlock.stateLocalHint") },
+    synced: { label: t("storageBlock.stateSyncedLabel"), hint: t("storageBlock.stateSyncedHint") },
+    ahead: { label: t("storageBlock.stateAheadLabel"), hint: t("storageBlock.stateAheadHint"), hintShown: true },
+    behind: { label: t("storageBlock.stateBehindLabel"), hint: t("storageBlock.stateBehindHint"), hintShown: true },
+    diverged: { label: t("storageBlock.stateDivergedLabel"), hint: t("storageBlock.stateDivergedHint"), hintShown: true },
+    syncing: { label: t("storageBlock.stateSyncingLabel"), hint: t("storageBlock.stateSyncingHint"), hintShown: true },
+    offline: { label: t("storageBlock.stateOfflineLabel"), hint: t("storageBlock.stateOfflineHint"), hintShown: true },
+    error: { label: t("storageBlock.stateErrorLabel"), hint: t("storageBlock.stateErrorHint"), hintShown: true },
+    unavailable: { label: t("storageBlock.stateUnavailableLabel"), hint: t("storageBlock.stateUnavailableHint"), hintShown: true }
   };
 }
 
@@ -116,14 +115,41 @@ export function StorageBlock({ projectId }: { projectId: string }) {
   const privates = (info.data?.exportable ?? []).filter((e) => e.private);
   const privateTicked = privates.filter((e) => info.data!.exports.includes(e.namespace));
 
+  const shared = git === "shared";
+  const bound = git === "dedicated" ? (info.data?.remote ?? null) : null;
+  const place = dataPlace(info.data, status.data?.state);
+  // Without a remote there is nothing to be in step with but the folder, so that waits under More until it needs a look.
+  const calm = !shared && !bound && (status.data?.state === "synced" || status.data?.state === "local" || !status.data);
+
+  const stateLine = (
+    <div>
+      <div className="cfg-row stg-status" data-state={status.data?.state ?? "local"}>
+        <span className="cfg-name">{calm ? t("storageBlock.folderSync") : <PlaceStatus place={place} when={status.data?.lastSyncAt} />}</span>
+        <button type="button" className="btn btn-ghost stg-sync" disabled={busy || !dir} onClick={syncNow}>
+          <Icon name="i-sync" size={13} />
+          {sync.isPending || progress ? t("storageBlock.syncing") : t("storageBlock.syncNow")}
+        </button>
+      </div>
+      {(calm || state.hintShown) && (
+        <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
+          {status.data?.detail ? t("storageBlock.hintWithDetail", { hint: state.hint, detail: status.data.detail }) : state.hint}
+        </p>
+      )}
+      <SyncActivity id={`storage:${projectId}`} progress={progress} trace={status.data?.trace} />
+      {status.data?.state === "diverged" && (
+        <div className="dangerbar" style={{ marginTop: "var(--space-3)" }}>
+          <Icon className="b-mark" name="i-warn" size={15} />
+          <p style={{ fontSize: 14, lineHeight: "var(--leading-dense)", color: "var(--fg-2)" }}>{t("storageBlock.divergedWarning")}</p>
+        </div>
+      )}
+    </div>
+  );
+
   return (
-    <div className="storage-block project-settings-body">
-      {/* ── the folder ────────────────────────────────────────────────── */}
-      <div>
-        <Eyebrow>{t("storageBlock.folderLabel")}</Eyebrow>
-        <div className="cfg-row" style={{ marginTop: "var(--space-2)" }}>
-          <Icon name={git === "none" ? "i-archive" : "i-plug"} size={15} style={{ color: "var(--accent)" }} />
-          <span className="cfg-name num stg-dir" style={{ fontFamily: "var(--font-mono)", fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={dir ?? ""}>
+    <div className="storage-block place-detail">
+      <PlaceSide side="here">
+        <div className="cfg-row">
+          <span className="cfg-name num stg-dir place-path" title={dir ?? ""}>
             {dir ?? t("storageBlock.noFolderYet")}
           </span>
           {dir && (
@@ -135,19 +161,66 @@ export function StorageBlock({ projectId }: { projectId: string }) {
             {picking ? t("storageBlock.choosing") : t("storageBlock.changeFolder")}
           </button>
         </div>
-        <p className="meta-txt dense stg-origin" style={{ marginTop: "var(--space-2)" }}>
+        <p className="meta-txt dense stg-origin">
           {git === "none" && t("storageBlock.originNone")}
           {git === "dedicated" && status.data?.state !== "error" && t("storageBlock.originDedicated")}
-          {git === "shared" &&
+          {shared &&
             tx("storageBlock.originShared", {
               url: <span className="num">{info.data?.origin?.url ?? t("storageBlock.noRemote")}</span>,
               branch: <span className="num">{info.data?.origin?.branch ?? "—"}</span>
             })}
         </p>
         {info.data?.claimable && <ClaimRepository projectId={projectId} disabled={busy} />}
-        {git === "shared" && (
-          <div className="cfg-row" style={{ marginTop: "var(--space-2)" }}>
-            <Icon name="i-pen" size={15} style={{ color: info.data?.autoCommit ? "var(--accent)" : "var(--meta)" }} />
+      </PlaceSide>
+
+      {dir && (
+        <PlaceSide side="remote">
+          {shared ? (
+            <p className="meta-txt dense">{t("storageBlock.sharedRemoteNote")}</p>
+          ) : (
+            <RemoteSection projectId={projectId} bound={bound} location={status.data?.location ?? null} failing={status.data?.state === "error"} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
+          )}
+          {!calm && stateLine}
+        </PlaceSide>
+      )}
+
+      <PlaceMore kind="data">
+        {(info.data?.exportable.length ?? 0) > 0 && (
+          <div>
+            <Eyebrow>{t("storageBlock.travelsLabel")}</Eyebrow>
+            <div className="stack-2" style={{ marginTop: "var(--space-2)" }}>
+              {info.data!.exportable.map((entry) => {
+                const on = info.data!.exports.includes(entry.namespace);
+                // A public remote never gets a private namespace, so it is not a choice there.
+                const locked = busy || (entry.private && closed);
+                return (
+                  <label key={entry.namespace} className="cfg-row stg-export" style={{ cursor: locked ? "default" : "pointer" }} data-namespace={entry.namespace}>
+                    <input type="checkbox" checked={on} disabled={locked} onChange={(e) => toggleExport(entry.namespace, e.target.checked)} />
+                    <span className="cfg-name">{labelOf(entry.namespace)}</span>
+                    <span className="meta-txt num">{entry.tables.length}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
+              {shared ? t("storageBlock.travelsNoteShared") : t("storageBlock.travelsNote")}
+            </p>
+            {closed && privates.length > 0 ? (
+              <p className="meta-txt dense stg-private-note" data-visibility="public" style={{ marginTop: "var(--space-2)" }}>
+                {t("storageBlock.travelsPublicNote", { what: privates.map((e) => labelOf(e.namespace)).join(", ") })}
+              </p>
+            ) : (
+              git !== "none" &&
+              privateTicked.length > 0 && (
+                <p className="meta-txt dense stg-private-note" style={{ marginTop: "var(--space-2)" }}>
+                  {t("storageBlock.travelsPrivateNote", { what: privateTicked.map((e) => labelOf(e.namespace)).join(", ") })}
+                </p>
+              )
+            )}
+          </div>
+        )}
+        {shared && (
+          <div className="cfg-row">
             <span className="cfg-name">{t("storageBlock.autoCommitLabel")}</span>
             <button
               type="button"
@@ -160,70 +233,8 @@ export function StorageBlock({ projectId }: { projectId: string }) {
             />
           </div>
         )}
-      </div>
-
-      {/* ── the remote ────────────────────────────────────────────────── */}
-      {dir &&
-        (git === "shared" ? (
-          <SharedRemoteNote />
-        ) : (
-          <RemoteSection projectId={projectId} bound={git === "dedicated" ? (info.data?.remote ?? null) : null} location={status.data?.location ?? null} failing={status.data?.state === "error"} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
-        ))}
-
-      {/* ── what travels ──────────────────────────────────────────────── */}
-      {(info.data?.exportable.length ?? 0) > 0 && (
-        <div>
-          <Eyebrow>{t("storageBlock.travelsLabel")}</Eyebrow>
-          <div className="stack-2" style={{ marginTop: "var(--space-2)" }}>
-            {info.data!.exportable.map((entry) => {
-              const on = info.data!.exports.includes(entry.namespace);
-              // A public remote never gets a private namespace, so it is not a choice there.
-              const locked = busy || (entry.private && closed);
-              return (
-                <label key={entry.namespace} className="cfg-row stg-export" style={{ cursor: locked ? "default" : "pointer" }} data-namespace={entry.namespace}>
-                  <input type="checkbox" checked={on} disabled={locked} onChange={(e) => toggleExport(entry.namespace, e.target.checked)} />
-                  <span className="cfg-name">{labelOf(entry.namespace)}</span>
-                  <span className="meta-txt num">{entry.tables.length}</span>
-                </label>
-              );
-            })}
-          </div>
-          <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
-            {git === "shared" ? t("storageBlock.travelsNoteShared") : t("storageBlock.travelsNote")}
-          </p>
-          {closed && privates.length > 0 ? (
-            <p className="meta-txt dense stg-private-note" data-visibility="public" style={{ marginTop: "var(--space-2)" }}>
-              {t("storageBlock.travelsPublicNote", { what: privates.map((e) => labelOf(e.namespace)).join(", ") })}
-            </p>
-          ) : (
-            git !== "none" &&
-            privateTicked.length > 0 && (
-              <p className="meta-txt dense stg-private-note" style={{ marginTop: "var(--space-2)" }}>
-                {t("storageBlock.travelsPrivateNote", { what: privateTicked.map((e) => labelOf(e.namespace)).join(", ") })}
-              </p>
-            )
-          )}
-        </div>
-      )}
-
-      {/* ── the state ─────────────────────────────────────────────────── */}
-      <div>
-        <Eyebrow>{t("storageBlock.stateLabel")}</Eyebrow>
-        <div className="cfg-row stg-status" style={{ marginTop: "var(--space-2)" }}>
-          <Icon name={state.warn ? "i-warn" : "i-check"} size={15} style={{ color: state.warn ? "var(--danger)" : "var(--accent)" }} />
-          <span className="cfg-name">{status.data?.location ?? state.label}</span>
-          {status.data?.lastSyncAt && <span className="meta-txt">{agoLabel(status.data.lastSyncAt)}</span>}
-          <Tag tone={state.tone}>{state.label}</Tag>
-        </div>
-        <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
-          {status.data?.detail ? t("storageBlock.hintWithDetail", { hint: state.hint, detail: status.data.detail }) : state.hint}
-        </p>
-        <SyncActivity id={`storage:${projectId}`} progress={progress} trace={status.data?.trace} />
-        <div className="row" style={{ gap: "var(--space-2)", marginTop: "var(--space-3)", flexWrap: "wrap" }}>
-          <button type="button" className="btn btn-secondary stg-sync" disabled={busy || !dir} onClick={syncNow}>
-            <Icon name="i-sync" size={13} />
-            {sync.isPending || progress ? t("storageBlock.syncing") : t("storageBlock.syncNow")}
-          </button>
+        {calm && stateLine}
+        <div className="row" style={{ gap: "var(--space-2)", flexWrap: "wrap" }}>
           {!confirmRebuild ? (
             <button type="button" className="btn btn-ghost stg-rebuild" disabled={busy || !dir} onClick={() => setConfirmRebuild(true)}>
               {rebuild.isPending ? t("storageBlock.rebuilding") : t("storageBlock.rebuildCache")}
@@ -240,13 +251,7 @@ export function StorageBlock({ projectId }: { projectId: string }) {
             </>
           )}
         </div>
-        {state.warn && status.data?.state === "diverged" && (
-          <div className="dangerbar" style={{ marginTop: "var(--space-3)" }}>
-            <Icon className="b-mark" name="i-warn" size={15} />
-            <p style={{ fontSize: 14, lineHeight: "var(--leading-dense)", color: "var(--fg-2)" }}>{t("storageBlock.divergedWarning")}</p>
-          </div>
-        )}
-      </div>
+      </PlaceMore>
     </div>
   );
 }
@@ -283,19 +288,6 @@ function ClaimRepository({ projectId, disabled }: { projectId: string; disabled:
   );
 }
 
-/** Inside someone's own repository the git is theirs; Tomrade says so instead of offering a picker. */
-function SharedRemoteNote() {
-  const { t } = useI18n();
-  return (
-    <div>
-      <Eyebrow>{t("storageBlock.remoteLabel")}</Eyebrow>
-      <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
-        {t("storageBlock.sharedRemoteNote")}
-      </p>
-    </div>
-  );
-}
-
 /**
  * Where the project's own repository is pushed. A draft, not commit-on-keystroke:
  * a URL typed character by character would otherwise be seven remotes, and
@@ -327,13 +319,15 @@ function RemoteSection({
   const toast = useToast();
   /** Null while the form follows the binding; once set, the draft is the user's. */
   const [edit, setEdit] = useState<{ provider: string; config: Record<string, unknown> } | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const keep = useSetLocalOnly(projectId);
 
   const boundId = bound?.provider ?? "";
   const boundConfig = bound?.config ?? {};
   const selected = edit?.provider ?? boundId;
   const config = edit?.config ?? boundConfig;
   const provider: StorageProviderView | undefined = providers.data?.find((p) => p.id === selected);
-  const busy = disabled || bind.isPending || unbind.isPending;
+  const busy = disabled || bind.isPending || unbind.isPending || keep.isPending;
   const dirty = !!edit && (edit.provider !== boundId || JSON.stringify(edit.config) !== JSON.stringify(boundConfig));
   /** A remote that needs an account is not configurable until it has one. */
   const connection = useStorageConnection(provider?.connection ? provider.id : undefined);
@@ -351,6 +345,7 @@ function RemoteSection({
       {
         onSuccess: (next) => {
           setEdit(null);
+          setChoosing(false);
           toast({ body: <>{tx("storageBlock.publishedToast", { location: <span className="num">{next.location ?? edit.provider}</span> })}</> });
         },
         onError: (error) => toast({ body: message(error) })
@@ -369,12 +364,12 @@ function RemoteSection({
 
   return (
     <div>
-      <Eyebrow>{t("storageBlock.remoteLabel")}</Eyebrow>
-      {bound && !edit ? (
+      {!bound && !choosing ? (
+        <NoRemote kind="data" local={!!info?.localOnly.includes("data")} disabled={busy} onChoose={() => setChoosing(true)} onKeep={() => keep.mutate({ what: "data", on: true }, { onError: (error) => toast({ body: message(error) }) })} />
+      ) : bound && !edit ? (
         <>
-          <div className="cfg-row stg-remote" style={{ marginTop: "var(--space-2)" }}>
-            <Icon name="i-plug" size={15} style={{ color: "var(--accent)" }} />
-            <span className="cfg-name num" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <div className="cfg-row stg-remote">
+            <span className="cfg-name num place-path">
               {location ?? providers.data?.find((p) => p.id === bound.provider)?.title ?? bound.provider}
             </span>
             <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => choose(bound.provider)}>
@@ -400,7 +395,7 @@ function RemoteSection({
         </>
       ) : (
         <>
-          <div className="field" style={{ marginTop: "var(--space-2)" }}>
+          <div className="field">
             <label htmlFor="stgProvider">{t("storageBlock.remoteKindLabel")}</label>
             <select id="stgProvider" className="input" disabled={busy} value={selected} onChange={(e) => (e.target.value ? choose(e.target.value) : setEdit(null))}>
               <option value="">{t("storageBlock.noRemoteOption")}</option>
@@ -449,8 +444,16 @@ function RemoteSection({
             <button type="button" className="btn btn-secondary stg-publish" disabled={!dirty || busy || !ready || !selected} onClick={save}>
               {bind.isPending ? t("storageBlock.publishing") : t("storageBlock.publishHere")}
             </button>
-            {edit && (
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setEdit(null)}>
+            {(edit || choosing) && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy}
+                onClick={() => {
+                  setEdit(null);
+                  setChoosing(false);
+                }}
+              >
                 {t("storageBlock.cancel")}
               </button>
             )}

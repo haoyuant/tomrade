@@ -14,6 +14,8 @@ import { viewIcon } from "~/lib/domain";
 import { GROUPED_TABLE_PRESETS, groupedTableQuery } from "~/lib/viewPresets";
 import { useI18n } from "~/lib/i18n";
 import { useShiftOffered } from "~/lib/nightShift";
+import { countNeeds } from "~/lib/places";
+import { usePlaces } from "~/lib/usePlaces";
 import { normalizeRemote } from "~/lib/remotes";
 import { useCreateBoard, useCreateView, useRepoCheckouts, useRepos, useUpdateView } from "~/lib/queries";
 import { errorSpec, useToast } from "~/lib/toast";
@@ -478,6 +480,8 @@ export function Sidebar({
 }) {
   const { t } = useI18n();
   const { project } = useWorkspace();
+  const needs = countNeeds(usePlaces(project.id));
+  const settingsLabel = needs ? `${t("sidebar.projectSettings")} · ${t("places.needs", { n: needs })}` : t("sidebar.projectSettings");
   const sidebar = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(() => {
     const stored = localStorage.getItem(sidebarWidthKey);
@@ -522,8 +526,9 @@ export function Sidebar({
         </button>
         <span className="rail-label">{t("sidebar.projectRailLabel")}</span>
         <RailBadges projectId={project.id} onOpen={onOpenSurface} />
-        <button type="button" className="btn btn-icon rail-project-settings" aria-haspopup="dialog" title={t("sidebar.projectSettings")} aria-label={t("sidebar.projectSettings")} onClick={onOpenProjectSettings}>
+        <button type="button" className="btn btn-icon rail-btn rail-project-settings" aria-haspopup="dialog" title={settingsLabel} aria-label={settingsLabel} onClick={onOpenProjectSettings}>
           <Icon name="i-gear" size={17} />
+          {needs > 0 && <span className="rail-badge num">{needs}</span>}
         </button>
       </div>
     );
@@ -553,9 +558,10 @@ export function Sidebar({
       </div>
       {/* pinned below the scrolling body so it is always where people look for it */}
       <div className="side-settings" data-surface-anchor="sidebar-foot">
-        <button type="button" className="side-row side-project-settings" aria-haspopup="dialog" aria-label={t("sidebar.projectSettings")} onClick={onOpenProjectSettings}>
+        <button type="button" className="side-row side-project-settings" aria-haspopup="dialog" aria-label={settingsLabel} onClick={onOpenProjectSettings}>
           <Icon className="ico" name="i-gear" size={17} />
           <span className="side-name">{t("sidebar.projectSettings")}</span>
+          {needs > 0 && <span className="side-badge num" title={t("places.needs", { n: needs })}>{needs}</span>}
         </button>
       </div>
     </nav>

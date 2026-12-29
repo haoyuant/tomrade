@@ -171,6 +171,18 @@ describe("the GitHub provider", () => {
     expect(await api.exists("me", "gone")).toBeNull();
   });
 
+  it("tells whether a repository is already there, and never says so without an account", async () => {
+    const routes = { "GET /repos/me/taken": { body: { full_name: "me/taken", private: true } } };
+    const { storage } = await machine("ghp_test");
+    stubGitHub(routes);
+    expect(await storage.exists("github", { owner: "me", repo: "taken", branch: "main" })).toBe(true);
+    expect(await storage.exists("github", { owner: "me", repo: "free", branch: "main" })).toBe(false);
+    const signedOut = await machine();
+    const calls = stubGitHub(routes);
+    expect(await signedOut.storage.exists("github", { owner: "me", repo: "taken", branch: "main" })).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
   it("tells who can read a repository, with access to it and without", async () => {
     // The token reaches only me/*; anyone may read a public repository.
     const repos: Record<string, boolean> = { "me/secret": true, "me/open": false, "acme/elsewhere": false, "acme/hidden": true };

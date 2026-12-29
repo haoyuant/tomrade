@@ -30,12 +30,12 @@ if [ "$1" = "ls-remote" ]; then
 fi
 exec git "$@"
 `, { mode: 0o755 });
-  fs.writeFileSync(path.join(work, "settings.json"), JSON.stringify({ github: { token: "ui-test-token" } }));
+  fs.writeFileSync(path.join(work, "settings.json"), JSON.stringify({ language: "en", github: { token: "ui-test-token" } }));
   const { ctx } = await boot({
     configFile: path.join(here, "../tomrade.yml"), vars: { userData: work },
-    patches: [[{ id: "mcp", config: { port: 0 } }, { id: "code-link", config: { gitBinary: binary, scanMs: 0, sweepMs: 0 } }, { id: "repos", config: { gitBinary: binary } }]]
+    patches: [[{ id: "mcp", config: { port: 0 } }, { id: "hub-cloud", disabled: true }, { id: "code-link", config: { gitBinary: binary, scanMs: 0, sweepMs: 0 } }, { id: "repos", config: { gitBinary: binary } }]]
   });
-  ctx.storage.get("github").connection.status = () => Promise.resolve({ connected: true, label: "@test-account" });
+  ctx.github.account = () => Promise.resolve("@test-account");
   ctx.hub.configure(path.join(work, "hub"));
   for (const p of ctx.projects.list()) ctx.projects.remove(p.id);
   const { project, repo } = seedDesignProject({ dbFor: id => ctx.db.for(id), items: ctx.items, projects: ctx.projects, boards: ctx.boards, views: ctx.views, fields: ctx.fields, gitRepos: ctx.repos });
@@ -65,6 +65,10 @@ exec git "$@"
     await waitFor("!!document.querySelector('.side-project-settings')");
     await evaluate("document.querySelector('.side-project-settings').click()");
     check("the IPC context can resolve the connected account", await evaluate(`window.tomrade.invoke('codeLink.githubCredentialAccount', ${JSON.stringify(project.id)}, ${JSON.stringify(repo.id)})`) === "@test-account");
+    await waitFor("!!document.querySelector('.dlg-nav [data-pane=\"storage\"]')");
+    await evaluate("document.querySelector('.dlg-nav [data-pane=\"storage\"]').click()");
+    await waitFor("!!document.querySelector('[data-place=\"code\"] .places__row')");
+    await evaluate("document.querySelector('[data-place=\"code\"] .places__row').click()");
     await waitFor("!!document.querySelector('.repo-use-credential')");
     check("credential error offers the connected Tomrade account", (await evaluate("document.querySelector('.repo-use-credential').textContent")).includes("@test-account"));
     await evaluate("document.querySelector('#psRepos').scrollIntoView({block:'center'})");

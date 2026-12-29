@@ -49,6 +49,7 @@ import {
   type AttentionView,
   type ConnectionState,
   type GitOrigin,
+  type LocalOnly,
   type RemoteVisibility,
   type StorageInfo,
   type StorageProvider,
@@ -283,6 +284,7 @@ export class Storage extends Service implements StorageReader {
       ctx.ipc.handle("storage.setFolder", (projectId, dir) => ctx.storage.setFolder(projectId, dir));
       ctx.ipc.handle("storage.claim", (projectId) => ctx.storage.claim(projectId));
       ctx.ipc.handle("storage.setAutoCommit", (projectId, on) => ctx.storage.setAutoCommit(projectId, on));
+      ctx.ipc.handle("storage.setLocalOnly", (projectId, what, on) => ctx.storage.setLocalOnly(projectId, what, on));
       ctx.ipc.handle("storage.setExports", (projectId, namespaces) => ctx.storage.setExports(projectId, namespaces));
       ctx.ipc.handle("storage.bind", (projectId, providerId, config) => ctx.storage.bind(projectId, providerId, config));
       ctx.ipc.handle("storage.unbind", (projectId) => ctx.storage.unbind(projectId));
@@ -292,6 +294,7 @@ export class Storage extends Service implements StorageReader {
       ctx.ipc.handle("storage.rebuild", (projectId) => ctx.storage.rebuild(projectId));
       ctx.ipc.handle("storage.browse", (providerId) => ctx.storage.browse(providerId));
       ctx.ipc.handle("storage.draft", (providerId, name) => ctx.storage.draft(providerId, name));
+      ctx.ipc.handle("storage.exists", (providerId, config) => ctx.storage.exists(providerId, config));
       ctx.ipc.handle("storage.connection", (providerId) => ctx.storage.connection(providerId));
       ctx.ipc.handle("storage.connect", (providerId, secret) => ctx.storage.connect(providerId, secret));
       ctx.ipc.handle("storage.signIn", (providerId) => ctx.storage.signIn(providerId));
@@ -623,6 +626,12 @@ export class Storage extends Service implements StorageReader {
     return provider.draft(name);
   }
 
+  /** Whether the destination is already there; false when the provider cannot tell. */
+  async exists(providerId: string, rawConfig: unknown): Promise<boolean> {
+    const provider = this.get(providerId);
+    return (await provider.exists?.(provider.configSchema.parse(rawConfig))) ?? false;
+  }
+
   async connection(providerId: string): Promise<ConnectionState> {
     const provider = this.get(providerId);
     return this.connected(providerId, provider.connection ? await provider.connection.status() : { connected: true });
@@ -849,6 +858,8 @@ export class Storage extends Service implements StorageReader {
       remote: entry.remote,
       origin,
       autoCommit: entry.autoCommit,
+      state: this.cachedState(projectId),
+      localOnly: entry.localOnly,
       exports: entry.exports,
       exportable: this.exportable(),
       claimable: await this.claimable(entry),
@@ -1761,6 +1772,13 @@ export class Storage extends Service implements StorageReader {
     return this.info(projectId);
   }
 
+  /** This machine's choice, never synced: another machine may well give the same project a remote. */
+  async setLocalOnly(projectId: string, what: LocalOnly, on: boolean): Promise<StorageInfo> {
+    const rest = this.mustEntry(projectId).localOnly.filter((kept) => kept !== what);
+    this.hub.catalog.patchProject(projectId, { localOnly: on ? [...rest, what] : rest });
+    return this.info(projectId);
+  }
+
   /** Which plugin data travels. Shared through the manifest, so the next publish carries it to every machine. */
   async setExports(projectId: string, namespaces: string[]): Promise<StorageInfo> {
     const entry = this.mustEntry(projectId);
@@ -1803,7 +1821,7 @@ export class Storage extends Service implements StorageReader {
     }
     await g.setRemote(target.url);
     await this.mark(projectId, dir, { provider: providerId, config });
-    this.hub.catalog.patchProject(projectId, { git: "dedicated", remote: { provider: providerId, config }, visibility: null, visibilityAt: null });
+    this.hub.catalog.patchProject(projectId, { git: "dedicated", remote: { provider: providerId, config }, visibility: null, visibilityAt: null, localOnly: entry.localOnly.filter((kept) => kept !== "data") });
     this.scheduleHubWrite();
     await this.checkVisibility(projectId, true);
     if ((await g.probe(target.branch)) === "exists" && (await g.fetch(target.branch))) {

@@ -132,7 +132,11 @@ const run = async () => {
 
   await press(`[...document.querySelectorAll('.side-name')].find((n) => n.textContent?.trim() === 'Project settings')?.closest('button,a')`);
   await sleep(600);
-  await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find((b) => b.textContent?.trim() === 'Repositories')`);
+  await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+  await sleep(400);
+  await press(`document.querySelector('[data-place="code"] .places__row')`);
+  await sleep(400);
+  await $(`document.querySelectorAll('.place-more[data-more="code"]').forEach((d) => (d.open = true)); true`);
   const head = `document.querySelector('[data-repo="${repo.id}"] [data-testid="repo-worktrees"]')`;
   const headText = () => $(`${head}?.textContent ?? ''`);
   check("the repository says how many worktrees are on this computer", (await ctx.codeLink.worktreesOf(project.id)).length === 3 && (await wait(async () => (await headText()).includes("Worktrees on this computer: 3"))), await headText());
@@ -194,7 +198,11 @@ const run = async () => {
   await sleep(2500);
   await press(`[...document.querySelectorAll('.side-name')].find((n) => n.textContent?.trim() === 'Project settings')?.closest('button,a')`);
   await sleep(600);
-  await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find((b) => b.textContent?.trim() === 'Repositories')`);
+  await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+  await sleep(400);
+  await press(`document.querySelector('[data-place="code"] .places__row')`);
+  await sleep(400);
+  await $(`document.querySelectorAll('.place-more[data-more="code"]').forEach((d) => (d.open = true)); true`);
   await wait(async () => (await headText()).includes("1 can be removed"));
   await press(`${head}.querySelector('.fold-chev')`);
   await wait(async () => (await rows()).length === 2);
@@ -221,7 +229,11 @@ const run = async () => {
 
   await press(`[...document.querySelectorAll('.side-name')].find((n) => n.textContent?.trim() === 'Project settings')?.closest('button,a')`);
   await sleep(600);
-  await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find((b) => b.textContent?.trim() === 'Repositories')`);
+  await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+  await sleep(400);
+  await press(`document.querySelector('[data-place="code"] .places__row')`);
+  await sleep(400);
+  await $(`document.querySelectorAll('.place-more[data-more="code"]').forEach((d) => (d.open = true)); true`);
   check("the repository lists it with its worktrees, and none that can go", await wait(async () => (await headText()).includes("Worktrees on this computer: 2") && (await headText()).includes("0 can be removed")), await headText());
   await press(`${head}.querySelector('.fold-chev')`);
   const strayRow = `document.querySelector('[data-repo="${repo.id}"] .repo-worktree[data-stray]')`;
@@ -251,7 +263,11 @@ const run = async () => {
   await sleep(2500);
   await press(`[...document.querySelectorAll('.side-name')].find((n) => n.textContent?.trim() === 'Project settings')?.closest('button,a')`);
   await sleep(600);
-  await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find((b) => b.textContent?.trim() === 'Repositories')`);
+  await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+  await sleep(400);
+  await press(`document.querySelector('[data-place="code"] .places__row')`);
+  await sleep(400);
+  await $(`document.querySelectorAll('.place-more[data-more="code"]').forEach((d) => (d.open = true)); true`);
   check("a worktree made outside the Hub is counted with the repository's", await wait(async () => (await headText()).includes("Worktrees on this computer: 2")), await headText());
   await press(`${head}.querySelector('.fold-chev')`);
   const outsideRow = `document.querySelector('[data-repo="${repo.id}"] .repo-worktree[data-outside]')`;
@@ -269,7 +285,11 @@ const run = async () => {
   await sleep(2500);
   await press(`[...document.querySelectorAll('.side-name')].find((n) => n.textContent?.trim() === 'Project settings')?.closest('button,a')`);
   await sleep(600);
-  await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find((b) => b.textContent?.trim() === 'Repositories')`);
+  await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+  await sleep(400);
+  await press(`document.querySelector('[data-place="code"] .places__row')`);
+  await sleep(400);
+  await $(`document.querySelectorAll('.place-more[data-more="code"]').forEach((d) => (d.open = true)); true`);
   await wait(async () => (await headText()).includes("1 can be removed"));
   await press(`${head}.querySelector('.fold-chev')`);
   check("finished, its row offers Remove", await wait(async () => { const r = await outsideSeen(); return r?.hold === "none" && r.text.includes("Nothing in it would be lost") && r.removable; }, 80), await outsideSeen());

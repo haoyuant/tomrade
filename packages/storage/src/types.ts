@@ -28,6 +28,9 @@ export interface SyncSummary extends StorageStatus {
 
 export type GitOrigin = "dedicated" | "shared" | "none";
 
+/** A project's own data, or its files: each has its own remote, or none by choice. */
+export type LocalOnly = "data" | "files";
+
 /** Who can read a remote: anyone, only those given access, or the host can't say. */
 export type RemoteVisibility = "public" | "private" | "unknown";
 
@@ -43,6 +46,10 @@ export interface StorageInfo {
   origin: { url: string | null; branch: string | null } | null;
   /** In a shared checkout: commit the `.tomrade` subtree after publishing. */
   autoCommit: boolean;
+  /** Where the last sync or status left the project, as `StorageStatus.state`: read without asking the remote again. */
+  state: SyncState;
+  /** What the person chose to keep on this machine only. */
+  localOnly: LocalOnly[];
   /** Plugin namespaces whose tables travel in the folder, and every namespace that could. */
   exports: string[];
   /** `private`: declared for the people the project is shared with only, so it never travels to a public remote. */
@@ -113,6 +120,8 @@ export interface StorageProvider<C = unknown> {
   toRemote(config: C): Promise<RemoteTarget> | RemoteTarget;
   /** Bring the destination into existence — create the repository, say. */
   ensureRemote?(config: C): Promise<void>;
+  /** Whether the destination is already there, so one made anew is not somebody's. Without it, or when it cannot tell, false. */
+  exists?(config: C): Promise<boolean>;
   /** Who can read the destination. Without it, every remote of this provider is "unknown". */
   visibility?(config: C): Promise<RemoteVisibility>;
   /** Candidates the user picks from, so nothing has to be typed by hand. */

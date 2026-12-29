@@ -430,6 +430,43 @@ describe("the project's own repository", { timeout: 60_000 }, () => {
     }
   });
 
+  it("keeps the project on one branch and the files on another as both go on, and brings both back on another computer", async () => {
+    const withFolder = { name: "scoped-folder-backend", inject: ["files"], apply: (c: { files: Files }) => void c.files.register(folderBackend) };
+    const a = await machine([storageGit, withFolder]);
+    const id = a.project.id;
+    const remote = bare();
+    try {
+      expect((await a.ctx.storage.setLocalOnly(id, "data", true)).localOnly).toEqual(["data"]);
+      expect((await a.ctx.storage.setLocalOnly(id, "files", true)).localOnly).toEqual(["data", "files"]);
+      await a.ctx.files.write(id, "notes.md", "hello\n");
+      await a.ctx.storage.bind(id, "git", { remote, branch: "main" });
+      expect((await a.ctx.storage.info(id)).localOnly).toEqual(["files"]);
+      await a.ctx.files.bind(id, "scoped-folder", { path: remote, directory: "", branch: "files" });
+      expect((await a.ctx.storage.info(id)).localOnly).toEqual([]);
+
+      a.ctx.items.create({ title: "Written later", projectId: id, boardId: a.board.id, by: "human" });
+      await a.ctx.files.write(id, "more.md", "more\n");
+      expect((await a.ctx.storage.sync(id)).state).toBe("synced");
+      expect((await a.ctx.files.sync(id)).state).toBe("synced");
+      expect((await a.ctx.storage.statusFor(id)).state).toBe("synced");
+      expect(git(remote, "ls-tree", "--name-only", "main").split("\n").filter((name) => !name.startsWith("."))).toEqual([]);
+      expect(git(remote, "ls-tree", "--name-only", "files").split("\n")).toEqual(expect.arrayContaining(["more.md", "notes.md"]));
+      expect(git(remote, "ls-tree", "--name-only", "files").split("\n")).not.toContain(".tomrade");
+    } finally {
+      await a.ctx.fiber.dispose();
+    }
+
+    const b = await machine([storageGit, withFolder]);
+    try {
+      expect(await b.ctx.storage.attachRemote("git", { remote, branch: "main" })).toBe(id);
+      expect(b.ctx.items.list({ projectId: id }).map((i) => i.title)).toContain("Written later");
+      expect((await b.ctx.files.sync(id)).state).toBe("synced");
+      expect((await b.ctx.files.read(id, "more.md"))?.body).toBe("more\n");
+    } finally {
+      await b.ctx.fiber.dispose();
+    }
+  });
+
   it("stops a root binding made before the project took the repository", async () => {
     const { ctx, project } = await machine([storageGit]);
     const id = project.id;

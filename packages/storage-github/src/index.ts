@@ -60,6 +60,8 @@ export const storageGithub = {
             await api.create(c.owner, c.repo);
           },
 
+          exists: async (c) => !!(await ctx.github.token()) && (await api.exists(c.owner, c.repo)) !== null,
+
           visibility: (c) => api.visibility(c.owner, c.repo),
 
           async browse() {

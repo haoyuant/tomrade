@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { StorageInfo, StorageProviderView, StorageStatus } from "@tomradex/storage";
+import type { LocalOnly, StorageInfo, StorageProviderView, StorageStatus } from "@tomradex/storage";
 import { invoke } from "../api";
 import { invalidateProject } from "./invalidate";
 import { keys } from "./keys";
@@ -43,6 +43,15 @@ export function useSetAutoCommit(projectId: string) {
   return useMutation({
     mutationFn: (on: boolean) => invoke("storage.setAutoCommit", projectId, on),
     onSettled: () => void qc.invalidateQueries({ queryKey: keys.storageInfo(projectId) })
+  });
+}
+
+/** Keep the project's data or files here only, by choice; or take that back. */
+export function useSetLocalOnly(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { what: LocalOnly; on: boolean }) => invoke("storage.setLocalOnly", projectId, args.what, args.on),
+    onSuccess: (info) => qc.setQueryData(keys.storageInfo(projectId), info)
   });
 }
 
