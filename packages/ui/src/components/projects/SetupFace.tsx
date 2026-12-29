@@ -72,7 +72,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
   // Counted outside this face, so one opened again while the work goes on does not start it twice.
   const work = useMutation({ mutationKey: ["places.setup", project.id], mutationFn: (job: () => Promise<void>) => job() });
   const busy = useIsMutating({ mutationKey: ["places.setup", project.id] }) > 0;
-  const check = usePushCheck(project.id, { enabled: !!offer?.kinds.length, busy, data: !!offer?.kinds.includes("data"), branch: offer?.beside?.branch });
+  const check = usePushCheck(project.id, { enabled: !!offer?.kinds.length, busy, data: !!offer?.kinds.includes("data"), branch: offer?.beside?.branch, exports: info?.exports ?? [] });
 
   const nothing = !!live && !live.kinds.length && !running;
   const left = useRef(false);

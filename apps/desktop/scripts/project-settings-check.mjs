@@ -280,6 +280,28 @@ const run = async () => {
   await shot("settings-14-by-hand");
   await escape();
 
+  // ── conversations let in and taken out again ───────────────────────────
+  await ctx.storage.unbind(harbor.id);
+  await go(harbor);
+  await openSettings("storage");
+  await press(`document.querySelector('[data-place="data"] .places__row')`);
+  await until(`!!document.querySelector('.place-choose')`);
+  await press(`document.querySelector('.place-choose')`);
+  await until(`!!document.querySelector('#stgProvider')`);
+  await $(`(() => { const s = document.querySelector('#stgProvider'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'github'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  const include = `document.querySelector('.stg-include[data-namespace="agent"] input')`;
+  const earlier = `(document.querySelector('[data-place="data"]')?.textContent ?? '').includes("git history holds conversations")`;
+  await until(`!!${include}`);
+  await sleep(500);
+  const before = await $(earlier);
+  for (const on of [true, false]) {
+    await $(`${include}.click(); true`);
+    await until(`${include}.checked === ${on} && !${include}.disabled`);
+  }
+  check("conversations ticked and unticked again are in the history by then, and it says so", before === false && (await until(earlier)), before);
+  await escape();
+  await ctx.storage.bind(harbor.id, "github", { owner: "me", repo: "harbor-tomrade", branch: "main" });
+
   // ── only on this computer ───────────────────────────────────────────────
   await go(quiet);
   check("the other project is counted on its own", await until(`(${badge}) === '2'`), await $(badge));

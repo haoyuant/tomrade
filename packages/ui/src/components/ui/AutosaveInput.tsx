@@ -45,7 +45,10 @@ export function AutosaveInput({ value, allowEmpty, onSave, className = "input", 
       {...rest}
       className={className}
       value={draft ?? value}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => {
+        refused.current = null;
+        setDraft(e.target.value);
+      }}
       onBlur={() => commit()}
       onKeyDown={(e) => {
         if (isCommitKey(e)) commit(true);

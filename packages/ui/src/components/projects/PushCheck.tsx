@@ -2,10 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { invoke } from "~/lib/api";
 import { useI18n } from "~/lib/i18n";
+import { useToast } from "~/lib/toast";
 import { message } from "./destination";
-
-/** So many of the names are shown before the rest is counted. */
-const NAMES = 6;
 
 export interface PushCheck {
   /** Whether the person knows all a push of the project's data would take along, and agreed to what is not Tomrade's. */
@@ -13,36 +11,39 @@ export interface PushCheck {
   heldPrivate: boolean;
   /** Whether the branch asked about can take the files; null until answered or when none was. */
   branch: "free" | "taken" | "public" | "unknown" | null;
-  /** Ask once more, right before pushing; `ready` as it is by then. Throws when git cannot say. */
+  /** Ask once more, right before pushing. Not `ready` when there is more to know than was on screen; it is by then, and said so. Throws when git cannot say. */
   again: () => Promise<{ ready: boolean; branch: PushCheck["branch"] }>;
   /** What to show above the button: the other things and the tick for them, or why it cannot be told. */
   notice: ReactNode;
 }
 
 /** Tomrade pushes the project's folder whole, its git history included, so what else is in there is asked of git first. */
-export function usePushCheck(projectId: string, opts: { enabled: boolean; busy: boolean; data: boolean; branch?: string }): PushCheck {
+export function usePushCheck(projectId: string, opts: { enabled: boolean; busy: boolean; data: boolean; branch?: string; exports: string[]; to?: string }): PushCheck {
   const { t } = useI18n();
+  const toast = useToast();
   const checked = useQuery({
-    queryKey: ["storage.setupCheck", projectId, opts.branch ?? null],
+    queryKey: ["storage.setupCheck", projectId, opts.branch ?? null, opts.exports.join(" ")],
     queryFn: () => invoke("storage.setupCheck", projectId, opts.branch),
     enabled: opts.enabled,
     staleTime: 0,
     gcTime: 0,
     retry: false
   });
-  /** The names agreed to: a tick does not cover what turns up later. */
+  /** What was agreed to, and for where: a tick covers neither what turns up later nor another destination. */
   const [agreed, setAgreed] = useState<string | null>(null);
-  const keyOf = (others: string[]) => others.join("\n");
+  const keyOf = (others: string[]) => [opts.to ?? "", ...others].join("\n");
   const others = (opts.data && checked.data?.others) || [];
   const readyWith = (names: string[]) => !opts.data || !names.length || agreed === keyOf(names);
-  const shown = others.slice(0, NAMES).join(", ");
+  const heldPrivate = opts.data && !!checked.data?.heldPrivate;
   return {
     ready: !!checked.data && readyWith(others),
-    heldPrivate: opts.data && !!checked.data?.heldPrivate,
+    heldPrivate,
     branch: checked.data?.branch ?? null,
     again: async () => {
       const { data } = await checked.refetch({ throwOnError: true });
-      return { ready: !!data && readyWith(data.others), branch: data?.branch ?? null };
+      const ready = !!data && readyWith(data.others) && (heldPrivate || !opts.data || !data.heldPrivate);
+      if (!ready) toast({ body: t("places.checkChanged") });
+      return { ready, branch: data?.branch ?? null };
     },
     notice: checked.error ? (
       <div className="stack-2" role="alert">
@@ -53,7 +54,7 @@ export function usePushCheck(projectId: string, opts: { enabled: boolean; busy: 
       </div>
     ) : others.length > 0 ? (
       <div className="stack-2 setup-others">
-        <p className="meta-txt dense cli-warn">{t("places.others", { names: others.length > NAMES ? t("places.othersMore", { names: shown, n: others.length - NAMES }) : shown })}</p>
+        <p className="meta-txt dense cli-warn setup-others__names">{t("places.others", { names: others.join(", ") })}</p>
         <label className="cfg-row">
           <input type="checkbox" checked={agreed === keyOf(others)} disabled={opts.busy} onChange={(e) => setAgreed(e.target.checked ? keyOf(others) : null)} />
           <span className="cfg-name">{t("places.othersAgree")}</span>

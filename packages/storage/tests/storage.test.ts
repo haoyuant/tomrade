@@ -780,7 +780,42 @@ describe("ctx.storage", () => {
       expect(file.prepare("SELECT COUNT(*) AS n FROM plugin_talk_lines").get()).toEqual({ n: 1 });
       const { unkept } = await storage.rebuild(project.id);
       expect(unkept?.plugins).toEqual(["talk"]);
+      expect(fs.existsSync(path.join(unkept!.at!, "project.db"))).toBe(true);
       expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Kept");
+    });
+
+    it("never goes back once the new cache holds, though the old one could not be cleared away", async () => {
+      const { ctx, storage, items, board, project, dir, cacheDir } = await talking();
+      const real = fs.renameSync;
+      const held = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (String(to).startsWith(path.join(cacheDir, "kept"))) throw new Error("EBUSY");
+        real(from, to);
+      });
+      await storage.rebuild(project.id);
+      expect(fs.existsSync(path.join(cacheDir, "aside", project.id))).toBe(true);
+      items.create({ title: "After", projectId: project.id, boardId: board.id, by: "human" });
+      const titles = () => items.list({ projectId: project.id }).map((i) => i.title);
+      // Nor when another rebuild cannot begin for it.
+      await expect(storage.rebuild(project.id)).rejects.toThrow("EBUSY");
+      expect(titles()).toContain("After");
+      held.mockRestore();
+      ctx.db.close(project.id);
+      ctx.db.open(project.id);
+      expect(titles()).toContain("After");
+      await storage.rebuild(project.id);
+      expect(titles()).toEqual(expect.arrayContaining(["Kept", "After"]));
+      expect(read(dir, "state/items.jsonl")).toMatch(/After/);
+      expect(fs.existsSync(path.join(cacheDir, "aside", project.id))).toBe(false);
+    });
+
+    it("lets a cache that was kept go after its time", async () => {
+      const { ctx, project, kept } = await talking();
+      const day = 86_400_000;
+      const [old, young] = [Date.now() - 31 * day, Date.now() - day].map((at) => path.join(kept, String(at)));
+      for (const at of [old!, young!]) fs.mkdirSync(at, { recursive: true });
+      ctx.db.close(project.id);
+      ctx.db.open(project.id);
+      expect([old!, young!].map((at) => fs.existsSync(at))).toEqual([false, true]);
     });
 
     it("tells of a plugin that is switched off, whose rows it cannot carry over", async () => {
@@ -819,12 +854,19 @@ describe("ctx.storage", () => {
     fs.writeFileSync(path.join(dir, ".env"), "SECRET=1");
     fs.writeFileSync(path.join(dir, "taxes.txt"), "");
     fs.mkdirSync(path.join(dir, "node_modules"));
-    fs.mkdirSync(path.join(dir, "code", ".git"), { recursive: true });
+    execFileSync("git", ["init", "-q", path.join(dir, "code")]);
+    fs.writeFileSync(path.join(dir, "code", "main.c"), "");
+    // Git takes neither for a repository, so what is in them would be committed.
+    fs.mkdirSync(path.join(dir, "husk", ".git"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "husk", ".env"), "");
+    fs.mkdirSync(path.join(dir, "worktree"));
+    fs.writeFileSync(path.join(dir, "worktree", ".git"), "gitdir: /gone/.git/worktrees/x\n");
+    fs.writeFileSync(path.join(dir, "worktree", ".env"), "");
     fs.writeFileSync(path.join(dir, "node_modules", "x.js"), "");
     fs.writeFileSync(path.join(dir, "keep"), "");
     fs.writeFileSync(path.join(dir, "secrets"), "a file, where only a folder is ignored");
     fs.appendFileSync(path.join(dir, ".gitignore"), "node_modules/\nsecrets/\nkeep\n!keep\n");
-    expect((await storage.setupCheck(project.id)).others).toEqual([".env", "keep", "secrets", "taxes.txt"]);
+    expect((await storage.setupCheck(project.id)).others).toEqual([".env", "husk", "keep", "secrets", "taxes.txt", "worktree"]);
     expect(fs.existsSync(path.join(dir, ".git"))).toBe(false);
   });
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { StorageInfo, StorageProviderView, SyncState } from "@tomradex/storage";
 import { Icon } from "~/components/icons";
 import { Eyebrow } from "~/components/ui/atoms";
@@ -331,7 +331,8 @@ function RemoteSection({
   const selected = edit?.provider ?? boundId;
   const config = edit?.config ?? boundConfig;
   const provider: StorageProviderView | undefined = providers.data?.find((p) => p.id === selected);
-  const busy = disabled || bind.isPending || unbind.isPending || keep.isPending;
+  const [checking, setChecking] = useState(false);
+  const busy = disabled || checking || bind.isPending || unbind.isPending || keep.isPending;
   const dirty = !!edit && (edit.provider !== boundId || JSON.stringify(edit.config) !== JSON.stringify(boundConfig));
   /** A remote that needs an account is not configurable until it has one. */
   const connection = useStorageConnection(provider?.connection ? provider.id : undefined);
@@ -342,14 +343,23 @@ function RemoteSection({
     setEdit({ provider: id, config: id === boundId ? { ...boundConfig } : defaultsOf((next?.schema ?? {}) as JsonSchema) });
   };
 
-  const check = usePushCheck(projectId, { enabled: !!provider && ready && !!edit, busy, data: true });
+  const check = usePushCheck(projectId, { enabled: !!provider && ready && !!edit, busy, data: true, exports: info?.exports ?? [], to: JSON.stringify([selected, config]) });
+  // Closed while it was asked, nothing goes out.
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => void (here.current = false);
+  }, []);
 
   const save = async () => {
     if (!edit || busy || !edit.provider) return;
+    setChecking(true);
     try {
-      if (!(await check.again()).ready) return;
+      if (!(await check.again()).ready || !here.current) return;
     } catch (error) {
       return void toast({ body: message(error) });
+    } finally {
+      setChecking(false);
     }
     bind.mutate(
       { providerId: edit.provider, config: edit.config },

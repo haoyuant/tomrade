@@ -523,6 +523,25 @@ describe("the project's own repository", { timeout: 60_000 }, () => {
       git(at, "commit", "-q", "--allow-empty", "-m", "meanwhile");
       git(at, "merge", "-q", "--no-ff", "-m", "merged", "side");
       expect(await ctx.storage.setupCheck(id)).toMatchObject({ others: [".env", "moved.jsonl"], heldPrivate: true });
+
+      // Committed as plain files once, a repository of its own since: the history still has them.
+      fs.mkdirSync(path.join(at, "code"));
+      fs.writeFileSync(path.join(at, "code", "secret"), "");
+      git(at, "add", "-A");
+      git(at, "commit", "-qm", "code");
+      git(at, "init", "-q", path.join(at, "code"));
+      expect((await ctx.storage.setupCheck(id)).others).toEqual([".env", "code", "moved.jsonl"]);
+
+      // The other side of a merge under way goes out with the commit that ends it.
+      git(at, "checkout", "-qb", "late");
+      fs.writeFileSync(path.join(at, "passing.txt"), "");
+      git(at, "add", "passing.txt");
+      git(at, "commit", "-qm", "in");
+      git(at, "rm", "-q", "passing.txt");
+      git(at, "commit", "-qm", "out");
+      git(at, "checkout", "-q", "main");
+      git(at, "merge", "-q", "--no-ff", "--no-commit", "late");
+      expect((await ctx.storage.setupCheck(id)).others).toContain("passing.txt");
     } finally {
       await ctx.fiber.dispose();
     }

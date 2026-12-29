@@ -2028,13 +2028,19 @@ export class Storage extends Service implements StorageReader {
         // Every machine's log, this one's included: history comes back without snapshots, as evidence.
         for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
         this.savePublished(projectId, state);
-        const last = db.prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
-        this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: last.m ?? 0, unimported: this.unimportedOf(state) });
+        old.commit();
       } catch (error) {
-        old.restore();
-        this.watch(projectId);
+        try {
+          old.restore();
+          this.watch(projectId);
+        } catch (failed) {
+          // It comes back on the next start; what went wrong first is what to say.
+          this.warn(projectId, failed);
+        }
         throw error;
       }
+      const last = this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
+      this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: last.m ?? 0, unimported: this.unimportedOf(state) });
       const at = old.finish(unkept.size > 0);
       this.watch(projectId);
       this.home.emit("storage/imported", projectId);
@@ -2065,11 +2071,11 @@ export class Storage extends Service implements StorageReader {
       }
     }
     try {
-      const known = new Set([...registrations.map((r) => r.namespace), ...Object.keys(state.plugins ?? {})]);
+      const known = new Set(registrations.map((r) => r.namespace));
       const namespaces = (db.prepare("SELECT namespace FROM plugin_migrations").all() as { namespace: string }[]).map((r) => r.namespace).sort((x, y) => y.length - x.length);
       for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin\\_%' ESCAPE '\\'").all() as { name: string }[]) {
         const owner = namespaces.find((n) => name.startsWith(`plugin_${n}_`));
-        if (!owner || known.has(owner) || lost.has(owner)) continue;
+        if (!owner || known.has(owner) || lost.has(owner) || state.plugins?.[owner]?.[name]) continue;
         try {
           if (db.prepare(`SELECT 1 FROM "${name}" LIMIT 1`).get()) lost.add(owner);
         } catch {

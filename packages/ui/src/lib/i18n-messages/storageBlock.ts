@@ -49,7 +49,7 @@ export const storageBlock = {
     rebuildConfirm: "Write this machine's latest edits to the folder, then drop the cache and read the folder again?",
     rebuildYes: "Rebuild",
     rebuiltToast: "Cache rebuilt from the folder",
-    rebuiltUnkept: "Rebuilt, but not everything could be carried over: {{what}}. The old cache is kept at {{at}}",
+    rebuiltUnkept: "Rebuilt, but not everything could be carried over: {{what}}. The old cache is kept for 30 days at {{at}}",
     cancel: "Cancel",
     divergedWarning:
       "Both this machine and the folder changed. Sync now merges them: fields changed on one side are kept, a field changed on both takes the later write and leaves a note in the history. Nothing is dropped silently.",
@@ -125,7 +125,7 @@ export const storageBlock = {
     rebuildConfirm: "先把本机最新的编辑写入文件夹，再丢弃缓存并重新读取文件夹？",
     rebuildYes: "重建",
     rebuiltToast: "已从文件夹重建缓存",
-    rebuiltUnkept: "已重建，但有内容没能带过来：{{what}}。旧缓存保留在 {{at}}",
+    rebuiltUnkept: "已重建，但有内容没能带过来：{{what}}。旧缓存保留 30 天，位置：{{at}}",
     cancel: "取消",
     divergedWarning: "此设备与文件夹都发生了变化。点「立即同步」把两边合并：不同字段各自保留，同一字段两边都改过的按时间取后者并在历史里留下说明，不会静默丢弃任何一方。",
     hintWithDetail: "{{hint}}{{detail}}。",

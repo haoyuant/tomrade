@@ -39,11 +39,20 @@ export const HUB_ID = "hub";
 
 /** A cache taken out of use while another is made in its place. */
 export interface AsideCache {
-  /** Put it back, and drop what was made meanwhile. */
+  /** Put it back, and drop what was made meanwhile. Not after `commit`. */
   restore(): void;
-  /** The new one holds: this one goes, or with `keep` stays on disk, out of use. Where it stays, or null. */
+  /** The new one holds: from here on nothing brings this one back. */
+  commit(): void;
+  /** After `commit`: this one goes, or with `keep` stays on disk for `KEPT_DAYS`, out of use. Where it stays, or null. Never throws. */
   finish(keep: boolean): string | null;
 }
+
+/** How long a cache whose data could not all be carried over stays on disk. */
+export const KEPT_DAYS = 30;
+/** Lies beside a cache made in another's place until it holds; found on opening, the one set aside is the good one. */
+const UNFINISHED = "unfinished";
+/** On Windows a scanner or indexer may hold a file for a moment. */
+const PATIENT = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const;
 
 /**
  * A pool, not a connection. Each project has its own SQLite file, which is a
@@ -118,11 +127,7 @@ export class Db extends Service implements DbReader {
     if (existing) return existing;
     const file = this.pathFor(projectId);
     if (file !== ":memory:") {
-      const left = this.folder("aside", projectId);
-      if (!this.aside.has(projectId) && fs.existsSync(left)) {
-        fs.rmSync(path.dirname(file), { recursive: true, force: true });
-        fs.renameSync(left, path.dirname(file));
-      }
+      if (!this.aside.has(projectId)) this.recover(projectId);
       fs.mkdirSync(path.dirname(file), { recursive: true });
     }
     const db = new ProjectDb(projectId, file);
@@ -149,7 +154,7 @@ export class Db extends Service implements DbReader {
   /** Close and delete the cache. The project's folder, where the truth is, is not touched here. */
   remove(projectId: string): void {
     this.close(projectId);
-    if (!this.inMemory) for (const kind of ["projects", "aside", "kept"] as const) fs.rmSync(this.folder(kind, projectId), { recursive: true, force: true });
+    if (!this.inMemory) for (const kind of ["projects", "aside", "kept"] as const) fs.rmSync(this.folder(kind, projectId), PATIENT);
   }
 
   /**
@@ -170,8 +175,8 @@ export class Db extends Service implements DbReader {
           this.pool.set(projectId, old);
           this.home.emit("db/opened", projectId);
         },
+        commit: () => void this.aside.delete(projectId),
         finish: () => {
-          this.aside.delete(projectId);
           old?.close();
           return null;
         }
@@ -180,9 +185,13 @@ export class Db extends Service implements DbReader {
     const live = this.folder("projects", projectId);
     const aside = this.folder("aside", projectId);
     try {
+      // One a finished rebuild could not clear away; what it held was carried over or told then.
+      if (fs.existsSync(aside)) this.retire(projectId);
       this.close(projectId);
       fs.mkdirSync(path.dirname(aside), { recursive: true });
       fs.renameSync(live, aside);
+      fs.mkdirSync(live, { recursive: true });
+      fs.writeFileSync(path.join(live, UNFINISHED), "");
     } catch (error) {
       this.aside.delete(projectId);
       this.open(projectId);
@@ -194,17 +203,49 @@ export class Db extends Service implements DbReader {
         this.aside.delete(projectId);
         this.open(projectId);
       },
-      finish: (keep) => {
-        // Renamed first, so a crash while it is deleted cannot bring half of it back.
-        const kept = path.join(this.folder("kept", projectId), String(Date.now()));
-        fs.mkdirSync(path.dirname(kept), { recursive: true });
-        fs.renameSync(aside, kept);
+      commit: () => {
+        // On disk before the other may go.
+        this.for(projectId).pragma("wal_checkpoint(TRUNCATE)");
+        fs.rmSync(path.join(live, UNFINISHED));
         this.aside.delete(projectId);
-        if (keep) return kept;
-        fs.rmSync(kept, { recursive: true, force: true });
+      },
+      finish: (keep) => {
+        try {
+          const kept = this.retire(projectId);
+          if (keep) return kept;
+          fs.rmSync(kept, PATIENT);
+        } catch (error) {
+          this.home.logger.warn(`the old cache of ${projectId} could not be cleared away: ${error instanceof Error ? error.message : String(error)}`);
+          if (keep) return aside;
+        }
         return null;
       }
     };
+  }
+
+  /** Bring back a cache set aside by a rebuild that never finished; one whose replacement holds is left alone. */
+  private recover(projectId: string): void {
+    const live = this.folder("projects", projectId);
+    const aside = this.folder("aside", projectId);
+    if (fs.existsSync(aside) && (!fs.existsSync(path.join(live, "project.db")) || fs.existsSync(path.join(live, UNFINISHED)))) {
+      fs.rmSync(live, PATIENT);
+      fs.renameSync(aside, live);
+    }
+    try {
+      const kept = this.folder("kept", projectId);
+      if (!fs.existsSync(kept)) return;
+      for (const at of fs.readdirSync(kept)) if (Number(at) < Date.now() - KEPT_DAYS * 86_400_000) fs.rmSync(path.join(kept, at), PATIENT);
+    } catch {
+      // the next opening tries again
+    }
+  }
+
+  /** Move the cache set aside to where old ones wait, by the time they came. */
+  private retire(projectId: string): string {
+    const kept = path.join(this.folder("kept", projectId), String(Date.now()));
+    fs.mkdirSync(path.dirname(kept), { recursive: true });
+    fs.renameSync(this.folder("aside", projectId), kept);
+    return kept;
   }
 
   private folder(kind: "projects" | "aside" | "kept", projectId: string): string {

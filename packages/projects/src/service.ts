@@ -82,7 +82,14 @@ export class Projects extends Service implements ProjectsReader {
 
   [Service.init]() {
     this.adoptLegacy();
-    for (const entry of this.hub.catalog.projects()) this.db.open(entry.id);
+    for (const entry of this.hub.catalog.projects()) {
+      try {
+        this.db.open(entry.id);
+      } catch (error) {
+        // One cache that cannot be opened must not keep the other projects shut.
+        this.home.logger.error(`the cache of ${entry.id} cannot be opened: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     if (!this.hub.catalog.projects().length && this.config.firstRun !== "none") this.ensureDefault();
 
     this.home.inject(["ipc"], (ctx) => {

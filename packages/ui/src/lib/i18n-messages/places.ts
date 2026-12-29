@@ -82,10 +82,10 @@ export const places = {
     conversationsNote: "Anyone who can read the repository can read it. Off, it stays on this computer.",
     conversationsEarlier: "This folder's git history holds conversations saved earlier. Pushing sends that history too, also with this off.",
     others: "This folder holds other things too, or its git history does, and they would be pushed as well: {{names}}",
-    othersMore: "{{names}} and {{n}} more",
     othersAgree: "Push these too",
     checkFailed: "Could not tell what would be pushed, so nothing is yet. {{why}}",
     checkAgain: "Check again",
+    checkChanged: "What would be pushed has changed since it was shown. Look it over and try again.",
     besideTaken: "{{repo}} cannot take the files: it is no longer private, already has a files branch, or did not answer, so a new repository is offered instead.",
     needsAccount: "Connect a GitHub account first:",
 
@@ -184,10 +184,10 @@ export const places = {
     conversationsNote: "能看到仓库的人都能看到。关闭时只留在这台电脑。",
     conversationsEarlier: "这个文件夹的 git 历史里有以前保存的对话。即使关闭这一项，推送时这些历史也会一起推上去。",
     others: "这个文件夹或它的 git 历史里还有别的东西，也会一起推送：{{names}}",
-    othersMore: "{{names}}，还有 {{n}} 个",
     othersAgree: "这些也一起推送",
     checkFailed: "没能查出会推送哪些内容，所以先不推送。{{why}}",
     checkAgain: "再查一次",
+    checkChanged: "要推送的内容和刚才显示的不一样了，请看一下再试。",
     besideTaken: "{{repo}} 现在放不了文件：它不再是私有仓库、已有 files 分支，或者没有回应，所以改为建一个新仓库。",
     needsAccount: "先连接 GitHub 账号：",
 

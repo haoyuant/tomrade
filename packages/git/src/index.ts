@@ -463,14 +463,17 @@ export class GitFolder {
     return r.code === 0 ? r.stdout.trim() : null;
   }
 
-  private async hasCommits(): Promise<boolean> {
-    return (await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: this.dir, ok: true })).code === 0;
+  /** What a commit made now would stand on: HEAD, and the other side of a merge under way. */
+  private async tips(): Promise<string[]> {
+    if ((await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: this.dir, ok: true })).code !== 0) return [];
+    return (await this.merging()) ? ["HEAD", "MERGE_HEAD"] : ["HEAD"];
   }
 
   /** Whether any commit a push from here would send ever touched one of these paths, on a merged side too. */
   async everHeld(rels: string[]): Promise<boolean> {
-    if (!rels.length || !(await this.hasCommits())) return false;
-    const r = await this.git(["log", "-1", "--full-history", "--format=%H", "HEAD", "--", ...rels.map((rel) => rel.split(path.sep).join("/"))], { cwd: this.dir });
+    const tips = await this.tips();
+    if (!rels.length || !tips.length) return false;
+    const r = await this.git(["log", "-1", "--full-history", "--format=%H", ...tips, "--", ...rels.map((rel) => rel.split(path.sep).join("/"))], { cwd: this.dir });
     return r.stdout.trim() !== "";
   }
 
@@ -481,25 +484,29 @@ export class GitFolder {
    */
   async wouldSend(own: string[]): Promise<string[]> {
     const outside = ["--", ".", ...own.map((name) => `:(top,exclude,literal)${name}`)];
-    const listed = (stdout: string) => stdout.split("\0").map((p) => p.trim()).filter(Boolean);
+    const listed = (stdout: string) => stdout.split("\0").filter(Boolean);
     const untracked = ["ls-files", "-o", "--exclude-standard", "--directory", "--no-empty-directory", "-z", ...outside];
     const top = await this.toplevel();
     const found: string[] = [];
+    // A repository in here is left out of the commit (`dropEmbeddedRepositories`), if git takes it for one; what the index or the history holds under its name is not.
+    const loose = async (paths: string[]) => {
+      for (const p of paths) if (!(p.indexOf("/") === p.length - 1 && fs.existsSync(path.join(this.dir, p, ".git")) && (await isWorktreeRoot(this.git, path.join(this.dir, p))))) found.push(p);
+    };
     if (top && sameFolder(top, this.dir)) {
-      found.push(...listed((await this.git(untracked, { cwd: this.dir })).stdout));
+      await loose(listed((await this.git(untracked, { cwd: this.dir })).stdout));
       found.push(...listed((await this.git(["ls-files", "-c", "-z", ...outside], { cwd: this.dir })).stdout));
-      if (await this.hasCommits()) found.push(...listed((await this.git(["log", "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", "HEAD", ...outside], { cwd: this.dir })).stdout));
+      const tips = await this.tips();
+      if (tips.length) found.push(...listed((await this.git(["log", "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, ...outside], { cwd: this.dir })).stdout));
     } else {
       const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-git-"));
       try {
         await this.git(["init", "-q", "--bare", scratch], { cwd: this.dir });
-        found.push(...listed((await this.git(["--git-dir", scratch, "--work-tree", this.dir, ...untracked], { cwd: this.dir })).stdout));
+        await loose(listed((await this.git(["--git-dir", scratch, "--work-tree", this.dir, ...untracked], { cwd: this.dir })).stdout));
       } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
       }
     }
-    // A repository in here is left out of the commit (`dropEmbeddedRepositories`).
-    return [...new Set(found.map((p) => p.split("/")[0]!))].filter((name) => !fs.existsSync(path.join(this.dir, name, ".git"))).sort();
+    return [...new Set(found.map((p) => p.split("/")[0]!))].sort();
   }
 
   /** A file's content at a commit, or null when it did not exist there. */
