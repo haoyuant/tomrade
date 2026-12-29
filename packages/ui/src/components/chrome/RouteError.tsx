@@ -10,6 +10,8 @@ import { readableError } from "~/lib/toast";
 export function RouteError({ error, reset }: ErrorComponentProps) {
   const { t } = useI18n();
   const router = useRouter();
+  // A window that holds one file has no projects to go back to.
+  const fileWindow = router.state.location.pathname.startsWith("/file/");
   return (
     <div className="route-error" role="alert">
       <h2 className="sec-title">{t("common.routeErrorTitle")}</h2>
@@ -26,16 +28,18 @@ export function RouteError({ error, reset }: ErrorComponentProps) {
         >
           {t("common.tryAgain")}
         </button>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={() => {
-            reset();
-            void router.navigate({ to: "/" });
-          }}
-        >
-          {t("common.backToProjects")}
-        </button>
+        {!fileWindow && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              reset();
+              void router.navigate({ to: "/" });
+            }}
+          >
+            {t("common.backToProjects")}
+          </button>
+        )}
       </div>
     </div>
   );

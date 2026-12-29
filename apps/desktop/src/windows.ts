@@ -16,6 +16,7 @@ export interface TabTarget {
 declare module "@tomradex/ipc" {
   interface Channels {
     "windows.openTab": (tab: TabTarget) => void;
+    "windows.openFile": (route: string) => void;
   }
 }
 
@@ -27,15 +28,21 @@ const STEP = 28;
 /** How much of a remembered place must still be on some screen for it to be used again. */
 const VISIBLE = 64;
 const PLACE_KEY = "tab-window";
+const FILE_SIZE = { width: 860, height: 820 };
+const FILE_MIN = { width: 480, height: 360 };
+const FILE_PLACE_KEY = "file-window";
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+/** A route as a page's address holds it. */
+const hashOf = (url: string) => new URL(url, "file:///").hash;
 const centre = (b: SurfaceBounds): Point => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
 const sameRect = (a: SurfaceBounds, b: SurfaceBounds) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
 /**
  * Where a window a tab moved into opens. Dropped: under the pointer, at the size last used. Otherwise
  * where the last one was left, stepped clear of any standing there; the first time, filling another
- * screen than the one the tab came from, or beside that window when there is only one screen.
+ * screen than the one the tab came from, or beside that window when there is only one screen or it
+ * is not to fill one.
  */
 export function placeTabWindow(opts: {
   saved: WindowPlace | null;
@@ -46,16 +53,20 @@ export function placeTabWindow(opts: {
   areas: SurfaceBounds[];
   /** The unmaximized bounds of the windows tabs moved into that are open now. */
   taken: SurfaceBounds[];
+  /** The size of a first one. */
+  first?: { width: number; height: number };
+  /** Whether a first one fills another screen. */
+  fills?: boolean;
 }): WindowPlace {
-  const { saved, at, from, areas, taken } = opts;
-  const primary = areas[0] ?? { x: 0, y: 0, ...DEFAULT_SIZE };
+  const { saved, at, from, areas, taken, first = DEFAULT_SIZE, fills = true } = opts;
+  const primary = areas[0] ?? { x: 0, y: 0, ...first };
   const areaAt = (p: Point) => areas.find((a) => p.x >= a.x && p.x < a.x + a.width && p.y >= a.y && p.y < a.y + a.height) ?? primary;
   const fit = (b: SurfaceBounds, area: SurfaceBounds): SurfaceBounds => {
     const width = Math.min(b.width, area.width);
     const height = Math.min(b.height, area.height);
     return { x: clamp(Math.round(b.x), area.x, area.x + area.width - width), y: clamp(Math.round(b.y), area.y, area.y + area.height - height), width, height };
   };
-  const size = saved ? { width: saved.width, height: saved.height } : DEFAULT_SIZE;
+  const size = saved ? { width: saved.width, height: saved.height } : first;
 
   // The pointer lands on the new window's header, a little in from its left edge.
   if (at) return fit({ x: at.x - 120, y: at.y - 16, ...size }, areaAt(at));
@@ -73,7 +84,7 @@ export function placeTabWindow(opts: {
   }
 
   const home = from ? areaAt(centre(from)) : primary;
-  const other = areas.find((a) => !sameRect(a, home));
+  const other = fills ? areas.find((a) => !sameRect(a, home)) : undefined;
   if (other) return { ...fit({ x: other.x + (other.width - size.width) / 2, y: other.y + (other.height - size.height) / 2, ...size }, other), maximized: true };
   const beside = from ?? home;
   return fit({ x: beside.x + STEP * 2, y: beside.y + STEP, ...size }, home);
@@ -82,11 +93,13 @@ export function placeTabWindow(opts: {
 /**
  * Tomrade's own windows: the one it opens with, and any a tab moved into. The oldest one open
  * leads — the shell brings it forward, and app-wide prompts land in it alone; when it closes,
- * the next oldest takes over.
+ * the next oldest takes over. A window that holds one file is not among them: it never leads.
  */
 export class TomradeWindows {
   private readonly windows = new Set<BrowserWindow>();
   private readonly detached = new Set<BrowserWindow>();
+  /** Each window that holds one file, with the route it opened on. */
+  private readonly files = new Map<BrowserWindow, string>();
   private readonly places: SurfaceBoundsStore;
 
   constructor(
@@ -118,34 +131,53 @@ export class TomradeWindows {
     });
     if (detached) {
       this.detached.add(win);
-      this.remember(win, detached.place);
+      this.remember(win, detached.place, PLACE_KEY);
     }
     return win;
   }
 
-  private placeFor(tab: TabTarget): WindowPlace {
+  /** A window that holds the file at `route`: the one already showing it, else a new one. */
+  openFile(route: string): { win: BrowserWindow; opened: boolean } {
+    if (!route.startsWith("/file/")) throw new Error(`a file's route starts with "/file/": ${route}`);
+    const hash = hashOf(`#${route}`);
+    // It may have followed a link since it opened; before its page has an address, it is where it was asked to go.
+    const showing = [...this.files].find(([w, asked]) => !w.isDestroyed() && hashOf(w.webContents.getURL() || `#${asked}`) === hash)?.[0];
+    if (showing) return { win: showing, opened: false };
+    const place = this.placeFor(undefined);
+    const win = createWindow(this.ctx, { ...this.base, detached: { route, place, min: FILE_MIN }, lead: () => false });
+    this.files.set(win, route);
+    win.on("closed", () => void this.files.delete(win));
+    // Going back restores the page's title without announcing it.
+    win.webContents.on("did-navigate-in-page", () => win.setTitle(win.webContents.getTitle()));
+    this.remember(win, place, FILE_PLACE_KEY);
+    return { win, opened: true };
+  }
+
+  /** Where a tab's window opens; without a tab, a file's. */
+  private placeFor(tab: TabTarget | undefined): WindowPlace {
     const primary = screen.getPrimaryDisplay().workArea;
     const areas = [primary, ...screen.getAllDisplays().map((d) => d.workArea).filter((a) => !sameRect(a, primary))];
     // The click that asked for it came from the focused window.
     const focused = BrowserWindow.getFocusedWindow();
     const from = focused && this.windows.has(focused) ? focused : this.lead();
     return placeTabWindow({
-      saved: this.places.get(PLACE_KEY) as WindowPlace | null,
+      saved: this.places.get(tab ? PLACE_KEY : FILE_PLACE_KEY) as WindowPlace | null,
       // The release was a moment ago; the pointer has not gone far, and needs no page zoom undone.
-      ...(tab.dropped ? { at: screen.getCursorScreenPoint() } : {}),
+      ...(tab?.dropped ? { at: screen.getCursorScreenPoint() } : {}),
       ...(from ? { from: from.getBounds() } : {}),
       areas,
-      taken: [...this.detached].filter((w) => !w.isDestroyed()).map((w) => w.getNormalBounds())
+      taken: [...(tab ? this.detached : this.files.keys())].filter((w) => !w.isDestroyed()).map((w) => w.getNormalBounds()),
+      ...(tab ? {} : { first: FILE_SIZE, fills: false })
     });
   }
 
-  /** The last window a tab moved into is where the next one goes. */
-  private remember(win: BrowserWindow, first: WindowPlace): void {
-    this.places.set(PLACE_KEY, first);
+  /** The last window of a kind is where the next one goes. */
+  private remember(win: BrowserWindow, first: WindowPlace, key: string): void {
+    this.places.set(key, first);
     let saving: NodeJS.Timeout | null = null;
     const save = () => {
       if (win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
-      this.places.set(PLACE_KEY, { ...win.getNormalBounds(), ...(win.isMaximized() ? { maximized: true } : {}) } satisfies WindowPlace);
+      this.places.set(key, { ...win.getNormalBounds(), ...(win.isMaximized() ? { maximized: true } : {}) } satisfies WindowPlace);
     };
     const later = () => {
       if (saving) clearTimeout(saving);

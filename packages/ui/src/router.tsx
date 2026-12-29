@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { createHashHistory, createRootRoute, createRoute, createRouter, Outlet, redirect } from "@tanstack/react-router";
 import { IconSprite } from "~/components/icons";
 import { ProjectShell } from "~/components/chrome/ProjectShell";
+import { FileWindow } from "~/components/files/FileWindow";
 import { IssueScreen } from "~/components/issue/IssueScreen";
 import { ProjectsScreen } from "~/components/projects/ProjectsScreen";
 import { Workspace } from "~/components/workspace/Workspace";
@@ -113,14 +114,17 @@ const workstreamRoute = createRoute({
   }
 });
 
-/** A path in the project's files, "" for the root; `id` + `v` pin one immutable version instead. */
+/** `id` + `v` pin one immutable version of a file. */
+const pinSearch = (search: Record<string, unknown>): { id?: string; v?: string } => ({
+  ...(typeof search.id === "string" && search.id ? { id: search.id } : {}),
+  ...(typeof search.v === "string" && search.v ? { v: search.v } : {})
+});
+
+/** A path in the project's files, "" for the root, or a pinned version instead. */
 const filesRoute = createRoute({
   getParentRoute: () => projectShellRoute,
   path: "f/$",
-  validateSearch: (search: Record<string, unknown>): { id?: string; v?: string } => ({
-    ...(typeof search.id === "string" && search.id ? { id: search.id } : {}),
-    ...(typeof search.v === "string" && search.v ? { v: search.v } : {})
-  }),
+  validateSearch: pinSearch,
   component: function FilesRoute() {
     const { projectId, _splat } = filesRoute.useParams();
     return (
@@ -158,7 +162,26 @@ const issueRoute = createRoute({
   }
 });
 
-const routeTree = rootRoute.addChildren([indexRoute, projectShellRoute.addChildren([projectIndexRoute, viewRoute, workstreamRoute, filesRoute, routinesRoute, issueRoute])]);
+/** One file alone in its window, outside the project's shell: no sidebar, tabs or assistant. */
+const fileWindowRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/file/$projectId/$",
+  validateSearch: pinSearch,
+  component: function FileWindowRoute() {
+    const { projectId, _splat } = fileWindowRoute.useParams();
+    return (
+      <WorkspaceProvider projectId={projectId} filePath={_splat ?? ""} fileWindow>
+        {() => (
+          <Surface feature="files.browse">
+            <FileWindow path={_splat ?? ""} />
+          </Surface>
+        )}
+      </WorkspaceProvider>
+    );
+  }
+});
+
+const routeTree = rootRoute.addChildren([indexRoute, fileWindowRoute, projectShellRoute.addChildren([projectIndexRoute, viewRoute, workstreamRoute, filesRoute, routinesRoute, issueRoute])]);
 
 // Hash history: the production build is loaded from file://, where a path-based
 // history has nothing to resolve a reload against.

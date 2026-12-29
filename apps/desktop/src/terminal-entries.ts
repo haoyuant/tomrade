@@ -141,7 +141,7 @@ declare module "@tomradex/ipc" {
 /** How long macOS takes over an animated move: putting Tomrade away waits for the slide. */
 const SLIDE_MS = 250;
 
-const isTerminalWindow = (win: BrowserWindow | null | undefined): win is BrowserWindow => !!win && !win.isDestroyed() && win.webContents.getURL().includes("code-sessions");
+const isTerminalWindow = (win: BrowserWindow | null | undefined): win is BrowserWindow => !!win && !win.isDestroyed() && win.webContents.getURL().split("#")[0]!.includes("code-sessions");
 
 /**
  * macOS: the Terminal window as a hotkey window. It drops from the top of the screen the pointer is on, onto the

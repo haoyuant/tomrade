@@ -2784,6 +2784,7 @@ export const ru: PartialMessages = {
     noVersions: "Ещё не сохранено как версия",
     olderVersion: "Более старая версия ({{when}}).",
     backToLatest: "К последней версии",
+    windowBack: "Назад",
     pinnedBanner: "Версия, закреплённая тикетом: {{path}} · {{version}}.",
     openCurrent: "Открыть текущий файл",
     missingVersion: "Эта версия недоступна — история файла утрачена или раздел «Файлы» отключён.",

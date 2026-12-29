@@ -28,15 +28,19 @@ export const hasMainWindow = (): boolean => !!opener?.current();
 /** The window that leads — the oldest open — without bringing it forward. */
 export const leadWindow = (): BrowserWindow | undefined => opener?.current();
 
-/** The main window brought forward, opened first when there is none. Null before main.ts provides one. */
-export function showMainWindow(): BrowserWindow | null {
-  if (!opener) return null;
-  const win = opener.current() ?? opener.open();
+export function bringForward(win: BrowserWindow): void {
   if (win.isMinimized()) win.restore();
   win.show();
   // show() alone can leave the window behind the app the launch came from, on Windows above all.
   win.moveTop();
   win.focus();
+}
+
+/** The main window brought forward, opened first when there is none. Null before main.ts provides one. */
+export function showMainWindow(): BrowserWindow | null {
+  if (!opener) return null;
+  const win = opener.current() ?? opener.open();
+  bringForward(win);
   return win;
 }
 

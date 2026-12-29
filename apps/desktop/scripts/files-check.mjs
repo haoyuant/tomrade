@@ -59,6 +59,10 @@ const run = async () => {
   await ctx.files.write(project.id, "docs/notes.txt", "plain notes\n");
   await ctx.files.write(project.id, "site/index.html", "<!doctype html><html><body><h1 id='hello'>Hello</h1><script>document.title='x'</script></body></html>");
 
+  // A ticket's file links ask for a window of their own; tab-windows-check opens real ones.
+  const windowsAsked = [];
+  ctx.ipc.handle("windows.openFile", (route) => void windowsAsked.push(route));
+
   const win = new BrowserWindow({ width: 1560, height: 940, show: !!process.env.TOMRADE_SHOW, webPreferences: { preload: path.join(dir, "../preload.cjs"), contextIsolation: true } });
   win.webContents.on("console-message", (event) => {
     if (event.level === "error" || String(event.level) === "3") console.log(`[renderer] ${event.message} (${event.sourceId}:${event.lineNumber})`);
@@ -374,6 +378,9 @@ const run = async () => {
   await shot("files-06-delivery");
   await ctx.files.write(project.id, "docs/brief.md", "# The brief\n\nThird draft.\n");
   await click(`.file-ref[data-resource="${pinnedItem.evidence.resources[0].id}"]`);
+  await wait(async () => windowsAsked.length === 1, "the artifact's window");
+  check("an artifact opens in a window of its own, and the ticket stays", windowsAsked.length === 1 && (await $(`location.hash`)).endsWith(`/i/${ticket.id}`));
+  await $(`location.hash = ${JSON.stringify(`#${windowsAsked[0]}`)}; true`);
   await wait(() => has('[data-testid="pinned-banner"]'), "pinned version");
   check("the artifact opens the version it pinned, not the head", (await $(`document.querySelector('.md-view')?.textContent ?? ''`)).includes("Second draft"));
   check("and offers the current file", (await has('[data-testid="pinned-banner"] .btn')) === true);
@@ -651,7 +658,12 @@ const run = async () => {
   check("a linked image moved in Files still shows", (await has("[data-testid='issue-body'] img.md-file[src^='data:image/png']")) && ctx.items.get(project.id, ticket.id).body === saved);
   await shot("files-14-description-attachments");
   await click("[data-testid='issue-body'] a.md-attachment");
-  check("an attachment link opens the file in Files", await wait(async () => decodeURIComponent(await $(`location.hash`)).endsWith(`/f/${attachDir}/spec.pdf`), "attachment route"));
+  check("an attachment link opens the file in a window of its own", await wait(async () => decodeURIComponent(windowsAsked[1] ?? "").endsWith(`/${project.id}/${attachDir}/spec.pdf`), "attachment window"));
+  await click("[data-testid='issue-body'] img.md-file");
+  await wait(() => has(".sheet-image"), "image preview");
+  await click(".sheet-image .btn-ghost");
+  check("so does the image preview's Open in Files", await wait(async () => decodeURIComponent(windowsAsked[2] ?? "").endsWith(`/${project.id}/docs/renamed.png`), "image window"));
+  check("and the ticket stays", (await $(`location.hash`)).endsWith(`/i/${ticket.id}`));
   return results;
 };
 

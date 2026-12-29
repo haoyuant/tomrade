@@ -2725,6 +2725,7 @@ export const de: PartialMessages = {
     noVersions: "Noch nicht als Version gespeichert",
     olderVersion: "Eine ältere Version vom {{when}}.",
     backToLatest: "Zurück zur neuesten",
+    windowBack: "Zurück",
     pinnedBanner: "Eine von einem Ticket angeheftete Version: {{path}} · {{version}}.",
     openCurrent: "Aktuelle Datei öffnen",
     missingVersion: "Diese Version ist nicht verfügbar – der Verlauf der Datei ist weg oder Dateien ist ausgeschaltet.",

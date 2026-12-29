@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { EditorState, Prec, type Text } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
@@ -12,6 +11,7 @@ import { Icon } from "~/components/icons";
 import { Spacer } from "~/components/ui/atoms";
 import { invoke } from "~/lib/api";
 import { editorTheme, markdownHighlight } from "~/lib/editorStyle";
+import { useFileWindow } from "~/lib/fileWindow";
 import { useI18n } from "~/lib/i18n";
 import { renderMarkdown } from "~/lib/markdown";
 import { openExternal } from "~/lib/shell";
@@ -161,7 +161,7 @@ function BodyRead({ projectId, body, className, onEdit }: { projectId: string; b
 export function BodyMarkdown({ projectId, text, drafts }: { projectId: string; text: string; drafts?: ReadonlyMap<string, Draft> }) {
   const { t } = useI18n();
   const toast = useToast();
-  const navigate = useNavigate();
+  const openFile = useFileWindow(projectId);
   const base = useMemo(() => renderMarkdown(text, undefined, { notes: false, breaks: true }), [text]);
   const imageIds = useMemo(() => [...new Set([...base.matchAll(/<img class="md-file" data-file-id="([^"]+)"/g)].map((m) => m[1]!))], [base]);
   const images = useQueries({
@@ -197,7 +197,7 @@ export function BodyMarkdown({ projectId, text, drafts }: { projectId: string; t
 
   const open = (fileId: string, name: string) =>
     void invoke("files.locate", projectId, fileId)
-      .then((path) => (path ? void navigate({ to: "/p/$projectId/f/$", params: { projectId, _splat: path } }) : toast({ body: t("fields.attachMissing", { name }) })))
+      .then((path) => (path ? openFile(path) : toast({ body: t("fields.attachMissing", { name }) })))
       .catch((err: Error) => toast(errorSpec(err)));
 
   const [preview, setPreview] = useState<{ images: PreviewImage[]; at: number | null }>({ images: [], at: null });
