@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Context, Service } from "cordis";
@@ -62,6 +63,9 @@ import { bestEffort, contract, errorMessage, localeOf, type StorageReader } from
 
 /** How each commit of Tomrade's begins, the first of a repository it made included. */
 const COMMIT_PREFIX = "tomrade: ";
+
+/** Of how many folders a project left the last state there is kept. */
+const LEFT_KEPT = 5;
 
 // "synced" with writes still waiting reads as ahead.
 const STATE_WORD: Record<SyncState, Extract<Parameters<ReturnType<typeof STORAGE_WORDS>>[0], `state${string}`>> = {
@@ -1019,6 +1023,61 @@ export class Storage extends Service implements StorageReader {
     }
   }
 
+  private leftDir(projectId: string, dir: string): string | null {
+    const published = this.publishedDir(projectId);
+    return published && path.join(path.dirname(published), "left", createHash("sha256").update(fs.realpathSync.native(dir)).digest("hex").slice(0, 16));
+  }
+
+  /** The folder is left as it is; what it last had in common with this machine is kept, for when it is chosen again. */
+  private keepLeft(projectId: string, entry: CatalogProject): void {
+    const published = this.publishedDir(projectId);
+    if (!published || !entry.dir || !entry.lastPublishedDigest || !hasArtifact(entry.dir)) return;
+    try {
+      const kept = this.leftDir(projectId, entry.dir)!;
+      fs.rmSync(kept, { recursive: true, force: true });
+      fs.cpSync(published, kept, { recursive: true });
+      const all = fs.readdirSync(path.dirname(kept)).map((name) => path.join(path.dirname(kept), name));
+      const age = new Map(all.map((each) => [each, fs.statSync(each).mtimeMs]));
+      for (const old of all.sort((a, b) => age.get(b)! - age.get(a)!).slice(LEFT_KEPT)) fs.rmSync(old, { recursive: true, force: true });
+    } catch (error) {
+      this.warn(projectId, error);
+    }
+  }
+
+  /**
+   * The last state a folder about to be the project's has in common with this machine, so that what is older there is
+   * told from what somebody changed: what it held when the project left it; what this machine published last, where the
+   * folder went on from that; the folder's own state, where it is only older. Null when neither can be told: then
+   * both sides are kept.
+   */
+  private baseFor(projectId: string, dir: string, state: ProjectState, logs: DeviceLog[]): ProjectState | null {
+    const at = (of: ProjectState) => of.manifest.snapshot?.at ?? 0;
+    let left: ProjectState | null = null;
+    try {
+      const kept = this.leftDir(projectId, dir);
+      left = kept ? readArtifact(kept) : null;
+    } catch {
+      // cut short, or from another build
+    }
+    if (left && at(state) >= at(left)) return left;
+    const holds = state.manifest.snapshot?.checkpoint;
+    if (!holds) return null;
+    const published = this.loadPublished(projectId);
+    const last = published?.manifest.snapshot?.checkpoint ?? {};
+    if (published && at(state) >= at(published) && Object.entries(last).every(([device, seq]) => (holds[device] ?? 0) >= seq)) return published;
+
+    const own = this.hub.deviceId;
+    const taken = this.checkpointOf(projectId);
+    const known = (device: string, seq: number) => seq <= Math.max(taken[device] ?? 0, last[device] ?? 0);
+    const news = Object.entries(holds).some(([device, seq]) => !known(device, seq)) || logs.some((log) => log.ops.some((op) => {
+      const id = parseOpId(op.id);
+      return !!id && !known(id.device, id.seq);
+    }));
+    // Not every change is logged: written after the first of ours it lacks, it may hold somebody's that is not.
+    const lacks = this.db(projectId).prepare("SELECT MIN(at) AS at FROM oplog WHERE device = ? AND device_seq > ?").get(own, holds[own] ?? 0) as { at: number | null };
+    return !news && at(state) <= (lacks.at ?? (published ? at(published) : Infinity)) ? state : null;
+  }
+
   /**
    * Write the snapshot (the log is already there), remember it as the base, and
    * in a dedicated repository commit and push. Skips the write when the bytes
@@ -1520,7 +1579,7 @@ export class Storage extends Service implements StorageReader {
    * the last common state, settled field by field with the logs as referee;
    * the result replaces the cache, every contested field leaves a note.
    */
-  private mergeWith(projectId: string, entry: CatalogProject, base: ProjectState | null, theirs: ProjectState, theirLogs: DeviceLog[]): void {
+  private mergeWith(projectId: string, entry: CatalogProject, base: ProjectState | null, theirs: ProjectState, theirLogs: DeviceLog[]): ProjectState {
     const own = this.hub.deviceId;
     // What travels on either side is merged, ours included even if unticked here; what travels on neither stays out
     // of it — merging it would read as every row of it deleted.
@@ -1574,6 +1633,47 @@ export class Storage extends Service implements StorageReader {
     this.importInto(projectId, entry, merged, theirs);
     this.noteConflicts(projectId, result.conflicts, result.renumbered);
     this.noteAttention(projectId, result.attention);
+    return merged;
+  }
+
+  /**
+   * Take in a folder that holds the project already and is to be its folder from now on (`placed`). It may be older than
+   * what is here, so it replaces that only where nothing changed here since their last common state; else the two are
+   * merged. In one tick, and undone when they cannot be.
+   */
+  private takeIn(projectId: string, dir: string, placed: Partial<CatalogProject>): void {
+    const before = this.mustEntry(projectId);
+    const { state, problem } = this.readFolder(dir);
+    if (problem || !state) throw new Error(problem?.detail ?? `${dir} holds no Tomrade project`);
+    const digestOf = (of: ProjectState) => of.manifest.snapshot?.digest ?? digestState(of);
+    const logs = readLogs(dir);
+    const base = this.baseFor(projectId, dir, state, logs);
+    const unchanged = base !== null && this.localDigest(projectId, before) === digestOf(base);
+    this.hub.catalog.patchProject(projectId, placed);
+    const entry = this.mustEntry(projectId);
+    let merged = state;
+    try {
+      if (unchanged) this.importInto(projectId, entry, state);
+      else merged = this.mergeWith(projectId, entry, base, state, logs);
+    } catch (error) {
+      this.hub.catalog.patchProject(projectId, { dir: before.dir, git: before.git, exports: before.exports, keptExports: before.keptExports });
+      throw error;
+    }
+    // Rows of a plugin that is not loaded live in the published copy alone; the folder's may be older.
+    const unloaded = unchanged ? [] : this.unimportedOf(merged);
+    if (unloaded.length) {
+      const plugins = { ...state.plugins, ...Object.fromEntries(unloaded.map((ns) => [ns, merged.plugins[ns]])) };
+      const held = { ...state, plugins };
+      this.savePublished(projectId, { ...held, manifest: { ...state.manifest, snapshot: { ...state.manifest.snapshot!, digest: digestState(held) } } });
+    }
+    // Its log has nothing of ours from the time in between.
+    const own = this.hub.deviceId;
+    const ours = logs.find((log) => log.device === own)?.ops ?? [];
+    const logged = ours.reduce((top, op) => Math.max(top, parseOpId(op.id)?.seq ?? 0), state.manifest.snapshot?.checkpoint[own] ?? 0);
+    const upTo = this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog WHERE device = ? AND device_seq <= ?").get(own, logged) as { m: number | null };
+    // What travels is chosen here too, unless the folder says otherwise since; a person's checkout goes on as it is.
+    const settled = digestOf(state) === before.lastPublishedDigest || (base === state && entry.git !== "shared");
+    this.hub.catalog.patchProject(projectId, { lastLoggedSeq: upTo.m ?? 0, ...(settled ? { exports: entry.exports } : {}) });
   }
 
   /** What the last merge left for a person to settle, minus what has been settled since. */
@@ -1740,12 +1840,17 @@ export class Storage extends Service implements StorageReader {
     const found = await this.detectOrigin(dir, true);
     const git = found === "dedicated" && !(await own()) ? "shared" : found;
     const again = !!entry.dir && sameFolder(entry.dir, dir);
+    // A folder without the project is claimed afresh: nothing published there yet.
+    const placed = { dir, git, ...(git === "shared" ? { exports: [], keptExports: entry.exports.length ? entry.exports : entry.git === "shared" ? entry.keptExports : null } : this.backInOwn(entry)), ...(hasArtifact(dir) ? {} : { lastPublishedDigest: null }) };
+    await this.inTurn(projectId, async () => {
+      if (!again) this.keepLeft(projectId, this.mustEntry(projectId));
+      if (!again && hasArtifact(dir)) this.takeIn(projectId, dir, placed);
+      else this.hub.catalog.patchProject(projectId, placed);
+    });
     this.unwatch(projectId);
     this.pushFailed.delete(projectId);
     // Left, or taken back by the person: coming here again asks them again.
     if (entry.dir && fs.existsSync(entry.dir) && (git === "shared" || !again)) await bestEffort(this.git(entry.dir).unmark(projectId), this.home.logger, `unmarking the repository of ${projectId}`);
-    // A folder without the project is claimed afresh: nothing published there yet.
-    this.hub.catalog.patchProject(projectId, { dir, git, ...(git === "shared" ? { exports: [], keptExports: entry.exports.length ? entry.exports : entry.git === "shared" ? entry.keptExports : null } : this.backInOwn(entry)), ...(hasArtifact(dir) ? {} : { lastPublishedDigest: null }) });
     // Below the root of a repository it can never be claimed: its remote would only fall behind.
     if (git === "shared" && (again || found === "shared")) this.forgetRemote(projectId);
     this.scheduleHubWrite();
