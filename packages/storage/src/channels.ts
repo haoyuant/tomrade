@@ -7,7 +7,7 @@ import type { RemoteRef } from "@tomradex/hub";
 import type { SyncProgress } from "@tomradex/git";
 import type { HubManifest } from "./hub.js";
 import type { RestoreSummary } from "./restore.js";
-import type { AttentionView, ConnectionState, LocalOnly, SetupCheck, StorageInfo, StorageProviderView, StorageStatus } from "./types.js";
+import type { AttentionView, ConnectionState, LocalOnly, RebuildResult, SetupCheck, StorageInfo, StorageProviderView, StorageStatus } from "./types.js";
 
 declare module "@tomradex/ipc" {
   interface Channels {
@@ -33,7 +33,7 @@ declare module "@tomradex/ipc" {
     /** Clone a published project into the Hub and open it; returns its id. */
     "storage.attachRemote": (providerId: string, config: Record<string, unknown>) => string;
     /** Drop the cache and read the folder again. */
-    "storage.rebuild": (projectId: string) => StorageStatus;
+    "storage.rebuild": (projectId: string) => RebuildResult;
     "storage.browse": (providerId: string) => { label: string; config: unknown }[];
     "storage.draft": (providerId: string, name: string) => unknown;
     /** Whether a destination is already there: asked before making one, which would otherwise write into it. */

@@ -1,4 +1,4 @@
-import { useIsMutating, useMutation, useQuery } from "@tanstack/react-query";
+import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { Project } from "@tomradex/domain";
 import { DialogBody, DialogFoot, DialogHead } from "~/components/ui/dialog";
@@ -12,11 +12,15 @@ import { useBindStorage, useSetExports, useSetLocalOnly, useStorageConnection, u
 import { useToast } from "~/lib/toast";
 import { ConnectionPanel, message } from "./destination";
 import { PLACE_WORDS } from "./PlacesBlock";
+import { usePushCheck } from "./PushCheck";
 
 /** The one host that can make a repository for the person; another would be another plan in the list. */
 const HOST = "github";
-/** So many of the folder's other names are shown before the rest is counted. */
-const NAMES = 6;
+/**
+ * Repositories made here and not yet in use, by project: trying again after a failure, also after closing this, goes on
+ * with the one made before instead of calling its name taken.
+ */
+const made = new Set<string>();
 
 interface RepoConfig extends Record<string, unknown> {
   owner: string;
@@ -64,16 +68,11 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
   const [typed, setTyped] = useState<string | null>(null);
   const [conversations, setConversations] = useState(false);
   const [taken, setTaken] = useState<string | null>(null);
-  /** Repositories made from here: a second try after a failure goes on with the one the first made. */
-  const made = useRef(new Set<string>());
-  const [agreed, setAgreed] = useState(false);
-  // What a push would take along is asked on opening; whether the project's own repository can take the files, too.
-  const besideBranch = offer?.beside?.branch;
-  const checked = useQuery({ queryKey: ["storage.setupCheck", project.id, besideBranch ?? null], queryFn: () => invoke("storage.setupCheck", project.id, besideBranch), enabled: !!offer?.kinds.length, staleTime: 0, gcTime: 0 });
 
   // Counted outside this face, so one opened again while the work goes on does not start it twice.
   const work = useMutation({ mutationKey: ["places.setup", project.id], mutationFn: (job: () => Promise<void>) => job() });
   const busy = useIsMutating({ mutationKey: ["places.setup", project.id] }) > 0;
+  const check = usePushCheck(project.id, { enabled: !!offer?.kinds.length, busy, data: !!offer?.kinds.includes("data"), branch: offer?.beside?.branch });
 
   const nothing = !!live && !live.kinds.length && !running;
   const left = useRef(false);
@@ -103,7 +102,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
   }
 
   const { kinds, beside } = offer;
-  const refused = !!checked.data && checked.data.branch !== null && checked.data.branch !== "free";
+  const refused = check.branch !== null && check.branch !== "free";
   const plans = offer.plans.filter((p) => (p !== "own" || onOwn) && (p !== "beside" || !refused));
   const plan = picked && plans.includes(picked) ? picked : plans[0]!;
   const both = kinds.length > 1;
@@ -117,9 +116,6 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
   const pushes = makes > 0 || plan === "beside";
   const connected = !provider?.connection || !!connection?.connected;
   const privates = info.exportable.filter((e) => e.private).map((e) => e.namespace);
-  const filesFolder = info.dir && files?.dir?.startsWith(info.dir) ? files.dir.slice(info.dir.length + 1) : null;
-  const others = pushes && hasData ? (checked.data?.others ?? []).filter((n) => n !== filesFolder) : [];
-  const names = others.slice(0, NAMES).join(", ");
   const counts = tree.data ? syncFileCounts(tree.data, policy.data) : null;
   const what = (kind: PlaceKind) => t(PLACE_WORDS[kind].name);
   const words: Record<SetupPlan, [title: string, note: string]> = {
@@ -131,6 +127,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
     local: [t("places.planLocal"), t("places.planLocalNote")]
   };
 
+  const madeKey = (config: RepoConfig) => `${project.id} ${full(config)}`;
   /** The repositories, made here: binding to one that is there would write into it. All are asked about first, so a name taken leaves none behind. */
   const make = async (names: string[]): Promise<RepoConfig[] | null> => {
     const configs: RepoConfig[] = [];
@@ -138,7 +135,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
       const config = (await invoke("storage.draft", HOST, one)) as RepoConfig;
       configs.push(config);
     }
-    const fresh = configs.filter((config) => !made.current.has(full(config)));
+    const fresh = configs.filter((config) => !made.has(madeKey(config)));
     for (const ask of ["storage.exists", "storage.create"] as const) {
       for (const config of fresh) {
         const there = await invoke(ask, HOST, config);
@@ -146,7 +143,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
           setTaken(full(config));
           return null;
         }
-        if (ask === "storage.create") made.current.add(full(config));
+        if (ask === "storage.create") made.add(madeKey(config));
       }
     }
     return configs;
@@ -155,17 +152,15 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
   const run = async () => {
     setRunning(offer);
     setTaken(null);
-    let bound = false;
     try {
       if (plan === "local") {
         for (const kind of kinds) if (kind !== "code") await setLocalOnly.mutateAsync({ what: kind, on: true });
         toast({ body: t("places.doneLocal") });
         return leave();
       }
-      if (plan === "beside" && (await checked.refetch()).data?.branch !== "free") {
-        toast({ body: t("places.besideTaken", { repo: full(beside!) }) });
-        return;
-      }
+      // The folder and the repository may have changed since they were asked about; what is new shows, and waits for a yes.
+      const now = await check.again();
+      if (!now.ready || (plan === "beside" && now.branch !== "free")) return;
       const repos = plan === "beside" ? [] : await make(plan === "two" ? [name, filesRepoNameFor(name)] : [name]);
       if (!repos) return;
       const late: string[] = [];
@@ -174,12 +169,13 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
         const exports = conversations ? [...new Set([...info.exports, ...privates])] : info.exports.filter((n) => !privates.includes(n));
         if (exports.length !== info.exports.length) await setExports.mutateAsync(exports);
         const status = await bindData.mutateAsync({ providerId: HOST, config: { ...repos[0]!, branch: "main" } });
-        bound = true;
+        made.delete(madeKey(repos[0]!));
         if (status.state !== "synced") late.push(t("places.doneNotYet", { what: what("data"), detail: status.detail ?? "" }));
       }
       if (hasFiles) {
         const target = plan === "beside" ? beside! : plan === "one" ? { ...repos[0]!, branch: "files" } : { ...repos[repos.length - 1]!, branch: "main" };
         const status = await bindFiles.mutateAsync({ backendId: HOST, config: { ...target, directory: "" } });
+        if (plan !== "beside") made.delete(madeKey(repos[repos.length - 1]!));
         if (status.state !== "synced") late.push(t("places.doneNotYet", { what: what("files"), detail: status.detail ?? "" }));
       }
       if (late.length) for (const line of late) toast({ body: line });
@@ -187,8 +183,8 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
       leave();
     } catch (error) {
       toast({ body: message(error) });
-      // The name went to the project's data; the files left over need another.
-      if (bound && typed) setTyped(filesRepoNameFor(typed));
+      // The name went to the project's data, also when its first sync failed after that; the files left over need another.
+      if (hasData && typed && (await invoke("storage.info", project.id).catch(() => null))?.remote) setTyped(filesRepoNameFor(typed));
     } finally {
       setRunning(null);
     }
@@ -209,8 +205,6 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
     plan === "local" ? t("places.willNothing") : null
   ].filter((line) => line !== null);
   const nameOk = !makes || isRepoName(name);
-  // Nothing goes up before it is known what would.
-  const known = !pushes || !!checked.data;
 
   return (
     <>
@@ -229,6 +223,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
             </label>
           ))}
         </div>
+        {refused && beside && <p className="meta-txt dense setup-beside-refused">{t("places.besideTaken", { repo: full(beside) })}</p>}
 
         {pushes && !connected && provider && (
           <div>
@@ -274,15 +269,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
           </div>
         )}
 
-        {others.length > 0 && (
-          <div className="stack-2 setup-others">
-            <p className="meta-txt dense cli-warn">{t("places.others", { names: others.length > NAMES ? t("places.othersMore", { names, n: others.length - NAMES }) : names })}</p>
-            <label className="cfg-row">
-              <input type="checkbox" checked={agreed} disabled={busy} onChange={(e) => setAgreed(e.target.checked)} />
-              <span className="cfg-name">{t("places.othersAgree")}</span>
-            </label>
-          </div>
-        )}
+        {pushes && check.notice}
 
         {pushes && hasData && privates.length > 0 && (
           <div className="stack-2">
@@ -291,7 +278,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
               <button type="button" className="switch setup-conversations" role="switch" aria-checked={conversations} aria-label={t("places.conversations")} disabled={busy} onClick={() => setConversations((v) => !v)} />
             </div>
             <p className="meta-txt dense">{t("places.conversationsNote")}</p>
-            {checked.data?.heldPrivate && <p className="meta-txt dense cli-warn">{t("places.conversationsEarlier")}</p>}
+            {check.heldPrivate && <p className="meta-txt dense cli-warn">{t("places.conversationsEarlier")}</p>}
           </div>
         )}
         {!onOwn && <p className="meta-txt dense">{t("places.laterNote")}</p>}
@@ -300,7 +287,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
         <button type="button" className="btn btn-ghost setup-leave" disabled={busy && !fresh} onClick={leave}>
           {t(fresh ? "places.later" : "places.back")}
         </button>
-        <button type="button" className="btn btn-primary setup-submit" disabled={busy || (pushes && !connected) || !nameOk || !known || (others.length > 0 && !agreed)} onClick={() => (plan === "own" ? onOwn?.(kinds[0]!) : work.mutate(run))}>
+        <button type="button" className="btn btn-primary setup-submit" disabled={busy || (pushes && !connected) || !nameOk || (pushes && !check.ready)} onClick={() => (plan === "own" ? onOwn?.(kinds[0]!) : work.mutate(run))}>
           {busy ? t("places.working") : t(plan === "local" ? "places.keepLocal" : plan === "own" ? "places.submitOwn" : plan === "beside" ? "places.submitBeside" : "places.submit")}
         </button>
       </DialogFoot>

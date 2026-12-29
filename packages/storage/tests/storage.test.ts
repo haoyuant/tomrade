@@ -710,6 +710,109 @@ describe("ctx.storage", () => {
     expect((await storage.statusFor(project.id)).state).toBe("synced");
   });
 
+  describe("a rebuild of a cache that is broken", () => {
+    const talk = (up: string) => [{ version: 1, up }];
+    const tables = { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } };
+    const plain = "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)";
+    async function talking() {
+      const cacheDir = tmp("cache");
+      const bag = await machine({ cacheDir });
+      const { ctx, storage, items, board, project } = bag;
+      const off = ctx.db.migrate("talk", talk(plain), { tables });
+      ctx.db.for(project.id).prepare("INSERT INTO plugin_talk_lines (id, project_id, body) VALUES ('t1', ?, 'only here')").run(project.id);
+      items.create({ title: "Kept", projectId: project.id, boardId: board.id, by: "human" });
+      await storage.setExports(project.id, []);
+      await storage.publish(project.id);
+      const lines = () => ctx.db.for(project.id).prepare("SELECT body FROM plugin_talk_lines").all();
+      const kept = path.join(cacheDir, "kept", project.id);
+      return { ...bag, off, lines, kept, cacheDir };
+    }
+    /** Overwrites the page a table begins on, behind the connection's back. */
+    const damage = (ctx: Awaited<ReturnType<typeof machine>>["ctx"], projectId: string, table: string) => {
+      const db = ctx.db.for(projectId);
+      const { rootpage } = db.prepare("SELECT rootpage FROM sqlite_master WHERE name = ?").get(table) as { rootpage: number };
+      const size = db.pragma("page_size") as number;
+      const file = ctx.db.pathFor(projectId);
+      ctx.db.close(projectId);
+      const fd = fs.openSync(file, "r+");
+      fs.writeSync(fd, Buffer.alloc(size, 0x5a), 0, size, (rootpage - 1) * size);
+      fs.closeSync(fd);
+      ctx.db.open(projectId);
+    };
+
+    it("cures tickets that cannot be read, and carries the conversations over", async () => {
+      const { ctx, storage, items, project, lines, kept } = await talking();
+      damage(ctx, project.id, "items");
+      expect(() => items.list({ projectId: project.id })).toThrow();
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Kept");
+      expect(lines()).toEqual([{ body: "only here" }]);
+      expect(fs.readdirSync(kept)).toEqual([]);
+    });
+
+    it("cures a project whose own row is gone", async () => {
+      const { ctx, storage, items, project, lines } = await talking();
+      ctx.db.for(project.id).pragma("foreign_keys = OFF");
+      ctx.db.for(project.id).prepare("DELETE FROM projects").run();
+      await storage.rebuild(project.id);
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Kept");
+      expect(lines()).toEqual([{ body: "only here" }]);
+    });
+
+    it("says which conversations could not be read, and keeps the old cache", async () => {
+      const { ctx, storage, items, project, lines, kept } = await talking();
+      damage(ctx, project.id, "plugin_talk_lines");
+      const { unkept } = await storage.rebuild(project.id);
+      expect(unkept?.plugins).toEqual(["talk"]);
+      expect(unkept?.at && fs.existsSync(path.join(unkept.at, "project.db"))).toBe(true);
+      expect(path.dirname(unkept!.at!)).toBe(kept);
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Kept");
+      expect(lines()).toEqual([]);
+      ctx.projects.remove(project.id);
+      expect(fs.existsSync(kept)).toBe(false);
+    });
+
+    it("rebuilds the project though what only the old cache held does not fit the new one", async () => {
+      const { ctx, storage, items, project, off } = await talking();
+      off();
+      const file = ctx.db.for(project.id);
+      ctx.db.migrate("talk", [...talk(plain.replace("body TEXT", "body TEXT, mood TEXT NOT NULL"))], { tables });
+      expect(file.prepare("SELECT COUNT(*) AS n FROM plugin_talk_lines").get()).toEqual({ n: 1 });
+      const { unkept } = await storage.rebuild(project.id);
+      expect(unkept?.plugins).toEqual(["talk"]);
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Kept");
+    });
+
+    it("tells of a plugin that is switched off, whose rows it cannot carry over", async () => {
+      const { storage, project, off } = await talking();
+      off();
+      const { unkept } = await storage.rebuild(project.id);
+      expect(unkept?.plugins).toEqual(["talk"]);
+      expect(fs.existsSync(path.join(unkept!.at!, "project.db"))).toBe(true);
+    });
+
+    it("goes back to the old cache when the folder cannot be brought in, also after a crash", async () => {
+      const { ctx, storage, items, project, lines, cacheDir } = await talking();
+      const oplog = vi.spyOn(ctx.oplog, "importForeign").mockImplementation(() => {
+        throw new Error("no room");
+      });
+      await expect(storage.rebuild(project.id)).rejects.toThrow("no room");
+      oplog.mockRestore();
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Kept");
+      expect(lines()).toEqual([{ body: "only here" }]);
+
+      // As a crash leaves it: the old cache aside, a new and empty one in its place.
+      ctx.db.close(project.id);
+      fs.mkdirSync(path.join(cacheDir, "aside"), { recursive: true });
+      fs.renameSync(path.join(cacheDir, "projects", project.id), path.join(cacheDir, "aside", project.id));
+      fs.mkdirSync(path.join(cacheDir, "projects", project.id));
+      ctx.db.open(project.id);
+      expect(lines()).toEqual([{ body: "only here" }]);
+      expect(fs.existsSync(path.join(cacheDir, "aside", project.id))).toBe(false);
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+    });
+  });
+
   it("names what a first push would take along from the folder, and leaves out what is Tomrade's or ignored", async () => {
     const { storage, project, dir } = await machine();
     expect(await storage.setupCheck(project.id)).toEqual({ others: [], heldPrivate: false, branch: null });
@@ -717,8 +820,12 @@ describe("ctx.storage", () => {
     fs.writeFileSync(path.join(dir, "taxes.txt"), "");
     fs.mkdirSync(path.join(dir, "node_modules"));
     fs.mkdirSync(path.join(dir, "code", ".git"), { recursive: true });
-    fs.appendFileSync(path.join(dir, ".gitignore"), "node_modules/\n");
-    expect((await storage.setupCheck(project.id)).others).toEqual([".env", "taxes.txt"]);
+    fs.writeFileSync(path.join(dir, "node_modules", "x.js"), "");
+    fs.writeFileSync(path.join(dir, "keep"), "");
+    fs.writeFileSync(path.join(dir, "secrets"), "a file, where only a folder is ignored");
+    fs.appendFileSync(path.join(dir, ".gitignore"), "node_modules/\nsecrets/\nkeep\n!keep\n");
+    expect((await storage.setupCheck(project.id)).others).toEqual([".env", "keep", "secrets", "taxes.txt"]);
+    expect(fs.existsSync(path.join(dir, ".git"))).toBe(false);
   });
 
   it("writes this machine's unpublished edits to the folder before rebuilding, so none is lost", async () => {

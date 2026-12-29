@@ -103,7 +103,9 @@ const run = async () => {
   await ctx.storage.ready;
   const pier = ctx.projects.create({ name: "Pier", keyPrefix: "PIE" });
   const dock = ctx.projects.create({ name: "Dock", keyPrefix: "DOC" });
-  for (const p of [harbor, quiet, pier, dock]) await ctx.storage.materialize(p.id);
+  const quay = ctx.projects.create({ name: "Quay", keyPrefix: "QUA" });
+  for (const p of [harbor, quiet, pier, dock, quay]) await ctx.storage.materialize(p.id);
+  fs.writeFileSync(path.join(ctx.hub.catalog.project(quay.id).dir, "taxes.txt"), "");
   fs.writeFileSync(path.join(ctx.hub.catalog.project(dock.id).dir, ".env"), "SECRET=1\n");
   fs.mkdirSync(path.join(ctx.hub.catalog.project(harbor.id).dir, "files"), { recursive: true });
   fs.writeFileSync(path.join(ctx.hub.catalog.project(harbor.id).dir, "files", "plan.md"), "# Plan\n");
@@ -263,6 +265,20 @@ const run = async () => {
   for (let i = 0; i < 100 && !(await done()); i++) await sleep(150);
   await sleep(1500);
   check("closed while it works, it finishes and pulls nobody back", !!(await done()) && (await $(`location.hash.includes('${quiet.id}') && !document.querySelector('.sheet-project-settings')`)) === true, await $(`location.hash`));
+
+  // ── the same, with a remote chosen by hand ──────────────────────────────
+  await go(quay);
+  await openSettings("storage");
+  await press(`document.querySelector('.places-set-up')`);
+  await until(`!!document.querySelector('.setup-places__plan[data-plan="own"] input')`);
+  await $(`document.querySelector('.setup-places__plan[data-plan="own"] input').click(); true`);
+  await press(`document.querySelector('.setup-submit')`);
+  await until(`!!document.querySelector('#stgProvider')`);
+  await $(`(() => { const s = document.querySelector('#stgProvider'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'github'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  check("a remote chosen by hand names what else would go up, and waits as well", (await until(`(document.querySelector('.setup-others')?.textContent ?? '').includes('taxes.txt')`)) && (await $(`document.querySelector('.stg-publish').disabled`)) === true, await text("[data-place=data]"));
+  await $(`document.querySelector('.setup-others').scrollIntoView(); true`);
+  await shot("settings-14-by-hand");
+  await escape();
 
   // ── only on this computer ───────────────────────────────────────────────
   await go(quiet);

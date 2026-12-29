@@ -30,7 +30,7 @@ const filesRemoteApi: RemoteApi = {
  * how the two stand. The remote is a draft until saved: sharing a folder of
  * documents is not something to do by accident.
  */
-export function FilesBlock({ projectId }: { projectId: string }) {
+export function FilesBlock({ projectId, choosing }: { projectId: string; choosing: boolean }) {
   const { t } = useI18n();
   const STATE = stateOf(t);
   const info = useFilesInfo(projectId);
@@ -72,7 +72,7 @@ export function FilesBlock({ projectId }: { projectId: string }) {
 
       {dir && (
         <PlaceSide side="remote">
-          <RemoteSection projectId={projectId} bound={bound} local={!!storage.data?.localOnly.includes("files")} location={status.data?.location ?? null} disabled={sync.isPending} />
+          <RemoteSection projectId={projectId} startChoosing={choosing} bound={bound} local={!!storage.data?.localOnly.includes("files")} location={status.data?.location ?? null} disabled={sync.isPending} />
           {calm ? (
             status.data?.versionless && <p className="meta-txt dense files-status" data-state={status.data.state}>{hint}</p>
           ) : (
@@ -112,7 +112,7 @@ export function FilesBlock({ projectId }: { projectId: string }) {
   );
 }
 
-function RemoteSection({ projectId, bound, local, location, disabled }: { projectId: string; bound: { backend: string; config: Record<string, unknown> } | null; local: boolean; location: string | null; disabled: boolean }) {
+function RemoteSection({ projectId, startChoosing, bound, local, location, disabled }: { projectId: string; startChoosing: boolean; bound: { backend: string; config: Record<string, unknown> } | null; local: boolean; location: string | null; disabled: boolean }) {
   const { t } = useI18n();
   const backends = useFilesBackends();
   const bind = useBindFiles(projectId);
@@ -120,7 +120,7 @@ function RemoteSection({ projectId, bound, local, location, disabled }: { projec
   const toast = useToast();
   /** Null while the form follows the binding; once set, the draft is the user's. */
   const [edit, setEdit] = useState<{ backend: string; config: Record<string, unknown> } | null>(null);
-  const [choosing, setChoosing] = useState(false);
+  const [choosing, setChoosing] = useState(startChoosing);
   const keep = useSetLocalOnly(projectId);
 
   // The local backend is the absence of a remote; the picker offers the others.

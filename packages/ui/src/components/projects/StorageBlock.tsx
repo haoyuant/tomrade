@@ -26,6 +26,7 @@ import { useToast } from "~/lib/toast";
 import { useSyncProgress } from "~/lib/syncProgress";
 import { ConnectionPanel, DestinationPicker, message } from "./destination";
 import { NoRemote, PlaceMore, PlaceSide, PlaceStatus } from "./PlaceParts";
+import { usePushCheck } from "./PushCheck";
 
 /** The finer reading of a state, in the words of a hint; `PlaceStatus` carries the word and the shape. */
 function stateOf(t: (key: MessageKey) => string): Record<SyncState, { label: string; hint: string; hintShown?: boolean }> {
@@ -59,7 +60,7 @@ const useNamespaceLabel = () => {
  * git in it, where it is pushed, what travels in it, and whether the cache and
  * the folder agree. Actions are deliberate — a remote is a draft until saved.
  */
-export function StorageBlock({ projectId }: { projectId: string }) {
+export function StorageBlock({ projectId, choosing }: { projectId: string; choosing: boolean }) {
   const { t, tx } = useI18n();
   const STATE = stateOf(t);
   const labelOf = useNamespaceLabel();
@@ -101,7 +102,8 @@ export function StorageBlock({ projectId }: { projectId: string }) {
   const rebuildNow = () => {
     setConfirmRebuild(false);
     rebuild.mutate(undefined, {
-      onSuccess: () => toast({ body: t("storageBlock.rebuiltToast") }),
+      onSuccess: ({ unkept }) =>
+        toast({ body: unkept ? t("storageBlock.rebuiltUnkept", { what: unkept.plugins.map(labelOf).join(", "), at: unkept.at ?? "" }) : t("storageBlock.rebuiltToast") }),
       onError: (error) => toast({ body: message(error) })
     });
   };
@@ -178,7 +180,7 @@ export function StorageBlock({ projectId }: { projectId: string }) {
           {shared ? (
             <p className="meta-txt dense">{t("storageBlock.sharedRemoteNote")}</p>
           ) : (
-            <RemoteSection projectId={projectId} bound={bound} location={status.data?.location ?? null} failing={status.data?.state === "error"} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
+            <RemoteSection projectId={projectId} startChoosing={choosing} bound={bound} location={status.data?.location ?? null} failing={status.data?.state === "error"} disabled={busy} info={info.data ?? null} onToggle={toggleExport} />
           )}
           {!calm && stateLine}
         </PlaceSide>
@@ -295,6 +297,7 @@ function ClaimRepository({ projectId, disabled }: { projectId: string; disabled:
  */
 function RemoteSection({
   projectId,
+  startChoosing,
   bound,
   location,
   failing,
@@ -303,6 +306,7 @@ function RemoteSection({
   onToggle
 }: {
   projectId: string;
+  startChoosing: boolean;
   bound: { provider: string; config: Record<string, unknown> } | null;
   location: string | null;
   failing: boolean;
@@ -319,7 +323,7 @@ function RemoteSection({
   const toast = useToast();
   /** Null while the form follows the binding; once set, the draft is the user's. */
   const [edit, setEdit] = useState<{ provider: string; config: Record<string, unknown> } | null>(null);
-  const [choosing, setChoosing] = useState(false);
+  const [choosing, setChoosing] = useState(startChoosing);
   const keep = useSetLocalOnly(projectId);
 
   const boundId = bound?.provider ?? "";
@@ -338,8 +342,15 @@ function RemoteSection({
     setEdit({ provider: id, config: id === boundId ? { ...boundConfig } : defaultsOf((next?.schema ?? {}) as JsonSchema) });
   };
 
-  const save = () => {
+  const check = usePushCheck(projectId, { enabled: !!provider && ready && !!edit, busy, data: true });
+
+  const save = async () => {
     if (!edit || busy || !edit.provider) return;
+    try {
+      if (!(await check.again()).ready) return;
+    } catch (error) {
+      return void toast({ body: message(error) });
+    }
     bind.mutate(
       { providerId: edit.provider, config: edit.config },
       {
@@ -436,12 +447,14 @@ function RemoteSection({
                     <p className="meta-txt dense">{t("storageBlock.includePrivateNote")}</p>
                   </div>
                 ))}
+                {check.heldPrivate && <p className="meta-txt dense cli-warn">{t("places.conversationsEarlier")}</p>}
+                {check.notice}
               </div>
             </>
           )}
 
           <div className="row" style={{ gap: "var(--space-2)", marginTop: "var(--space-3)", flexWrap: "wrap" }}>
-            <button type="button" className="btn btn-secondary stg-publish" disabled={!dirty || busy || !ready || !selected} onClick={save}>
+            <button type="button" className="btn btn-secondary stg-publish" disabled={!dirty || busy || !ready || !selected || !check.ready} onClick={() => void save()}>
               {bind.isPending ? t("storageBlock.publishing") : t("storageBlock.publishHere")}
             </button>
             {(edit || choosing) && (

@@ -16,18 +16,23 @@ export function AutosaveInput({ value, allowEmpty, onSave, className = "input", 
   const latest = useRef({ draft, value, allowEmpty, onSave });
   latest.current = { draft, value, allowEmpty, onSave };
   const sent = useRef<string | null>(null);
-  const commit = () => {
+  /** Refused as it stands: leaving the field does not send it again, Enter does. */
+  const refused = useRef<string | null>(null);
+  const commit = (again = false) => {
     const now = latest.current;
-    if (now.draft === null || now.draft === sent.current) return;
     const { draft } = now;
+    if (draft === null || draft === sent.current || (!again && draft === refused.current)) return;
     const next = draft.trim();
-    if (next === now.value || !(next || now.allowEmpty)) return setDraft(null);
+    if (!next && !now.allowEmpty) return setDraft(null);
+    // With a save on its way, `value` is about to change: going back to it is a change as well.
+    if (sent.current === null && next === now.value) return setDraft(null);
     sent.current = draft;
+    refused.current = null;
     void now
       .onSave(next)
       // Typed on meanwhile, the field keeps the newer text.
       .then(() => setDraft((typed) => (typed === draft ? null : typed)))
-      .catch(() => {})
+      .catch(() => void (refused.current = draft))
       .finally(() => {
         if (sent.current === draft) sent.current = null;
       });
@@ -41,9 +46,9 @@ export function AutosaveInput({ value, allowEmpty, onSave, className = "input", 
       className={className}
       value={draft ?? value}
       onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      onBlur={() => commit()}
       onKeyDown={(e) => {
-        if (isCommitKey(e)) commit();
+        if (isCommitKey(e)) commit(true);
       }}
     />
   );

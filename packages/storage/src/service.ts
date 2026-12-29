@@ -21,21 +21,23 @@ import {
   ARTIFACT_DIR,
   ConflictMarkersError,
   artifactStamp,
+  columnsOf,
   DEFAULT_LOG_WINDOW_DAYS,
   MANIFEST,
   TornArtifactError,
   digestState,
   hasArtifact,
   importPlugins,
-  exportState,
   importState,
   parseArtifact,
   primaryKeyOf,
   projectIdOf,
   projectInManifest,
   readArtifact,
+  readPart,
   refreshSupportFiles,
   restoreLf,
+  stateParts,
   writeArtifact,
   type ExportOptions,
   type ProjectState
@@ -51,6 +53,7 @@ import {
   type ConnectionState,
   type GitOrigin,
   type LocalOnly,
+  type RebuildResult,
   type RemoteVisibility,
   type SetupCheck,
   type StorageInfo,
@@ -156,6 +159,9 @@ export const slugOf = (name: string): string =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48) || "project";
+
+/** What Tomrade itself puts at the top of a project's folder, or no one would miss. */
+const OWN_NAMES = [ARTIFACT_DIR, ".git", ".gitignore", ".DS_Store"];
 
 /**
  * The project's folder is the truth; the cache follows it. This service keeps
@@ -646,10 +652,14 @@ export class Storage extends Service implements StorageReader {
   async setupCheck(projectId: string, branch?: string): Promise<SetupCheck> {
     const entry = this.mustEntry(projectId);
     const { dir } = entry;
-    if (!dir) return { others: [], heldPrivate: false, branch: branch ? "unknown" : null };
+    const beside = branch ? await this.besideData(projectId, branch) : null;
+    // In somebody's own repository nothing but Tomrade's subtree is committed, and pushing is theirs.
+    if (!dir || entry.git === "shared") return { others: [], heldPrivate: false, branch: beside };
+    const g = this.git(dir);
+    const others = await g.wouldSend(OWN_NAMES);
     const privates = this.exportable().filter((e) => e.private).map((e) => path.join(ARTIFACT_DIR, "plugins", e.namespace));
-    const heldPrivate = entry.git !== "shared" && (await this.detectOrigin(dir, true)) !== "none" && (await this.git(dir).everHeld(privates));
-    return { others: entry.git === "shared" ? [] : othersIn(dir), heldPrivate, branch: branch ? await this.besideData(projectId, branch) : null };
+    const heldPrivate = (await g.origin(true)) === "dedicated" && (await g.everHeld(privates));
+    return { others, heldPrivate, branch: beside };
   }
 
   /** Whether a branch beside the project's data can be taken for something else: asked now, since a repository may have been made public or the branch pushed from elsewhere. */
@@ -1975,7 +1985,7 @@ export class Storage extends Service implements StorageReader {
    * lost rows without an op for it is what the rebuild is for: nothing is
    * published then, and only the window's undo goes.
    */
-  async rebuild(projectId: string): Promise<StorageStatus> {
+  async rebuild(projectId: string): Promise<RebuildResult> {
     const entry = this.mustEntry(projectId);
     if (!entry.dir || !hasArtifact(entry.dir)) throw new Error("The project's folder holds no snapshot to rebuild from");
     const dir = entry.dir;
@@ -1996,31 +2006,80 @@ export class Storage extends Service implements StorageReader {
       const state = readArtifact(dir, { verify: this.verifies(projectId) });
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
+      const pool = this.ctx.db as Db;
       const staying = this.staying(projectId, state);
       this.unwatch(projectId);
-      const pool = this.ctx.db as Db;
-      pool.remove(projectId);
-      const db = pool.open(projectId);
-      importState(db, { ...state, plugins: { ...state.plugins, ...staying } }, { registrations: pool.registrations("project") });
-      // Every machine's log, this one's included: history comes back without snapshots, as evidence.
-      for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
-      this.savePublished(projectId, state);
-      const last = db.prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
-      this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: last.m ?? 0, unimported: this.unimportedOf(state) });
+      const old = pool.setAside(projectId);
+      const unkept = new Set(staying.lost);
+      try {
+        const db = pool.open(projectId);
+        const registrations = pool.registrations("project");
+        importState(db, state, { registrations });
+        for (const [namespace, tables] of Object.entries(staying.plugins)) {
+          try {
+            importPlugins(db, { [namespace]: tables }, registrations);
+            // A column the new tables lack is left out by the import.
+            if (Object.entries(tables).some(([table, rows]) => rows[0] && Object.keys(rows[0]).some((c) => !columnsOf(db, table).includes(c)))) unkept.add(namespace);
+          } catch (error) {
+            unkept.add(namespace);
+            this.warn(projectId, error);
+          }
+        }
+        // Every machine's log, this one's included: history comes back without snapshots, as evidence.
+        for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
+        this.savePublished(projectId, state);
+        const last = db.prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
+        this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: last.m ?? 0, unimported: this.unimportedOf(state) });
+      } catch (error) {
+        old.restore();
+        this.watch(projectId);
+        throw error;
+      }
+      const at = old.finish(unkept.size > 0);
       this.watch(projectId);
       this.home.emit("storage/imported", projectId);
       this.home.emit("projects/changed", projectId);
       this.notify(projectId);
-      return this.statusFor(projectId);
+      const status = await this.statusFor(projectId);
+      return unkept.size ? { ...status, unkept: { plugins: [...unkept].sort(), at } } : status;
     });
   }
 
-  /** Plugin data that could travel and does not: this cache has the only copy, so a rebuild puts it back as it was. */
-  private staying(projectId: string, state: ProjectState): ProjectState["plugins"] {
+  /**
+   * Plugin data only this cache holds, for a rebuild to put back: what could travel and does not. Each table is read on
+   * its own, since the cache may be damaged; `lost` names the plugins with rows that cannot be read, or that are switched
+   * off, so nothing here knows their tables.
+   */
+  private staying(projectId: string, state: ProjectState): { plugins: Record<string, Record<string, Record<string, unknown>[]>>; lost: string[] } {
+    const db = this.db(projectId);
+    const registrations = (this.ctx.db as Db).registrations("project");
+    const plugins: Record<string, Record<string, Record<string, unknown>[]>> = {};
+    const lost = new Set<string>();
     const exports = this.exportable().map((e) => e.namespace).filter((n) => !state.manifest.exports?.includes(n));
-    if (!exports.length) return {};
-    const { plugins } = exportState(this.db(projectId), projectId, { registrations: (this.ctx.db as Db).registrations("project"), exports });
-    return Object.fromEntries(exports.map((n) => [n, { ...plugins[n], ...state.plugins[n] }]));
+    for (const part of stateParts(db, projectId, { registrations, exports })) {
+      if (!part.namespace || !exports.includes(part.namespace) || state.plugins?.[part.namespace]?.[part.table]) continue;
+      try {
+        (plugins[part.namespace] ??= {})[part.table] = readPart(db, projectId, part).map((r) => r.row);
+      } catch {
+        lost.add(part.namespace);
+      }
+    }
+    try {
+      const known = new Set([...registrations.map((r) => r.namespace), ...Object.keys(state.plugins ?? {})]);
+      const namespaces = (db.prepare("SELECT namespace FROM plugin_migrations").all() as { namespace: string }[]).map((r) => r.namespace).sort((x, y) => y.length - x.length);
+      for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin\\_%' ESCAPE '\\'").all() as { name: string }[]) {
+        const owner = namespaces.find((n) => name.startsWith(`plugin_${n}_`));
+        if (!owner || known.has(owner) || lost.has(owner)) continue;
+        try {
+          if (db.prepare(`SELECT 1 FROM "${name}" LIMIT 1`).get()) lost.add(owner);
+        } catch {
+          lost.add(owner);
+        }
+      }
+    } catch (error) {
+      this.warn(projectId, error);
+    }
+    return { plugins, lost: [...lost] };
   }
 
   // ── restoring ────────────────────────────────────────────────────────────────
@@ -2533,19 +2592,4 @@ export class Storage extends Service implements StorageReader {
       ids.map((id) => this.inTurn(id, () => this.writeOut(id, reason, { leaving: true })).catch((error) => this.home.logger.warn(`storage: ${id} not published — ${errorMessage(error)}`)))
     );
   }
-}
-
-/** What lies in a project's folder beside Tomrade's own, by name; what its `.gitignore` names whole is no commit's to take, nor is a repository of its own. */
-function othersIn(dir: string): string[] {
-  let ignored = new Set<string>();
-  try {
-    ignored = new Set(fs.readFileSync(path.join(dir, ".gitignore"), "utf8").split(/\r?\n/).map((line) => line.trim().replace(/^\/|\/$/g, "")));
-  } catch {
-    // none
-  }
-  const own = new Set([ARTIFACT_DIR, ".git", ".gitignore", ".DS_Store"]);
-  return fs
-    .readdirSync(dir)
-    .filter((name) => !own.has(name) && !ignored.has(name) && !fs.existsSync(path.join(dir, name, ".git")))
-    .sort();
 }

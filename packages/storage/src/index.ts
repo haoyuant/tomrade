@@ -50,6 +50,7 @@ export {
   type LocalOnly,
   type ProviderConnection,
   type RemoteTarget,
+  type RebuildResult,
   type RemoteVisibility,
   type SetupCheck,
   type StorageInfo,

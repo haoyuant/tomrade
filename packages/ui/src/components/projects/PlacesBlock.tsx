@@ -27,7 +27,7 @@ const shown = (remote: string) => normalizeRemote(remote).replace(/^https?:\/\//
  * remote, so what is missing is seen without opening anything. A row unfolds
  * into its own settings; one at a time.
  */
-export function PlacesBlock({ project, open, onOpen, onSetUp }: { project: Project; open: PlaceKind | null; onOpen: (kind: PlaceKind | null) => void; onSetUp: () => void }) {
+export function PlacesBlock({ project, open, choosing, onOpen, onSetUp }: { project: Project; open: PlaceKind | null; choosing: boolean; onOpen: (kind: PlaceKind | null) => void; onSetUp: () => void }) {
   const { t } = useI18n();
   const places = usePlaces(project.id);
   // This page is where the remote is asked; the badges elsewhere go by its answer.
@@ -99,7 +99,7 @@ export function PlacesBlock({ project, open, onOpen, onSetUp }: { project: Proje
                 <Icon className="places__chev" name="i-chev" size={14} />
               </button>
               <Collapse open={isOpen} className="places__detail">
-                <PlaceDetail kind={place.kind} projectId={project.id} />
+                <PlaceDetail kind={place.kind} projectId={project.id} choosing={isOpen && choosing} />
               </Collapse>
             </div>
           );
@@ -115,8 +115,8 @@ export function PlacesBlock({ project, open, onOpen, onSetUp }: { project: Proje
   );
 }
 
-function PlaceDetail({ kind, projectId }: { kind: PlaceKind; projectId: string }) {
-  return kind === "data" ? <StorageBlock projectId={projectId} /> : kind === "code" ? <RepositoriesBlock projectId={projectId} /> : <FilesBlock projectId={projectId} />;
+function PlaceDetail({ kind, projectId, choosing }: { kind: PlaceKind; projectId: string; choosing: boolean }) {
+  return kind === "data" ? <StorageBlock projectId={projectId} choosing={choosing} /> : kind === "code" ? <RepositoriesBlock projectId={projectId} /> : <FilesBlock projectId={projectId} choosing={choosing} />;
 }
 
 /** The three in short, on the overview: each leads to its row. */

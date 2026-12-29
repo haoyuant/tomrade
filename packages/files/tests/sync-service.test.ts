@@ -487,6 +487,47 @@ describe("the project's own repository", { timeout: 60_000 }, () => {
     }
   });
 
+  it("tells of what is only in the folder's index or history, on a merged side and under an old name too", async () => {
+    const { ctx, project } = await machine([storageGit]);
+    const id = project.id;
+    try {
+      const { dir } = await ctx.storage.info(id);
+      const at = dir!;
+      await ctx.storage.bind(id, "git", { remote: bare(), branch: "main" });
+      expect((await ctx.storage.setupCheck(id)).others).toEqual([]);
+      fs.writeFileSync(path.join(at, ".env"), "SECRET=1");
+      git(at, "add", "-A");
+      git(at, "commit", "-qm", "one");
+      fs.appendFileSync(path.join(at, ".gitignore"), ".env\n");
+      expect((await ctx.storage.setupCheck(id)).others).toEqual([".env"]);
+      git(at, "rm", "-q", "--cached", ".env");
+      fs.rmSync(path.join(at, ".env"));
+      git(at, "add", "-A");
+      git(at, "commit", "-qm", "gone");
+      expect((await ctx.storage.setupCheck(id)).others).toEqual([".env"]);
+
+      const talk = path.join(at, ".tomrade", "plugins", "talk");
+      ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL)" }], {
+        tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+      });
+      git(at, "checkout", "-qb", "side");
+      fs.mkdirSync(talk, { recursive: true });
+      fs.writeFileSync(path.join(talk, "old.jsonl"), "{}\n".repeat(20));
+      git(at, "add", "-A");
+      git(at, "commit", "-qm", "talk");
+      git(at, "mv", ".tomrade/plugins/talk/old.jsonl", "moved.jsonl");
+      git(at, "commit", "-qm", "renamed");
+      git(at, "rm", "-q", "moved.jsonl");
+      git(at, "commit", "-qm", "gone");
+      git(at, "checkout", "-q", "main");
+      git(at, "commit", "-q", "--allow-empty", "-m", "meanwhile");
+      git(at, "merge", "-q", "--no-ff", "-m", "merged", "side");
+      expect(await ctx.storage.setupCheck(id)).toMatchObject({ others: [".env", "moved.jsonl"], heldPrivate: true });
+    } finally {
+      await ctx.fiber.dispose();
+    }
+  });
+
   it("stops a root binding made before the project took the repository", async () => {
     const { ctx, project } = await machine([storageGit]);
     const id = project.id;

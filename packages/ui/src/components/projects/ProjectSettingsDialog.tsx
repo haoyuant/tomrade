@@ -100,7 +100,10 @@ export function ProjectSettingsDialog({
   const [active, setActive] = useState<ProjectSettingsPane>("overview");
   /** The row of Storage & sync that is unfolded. */
   const [place, setPlace] = useState<PlaceKind | null>(null);
-  const openPlace = (kind: PlaceKind | null) => {
+  /** Its remote's form is open from the start: setting up led here to name one. */
+  const [choosing, setChoosing] = useState(false);
+  const openPlace = (kind: PlaceKind | null, choose = false) => {
+    setChoosing(choose);
     setActive("storage");
     setPlace(kind);
   };
@@ -159,7 +162,7 @@ export function ProjectSettingsDialog({
             onLeave={() => setFace("settings")}
             onOwn={(kind) => {
               setFace("settings");
-              openPlace(kind);
+              openPlace(kind, true);
             }}
           />
         ) : (
@@ -172,7 +175,8 @@ export function ProjectSettingsDialog({
               setPlace(null);
             }}
             place={place}
-            onPlace={openPlace}
+            choosing={choosing}
+            onPlace={(kind) => openPlace(kind)}
             onClose={() => onOpenChange(false)}
             onSetUp={() => setFace("setup")}
             onRequestDelete={() => setFace("delete")}
@@ -197,11 +201,12 @@ interface ProjectPane {
   render: () => ReactNode;
 }
 
-function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSetUp, onRequestDelete }: {
+function SettingsFace({ project, active, onActive, place, choosing, onPlace, onClose, onSetUp, onRequestDelete }: {
   project: Project;
   active: ProjectSettingsPane;
   onActive: (pane: ProjectSettingsPane) => void;
   place: PlaceKind | null;
+  choosing: boolean;
   onPlace: (kind: PlaceKind | null) => void;
   onClose: () => void;
   onSetUp: () => void;
@@ -226,9 +231,10 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
   const save = (patch: { name?: string; description?: string | null; archived?: boolean }) => update.mutateAsync({ id: project.id, patch }).catch(refused);
   /** What was sent and not yet answered: the next change builds on it, not on what it is about to replace. */
   const closedSent = useRef<ClosedWindow | null>(null);
-  const saveClosed = (patch: Partial<ClosedWindow>) => {
+  const saveClosed = (change: (now: ClosedWindow) => Partial<ClosedWindow>) => {
     if (!settings.data) return Promise.resolve();
-    const next = { ...(closedSent.current ?? closed), ...patch };
+    const now = closedSent.current ?? closed;
+    const next = { ...now, ...change(now) };
     closedSent.current = next;
     return saveSettings
       .mutateAsync(withClosedWindow(settings.data, project.id, next) as typeof settings.data)
@@ -294,7 +300,7 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
           label: t("places.label"),
           icon: "i-sync",
           badge: needs,
-          render: () => <><SectionHead title={t("places.label")}>{t("places.lede")}</SectionHead><PlacesBlock project={project} open={place} onOpen={onPlace} onSetUp={onSetUp} /></>
+          render: () => <><SectionHead title={t("places.label")}>{t("places.lede")}</SectionHead><PlacesBlock project={project} open={place} choosing={choosing} onOpen={onPlace} onSetUp={onSetUp} /></>
         }
       ]
     },
@@ -356,7 +362,7 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
                     min={1}
                     placeholder={t("projectSettingsDialog.closedLimitPlaceholder")}
                     value={closed.limit === null ? "" : String(closed.limit)}
-                    onSave={(next) => saveClosed({ limit: wholeOrNull(next) })}
+                    onSave={(next) => saveClosed(() => ({ limit: wholeOrNull(next) }))}
                   />
                   <span className="meta-txt">{t("projectSettingsDialog.closedLimitNote")}</span>
                 </div>
@@ -369,7 +375,7 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
                       role="switch"
                       aria-checked={closed.days !== null}
                       aria-label={t("projectSettingsDialog.closedDaysAria")}
-                      onClick={() => void saveClosed({ days: closed.days === null ? DEFAULT_CLOSED_DAYS : null }).catch(() => {})}
+                      onClick={() => void saveClosed((now) => ({ days: now.days === null ? DEFAULT_CLOSED_DAYS : null })).catch(() => {})}
                     />
                   </div>
                   {closed.days !== null && (
@@ -380,7 +386,7 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
                       min={1}
                       aria-label={t("projectSettingsDialog.closedDaysInput")}
                       value={String(closed.days)}
-                      onSave={(next) => saveClosed({ days: wholeOrNull(next) ?? 1 })}
+                      onSave={(next) => saveClosed(() => ({ days: wholeOrNull(next) ?? 1 }))}
                     />
                   )}
                   <span className="meta-txt">{t("projectSettingsDialog.closedDaysNote")}</span>

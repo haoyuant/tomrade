@@ -31,9 +31,14 @@ export type GitOrigin = "dedicated" | "shared" | "none";
 /** A project's own data, or its files: each has its own remote, or none by choice. */
 export type LocalOnly = "data" | "files";
 
+export interface RebuildResult extends StorageStatus {
+  /** Plugins whose data was only in the old cache and could not be put into the new one, and where that cache stays. */
+  unkept?: { plugins: string[]; at: string | null };
+}
+
 /** What a person should know before a remote is set up for them. */
 export interface SetupCheck {
-  /** Names in the project's folder that are neither Tomrade's nor ignored: the first push would take them along. */
+  /** Names beside Tomrade's own that a push of the project's folder would send, from the folder or from its git history. */
   others: string[];
   /** The folder's git history holds data meant for the project's people only, ticked now or not: a push sends history too. */
   heldPrivate: boolean;
