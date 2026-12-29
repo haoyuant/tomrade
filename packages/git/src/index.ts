@@ -208,12 +208,12 @@ export async function isWorktreeRoot(git: Git, dir: string): Promise<boolean> {
   return said.code === 0 && !said.stdout.trim();
 }
 
-/** Whether something here or in a folder above is, or was, a repository, whatever git makes of it. */
-const repositoryAbove = (dir: string): boolean => {
+/** The `.git` here or in a folder above that is, or was, a repository, whatever git makes of it. */
+const repositoryAbove = (dir: string): string | null => {
   const at = path.join(dir, ".git");
-  if (statOf(at)?.isFile() || fs.existsSync(path.join(at, "config"))) return true;
+  if (statOf(at)?.isFile() || ["HEAD", "config", "objects", "refs"].some((part) => fs.existsSync(path.join(at, part)))) return at;
   const up = path.dirname(dir);
-  return up !== dir && repositoryAbove(up);
+  return up === dir ? null : repositoryAbove(up);
 };
 
 /**
@@ -237,10 +237,12 @@ export class GitFolder {
     const top = await this.toplevel();
     if (!top) {
       // A repository git finds no checkout of from here (bare, or worktrees beside it) is somebody's; one git refuses says why.
-      const within = await this.git(["rev-parse", "--git-dir"], { cwd: this.dir, ok: true });
-      if (within.code !== 0 && !repositoryAbove(this.dir)) return "none";
-      if (within.code !== 0) await this.git(["rev-parse", "--git-dir"], { cwd: this.dir });
-      return "shared";
+      const asked = ["rev-parse", "--git-dir"];
+      const within = await this.git(asked, { cwd: this.dir, ok: true });
+      if (within.code === 0) return "shared";
+      const refused = repositoryAbove(realpath(this.dir));
+      if (!refused) return "none";
+      throw new GitError(asked, `${refused}: ${within.stderr}`, { code: within.code });
     }
     return sameFolder(top, this.dir) && markedDedicated ? "dedicated" : "shared";
   }

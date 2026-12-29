@@ -793,7 +793,7 @@ describe("a dedicated repository", () => {
       });
     }
 
-    for (const kind of ["bare", "without a HEAD"]) {
+    for (const kind of ["bare", "without a HEAD", "without a HEAD or a config", "without a HEAD, through a link"]) {
       it(`that git finds no checkout of (${kind}) is not started over from a folder inside it either`, async () => {
         const a = await bound("odd-inside");
         const outer = path.join(root, `odd-${n++}`);
@@ -802,12 +802,50 @@ describe("a dedicated repository", () => {
         fs.writeFileSync(path.join(outer, "docs", "secret.env"), "KEY=1\n");
         if (kind === "bare") git(["config", "core.bare", "true"], outer);
         else fs.rmSync(path.join(outer, ".git", "HEAD"));
-        const chosen = await a.storage.setFolder(a.project.id, path.join(outer, "docs")).catch(() => null);
+        if (kind.endsWith("config")) fs.rmSync(path.join(outer, ".git", "config"));
+        let docs = path.join(outer, "docs");
+        if (kind.endsWith("link")) fs.symlinkSync(docs, (docs = path.join(root, `link-${n++}`)), "junction");
+        const chosen = await a.storage.setFolder(a.project.id, docs).catch((e) => void expect(String(e)).toContain(path.join(path.basename(outer), ".git")));
         if (chosen) await expect(a.storage.bind(a.project.id, "git", { remote: a.remote, branch: "main" })).rejects.toThrow();
         expect(fs.existsSync(path.join(outer, "docs", ".git"))).toBe(false);
         expect(git(["ls-tree", "-r", "--name-only", "main"], a.remote)).not.toContain("secret.env");
       });
     }
+
+    it("lets go of the remote when the project moves below its root, for the other machines too", async () => {
+      const a = await bound("below");
+      const outer = path.join(root, `outer-${n++}`);
+      const theirs = theirCode(outer);
+      const named = async () => (await a.storage.writeHub())!.projects.find((p) => p.id === a.project.id)!.remote;
+      await a.edit("Before");
+      expect(await named()).not.toBeNull();
+      expect(await a.storage.setFolder(a.project.id, path.join(outer, "planning"))).toMatchObject({ git: "shared", remote: null });
+      expect(await named()).toBeNull();
+      theirs.untouched();
+    });
+
+    it("gets what was written before it is claimed into its .tomrade all the same", async () => {
+      const a = await bound("held-back");
+      const outer = path.join(root, `outer-${n++}`);
+      theirCode(outer);
+      await a.storage.setFolder(a.project.id, outer);
+      expect((await a.storage.statusFor(a.project.id)).state).toBe("error");
+      a.items.create({ title: "Left over", projectId: a.project.id, boardId: a.board.id, by: "human" });
+      await a.storage.reconcile(a.project.id);
+      expect(fs.readFileSync(path.join(outer, ".tomrade", "state", "items.jsonl"), "utf8")).toContain("Left over");
+      expect((await a.storage.statusFor(a.project.id)).state).toBe("error");
+    });
+
+    it("is asked about when forgetting the remote cannot tell whose it is", async () => {
+      const a = await bound("no-telling");
+      const registry = (a.storage as unknown as { registry: Map<string, { toRemote: unknown }> }).registry;
+      const provider = registry.get("git")!;
+      const { toRemote } = provider;
+      provider.toRemote = () => Promise.reject(new Error("no answer"));
+      await a.storage.unbind(a.project.id);
+      provider.toRemote = toRemote;
+      expect((await a.storage.info(a.project.id)).claimable).toBe(true);
+    });
 
     it("is asked about once the remote its origin did not match is forgotten", async () => {
       const a = await bound("forgotten");
@@ -828,7 +866,16 @@ describe("a dedicated repository", () => {
       theirs.untouched();
     });
 
-    it("is not pushed to where only pushes are sent elsewhere", async () => {
+    it("is not pushed to where only pushes are sent elsewhere, on the publish that puts origin back either", async () => {
+      const b = await bound("push-instead-gone");
+      const elsewhere = bareRemote();
+      git(["remote", "remove", "origin"], b.dir);
+      git(["config", `url.${elsewhere}.pushInsteadOf`, b.remote], b.dir);
+      const tip = git(["rev-parse", "HEAD"], b.dir);
+      b.items.create({ title: "Private", projectId: b.project.id, boardId: b.board.id, by: "human" });
+      await b.storage.publish(b.project.id, "edit");
+      expect(git(["for-each-ref"], elsewhere)).toBe("");
+      expect(git(["rev-parse", "HEAD"], b.dir)).toBe(tip);
       const a = await bound("push-instead");
       const theirs = bareRemote();
       git(["config", `url.${theirs}.pushInsteadOf`, a.remote], a.dir);

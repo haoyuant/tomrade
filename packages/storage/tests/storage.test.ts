@@ -758,6 +758,12 @@ describe("ctx.storage", () => {
     const seen = hubProjectOf(entry, { url: "github.com/acme/app", branch: "tom-1/a-ticket" }, 1);
     expect(seen.hint).toBe("github.com/acme/app");
     expect(hubProjectOf(entry, { url: "github.com/acme/app", branch: "main" }, 2)).toEqual({ ...seen, updatedAt: 2 });
+    // In a person's repository it says neither more nor less of the remote than the Hub does.
+    const remote = { provider: "git", config: { remote: "github.com/acme/tickets" } };
+    const theirs = { ...entry, remote } as typeof entry;
+    expect(hubProjectOf(theirs, null, 1).remote).toBeNull();
+    expect(hubProjectOf(theirs, null, 1, remote).remote).toEqual(remote);
+    expect(hubProjectOf(entry, null, 1, remote).remote).toBeNull();
     const reordered = { updatedAt: 9, hint: seen.hint, keyPrefix: "P", remote: null, name: "P", id: "p" };
     expect(sameHubProject(seen, reordered)).toBe(true);
     expect(sameHubProject(seen, { ...reordered, name: "Q" })).toBe(false);
