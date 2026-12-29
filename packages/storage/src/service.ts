@@ -16,7 +16,7 @@ import type {} from "./channels.js";
 import { GitFolder, GitMissingError, SyncRecorder, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type PushResult, type SyncTrace } from "@tomradex/git";
 import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, readHubManifest, sameHubProject, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
-import { CORE_RULES, commonState, evidenceAttention, mergeStates, type Attention, type ConflictNote, type LogOp, type MergeState, type Renumbered, type TableRule } from "./merge.js";
+import { CORE_RULES, commonState, evidenceAttention, mergeStates, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeState, type Renumbered, type TableRule } from "./merge.js";
 import { Restorer, fetchProject, type Adoption, type RestoreEntry, type RestoreSummary } from "./restore.js";
 import {
   ARTIFACT_DIR,
@@ -1639,8 +1639,7 @@ export class Storage extends Service implements StorageReader {
         rules[`${reg.namespace}/${table}`] = { key, mode: spec.export.appendOnly ? "append" : "rows" };
       }
     }
-    const sides = { ours: this.toMergeState(ours), theirs: this.toMergeState(moving(theirs)) };
-    const last = base ? this.toMergeState(moving(base)) : null;
+    const { base: last, ...sides } = withSameLabels({ base: base ? this.toMergeState(moving(base)) : null, ours: this.toMergeState(ours), theirs: this.toMergeState(moving(theirs)) });
     const result = mergeStates({ base: taking.whole ? last : commonState(last, sides.ours, sides.theirs, rules), ...sides, logs: { ours: ourOps, theirs: theirOps }, rules });
     const merged = this.fromMergeState(result.merged, ours, theirs);
     // Recording the merge as the base would make the folder's older snapshot

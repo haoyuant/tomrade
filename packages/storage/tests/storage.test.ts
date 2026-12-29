@@ -881,6 +881,44 @@ describe("ctx.storage", () => {
       expect(readArtifact(a.dir)!.tables.labels.filter((l) => l.name === "ui")).toHaveLength(1);
     });
 
+    it.each([
+      ["one's id under another's name", (rows: Record<string, unknown>[]) => rows.map((r) => (r.name === "bug" ? { ...r, name: "ui" } : r))],
+      ["their names swapped", (rows: Record<string, unknown>[]) => rows.map((r) => ({ ...r, name: r.name === "bug" ? "ui" : r.name === "ui" ? "bug" : r.name }))],
+      ["one id for all", (rows: Record<string, unknown>[]) => rows.map((r) => ({ ...r, id: "0" }))]
+    ])("does not label tickets anew where its labels are muddled: %s", async (_, muddle) => {
+      const a = await used(tmp("cache"));
+      const names = ["bug", "security", "ui"];
+      for (const name of names) a.items.create({ title: name, projectId: a.id, boardId: a.board.id, labels: [name], by: "human" });
+      await a.storage.publish(a.id);
+      const copy = tmp("copy");
+      const state = readArtifact(a.dir)!;
+      state.tables.labels = muddle(state.tables.labels);
+      state.manifest.snapshot!.digest = digestState(state);
+      writeArtifact(copy, state);
+      // Refused or taken in: either way ours stay as they are.
+      await a.storage.setFolder(a.id, copy).catch(() => undefined);
+      const labelled = a.items.list({ projectId: a.id }).filter((i) => i.labels.length).map((i) => [i.title, ...i.labels]).sort();
+      expect(labelled).toEqual(names.map((name) => [name, name]));
+    });
+
+    it("does not put a label back on a ticket where somebody else made it too", async () => {
+      const a = await used(tmp("cache"));
+      const label = (labels: string[]) => a.items.update(a.id, a.kept.id, { labels }, "human");
+      label(["ui"]);
+      await a.storage.publish(a.id);
+      await a.storage.setFolder(a.id, tmp("next"));
+      label([]);
+      // Another machine's merge let our id go for a lesser one.
+      const state = readArtifact(a.dir)!;
+      const id = state.tables.labels[0]!.id;
+      state.tables.labels[0]!.id = "0";
+      for (const row of state.tables.item_labels) if (row.label_id === id) row.label_id = "0";
+      state.manifest.snapshot = { ...state.manifest.snapshot!, at: Date.now(), digest: digestState(state) };
+      writeArtifact(a.dir, state);
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.items.get(a.id, a.kept.id)!.labels).toEqual([]);
+    });
+
     it("is not told by what it held the time before the last", async () => {
       const a = await used(tmp("cache"));
       const next = tmp("next");

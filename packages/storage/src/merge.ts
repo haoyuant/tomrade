@@ -346,18 +346,24 @@ export function mergeStates(given: MergeInput): MergeResult {
 
 /**
  * A label made under one name on both sides is one label. Every side is read with the least id a name has on any of them,
- * so each machine picks the same, and a ticket labelled under an id another machine has let go keeps its label.
+ * so each machine picks the same, and a ticket labelled under an id another machine has let go keeps its label. An id that
+ * goes by several names is a folder's fault, and is left as it is: it tells of no name.
  */
-function withSameLabels(input: MergeInput): MergeInput {
-  const least = new Map<unknown, string>();
-  for (const side of [input.base, input.ours, input.theirs]) {
-    for (const { id, name } of side?.tables.labels ?? []) if (!least.has(name) || String(id) < least.get(name)!) least.set(name, String(id));
+export function withSameLabels<T extends Pick<MergeInput, "base" | "ours" | "theirs">>(input: T): T {
+  const all = [input.base, input.ours, input.theirs].flatMap((side) => side?.tables.labels ?? []);
+  const nameOf = new Map<unknown, unknown>();
+  const unsure = new Set<unknown>();
+  for (const { id, name } of all) {
+    if (nameOf.has(id) && nameOf.get(id) !== name) unsure.add(id);
+    nameOf.set(id, name);
   }
+  const least = new Map<unknown, unknown>();
+  for (const { id, name } of all) if (!unsure.has(id) && (!least.has(name) || String(id) < String(least.get(name)))) least.set(name, id);
   const read = (state: MergeState): MergeState => {
     const { labels, item_labels: worn } = state.tables;
-    const idOf = new Map((labels ?? []).map((r) => [r.id, least.get(r.name)!]));
+    const idOf = new Map((labels ?? []).map((r) => [r.id, unsure.has(r.id) ? r.id : least.get(r.name)]));
     if ([...idOf].every(([id, stands]) => id === stands)) return state;
-    const folded = labels!.map((r): Row => ({ ...r, id: idOf.get(r.id)! }));
+    const folded = labels!.map((r): Row => ({ ...r, id: idOf.get(r.id) }));
     const tables: MergeState["tables"] = { ...state.tables, labels: [...byKey(folded, ["id"]).values()] };
     if (worn) tables.item_labels = [...byKey(worn.map((r): Row => ({ ...r, label_id: idOf.get(r.label_id) ?? r.label_id })), ["item_id", "label_id"]).values()];
     return { ...state, tables };
