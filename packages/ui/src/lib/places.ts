@@ -26,6 +26,9 @@ const NEEDS: ReadonlySet<PlaceState> = new Set(["unset", "conflicted", "failed",
 const needsPerson = (place: Place): boolean => NEEDS.has(place.state);
 export const countNeeds = (places: Place[]): number => places.filter(needsPerson).length;
 
+/** The sample project is this computer's alone, and syncs nowhere by design. */
+export const forSample = (place: Place): Place => (place.state === "unset" ? { ...place, state: "local" } : place);
+
 export function dataPlace(info: StorageInfo | undefined, state: StorageStatus["state"] | undefined = info?.state): Place {
   const at = (state: PlaceState): Place => ({ kind: "data", state });
   if (!info) return at("unknown");
@@ -89,6 +92,9 @@ export function repoNameFor(name: string, keyPrefix: string): string {
   const slug = name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
   return `${slug || keyPrefix.toLowerCase()}-tomrade`;
 }
+
+/** An owner may be named before the repository, as GitHub writes it. Room is left for the files' own name beside it. */
+export const isRepoName = (name: string): boolean => /^([A-Za-z0-9-]+\/)?[A-Za-z0-9._-]{1,94}$/.test(name) && !/(^|\/)\.{1,2}$/.test(name) && !/\.git$/i.test(name);
 
 /** The files' own repository beside the project's. */
 export const filesRepoNameFor = (repo: string): string => `${repo.replace(/-tomrade$/, "")}-files`;

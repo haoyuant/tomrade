@@ -463,6 +463,13 @@ export class GitFolder {
   }
 
   /** A file's content at a commit, or null when it did not exist there. */
+  /** Whether any commit a push from here would send ever touched one of these paths. */
+  async everHeld(rels: string[]): Promise<boolean> {
+    if (!rels.length) return false;
+    const r = await this.git(["log", "-1", "--format=%H", "HEAD", "--", ...rels.map((rel) => rel.split(path.sep).join("/"))], { cwd: this.dir, ok: true });
+    return r.code === 0 && r.stdout.trim() !== "";
+  }
+
   async show(commit: string, rel: string): Promise<string | null> {
     const r = await this.git(["show", `${commit}:${rel.split(path.sep).join("/")}`], { cwd: this.dir, ok: true });
     return r.code === 0 ? r.stdout : null;

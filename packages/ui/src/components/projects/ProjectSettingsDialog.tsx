@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ClosedWindow, Project } from "@tomradex/domain";
 import { Icon, type IconId } from "~/components/icons";
 import { Dialog, DialogBody, DialogFoot, DialogHead } from "~/components/ui/dialog";
@@ -218,9 +218,24 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
   const archived = project.archived;
 
   // Nothing here waits for a Save: each field is written as it is left, and only a refusal is worth a word.
-  const save = (patch: { name?: string; description?: string | null; archived?: boolean }) => update.mutate({ id: project.id, patch }, { onError: (err) => toast(errorSpec(err)) });
-  const saveClosed = (next: ClosedWindow) => {
-    if (settings.data) saveSettings.mutate(withClosedWindow(settings.data, project.id, next) as typeof settings.data, { onError: (err) => toast(errorSpec(err)) });
+  // Said from the promise, so also when the sheet closed over the save.
+  const refused = (err: unknown): never => {
+    toast(errorSpec(err));
+    throw err;
+  };
+  const save = (patch: { name?: string; description?: string | null; archived?: boolean }) => update.mutateAsync({ id: project.id, patch }).catch(refused);
+  /** What was sent and not yet answered: the next change builds on it, not on what it is about to replace. */
+  const closedSent = useRef<ClosedWindow | null>(null);
+  const saveClosed = (patch: Partial<ClosedWindow>) => {
+    if (!settings.data) return Promise.resolve();
+    const next = { ...(closedSent.current ?? closed), ...patch };
+    closedSent.current = next;
+    return saveSettings
+      .mutateAsync(withClosedWindow(settings.data, project.id, next) as typeof settings.data)
+      .catch(refused)
+      .finally(() => {
+        if (closedSent.current === next) closedSent.current = null;
+      });
   };
 
   const groups: { id: string; label?: string; panes: ProjectPane[] }[] = [
@@ -341,7 +356,7 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
                     min={1}
                     placeholder={t("projectSettingsDialog.closedLimitPlaceholder")}
                     value={closed.limit === null ? "" : String(closed.limit)}
-                    onSave={(next) => saveClosed({ ...closed, limit: wholeOrNull(next) })}
+                    onSave={(next) => saveClosed({ limit: wholeOrNull(next) })}
                   />
                   <span className="meta-txt">{t("projectSettingsDialog.closedLimitNote")}</span>
                 </div>
@@ -354,7 +369,7 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
                       role="switch"
                       aria-checked={closed.days !== null}
                       aria-label={t("projectSettingsDialog.closedDaysAria")}
-                      onClick={() => saveClosed({ ...closed, days: closed.days === null ? DEFAULT_CLOSED_DAYS : null })}
+                      onClick={() => void saveClosed({ days: closed.days === null ? DEFAULT_CLOSED_DAYS : null }).catch(() => {})}
                     />
                   </div>
                   {closed.days !== null && (
@@ -365,7 +380,7 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
                       min={1}
                       aria-label={t("projectSettingsDialog.closedDaysInput")}
                       value={String(closed.days)}
-                      onSave={(next) => saveClosed({ ...closed, days: wholeOrNull(next) ?? 1 })}
+                      onSave={(next) => saveClosed({ days: wholeOrNull(next) ?? 1 })}
                     />
                   )}
                   <span className="meta-txt">{t("projectSettingsDialog.closedDaysNote")}</span>
@@ -392,7 +407,7 @@ function SettingsFace({ project, active, onActive, place, onPlace, onClose, onSe
                 <div className="cfg-row">
                   <Icon name={archived ? "i-archive" : "i-stack"} size={15} style={{ color: archived ? "var(--meta)" : "var(--accent)" }} />
                   <span className="cfg-name">{archived ? t("projectSettingsDialog.archived") : t("projectSettingsDialog.active")}</span>
-                  <button type="button" className="switch" role="switch" aria-checked={archived} aria-label={t("projectSettingsDialog.archiveAria")} disabled={update.isPending} onClick={() => save({ archived: !archived })} />
+                  <button type="button" className="switch" role="switch" aria-checked={archived} aria-label={t("projectSettingsDialog.archiveAria")} disabled={update.isPending} onClick={() => void save({ archived: !archived }).catch(() => {})} />
                 </div>
                 <p className="meta-txt dense">{t("projectSettingsDialog.archiveNote")}</p>
               </div>

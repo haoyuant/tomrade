@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { Project } from "@tomradex/domain";
 import { Icon } from "~/components/icons";
@@ -46,6 +46,9 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
   /** Made, and now asked where it syncs to; leaving that opens it. */
   const [made, setMade] = useState<Project | null>(null);
 
+  const openNow = useRef(open);
+  openNow.current = open;
+
   const key = prefix || previewPrefix(name);
   const suggested = hub.data?.dir ? joinPath(hub.data.dir, "projects", slugOf(name || "project")) : "";
   const dir = dirEdit ?? suggested;
@@ -69,7 +72,9 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
       {
         onSuccess: (project) => {
           reportAction("project.list", "create");
-          setMade(project);
+          // Closed while it was being made: it opens as asked, with nothing more to ask.
+          if (openNow.current) setMade(project);
+          else enter(project);
           setName("");
           setDescription("");
           setPrefix("");

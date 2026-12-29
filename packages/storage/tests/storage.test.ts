@@ -696,6 +696,31 @@ describe("ctx.storage", () => {
     expect(read(dir, "state/items.jsonl")).toMatch(/Kept/);
   });
 
+  it("keeps through a rebuild what the project's folder does not hold because it is not to travel", async () => {
+    const { ctx, storage, db, project, dir } = await machine({ cacheDir: tmp("cache") });
+    ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
+      tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+    });
+    db.prepare("INSERT INTO plugin_talk_lines (id, project_id, body) VALUES ('t1', ?, 'only here')").run(project.id);
+    await storage.setExports(project.id, []);
+    expect(fs.existsSync(path.join(dir, ARTIFACT_DIR, "plugins", "talk"))).toBe(false);
+    await storage.rebuild(project.id);
+    expect(ctx.db.for(project.id).prepare("SELECT body FROM plugin_talk_lines").all()).toEqual([{ body: "only here" }]);
+    expect(fs.existsSync(path.join(dir, ARTIFACT_DIR, "plugins", "talk"))).toBe(false);
+    expect((await storage.statusFor(project.id)).state).toBe("synced");
+  });
+
+  it("names what a first push would take along from the folder, and leaves out what is Tomrade's or ignored", async () => {
+    const { storage, project, dir } = await machine();
+    expect(await storage.setupCheck(project.id)).toEqual({ others: [], heldPrivate: false, branch: null });
+    fs.writeFileSync(path.join(dir, ".env"), "SECRET=1");
+    fs.writeFileSync(path.join(dir, "taxes.txt"), "");
+    fs.mkdirSync(path.join(dir, "node_modules"));
+    fs.mkdirSync(path.join(dir, "code", ".git"), { recursive: true });
+    fs.appendFileSync(path.join(dir, ".gitignore"), "node_modules/\n");
+    expect((await storage.setupCheck(project.id)).others).toEqual([".env", "taxes.txt"]);
+  });
+
   it("writes this machine's unpublished edits to the folder before rebuilding, so none is lost", async () => {
     const { ctx, storage, items, board, project, dir } = await machine({ cacheDir: tmp("cache") });
     const a = items.create({ title: "Published", projectId: project.id, boardId: board.id, by: "human" });

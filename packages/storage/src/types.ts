@@ -31,6 +31,16 @@ export type GitOrigin = "dedicated" | "shared" | "none";
 /** A project's own data, or its files: each has its own remote, or none by choice. */
 export type LocalOnly = "data" | "files";
 
+/** What a person should know before a remote is set up for them. */
+export interface SetupCheck {
+  /** Names in the project's folder that are neither Tomrade's nor ignored: the first push would take them along. */
+  others: string[];
+  /** The folder's git history holds data meant for the project's people only, ticked now or not: a push sends history too. */
+  heldPrivate: boolean;
+  /** The branch asked about, in the repository the project's data is in: `free` only when that is private just now and has no such branch. Null when none was asked about. */
+  branch: "free" | "taken" | "public" | "unknown" | null;
+}
+
 /** Who can read a remote: anyone, only those given access, or the host can't say. */
 export type RemoteVisibility = "public" | "private" | "unknown";
 
@@ -122,6 +132,8 @@ export interface StorageProvider<C = unknown> {
   ensureRemote?(config: C): Promise<void>;
   /** Whether the destination is already there, so one made anew is not somebody's. Without it, or when it cannot tell, false. */
   exists?(config: C): Promise<boolean>;
+  /** Make the destination, private; false, with nothing changed, when one is there already. Unlike `ensureRemote`, never takes that one. */
+  create?(config: C): Promise<boolean>;
   /** Who can read the destination. Without it, every remote of this provider is "unknown". */
   visibility?(config: C): Promise<RemoteVisibility>;
   /** Candidates the user picks from, so nothing has to be typed by hand. */

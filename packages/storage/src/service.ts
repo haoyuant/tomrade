@@ -27,6 +27,7 @@ import {
   digestState,
   hasArtifact,
   importPlugins,
+  exportState,
   importState,
   parseArtifact,
   primaryKeyOf,
@@ -51,6 +52,7 @@ import {
   type GitOrigin,
   type LocalOnly,
   type RemoteVisibility,
+  type SetupCheck,
   type StorageInfo,
   type StorageProvider,
   type StorageProviderView,
@@ -295,6 +297,8 @@ export class Storage extends Service implements StorageReader {
       ctx.ipc.handle("storage.browse", (providerId) => ctx.storage.browse(providerId));
       ctx.ipc.handle("storage.draft", (providerId, name) => ctx.storage.draft(providerId, name));
       ctx.ipc.handle("storage.exists", (providerId, config) => ctx.storage.exists(providerId, config));
+      ctx.ipc.handle("storage.create", (providerId, config) => ctx.storage.create(providerId, config));
+      ctx.ipc.handle("storage.setupCheck", (projectId, branch) => ctx.storage.setupCheck(projectId, branch));
       ctx.ipc.handle("storage.connection", (providerId) => ctx.storage.connection(providerId));
       ctx.ipc.handle("storage.connect", (providerId, secret) => ctx.storage.connect(providerId, secret));
       ctx.ipc.handle("storage.signIn", (providerId) => ctx.storage.signIn(providerId));
@@ -630,6 +634,35 @@ export class Storage extends Service implements StorageReader {
   async exists(providerId: string, rawConfig: unknown): Promise<boolean> {
     const provider = this.get(providerId);
     return (await provider.exists?.(provider.configSchema.parse(rawConfig))) ?? false;
+  }
+
+  /** Make a destination that is not there yet; false when it is, and then it is not touched. */
+  async create(providerId: string, rawConfig: unknown): Promise<boolean> {
+    const provider = this.get(providerId);
+    if (!provider.create) throw new Error(`${provider.title} cannot make a repository`);
+    return provider.create(provider.configSchema.parse(rawConfig));
+  }
+
+  async setupCheck(projectId: string, branch?: string): Promise<SetupCheck> {
+    const entry = this.mustEntry(projectId);
+    const { dir } = entry;
+    if (!dir) return { others: [], heldPrivate: false, branch: branch ? "unknown" : null };
+    const privates = this.exportable().filter((e) => e.private).map((e) => path.join(ARTIFACT_DIR, "plugins", e.namespace));
+    const heldPrivate = entry.git !== "shared" && (await this.detectOrigin(dir, true)) !== "none" && (await this.git(dir).everHeld(privates));
+    return { others: entry.git === "shared" ? [] : othersIn(dir), heldPrivate, branch: branch ? await this.besideData(projectId, branch) : null };
+  }
+
+  /** Whether a branch beside the project's data can be taken for something else: asked now, since a repository may have been made public or the branch pushed from elsewhere. */
+  private async besideData(projectId: string, branch: string): Promise<"free" | "taken" | "public" | "unknown"> {
+    const asked = Date.now();
+    await this.checkVisibility(projectId, true);
+    const entry = this.mustEntry(projectId);
+    if (!entry.dir || !entry.remote || entry.git !== "dedicated" || (entry.visibilityAt ?? 0) < asked) return "unknown";
+    if (entry.visibility !== "private") return entry.visibility === "public" ? "public" : "unknown";
+    const target = await this.remoteOf(entry);
+    if (!target || target.branch === branch) return target ? "taken" : "unknown";
+    const found = await this.git(entry.dir).probe(branch, target.url);
+    return found === "absent" ? "free" : found === "exists" ? "taken" : "unknown";
   }
 
   async connection(providerId: string): Promise<ConnectionState> {
@@ -1963,11 +1996,12 @@ export class Storage extends Service implements StorageReader {
       const state = readArtifact(dir, { verify: this.verifies(projectId) });
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
+      const staying = this.staying(projectId, state);
       this.unwatch(projectId);
       const pool = this.ctx.db as Db;
       pool.remove(projectId);
       const db = pool.open(projectId);
-      importState(db, state, { registrations: pool.registrations("project") });
+      importState(db, { ...state, plugins: { ...state.plugins, ...staying } }, { registrations: pool.registrations("project") });
       // Every machine's log, this one's included: history comes back without snapshots, as evidence.
       for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
       this.savePublished(projectId, state);
@@ -1979,6 +2013,14 @@ export class Storage extends Service implements StorageReader {
       this.notify(projectId);
       return this.statusFor(projectId);
     });
+  }
+
+  /** Plugin data that could travel and does not: this cache has the only copy, so a rebuild puts it back as it was. */
+  private staying(projectId: string, state: ProjectState): ProjectState["plugins"] {
+    const exports = this.exportable().map((e) => e.namespace).filter((n) => !state.manifest.exports?.includes(n));
+    if (!exports.length) return {};
+    const { plugins } = exportState(this.db(projectId), projectId, { registrations: (this.ctx.db as Db).registrations("project"), exports });
+    return Object.fromEntries(exports.map((n) => [n, { ...plugins[n], ...state.plugins[n] }]));
   }
 
   // ── restoring ────────────────────────────────────────────────────────────────
@@ -2491,4 +2533,19 @@ export class Storage extends Service implements StorageReader {
       ids.map((id) => this.inTurn(id, () => this.writeOut(id, reason, { leaving: true })).catch((error) => this.home.logger.warn(`storage: ${id} not published — ${errorMessage(error)}`)))
     );
   }
+}
+
+/** What lies in a project's folder beside Tomrade's own, by name; what its `.gitignore` names whole is no commit's to take, nor is a repository of its own. */
+function othersIn(dir: string): string[] {
+  let ignored = new Set<string>();
+  try {
+    ignored = new Set(fs.readFileSync(path.join(dir, ".gitignore"), "utf8").split(/\r?\n/).map((line) => line.trim().replace(/^\/|\/$/g, "")));
+  } catch {
+    // none
+  }
+  const own = new Set([ARTIFACT_DIR, ".git", ".gitignore", ".DS_Store"]);
+  return fs
+    .readdirSync(dir)
+    .filter((name) => !own.has(name) && !ignored.has(name) && !fs.existsSync(path.join(dir, name, ".git")))
+    .sort();
 }

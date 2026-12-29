@@ -19,6 +19,7 @@ export interface RemoteProviderOptions<C> {
   /** Bring the destination into existence — create the repository, say. */
   ensureRemote?(config: C): Promise<void>;
   exists?: StorageProvider<C>["exists"];
+  create?: StorageProvider<C>["create"];
   visibility?: StorageProvider<C>["visibility"];
   browse?(): Promise<{ label: string; config: C }[]>;
 }
@@ -43,6 +44,7 @@ export function createRemoteProvider<C>(opts: RemoteProviderOptions<C>): Storage
     toRemote: opts.toRemote,
     ensureRemote: opts.ensureRemote,
     exists: opts.exists,
+    create: opts.create,
     visibility: opts.visibility
   };
 }

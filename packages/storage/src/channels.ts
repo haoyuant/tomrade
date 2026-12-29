@@ -7,7 +7,7 @@ import type { RemoteRef } from "@tomradex/hub";
 import type { SyncProgress } from "@tomradex/git";
 import type { HubManifest } from "./hub.js";
 import type { RestoreSummary } from "./restore.js";
-import type { AttentionView, ConnectionState, LocalOnly, StorageInfo, StorageProviderView, StorageStatus } from "./types.js";
+import type { AttentionView, ConnectionState, LocalOnly, SetupCheck, StorageInfo, StorageProviderView, StorageStatus } from "./types.js";
 
 declare module "@tomradex/ipc" {
   interface Channels {
@@ -38,6 +38,10 @@ declare module "@tomradex/ipc" {
     "storage.draft": (providerId: string, name: string) => unknown;
     /** Whether a destination is already there: asked before making one, which would otherwise write into it. */
     "storage.exists": (providerId: string, config: Record<string, unknown>) => boolean;
+    /** Make a private destination; false when one of that name is there, which is left alone. */
+    "storage.create": (providerId: string, config: Record<string, unknown>) => boolean;
+    /** What setting up a remote would take along, and whether `branch` is free beside the project's data. */
+    "storage.setupCheck": (projectId: string, branch?: string) => SetupCheck;
     "storage.connection": (providerId: string) => ConnectionState;
     "storage.connect": (providerId: string, secret: string) => ConnectionState;
     "storage.signIn": (providerId: string) => ConnectionState;

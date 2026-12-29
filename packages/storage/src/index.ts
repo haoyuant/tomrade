@@ -51,6 +51,7 @@ export {
   type ProviderConnection,
   type RemoteTarget,
   type RemoteVisibility,
+  type SetupCheck,
   type StorageInfo,
   type StorageProvider,
   type StorageProviderView,

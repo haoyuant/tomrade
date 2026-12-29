@@ -3,7 +3,7 @@ import type { RepoStateView } from "@tomradex/code-link";
 import type { Board, Repo } from "@tomradex/domain";
 import type { FilesInfo, FilesStatus } from "@tomradex/files";
 import type { StorageInfo } from "@tomradex/storage";
-import { codePlace, countNeeds, dataPlace, filesPlace, filesRepoNameFor, repoNameFor, setupPlans } from "../src/lib/places";
+import { codePlace, countNeeds, dataPlace, filesPlace, filesRepoNameFor, forSample, isRepoName, repoNameFor, setupPlans } from "../src/lib/places";
 
 const info = (over: Partial<StorageInfo> = {}): StorageInfo => ({ projectId: "p", dir: "/hub/p", git: "none", remote: null, origin: null, autoCommit: false, state: "synced", localOnly: [], exports: [], exportable: [], claimable: false, visibility: null, logWindowDays: 90, ...over });
 const github = { provider: "github", config: { owner: "acme", repo: "app-tomrade", branch: "main" } };
@@ -100,4 +100,14 @@ describe("setting up in one go", () => {
     expect(filesRepoNameFor("my-app-tomrade")).toBe("my-app-files");
     expect(filesRepoNameFor("acme/notes")).toBe("acme/notes-files");
   });
+
+  it("takes a name GitHub takes, and none that is a path or lost its end", () => {
+    expect(["notes", "acme/notes", "a.b_c-d"].every(isRepoName)).toBe(true);
+    expect(["", ".", "..", "acme/..", "notes.git", "a/b/c", "-x y", "x".repeat(95)].some(isRepoName)).toBe(false);
+  });
+});
+
+it("asks nothing for the sample, which syncs nowhere by design", () => {
+  expect(countNeeds([forSample(dataPlace(info())), forSample(filesPlace(files(), info()))])).toBe(0);
+  expect(forSample(dataPlace(info(), "error")).state).toBe("failed");
 });

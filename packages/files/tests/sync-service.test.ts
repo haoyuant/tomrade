@@ -467,6 +467,26 @@ describe("the project's own repository", { timeout: 60_000 }, () => {
     }
   });
 
+  it("tells that the folder's history holds conversations once they were saved there, also after they no longer travel", async () => {
+    const { ctx, project } = await machine([storageGit]);
+    const id = project.id;
+    try {
+      ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
+        tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+      });
+      ctx.db.for(id).prepare("INSERT INTO plugin_talk_lines (id, project_id, body) VALUES ('t1', ?, 'between us')").run(id);
+      await ctx.storage.setExports(id, []);
+      await ctx.storage.bind(id, "git", { remote: bare(), branch: "main" });
+      expect((await ctx.storage.setupCheck(id)).heldPrivate).toBe(false);
+      await ctx.storage.setExports(id, ["talk"]);
+      await ctx.storage.setExports(id, []);
+      await ctx.storage.unbind(id);
+      expect((await ctx.storage.setupCheck(id)).heldPrivate).toBe(true);
+    } finally {
+      await ctx.fiber.dispose();
+    }
+  });
+
   it("stops a root binding made before the project took the repository", async () => {
     const { ctx, project } = await machine([storageGit]);
     const id = project.id;

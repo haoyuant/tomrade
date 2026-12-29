@@ -101,7 +101,10 @@ const run = async () => {
   const harbor = ctx.projects.create({ name: "Harbor", keyPrefix: "HAR" });
   const quiet = ctx.projects.create({ name: "Quiet", keyPrefix: "QUI" });
   await ctx.storage.ready;
-  for (const p of [harbor, quiet]) await ctx.storage.materialize(p.id);
+  const pier = ctx.projects.create({ name: "Pier", keyPrefix: "PIE" });
+  const dock = ctx.projects.create({ name: "Dock", keyPrefix: "DOC" });
+  for (const p of [harbor, quiet, pier, dock]) await ctx.storage.materialize(p.id);
+  fs.writeFileSync(path.join(ctx.hub.catalog.project(dock.id).dir, ".env"), "SECRET=1\n");
   fs.mkdirSync(path.join(ctx.hub.catalog.project(harbor.id).dir, "files"), { recursive: true });
   fs.writeFileSync(path.join(ctx.hub.catalog.project(harbor.id).dir, "files", "plan.md"), "# Plan\n");
 
@@ -182,6 +185,7 @@ const run = async () => {
   check("the project's data is on main", tree("harbor-tomrade", "main").includes(".tomrade/project.json"), tree("harbor-tomrade", "main"));
   check("the files are on a branch of their own", tree("harbor-tomrade", "files").includes("plan.md") && !tree("harbor-tomrade", "files").some((f) => f.startsWith(".tomrade/")), tree("harbor-tomrade", "files"));
   check("no conversation went up", !(ctx.hub.catalog.project(harbor.id)?.exports ?? []).includes("agent") && !tree("harbor-tomrade", "main").some((f) => f.startsWith(".tomrade/plugins/agent/")));
+  await ctx.storage.rebuild(harbor.id);
   check("nothing is left to look at", (await until(`(${badge}) === ''`)) && !(await $(`!!document.querySelector('[data-testid="places-unset"]')`)));
   await shot("settings-05-synced");
   for (const kind of ["data", "code", "files"]) {
@@ -223,11 +227,42 @@ const run = async () => {
   check("files without their remote are counted again", await until(`(${badge}) === '1'`), await $(badge));
   await openSettings("storage");
   await press(`document.querySelector('.places-set-up')`);
-  check("the project's own repository is offered for them first", await until(`!!document.querySelector('.setup-places__plan[data-plan="beside"] input')?.checked`), await text(".setup-places__plans"));
-  await shot("settings-07-beside");
+  check("a branch that is there already is not written into: a new repository is offered instead", await until(`!document.querySelector('.setup-places__plan[data-plan="beside"]') && document.querySelector('.setup-places__plan[data-plan="single"] input')?.checked && document.querySelector('.setup-submit')?.disabled === false`), await text(".setup-places__plans"));
   await escape();
   check("Escape steps back to the settings", await until(`!!document.querySelector('.places')`));
   await escape();
+
+  // ── files beside the project's data ─────────────────────────────────────
+  const pierRepo = { owner: "me", repo: "pier-tomrade", branch: "main" };
+  await ctx.storage.create("github", pierRepo);
+  await ctx.storage.bind(pier.id, "github", pierRepo);
+  await go(pier);
+  await openSettings("storage");
+  await press(`document.querySelector('.places-set-up')`);
+  check("the project's own repository is offered for the files first", await until(`!!document.querySelector('.setup-places__plan[data-plan="beside"] input')?.checked && document.querySelector('.setup-submit')?.disabled === false`), await text(".setup-places__plans"));
+  await shot("settings-07-beside");
+  await press(`document.querySelector('.setup-submit')`);
+  check("and takes them on a branch of their own, with no repository made", (await until(`!!document.querySelector('.places [data-place="files"][data-state="synced"]')`, 20_000)) && tree("pier-tomrade", "files").length > 0 && !repos.has("pier-files"), [...repos.keys()]);
+  await escape();
+
+  // ── a folder that holds something else ──────────────────────────────────
+  await go(dock);
+  await openSettings("storage");
+  await press(`document.querySelector('.places-set-up')`);
+  check("what else lies in the folder is named, and waits for a yes", (await until(`(document.querySelector('.setup-others')?.textContent ?? '').includes('.env')`)) && (await $(`document.querySelector('.setup-submit').disabled`)) === true, await text(".setup-places"));
+  await $(`document.querySelector('.setup-others').scrollIntoView(); true`);
+  await shot("settings-13-others");
+  await $(`document.querySelector('.setup-others input').click(); true`);
+  await until(`!document.querySelector('.setup-submit').disabled`);
+  await press(`document.querySelector('.setup-submit')`);
+  await sleep(60);
+  await escape();
+  await escape();
+  await go(quiet);
+  const done = async () => (await ctx.storage.info(dock.id)).remote && (await ctx.files.info(dock.id)).remote;
+  for (let i = 0; i < 100 && !(await done()); i++) await sleep(150);
+  await sleep(1500);
+  check("closed while it works, it finishes and pulls nobody back", !!(await done()) && (await $(`location.hash.includes('${quiet.id}') && !document.querySelector('.sheet-project-settings')`)) === true, await $(`location.hash`));
 
   // ── only on this computer ───────────────────────────────────────────────
   await go(quiet);
@@ -239,7 +274,7 @@ const run = async () => {
   await sleep(200);
   await press(`document.querySelector('.setup-submit')`);
   check("the choice to stay here is shown as one", await until(`document.querySelector('.places [data-place="data"][data-state="local"]') && document.querySelector('.places [data-place="files"][data-state="local"]') && true`));
-  check("it ends the reminder and makes nothing", (await until(`(${badge}) === ''`)) && made.length === 1);
+  check("it ends the reminder and makes nothing", (await until(`(${badge}) === ''`)) && ![...repos.keys()].some((r) => r.startsWith("quiet")));
   await shot("settings-08-local");
   await escape();
 

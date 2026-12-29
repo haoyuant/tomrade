@@ -359,7 +359,7 @@ The rules are a file in the project's folder, so they travel with it.
 2. Under the repository, in **Its code is for:**, tick a workstream. (Or hover the workstream in the sidebar and click **Connect a repository**.)
 3. Start a ticket in that workstream: the agent works on its own branch and worktree. With a remote it opens a pull request when it is done; without one, you merge its branch here, as in the example.
 
-**Now:** open Project settings → **Repositories** → **Add repository**.`
+**Now:** open Project settings → **Storage & sync** → **Code**, and add the repository there.`
     },
     {
       key: "d1",
@@ -379,7 +379,7 @@ The rules are a file in the project's folder, so they travel with it.
 
 1. In Settings → **Assistant**, open Claude Code, Codex or another agent → **Sessions you open yourself** → **Connect to Tomrade**.
 2. In that agent, ask: *What's on my Tomrade backlog?*
-3. For a code repository, Project settings → **Repositories** → **Connect to coding agents** adds the instructions to the repository, so an agent claims a ticket and works on its branch.
+3. For a code repository, Project settings → **Storage & sync** → **Code** → **Connect to coding agents** adds the instructions to the repository, so an agent claims a ticket and works on its branch.
 
 **Now:** open Settings → **Assistant**.`
     },
@@ -400,7 +400,7 @@ The rules are a file in the project's folder, so they travel with it.
       body: `Each project is a folder on this computer. An account carries the list of your projects and your preferences to your other computers.
 
 1. Sign in, or create an account.
-2. To share a project's content, Project settings → **Storage** → **Publish here** on a git remote.
+2. To share a project's content, Project settings → **Storage & sync** → **Set up in one go…**.
 
 This tour project never syncs — it is this computer's alone.
 
@@ -650,7 +650,7 @@ const zh = (keys: LessonKeys): SampleWords => ({
 2. 在这个仓库下的 **用于工作流：** 里勾上一个工作流。（也可以在侧边栏把鼠标移到工作流上，点 **连接仓库**。）
 3. 在这个工作流里的工单上点 **开始**：智能体会在独立的分支和工作树里改代码。有远端的仓库，做完会开 PR；没有远端的，像示例一样在本机合并它的分支。
 
-**现在**：打开项目设置 → **代码仓库** → **添加仓库**。`
+**现在**：打开项目设置 → **存放与同步** → **代码**，在那里添加仓库。`
     },
     {
       key: "d1",
@@ -670,7 +670,7 @@ const zh = (keys: LessonKeys): SampleWords => ({
 
 1. 在设置 → **助手** 里展开 Claude Code、Codex 或其他智能体 → **你自己开的会话** → **连接到 Tomrade**。
 2. 在那个智能体里问：*我的 Tomrade backlog 里有什么？*
-3. 代码仓库的话，项目设置 → **代码仓库** → **连接到编码智能体**，会把说明写进仓库，智能体就会认领工单、在它的分支上干活。
+3. 代码仓库的话，项目设置 → **存放与同步** → **代码** → **连接到编码智能体**，会把说明写进仓库，智能体就会认领工单、在它的分支上干活。
 
 **现在**：打开设置 → **助手**。`
     },
@@ -691,7 +691,7 @@ const zh = (keys: LessonKeys): SampleWords => ({
       body: `每个项目都是这台电脑上的一个文件夹。登录账号后，项目列表和偏好设置会带到你的其他电脑上。
 
 1. 登录，或者注册一个账号。
-2. 要共享某个项目的内容：项目设置 → **存储**，在一个 git 远端上点 **发布到此处**。
+2. 要共享某个项目的内容：项目设置 → **存放与同步** → **一次设好…**。
 
 这个入门项目永远不会同步——它只属于这台电脑。
 
