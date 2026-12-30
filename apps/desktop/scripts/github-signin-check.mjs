@@ -117,8 +117,12 @@ const run = async () => {
   const openStorage = async () => {
     await press(gear);
     await sleep(900);
-    await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find(r => /^(Data & sync|数据与同步)$/.test(r.textContent.trim()))`);
-    await sleep(700);
+    await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+    await sleep(500);
+    await press(`document.querySelector('[data-place="data"] .places__row')`);
+    await sleep(500);
+    await press(`document.querySelector('.place-choose')`);
+    await sleep(400);
   };
 
   await openStorage();

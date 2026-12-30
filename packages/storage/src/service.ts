@@ -14,7 +14,7 @@ import type {} from "@tomradex/projects";
 import type {} from "@tomradex/write";
 import type {} from "./channels.js";
 import { GitFolder, GitMissingError, SyncRecorder, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type PushResult, type SyncTrace } from "@tomradex/git";
-import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, readHubManifest, sameHubProject, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
+import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, parseHubManifest, readHubManifest, sameHubProject, usableProjects, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
 import { CORE_RULES, commonState, evidenceAttention, mergeStates, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeState, type Renumbered, type TableRule } from "./merge.js";
 import { Restorer, fetchProject, type Adoption, type RestoreEntry, type RestoreSummary } from "./restore.js";
@@ -22,6 +22,7 @@ import {
   ARTIFACT_DIR,
   ConflictMarkersError,
   artifactStamp,
+  columnsOf,
   DEFAULT_LOG_WINDOW_DAYS,
   MANIFEST,
   TornArtifactError,
@@ -35,8 +36,10 @@ import {
   projectIdOf,
   projectInManifest,
   readArtifact,
+  readPart,
   refreshSupportFiles,
   restoreLf,
+  stateParts,
   writeArtifact,
   type ExportOptions,
   type ProjectManifest,
@@ -54,7 +57,10 @@ import {
   type AttentionView,
   type ConnectionState,
   type GitOrigin,
+  type LocalOnly,
+  type RebuildResult,
   type RemoteVisibility,
+  type SetupCheck,
   type StorageInfo,
   type StorageProvider,
   type StorageProviderView,
@@ -84,8 +90,12 @@ const without = (rows: Record<string, unknown>[], others: Record<string, unknown
   return rows.filter((row) => !known.has(keyOf(row)));
 };
 
+/** SQLite's word that the file itself is damaged, not that something is in its way. */
+const isBroken = (error: unknown): boolean => /^SQLITE_(NOTADB|CORRUPT)/.test(String((error as { code?: unknown }).code));
+
 /** Of how many folders a project left the last state there is kept. */
 const LEFT_KEPT = 5;
+const LEFT_DIR = "left";
 
 // "synced" with writes still waiting reads as ahead.
 const STATE_WORD: Record<SyncState, Extract<Parameters<ReturnType<typeof STORAGE_WORDS>>[0], `state${string}`>> = {
@@ -178,6 +188,9 @@ export const slugOf = (name: string): string =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 48) || "project";
 
+/** What Tomrade itself puts at the top of a project's folder, or no one would miss. */
+const OWN_NAMES = [ARTIFACT_DIR, ".git", ".gitignore", ".DS_Store"];
+
 /**
  * The project's folder is the truth; the cache follows it. This service keeps
  * the two in step: every write lands in the folder's log at once and in its
@@ -261,7 +274,7 @@ export class Storage extends Service implements StorageReader {
   [Service.init]() {
     this.restorer = new Restorer({
       manifest: () => this.hubManifest(),
-      known: (id) => this.entry(id) !== null || this.tombstones.has(id),
+      known: (id) => this.onThisMachine(id) || this.tombstones.has(id),
       provider: (id) => this.registry.get(id) ?? null,
       git: this.runGit,
       projectsDir: () => (this.hub.dir ? path.join(this.hub.dir, "projects") : null),
@@ -313,6 +326,7 @@ export class Storage extends Service implements StorageReader {
       ctx.ipc.handle("storage.setFolder", (projectId, dir) => ctx.storage.setFolder(projectId, dir));
       ctx.ipc.handle("storage.claim", (projectId) => ctx.storage.claim(projectId));
       ctx.ipc.handle("storage.setAutoCommit", (projectId, on) => ctx.storage.setAutoCommit(projectId, on));
+      ctx.ipc.handle("storage.setLocalOnly", (projectId, what, on) => ctx.storage.setLocalOnly(projectId, what, on));
       ctx.ipc.handle("storage.setExports", (projectId, namespaces, shown) => ctx.storage.setExports(projectId, namespaces, shown));
       ctx.ipc.handle("storage.bind", (projectId, providerId, config) => ctx.storage.bind(projectId, providerId, config));
       ctx.ipc.handle("storage.unbind", (projectId) => ctx.storage.unbind(projectId));
@@ -322,6 +336,9 @@ export class Storage extends Service implements StorageReader {
       ctx.ipc.handle("storage.rebuild", (projectId) => ctx.storage.rebuild(projectId));
       ctx.ipc.handle("storage.browse", (providerId) => ctx.storage.browse(providerId));
       ctx.ipc.handle("storage.draft", (providerId, name) => ctx.storage.draft(providerId, name));
+      ctx.ipc.handle("storage.exists", (providerId, config) => ctx.storage.exists(providerId, config));
+      ctx.ipc.handle("storage.create", (providerId, config) => ctx.storage.create(providerId, config));
+      ctx.ipc.handle("storage.setupCheck", (projectId, branch) => ctx.storage.setupCheck(projectId, branch));
       ctx.ipc.handle("storage.connection", (providerId) => ctx.storage.connection(providerId));
       ctx.ipc.handle("storage.connect", (providerId, secret) => ctx.storage.connect(providerId, secret));
       ctx.ipc.handle("storage.signIn", (providerId) => ctx.storage.signIn(providerId));
@@ -356,6 +373,7 @@ export class Storage extends Service implements StorageReader {
       });
     });
 
+    for (const entry of this.hub.catalog.projects()) this.holdLogged(entry);
     this.ready = this.untilStarted().then(() => (this.closing ? undefined : this.reconcileAll("boot")));
     // Destinations register just after this service; let them arrive before anything is judged missing.
     let restoreBoot: ReturnType<typeof setTimeout> | null = null;
@@ -658,6 +676,61 @@ export class Storage extends Service implements StorageReader {
     const provider = this.get(providerId);
     if (!provider.draft) throw new Error(`"${provider.title}" cannot make a destination from a name`);
     return provider.draft(name);
+  }
+
+  /** Whether the destination is already there; false when the provider cannot tell. */
+  async exists(providerId: string, rawConfig: unknown): Promise<boolean> {
+    const provider = this.get(providerId);
+    return (await provider.exists?.(provider.configSchema.parse(rawConfig))) ?? false;
+  }
+
+  /** Make a destination that is not there yet; false when it is, and then it is not touched. */
+  async create(providerId: string, rawConfig: unknown): Promise<boolean> {
+    const provider = this.get(providerId);
+    if (!provider.create) throw new Error(`${provider.title} cannot make a repository`);
+    return provider.create(provider.configSchema.parse(rawConfig));
+  }
+
+  async setupCheck(projectId: string, branch?: string): Promise<SetupCheck> {
+    const entry = this.mustEntry(projectId);
+    const { dir } = entry;
+    const beside = branch ? await this.besideData(projectId, branch) : null;
+    // In somebody's own repository nothing but Tomrade's subtree is committed, and pushing is theirs.
+    if (!dir || entry.git === "shared") return { others: [], heldPrivate: false, branch: beside, refused: null };
+    const g = this.git(dir);
+    const own = (await g.origin(true)) === "dedicated";
+    const plugins = path.join(ARTIFACT_DIR, "plugins");
+    const registrations = (this.ctx.db as Db).registrations("project");
+    const known = registrations.map((r) => r.namespace);
+    // What others ticked, and what a plugin that is not loaded left, goes along whatever is ticked here: it is named like anything else.
+    const unknown = new Set([...Object.keys(this.carried(projectId, entry, registrations) ?? {}), ...(own ? await g.everUnder(plugins, known) : [])]);
+    const others = [...(await g.wouldSend(OWN_NAMES)), ...[...unknown].sort().map((ns) => `${plugins.split(path.sep).join("/")}/${ns}`)];
+    const privates = this.exportable().filter((e) => e.private).map((e) => path.join(plugins, e.namespace));
+    const heldPrivate = own && (await g.everHeld(privates));
+    return { others, heldPrivate, branch: beside, refused: this.refusedNow(projectId) };
+  }
+
+  /** Why the project's data cannot get a remote now, said before a repository is made for it. */
+  private refusedNow(projectId: string): string | null {
+    try {
+      this.refuseOff(projectId);
+      return null;
+    } catch (error) {
+      return errorMessage(error);
+    }
+  }
+
+  /** Whether a branch beside the project's data can be taken for something else: asked now, since a repository may have been made public or the branch pushed from elsewhere. */
+  private async besideData(projectId: string, branch: string): Promise<"free" | "taken" | "public" | "unknown"> {
+    const asked = Date.now();
+    await this.checkVisibility(projectId, true);
+    const entry = this.mustEntry(projectId);
+    if (!entry.dir || !entry.remote || entry.git !== "dedicated" || (entry.visibilityAt ?? 0) < asked) return "unknown";
+    if (entry.visibility !== "private") return entry.visibility === "public" ? "public" : "unknown";
+    const target = await this.remoteOf(entry);
+    if (!target || target.branch === branch) return target ? "taken" : "unknown";
+    const found = await this.git(entry.dir).probe(branch, target.url);
+    return found === "absent" ? "free" : found === "exists" ? "taken" : "unknown";
   }
 
   async connection(providerId: string): Promise<ConnectionState> {
@@ -1028,6 +1101,8 @@ export class Storage extends Service implements StorageReader {
       remote: entry.remote,
       origin,
       autoCommit: entry.autoCommit,
+      state: this.cachedState(projectId),
+      localOnly: entry.localOnly,
       exports: entry.exports,
       awaiting: this.exportable().map((e) => e.namespace).filter((ns) => entry.awaiting.includes(ns)),
       exportable: this.exportable(),
@@ -1048,6 +1123,21 @@ export class Storage extends Service implements StorageReader {
       this.warn(projectId, error);
     }
     this.schedule(projectId);
+  }
+
+  /** A rebuild cut short before the catalog heard of it leaves a count past the new log's end, and new edits up to it would be skipped. */
+  private holdLogged(entry: CatalogProject): void {
+    if (!entry.lastLoggedSeq || !(this.ctx.db as Db).has(entry.id)) return;
+    try {
+      const last = this.lastSeq(entry.id);
+      if (entry.lastLoggedSeq > last) this.hub.catalog.patchProject(entry.id, { lastLoggedSeq: last });
+    } catch (error) {
+      this.warn(entry.id, error);
+    }
+  }
+
+  private lastSeq(projectId: string): number {
+    return (this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null }).m ?? 0;
   }
 
   /** Every oplog row of ours the folder's log does not have yet, appended now. */
@@ -1243,7 +1333,7 @@ export class Storage extends Service implements StorageReader {
 
   private leftDir(projectId: string, dir: string): string | null {
     const published = this.publishedDir(projectId);
-    return published && path.join(path.dirname(published), "left", createHash("sha256").update(fs.realpathSync.native(dir)).digest("hex").slice(0, 16));
+    return published && path.join(path.dirname(published), LEFT_DIR, createHash("sha256").update(fs.realpathSync.native(dir)).digest("hex").slice(0, 16));
   }
 
   /** The folder is left as it is; what it last had in common with this machine is kept, for when it is chosen again. */
@@ -1826,8 +1916,7 @@ export class Storage extends Service implements StorageReader {
       return !state.plugins?.[ns]?.[table];
     });
     // The folder's own log now holds every row of ours up to here.
-    const last = this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
-    patch.lastLoggedSeq = last.m ?? 0;
+    patch.lastLoggedSeq = this.lastSeq(projectId);
     this.hub.catalog.patchProject(projectId, { ...patch, ...placed });
     this.home.emit("storage/imported", projectId);
     this.home.emit("projects/changed", projectId);
@@ -2213,6 +2302,13 @@ export class Storage extends Service implements StorageReader {
     return this.info(projectId);
   }
 
+  /** This machine's choice, never synced: another machine may well give the same project a remote. */
+  async setLocalOnly(projectId: string, what: LocalOnly, on: boolean): Promise<StorageInfo> {
+    const rest = this.mustEntry(projectId).localOnly.filter((kept) => kept !== what);
+    this.hub.catalog.patchProject(projectId, { localOnly: on ? [...rest, what] : rest });
+    return this.info(projectId);
+  }
+
   /**
    * Which plugin data travels. Shared through the manifest, so the next publish carries it to every machine. Only what
    * differs from `shown`, the list the person changed, is their word; the rest may have moved since.
@@ -2283,7 +2379,8 @@ export class Storage extends Service implements StorageReader {
       await this.mark(projectId, dir, remote);
       // Nothing asked before this counts. Once a host has answered, nothing is pushed until the publish below, or a later one, has a new answer.
       this.answered.set(projectId, ++this.asks);
-      this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, visibility: this.mustEntry(projectId).visibility && "unknown", visibilityAt: null });
+      const { visibility, localOnly } = this.mustEntry(projectId);
+      this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, visibility: visibility && "unknown", visibilityAt: null, localOnly: localOnly.filter((kept) => kept !== "data") });
       this.scheduleHubWrite();
     });
     const status = await this.publish(projectId, "bind");
@@ -2336,13 +2433,18 @@ export class Storage extends Service implements StorageReader {
 
   // ── bringing projects in ─────────────────────────────────────────────────────
 
+  /** Whether the project, or one whose cache would lie in the same folder on a disk that ignores case, is here. */
+  private onThisMachine(projectId: string): boolean {
+    return this.hub.catalog.projects().some((p) => p.id.toLowerCase() === projectId.toLowerCase());
+  }
+
   /** Open a folder holding a project this machine does not know; `read` is the folder's state when the caller already has it. */
   async attach(rawDir: string, read?: ProjectState): Promise<string> {
     const dir = path.resolve(rawDir);
     const state = read ?? readArtifact(dir);
     if (!state) throw new Error(`${dir} holds no Tomrade project`);
     const projectId = projectIdOf(state);
-    if (this.entry(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
+    if (this.onThisMachine(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
     // A repository somebody else put there is theirs until they say otherwise, whatever the folder says of itself.
     const git = await this.detectOrigin(dir, (await this.git(dir).ownership().catch(() => null))?.project === projectId);
     // In one step with the entry below, and before there is anything to undo. Another call may have opened it meanwhile.
@@ -2392,7 +2494,7 @@ export class Storage extends Service implements StorageReader {
       const read = await fetchProject(this.runGit, target, staging);
       const { state } = read;
       const projectId = projectIdOf(state);
-      if (this.entry(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
+      if (this.onThisMachine(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
       const name = cleanRemote(target.url).replace(/\.git$/, "").split(/[/:]/).filter(Boolean).pop() ?? "project";
       const dir = this.folderFor(name);
       fs.renameSync(staging, dir);
@@ -2410,18 +2512,21 @@ export class Storage extends Service implements StorageReader {
    * `snapshotMaxMs` — so writes it lacks are published first, and a folder that
    * cannot take them refuses the rebuild rather than lose them. A cache that
    * lost rows without an op for it is what the rebuild is for: nothing is
-   * published then, and only the window's undo goes.
+   * published then, and only the window's undo goes. One that cannot be opened
+   * has nothing to publish from either; it is kept, and said to be.
    */
-  async rebuild(projectId: string): Promise<StorageStatus> {
+  async rebuild(projectId: string): Promise<RebuildResult> {
     const entry = this.mustEntry(projectId);
     if (!entry.dir || !hasArtifact(entry.dir)) throw new Error("The project's folder holds no snapshot to rebuild from");
     const dir = entry.dir;
     return this.inTurn(projectId, async () => {
       this.refuseMoved(projectId, dir);
-      this.refuseOff(projectId);
+      const pool = this.ctx.db as Db;
+      const readable = this.opens(projectId);
+      this.refuseOffReadable(projectId);
       const folder = this.readFolder(dir, this.verifies(projectId));
       // Our rows past the snapshot's checkpoint for this device are what it does not reflect yet.
-      if (this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0)) {
+      if (readable && this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0)) {
         let why: string | null = null;
         try {
           if (!(await this.writeOut(projectId, "rebuild"))) why = folder.problem?.detail ?? "the folder could not be written";
@@ -2435,34 +2540,146 @@ export class Storage extends Service implements StorageReader {
       const state = readArtifact(dir, { verify: this.verifies(projectId) });
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
-      // What does not travel from here is nowhere else: it outlives the cache, less the rows the folder gave.
-      const { exports: travels } = this.mustEntry(projectId);
-      const published = this.loadPublished(projectId)?.plugins ?? {};
       // It may have gone off while the above was written; from here to the end nothing waits.
-      this.refuseOff(projectId);
+      this.refuseOffReadable(projectId);
+      const before = this.loadPublished(projectId);
+      const staying = this.staying(projectId, state, before);
+      const was = this.mustEntry(projectId).unimported;
+      const unloaded = this.unimportedOf(state);
+      const missing = unloaded.filter((ns) => !was.includes(ns));
+      if (unloaded.length && this.hub.catalog.corrupt) throw new Error(`Tomrade's list of projects could not be read whole and is not being written, so it cannot note that the data of ${unloaded.join(", ")} is still to be read; settle that first, or switch those plugins on`);
+      const old = pool.setAside(projectId);
       this.unwatch(projectId);
-      const pool = this.ctx.db as Db;
-      const registrations = pool.registrations("project");
-      const stays = this.exportable().map((e) => e.namespace).filter((ns) => !travels.includes(ns));
-      const { plugins } = exportState(this.db(projectId), projectId, { registrations: registrations.filter((r) => stays.includes(r.namespace)), exports: stays });
-      for (const [ns, byTable] of Object.entries(plugins)) {
-        for (const [table, rows] of Object.entries(byTable)) byTable[table] = without(rows, published[ns]?.[table]);
+      const unkept = new Set(staying.lost);
+      try {
+        const db = pool.open(projectId);
+        const registrations = pool.registrations("project");
+        importState(db, state, { registrations });
+        for (const [namespace, tables] of Object.entries(staying.plugins)) {
+          try {
+            importPlugins(db, { [namespace]: tables }, registrations, () => "add");
+            // What changed in the folder and was not taken in here yet is newer than the row this cache had.
+            const news = Object.keys(tables).map((table) => [table, without(state.plugins?.[namespace]?.[table] ?? [], before?.plugins?.[namespace]?.[table])]);
+            importPlugins(db, { [namespace]: Object.fromEntries(news) }, registrations, () => "add");
+            // A column the new tables lack is left out by the import.
+            if (Object.entries(tables).some(([table, rows]) => rows[0] && Object.keys(rows[0]).some((c) => !columnsOf(db, table).includes(c)))) unkept.add(namespace);
+          } catch (error) {
+            unkept.add(namespace);
+            this.warn(projectId, error);
+          }
+        }
+        // Every machine's log, this one's included: history comes back without snapshots, as evidence.
+        for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
+        this.savePublished(projectId, state);
+        // What the folders it left last held in common with it, for when one is chosen again.
+        const left = old.dir && path.join(old.dir, LEFT_DIR);
+        if (left && fs.existsSync(left)) fs.cpSync(left, path.join(path.dirname(this.publishedDir(projectId)!), LEFT_DIR), { recursive: true });
+        // Before the new cache counts: were it said only after, a stop in between would publish an unloaded plugin's empty tables over the folder's.
+        if (missing.length) this.hub.catalog.patchProject(projectId, { unimported: [...was, ...missing].sort() });
+        old.commit();
+      } catch (error) {
+        try {
+          if (missing.length) this.hub.catalog.patchProject(projectId, { unimported: was });
+        } catch (failed) {
+          this.warn(projectId, failed); // taken in once more than needed, then
+        }
+        try {
+          old.restore();
+          this.watch(projectId);
+        } catch (failed) {
+          // It comes back on the next start; what went wrong first is what to say.
+          this.warn(projectId, failed);
+        }
+        throw error;
       }
-      pool.remove(projectId);
-      const db = pool.open(projectId);
-      importState(db, state, { registrations });
-      importPlugins(db, plugins, registrations, () => "add");
-      // Every machine's log, this one's included: history comes back without snapshots, as evidence.
-      for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
-      this.savePublished(projectId, state);
-      const last = db.prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
-      this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: last.m ?? 0, unimported: this.unimportedOf(state) });
+      try {
+        this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), ...this.settled(this.mustEntry(projectId), state.manifest, () => before?.manifest ?? null) });
+      } catch (error) {
+        // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
+        this.warn(projectId, error);
+      }
+      const partly = unkept.size > 0 || !readable;
+      const at = old.finish(partly);
       this.watch(projectId);
       this.home.emit("storage/imported", projectId);
       this.home.emit("projects/changed", projectId);
       this.notify(projectId);
-      return this.statusFor(projectId);
+      const status = await this.statusFor(projectId);
+      return partly ? { ...status, unkept: { plugins: [...unkept].sort(), at, ...(readable ? {} : { unread: true as const }) } } : status;
     });
+  }
+
+  /**
+   * Whether the project's cache is open; one that could not be before is tried once more. False when the file itself is
+   * broken. Anything else in the way (no access, no room) may pass, so it is thrown rather than the cache given up.
+   */
+  private opens(projectId: string): boolean {
+    const pool = this.ctx.db as Db;
+    if (pool.has(projectId)) return true;
+    try {
+      pool.open(projectId);
+      return true;
+    } catch (error) {
+      if (!isBroken(error)) throw error;
+      this.warn(projectId, error);
+      return false;
+    }
+  }
+
+  /** As `refuseOff`; a cache that is broken cannot say what a plugin that is off has in it, and a rebuild keeps that one. */
+  private refuseOffReadable(projectId: string): void {
+    if (!(this.ctx.db as Db).has(projectId)) return;
+    try {
+      this.refuseOff(projectId);
+    } catch (error) {
+      if (!isBroken(error)) throw error;
+      this.warn(projectId, error);
+    }
+  }
+
+  /**
+   * Plugin data only this cache holds, for a rebuild to put back: what is not ticked here, less the rows the folder gave
+   * (`published`) and still has the table of, and what is ticked but not in the folder. Each table is read on its own, since the cache may be
+   * damaged; `lost` names the plugins with rows that cannot be read, or that are switched off, so nothing here knows
+   * their tables. All of them when the cache is not open.
+   */
+  private staying(projectId: string, state: ProjectState, published: ProjectState | null): { plugins: Record<string, Record<string, Record<string, unknown>[]>>; lost: string[] } {
+    const pool = this.ctx.db as Db;
+    const registrations = pool.registrations("project");
+    const plugins: Record<string, Record<string, Record<string, unknown>[]>> = {};
+    const listed = listOf(state.manifest);
+    const ticked = this.mustEntry(projectId).exports;
+    const exports = this.exportable().map((e) => e.namespace).filter((ns) => !ticked.includes(ns) || !listed.includes(ns));
+    if (!pool.has(projectId)) return { plugins, lost: exports };
+    const db = this.db(projectId);
+    const lost = new Set<string>();
+    for (const part of stateParts(db, projectId, { registrations, exports })) {
+      if (!part.namespace || !exports.includes(part.namespace)) continue;
+      const there = state.plugins?.[part.namespace]?.[part.table];
+      if (there && ticked.includes(part.namespace)) continue;
+      try {
+        const rows = readPart(db, projectId, part).map((r) => r.row);
+        (plugins[part.namespace] ??= {})[part.table] = !there ? rows : without(rows, published?.plugins?.[part.namespace]?.[part.table]);
+      } catch {
+        lost.add(part.namespace);
+      }
+    }
+    try {
+      const known = new Set(registrations.map((r) => r.namespace));
+      const namespaces = (db.prepare("SELECT namespace FROM plugin_migrations").all() as { namespace: string }[]).map((r) => r.namespace).sort((x, y) => y.length - x.length);
+      for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin\\_%' ESCAPE '\\'").all() as { name: string }[]) {
+        const owner = namespaces.find((n) => name.startsWith(`plugin_${n}_`));
+        if (!owner || known.has(owner) || lost.has(owner) || (state.plugins?.[owner]?.[name] && ticked.includes(owner) && listed.includes(owner))) continue;
+        try {
+          if (db.prepare(`SELECT 1 FROM "${name}" LIMIT 1`).get()) lost.add(owner);
+        } catch {
+          lost.add(owner);
+        }
+      }
+    } catch (error) {
+      this.warn(projectId, error);
+    }
+    return { plugins, lost: [...lost] };
   }
 
   // ── restoring ────────────────────────────────────────────────────────────────
@@ -2806,9 +3023,10 @@ export class Storage extends Service implements StorageReader {
     return merged;
   }
 
+  /** What the Hub names, as far as this machine can act on it. */
   hubManifest(): HubManifest | null {
-    if (this.hubBackend) return this.hubBackend.read();
-    return this.hub.dir ? this.readHub(this.hub.dir).manifest : null;
+    const manifest = this.hubBackend ? this.hubBackend.read() : this.hub.dir ? this.readHub(this.hub.dir).manifest : null;
+    return manifest && { ...manifest, projects: usableProjects(manifest.projects) };
   }
 
   async hubInfo(): Promise<{ dir: string | null; remote: RemoteRef | null; status: StorageStatus; manifest: HubManifest | null; attachable: string[] }> {
@@ -2925,12 +3143,11 @@ export class Storage extends Service implements StorageReader {
     const oursText = await g.show("HEAD", HUB_MANIFEST);
     await this.runGit(["merge", "-q", "--no-commit", "--allow-unrelated-histories", `origin/${branch}`], { cwd: dir, ok: true });
     const conflicted = (await this.runGit(["diff", "--name-only", "--diff-filter=U"], { cwd: dir, ok: true })).stdout.split("\n").filter(Boolean);
-    const ours = oursText ? (JSON.parse(oursText) as HubManifest) : null;
+    const ours = () => (oursText ? parseHubManifest(oursText) : emptyHub());
     for (const file of conflicted) {
       const full = path.join(dir, file);
       if (file === HUB_MANIFEST) {
-        const theirs = theirManifestText ? (JSON.parse(theirManifestText) as HubManifest) : emptyHub();
-        writeHubManifest(dir, mergeHubManifests(ours ?? emptyHub(), theirs));
+        writeHubManifest(dir, mergeHubManifests(ours(), theirManifestText ? parseHubManifest(theirManifestText) : emptyHub()));
       } else if (file === "settings.json") {
         await this.runGit(["checkout", "--ours", "--", file], { cwd: dir, ok: true });
       } else {

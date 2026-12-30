@@ -542,13 +542,43 @@ describe("a rebuild", () => {
     expect(b.said()).toEqual(["a1, edited there", "b1"]);
   });
 
+  const ticked = (state: ProjectState, ns: string, on: boolean) => {
+    state.manifest.exports = [...(state.manifest.exports ?? []).filter((each) => each !== ns), ...(on ? [ns] : [])].sort();
+    state.manifest.ticks = { ...state.manifest.ticks, [ns]: { on, at: Date.now() + 60_000 } };
+  };
+
+  it("keeps this machine's rows when others stopped sharing them and that was not read here yet", async () => {
+    const a = await owner();
+    const { talk } = readArtifact(a.dir())!.plugins;
+    await a.tick("notes");
+    edit(a.dir(), (state) => (ticked(state, "talk", true), (state.plugins.talk = talk!)));
+    await a.storage.refresh(a.id);
+    expect(a.storage.entry(a.id)).toMatchObject({ awaiting: ["talk"] });
+    edit(a.dir(), (state) => (ticked(state, "talk", false), delete state.plugins.talk));
+    await a.storage.rebuild(a.id);
+    expect(a.said()).toEqual(["a1"]);
+  });
+
+  it("does not put an older row over what others changed since", async () => {
+    const a = await owner();
+    await a.tick("talk");
+    edit(a.dir(), (state) => (ticked(state, "notes", true), (state.plugins.notes = { plugin_notes_pages: [{ id: "p1", project_id: a.id, body: "p1, edited there" }] })));
+    await a.storage.rebuild(a.id);
+    expect(a.noted()).toEqual(["p1, edited there"]);
+    await a.storage.publish(a.id);
+    expect(inFolder(a.dir(), "notes")).toEqual(["p1, edited there"]);
+  });
+
   it("keeps what is unticked, and waits for a plugin that is off", async () => {
     const a = await owner();
     await a.tick("notes");
     a.say("a2");
     await a.unload(talkPlugin);
     await expect(a.storage.rebuild(a.id)).rejects.toThrow(/talk/);
+    // Said before a repository is made for the project, not once it is there.
+    expect((await a.storage.setupCheck(a.id)).refused).toMatch(/talk/);
     await a.load(talkPlugin);
+    expect((await a.storage.setupCheck(a.id)).refused).toBeNull();
     await a.storage.rebuild(a.id);
     expect(a.said()).toEqual(["a1", "a2"]);
   });

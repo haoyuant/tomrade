@@ -42,6 +42,7 @@ import { plugins } from "./plugins";
 import { mcpServers } from "./mcpServers";
 import { imSettings } from "./imSettings";
 import { petProfiles } from "./petProfiles";
+import { places } from "./places";
 import { pluginsPanel } from "./pluginsPanel";
 import { projectSettingsDialog } from "./projectSettingsDialog";
 import { projectsScreen } from "./projectsScreen";
@@ -104,6 +105,7 @@ export const en = {
   templates: templates.en,
   playbooks: playbooks.en,
   diff: diff.en,
+  places: places.en,
   pluginsPanel: pluginsPanel.en,
   plugins: plugins.en,
   mcpServers: mcpServers.en,
@@ -198,6 +200,7 @@ export const zh: typeof en = {
   templates: templates.zh,
   playbooks: playbooks.zh,
   diff: diff.zh,
+  places: places.zh,
   pluginsPanel: pluginsPanel.zh,
   plugins: plugins.zh,
   mcpServers: mcpServers.zh,

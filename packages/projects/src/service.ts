@@ -83,13 +83,18 @@ export class Projects extends Service implements ProjectsReader {
   [Service.init]() {
     this.adoptLegacy();
     for (const entry of this.hub.catalog.projects()) {
-      if (isProjectId(entry.id)) {
-        this.db.open(entry.id);
+      if (!isProjectId(entry.id)) {
+        // Registered before ids were checked. Its folder stays, and so does whatever is where the id points.
+        this.home.logger.warn(`projects: took ${JSON.stringify(entry.name)} off the list: ${refusedId(entry.id)}`);
+        this.hub.catalog.removeProject(entry.id);
         continue;
       }
-      // Registered before ids were checked. Its folder stays, and so does whatever is where the id points.
-      this.home.logger.warn(`projects: took ${JSON.stringify(entry.name)} off the list: ${refusedId(entry.id)}`);
-      this.hub.catalog.removeProject(entry.id);
+      try {
+        this.db.open(entry.id);
+      } catch (error) {
+        // One cache that cannot be opened must not keep the other projects shut.
+        this.home.logger.error(`the cache of ${entry.id} cannot be opened: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
     if (!this.hub.catalog.projects().length && this.config.firstRun !== "none") this.ensureDefault();
 

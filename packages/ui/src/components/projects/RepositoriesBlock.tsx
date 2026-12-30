@@ -3,8 +3,7 @@ import type { MergePolicy, RemoteFailure, RepoStateView } from "@tomradex/code-l
 import type { Board, Repo } from "@tomradex/domain";
 import type { CheckoutView, FolderRepo } from "@tomradex/repos";
 import { Icon } from "~/components/icons";
-import { Eyebrow } from "~/components/ui/atoms";
-import { splitMergeChecks, useAllowMerge, useGhStatus, useGithubCredential, useGithubCredentialAccount, useMergeChecks, useRecheckRemote, useRemoteIdentity, useRepoStates, useSetRepoPolicy, type ReadMergeCheck } from "~/lib/codeLink";
+import { splitMergeChecks, useAllowMerge, useGhStatus, useGithubCredential, useGithubCredentialAccount, useMergeChecks, useRecheckRemote, useRemoteIdentity, useRepoStates, useRepositoryConnection, useSetRepoPolicy, type ReadMergeCheck } from "~/lib/codeLink";
 import { intlTag, useI18n, type MessageKey } from "~/lib/i18n";
 import { normalizeRemote } from "~/lib/remotes";
 import {
@@ -28,6 +27,7 @@ import { useToast } from "~/lib/toast";
 import { AgentConnection } from "./AgentConnection";
 import { RepoWorktrees } from "./RepoWorktrees";
 import { AccountSettingsLink, ConnectionPanel, message } from "./destination";
+import { PlaceMore, PlaceSide } from "./PlaceParts";
 import { InlineEdit } from "~/components/ui/InlineEdit";
 import { isCommitKey } from "~/lib/keys";
 
@@ -106,7 +106,6 @@ export function RepositoriesBlock({ projectId }: { projectId: string }) {
 
   return (
     <div className="repos-block project-settings-copy" id="psRepos">
-      <Eyebrow>{t("repositories.label")}</Eyebrow>
       <p className="meta-txt dense">
         {t("repositories.note")}
       </p>
@@ -157,6 +156,10 @@ function RepoRow({ repo, projectId, boards, checkout, remoteState }: { repo: Rep
   const { t } = useI18n();
   const toast = useToast();
   const [confirming, setConfirming] = useState(false);
+  // Connecting an agent is the next step for a repository without one, so it starts unfolded; read once, or connecting would fold away its own result.
+  const connection = useRepositoryConnection(projectId, repo.id).data;
+  const [openMore, setOpenMore] = useState<boolean>();
+  if (openMore === undefined && connection) setOpenMore(connection.state === "unconnected" || connection.state === "pending" || connection.state === "other-instance");
   // The backend refuses while a workstream stands on it; the confirm says the same before asking.
   const using = boards.filter((b) => b.repoId === repo.id);
   const update = useUpdateRepo(projectId);
@@ -220,7 +223,6 @@ function RepoRow({ repo, projectId, boards, checkout, remoteState }: { repo: Rep
   return (
     <div className="panel repo-row project-settings-copy" data-repo={repo.id} style={{ padding: "var(--space-3)" }}>
       <div className="row" style={{ gap: "var(--space-2)", alignItems: "center" }}>
-        <Icon name="i-plug" size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
         <span className="repo-name" style={{ fontFamily: "var(--font-display)", fontSize: 14, flexShrink: 0 }}>
           {repo.name}
         </span>
@@ -291,135 +293,143 @@ function RepoRow({ repo, projectId, boards, checkout, remoteState }: { repo: Rep
         })}
       </div>
       {!boards.some((b) => b.repoId === repo.id) && <p className="meta-txt dense repo-used">{t("repositories.workstreamsHint")}</p>}
-      {checkout?.checkout && remoteState && (
-        <div className="cfg-row repo-remote-state" style={{ marginTop: 0 }} title={remoteState.remoteDetail ?? undefined}>
-          <Icon
-            name={remoteState.remote === "ok" ? "i-check" : remoteState.remote === "unreachable" ? "i-warn" : remoteState.remote === "none" ? "i-folder" : "i-clock"}
-            size={14}
-            style={{ color: remoteState.remote === "unreachable" ? "var(--danger)" : remoteState.remote === "ok" ? "var(--accent)" : "var(--meta)" }}
-          />
-          <span className="repo-remote-copy">
-            <span className="cfg-name">
-              {remoteState.remote === "ok"
-                ? t("repositories.remoteOk")
-                : remoteState.remote === "unreachable"
-                  ? t("repositories.remoteUnreachable")
-                  : remoteState.remote === "none"
-                    ? t("repositories.remoteNone")
-                    : t("repositories.remoteUnknown")}
-            </span>
-            {remoteState.remoteDetail && <span className="meta-txt num repo-remote-detail">{remoteState.remoteDetail}</span>}
-            {remoteState.remote === "none" && <span className="meta-txt repo-remote-detail">{t("repositories.remoteNoneNote", { branch: repo.defaultBranch })}</span>}
+      <PlaceSide side="here">
+        <div className="cfg-row repo-checkout" style={{ marginTop: 0 }}>
+          <Icon name={checkout?.checkout && !checkout.problem ? "i-check" : "i-warn"} size={14} style={{ color: checkout?.checkout && !checkout.problem ? "var(--accent)" : "var(--danger)" }} />
+          <span className="cfg-name num" data-testid="repo-checkout-path" style={{ fontFamily: "var(--font-mono)", fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={checkout?.checkout ?? ""}>
+            {!checkout?.checkout
+              ? t("repositories.notSet")
+              : checkout.problem
+                ? t(checkout.problem === "missing" ? "repositories.checkoutMissing" : "repositories.checkoutNotGit", { dir: checkout.checkout })
+                : checkout.checkout}
           </span>
+          <button type="button" className="btn btn-ghost repo-choose" disabled={busy || picking} onClick={() => void choose()}>
+            {picking ? t("repositories.choosing") : t("repositories.choose")}
+          </button>
+          {checkout?.checkout && (
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => clearCheckout.mutate(repo.remote, { onError: fail })}>
+              {t("repositories.clear")}
+            </button>
+          )}
         </div>
-      )}
-      {checkout?.checkout && identity.data?.host && (
-        <p className="meta-txt dense repo-identity" title={identity.data.host}>
-          {identity.data.login
-            ? t("repositories.remoteIdentity", { login: identity.data.login })
-            : identity.data.tomrade
-              ? t("repositories.tomradeAccountMissing")
-              : t("repositories.noCredential", { host: identity.data.host })}
-        </p>
-      )}
-      {checkout?.checkout && identity.data?.host && !identity.data.login && identity.data.tomrade && <AccountSettingsLink className="btn btn-secondary" />}
-      {checkout?.checkout && remoteState?.remote === "unreachable" && (
-        <div className="stack-2 repo-remote-fix" data-testid="repo-remote-fix">
-          <p className="meta-txt dense">{t(CAUSE_KEY[remoteState.remoteCause ?? "unknown"])}</p>
-          <div className="row">
-            <button
-              type="button"
-              className="btn btn-secondary repo-recheck"
-              disabled={busy}
-              onClick={() => recheck.mutate(repo.id, { onSuccess: (state) => toast({ body: t(state.remote === "ok" ? "repositories.recheckOk" : "repositories.recheckStill") }), onError: fail })}
-            >
-              {recheck.isPending ? t("repositories.rechecking") : t("repositories.recheck")}
+        {(!checkout?.checkout || checkout.problem) && cloneTarget && (
+          <div className="cfg-row repo-clone-offer" style={{ marginTop: 0 }}>
+            <Icon name="i-folder" size={14} style={{ color: "var(--meta)" }} />
+            <span className="repo-remote-copy">
+              <span className="cfg-name">{cloneTarget.origin ? t("repositories.cloneOfferOther", { name: repo.name, origin: cloneTarget.origin }) : t("repositories.cloneOffer", { name: repo.name })}</span>
+              <span className="meta-txt num repo-clone-target" title={cloneTarget.dir}>{cloneTarget.dir}</span>
+            </span>
+            <button type="button" className="btn btn-secondary repo-clone" disabled={busy} onClick={cloneNow}>
+              {clone.isPending ? t("repositories.cloning") : t("repositories.cloneIntoFolder")}
             </button>
           </div>
-          {remoteState.remoteCause === "credentials" && !account.data && github?.connection && <ConnectionPanel provider={github} />}
-        </div>
-      )}
-      {checkout?.checkout && remoteState?.remote === "unreachable" && account.data && (
-        <button
-          type="button"
-          className="btn btn-secondary repo-use-credential"
-          disabled={busy}
-          onClick={() => useCredential.mutate(repo.id, {
-            onSuccess: (state) => toast({ body: t(state.remote === "ok" ? "repositories.credentialConnected" : "repositories.credentialStillUnreachable") }),
-            onError: fail
-          })}
-        >
-          {useCredential.isPending ? t("repositories.credentialChecking") : t("repositories.useGithubCredential", { account: account.data })}
-        </button>
-      )}
-      <div className="cfg-row repo-checkout" style={{ marginTop: 0 }}>
-        <Icon name={checkout?.checkout && !checkout.problem ? "i-check" : "i-warn"} size={14} style={{ color: checkout?.checkout && !checkout.problem ? "var(--accent)" : "var(--danger)" }} />
-        <span className="cfg-name num" data-testid="repo-checkout-path" style={{ fontFamily: "var(--font-mono)", fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={checkout?.checkout ?? ""}>
-          {!checkout?.checkout
-            ? t("repositories.notSet")
-            : checkout.problem
-              ? t(checkout.problem === "missing" ? "repositories.checkoutMissing" : "repositories.checkoutNotGit", { dir: checkout.checkout })
-              : checkout.checkout}
-        </span>
-        <button type="button" className="btn btn-ghost repo-choose" disabled={busy || picking} onClick={() => void choose()}>
-          {picking ? t("repositories.choosing") : t("repositories.choose")}
-        </button>
-        {checkout?.checkout && (
-          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => clearCheckout.mutate(repo.remote, { onError: fail })}>
-            {t("repositories.clear")}
-          </button>
         )}
-      </div>
-      {(!checkout?.checkout || checkout.problem) && cloneTarget && (
-        <div className="cfg-row repo-clone-offer" style={{ marginTop: 0 }}>
-          <Icon name="i-folder" size={14} style={{ color: "var(--meta)" }} />
-          <span className="repo-remote-copy">
-            <span className="cfg-name">{cloneTarget.origin ? t("repositories.cloneOfferOther", { name: repo.name, origin: cloneTarget.origin }) : t("repositories.cloneOffer", { name: repo.name })}</span>
-            <span className="meta-txt num repo-clone-target" title={cloneTarget.dir}>{cloneTarget.dir}</span>
-          </span>
-          <button type="button" className="btn btn-secondary repo-clone" disabled={busy} onClick={cloneNow}>
-            {clone.isPending ? t("repositories.cloning") : t("repositories.cloneIntoFolder")}
-          </button>
-        </div>
-      )}
-      {checkout?.checkout && (
-        <div className="cfg-row" style={{ marginTop: 0 }}>
-          <Icon name="i-pen" size={14} style={{ color: checkout.runInCheckout ? "var(--accent)" : "var(--meta)" }} />
-          <span className="cfg-name">{t("repositories.runInCheckout")}</span>
-          <button
-            type="button"
-            className="switch repo-run-in"
-            role="switch"
-            aria-checked={checkout.runInCheckout}
-            aria-label={t("repositories.runInCheckout")}
-            disabled={busy}
-            onClick={() => setRun.mutate({ remote: repo.remote, on: !checkout.runInCheckout }, { onError: fail })}
-          />
-        </div>
-      )}
-      {checkout?.checkout && <p className="meta-txt dense">{t("repositories.runInCheckoutNote")}</p>}
-      {checkout?.checkout && remoteState?.remote !== "none" && (
-        <>
-          <div className="cfg-row" style={{ marginTop: 0 }}>
-            <Icon name="i-sync" size={14} style={{ color: checkout.pullDefault ? "var(--accent)" : "var(--meta)" }} />
-            <span className="cfg-name">{t("repositories.pullDefault", { branch: repo.defaultBranch })}</span>
+      </PlaceSide>
+      {checkout?.checkout && (remoteState || identity.data?.host) && (
+        <PlaceSide side="remote">
+          {remoteState && (
+            <div className="cfg-row repo-remote-state" style={{ marginTop: 0 }} title={remoteState.remoteDetail ?? undefined}>
+              <Icon
+                name={remoteState.remote === "ok" ? "i-check" : remoteState.remote === "unreachable" ? "i-warn" : remoteState.remote === "none" ? "i-folder" : "i-clock"}
+                size={14}
+                style={{ color: remoteState.remote === "unreachable" ? "var(--danger)" : remoteState.remote === "ok" ? "var(--accent)" : "var(--meta)" }}
+              />
+              <span className="repo-remote-copy">
+                <span className="cfg-name">
+                  {remoteState.remote === "ok"
+                    ? t("repositories.remoteOk")
+                    : remoteState.remote === "unreachable"
+                      ? t("repositories.remoteUnreachable")
+                      : remoteState.remote === "none"
+                        ? t("repositories.remoteNone")
+                        : t("repositories.remoteUnknown")}
+                </span>
+                {remoteState.remoteDetail && <span className="meta-txt num repo-remote-detail">{remoteState.remoteDetail}</span>}
+                {remoteState.remote === "none" && <span className="meta-txt repo-remote-detail">{t("repositories.remoteNoneNote", { branch: repo.defaultBranch })}</span>}
+              </span>
+            </div>
+          )}
+          {identity.data?.host && (
+            <p className="meta-txt dense repo-identity" title={identity.data.host}>
+              {identity.data.login
+                ? t("repositories.remoteIdentity", { login: identity.data.login })
+                : identity.data.tomrade
+                  ? t("repositories.tomradeAccountMissing")
+                  : t("repositories.noCredential", { host: identity.data.host })}
+            </p>
+          )}
+          {identity.data?.host && !identity.data.login && identity.data.tomrade && <AccountSettingsLink className="btn btn-secondary" />}
+          {remoteState?.remote === "unreachable" && (
+            <div className="stack-2 repo-remote-fix" data-testid="repo-remote-fix">
+              <p className="meta-txt dense">{t(CAUSE_KEY[remoteState.remoteCause ?? "unknown"])}</p>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-secondary repo-recheck"
+                  disabled={busy}
+                  onClick={() => recheck.mutate(repo.id, { onSuccess: (state) => toast({ body: t(state.remote === "ok" ? "repositories.recheckOk" : "repositories.recheckStill") }), onError: fail })}
+                >
+                  {recheck.isPending ? t("repositories.rechecking") : t("repositories.recheck")}
+                </button>
+              </div>
+              {remoteState.remoteCause === "credentials" && !account.data && github?.connection && <ConnectionPanel provider={github} />}
+            </div>
+          )}
+          {remoteState?.remote === "unreachable" && account.data && (
             <button
               type="button"
-              className="switch repo-pull-default"
-              role="switch"
-              aria-checked={checkout.pullDefault}
-              aria-label={t("repositories.pullDefault", { branch: repo.defaultBranch })}
+              className="btn btn-secondary repo-use-credential"
               disabled={busy}
-              onClick={() => setPull.mutate({ remote: repo.remote, on: !checkout.pullDefault }, { onError: fail })}
+              onClick={() => useCredential.mutate(repo.id, {
+                onSuccess: (state) => toast({ body: t(state.remote === "ok" ? "repositories.credentialConnected" : "repositories.credentialStillUnreachable") }),
+                onError: fail
+              })}
+            >
+              {useCredential.isPending ? t("repositories.credentialChecking") : t("repositories.useGithubCredential", { account: account.data })}
+            </button>
+          )}
+        </PlaceSide>
+      )}
+      <PlaceMore kind="code" open={openMore}>
+        <AgentConnection projectId={projectId} repoId={repo.id} />
+        {checkout?.checkout && (
+          <div className="cfg-row" style={{ marginTop: 0 }}>
+            <Icon name="i-pen" size={14} style={{ color: checkout.runInCheckout ? "var(--accent)" : "var(--meta)" }} />
+            <span className="cfg-name">{t("repositories.runInCheckout")}</span>
+            <button
+              type="button"
+              className="switch repo-run-in"
+              role="switch"
+              aria-checked={checkout.runInCheckout}
+              aria-label={t("repositories.runInCheckout")}
+              disabled={busy}
+              onClick={() => setRun.mutate({ remote: repo.remote, on: !checkout.runInCheckout }, { onError: fail })}
             />
           </div>
-          <p className="meta-txt dense">{t("repositories.pullDefaultNote", { branch: repo.defaultBranch })}</p>
-        </>
-      )}
-      {checkout?.checkout && <RepoWorktrees projectId={projectId} repoId={repo.id} />}
-      <AgentConnection projectId={projectId} repoId={repo.id} />
-      <AgentMerge projectId={projectId} repoId={repo.id} policy={remoteState?.mergePolicy ?? "human"} local={remoteState?.remote === "none"} />
-      <GhHint enabled={remoteState?.remote !== "none"} />
+        )}
+        {checkout?.checkout && <p className="meta-txt dense">{t("repositories.runInCheckoutNote")}</p>}
+        {checkout?.checkout && remoteState?.remote !== "none" && (
+          <>
+            <div className="cfg-row" style={{ marginTop: 0 }}>
+              <Icon name="i-sync" size={14} style={{ color: checkout.pullDefault ? "var(--accent)" : "var(--meta)" }} />
+              <span className="cfg-name">{t("repositories.pullDefault", { branch: repo.defaultBranch })}</span>
+              <button
+                type="button"
+                className="switch repo-pull-default"
+                role="switch"
+                aria-checked={checkout.pullDefault}
+                aria-label={t("repositories.pullDefault", { branch: repo.defaultBranch })}
+                disabled={busy}
+                onClick={() => setPull.mutate({ remote: repo.remote, on: !checkout.pullDefault }, { onError: fail })}
+              />
+            </div>
+            <p className="meta-txt dense">{t("repositories.pullDefaultNote", { branch: repo.defaultBranch })}</p>
+          </>
+        )}
+        {checkout?.checkout && <RepoWorktrees projectId={projectId} repoId={repo.id} />}
+        <AgentMerge projectId={projectId} repoId={repo.id} policy={remoteState?.mergePolicy ?? "human"} local={remoteState?.remote === "none"} />
+        <GhHint enabled={remoteState?.remote !== "none"} />
+      </PlaceMore>
     </div>
   );
 }

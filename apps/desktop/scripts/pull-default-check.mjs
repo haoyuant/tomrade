@@ -1,5 +1,5 @@
 /**
- * Checkout follows the remote: Project settings › Repositories has a switch per checkout, on by default, and while it
+ * Checkout follows the remote: Project settings › Storage & sync has a switch per checkout, on by default, and while it
  * is on a scan's fetch fast-forwards the checkout's default branch; off, the checkout stays where the person left it.
  * A repository with no remote has nothing to follow, and no switch.
  *
@@ -88,7 +88,9 @@ const run = async () => {
 
   await press(`[...document.querySelectorAll('.side-name')].find((n) => n.textContent?.trim() === 'Project settings')?.closest('button,a')`);
   await sleep(600);
-  await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find((b) => b.textContent?.trim() === 'Repositories')`);
+  await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+  await sleep(400);
+  await press(`document.querySelector('[data-place="code"] .places__row')`);
   const toggle = `document.querySelector('[data-repo="${repo.id}"] .repo-pull-default')`;
   const checked = () => $(`${toggle}?.getAttribute('aria-checked') ?? null`);
   check("a checkout with a remote has the switch, named for its default branch, on by default", (await wait(async () => (await checked()) === "true")) && (await $(`${toggle}.getAttribute('aria-label')`)) === "Keep main in my checkout up to date", await checked());
