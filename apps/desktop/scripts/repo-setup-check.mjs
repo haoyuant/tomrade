@@ -115,7 +115,9 @@ const run = async () => {
   await sleep(1200);
   await press(`[...document.querySelectorAll('.side-name')].find((n) => n.textContent?.trim() === 'Project settings')?.closest('button,a')`);
   await sleep(600);
-  await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find((b) => b.textContent?.trim() === 'Repositories')`);
+  await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+  await sleep(400);
+  await press(`document.querySelector('[data-place="code"] .places__row')`);
   await sleep(600);
   const chip = `document.querySelector('[data-repo="${repo.id}"] .repo-workstreams [data-board="${board.id}"]')`;
   check("the repository lists the workstreams, its own ones picked", (await $(`${chip}?.getAttribute('aria-pressed')`)) === "true");

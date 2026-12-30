@@ -168,7 +168,7 @@ const within = (dir: string, inner: string | null): boolean => {
 };
 
 /** `checkout`: where git is asked about it; null for a stray, which no checkout has. */
-type Tree = WorktreeView & { checkout: string | null };
+type Tree = WorktreeView & { checkout: string | null; members?: string[] };
 
 /** A left branch before git is asked what is on it. */
 interface Left {
@@ -221,7 +221,7 @@ export class Worktrees {
 
   /** Every worktree of the project's repositories that Tomrade made on this machine, with what holds each. */
   async list(projectId: string): Promise<WorktreeView[]> {
-    return (await this.trees(projectId)).map(({ checkout: _checkout, ...view }) => view);
+    return (await this.trees(projectId)).map(({ checkout: _checkout, members: _members, ...view }) => view);
   }
 
   /** The finished tickets' branches the project's checkouts still have with no worktree on them, as this machine sees them now. */
@@ -351,6 +351,11 @@ export class Worktrees {
     const stays = (reason: string): WorktreeRemoval => ({ dir: tree.dir, removed: false, reason, branch: null, remoteBranch: null });
     if (tree.hold) return stays(tree.hold);
     if (!tree.checkout && !strays) return stays("git no longer knows this folder: it is removed only on its own row");
+    // what an agent left running in the background there goes with the folder
+    const agent = this.ctx.get("agent");
+    const members = (tree.members ?? []).filter((threadId) => agent?.store.thread(projectId, threadId));
+    if (agent?.activeRuns().some(({ thread }) => members.includes(thread.id))) return stays("busy");
+    for (const threadId of members) agent?.releaseRuntime(projectId, threadId);
     const refused = tree.checkout ? await this.ctx.repos.removeWorktree(tree.checkout, tree.dir, tree.outside) : this.ctx.repos.removeStrayWorktree(tree.dir);
     if (refused) {
       this.ctx.logger.info(`worktree ${tree.dir} stays: ${refused}`);
@@ -560,6 +565,7 @@ export class Worktrees {
             repoId: repo.id,
             dir: found.dir,
             threadId: "",
+            members: inside.flatMap((session) => (session.threadId ? [session.threadId] : [])),
             branch: found.branch,
             owner: tickets.length ? "ticket" : "none",
             tickets: tickets.map(({ updatedAt: _updatedAt, ...ticket }) => ticket),
@@ -593,6 +599,7 @@ export class Worktrees {
           repoId: repo.id,
           dir: found.dir,
           threadId,
+          members: members.map((member) => member.id),
           branch: found.branch,
           owner,
           tickets: tickets.map(({ updatedAt: _updatedAt, ...ticket }) => ticket),

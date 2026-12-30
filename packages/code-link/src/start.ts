@@ -193,7 +193,7 @@ export class Starter {
 
     const board = ctx.boards.get(projectId, item.boardId);
     const onBoard = board ? { board: { id: board.id, name: board.name } } : {};
-    if (!board?.repoId) return { ok: false, gate: "workstream", message: `${board?.name ?? "This workstream"} has no repository yet — link one under Repositories`, ...onBoard };
+    if (!board?.repoId) return { ok: false, gate: "workstream", message: `${board?.name ?? "This workstream"} has no repository yet — link one under Project settings → Storage & sync`, ...onBoard };
     const repo = ctx.repos.get(projectId, board.repoId);
     if (!repo) return { ok: false, gate: "workstream", message: `${board.name} points at a repository this project no longer has`, ...onBoard };
     const onRepo = { ...onBoard, repo: { id: repo.id, name: repo.name }, remote: repo.remote };
@@ -757,9 +757,9 @@ export class Starter {
       case "no-board":
         return { ok: false, gate: "workdir", message: "this conversation belongs to no workstream, so it has no repository to work in", cause: { code: "no-board" }, ...onRepo };
       case "no-board-repo":
-        return { ok: false, gate: "workdir", message: `${name} has no repository yet — link one under Repositories`, cause: { code: "no-board-repo" }, ...onRepo, ...onBoard };
+        return { ok: false, gate: "workdir", message: `${name} has no repository yet — link one under Project settings → Storage & sync`, cause: { code: "no-board-repo" }, ...onRepo, ...onBoard };
       case "unknown-repo":
-        return { ok: false, gate: "workdir", message: `${name} points at repository ${board?.repoId ?? "?"}, which this project no longer has — link it to another under Repositories`, cause: { code: "unknown-repo", ...(board?.repoId ? { repoId: board.repoId } : {}) }, ...onRepo, ...onBoard };
+        return { ok: false, gate: "workdir", message: `${name} points at repository ${board?.repoId ?? "?"}, which this project no longer has — link it to another under Project settings → Storage & sync`, cause: { code: "unknown-repo", ...(board?.repoId ? { repoId: board.repoId } : {}) }, ...onRepo, ...onBoard };
       case "no-hub":
         return { ok: false, gate: "workdir", message: where.problem ?? "no Hub folder is chosen on this machine", cause: { code: "no-hub" }, ...onRepo };
       case "branch-in-use":

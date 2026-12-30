@@ -164,9 +164,11 @@ const run = async () => {
   const sheetBox = `(() => { const r = document.querySelector('.palette.modal').getBoundingClientRect(); return r.width + 'x' + r.height; })()`;
   const SHEET = `[aria-label="Settings"]`;
   const rowFor = (id) => `document.querySelector('${SHEET} .cfg-row[data-id="${id}"]')`;
+  const projectPane = (id) => `document.querySelector('.dlg-nav [data-pane="${id}"]')`;
   const gearFor = (name) =>
     `[...document.querySelectorAll('.proj-cell')].find(c => c.querySelector('.proj-name')?.textContent === '${name}')?.querySelector('.proj-gear')`;
   const allViews = repos.views.listForProject(project.id);
+  const uiId = repos.boards.list(project.id).find((b) => b.name === "UI").id;
   const cardKeys = () => $(`[...document.querySelectorAll('.card .card-id')].map(n => n.textContent).join(',')`);
   // A project left and opened again, for the parts at the end; `home` is where a part begins when the one before it broke off.
   let handoff = null;
@@ -207,6 +209,8 @@ const run = async () => {
     await sleep(400);
   };
   const fieldRow = (label) => `[...document.querySelectorAll('.detail .field-row')].find(r => r.textContent.trim().startsWith('${label}'))`;
+  /* The controls a sheet draws as selects: the built-in ones, then the project's own. */
+  const selects = () => ["Work type", "Status", "Priority", "Parent epic", "Workstream", ...repos.fields.list(project.id).filter((f) => !f.builtin && f.type === "select").map((f) => f.name)].join();
   let boxOnAppearance = null;
   const openSettings = async (pane) => {
     if (!(await $(`!!document.querySelector('${SHEET} .dlg-nav')`))) {
@@ -227,26 +231,39 @@ const run = async () => {
     await sleep(1500);
   };
 
+  const loaded = (ms = 60_000) => new Promise((resolve, reject) => {
+    const late = setTimeout(() => reject(new Error("the page did not load")), ms);
+    win.webContents.once("did-finish-load", () => (clearTimeout(late), resolve()));
+  });
   /** Back to a page nothing is open on: a part that broke off leaves its menus, sheets and drafts behind. */
   const startOver = async () => {
-    if (ctx.settings.get().language === "zh") ctx.settings.set({ ...ctx.settings.get(), language: "en" });
-    await $(`location.hash = '${home ? `#/p/${home}` : "#/"}';true`);
+    await $(`for (const key of ['tomrade.sidebar.open', 'tomrade.ai.open', 'tomrade.ai.width']) localStorage.removeItem(key); location.hash = '${home ? `#/p/${home}` : "#/"}';true`);
     await sleep(300);
+    const back = loaded();
     win.webContents.reload();
-    await new Promise((resolve) => win.webContents.once("did-finish-load", resolve));
-    if (!(await wait(() => $(`!!document.querySelector('.proj, .board-region')`), 200))) throw new Error("the page did not come back");
+    await back;
+    if (!(await wait(() => $(`!!document.querySelector('.proj, .board-region')`), 80))) throw new Error("the page did not come back");
     await sleep(1500);
   };
   /** One part of the run. What throws in it is a failure of that part, and the parts after it still run. */
   const part = async (name, body) => {
     const from = results.length;
+    const settings = ctx.settings.get();
     try {
       await body();
+      if (results.length === from) throw new Error("nothing was checked");
     } catch (err) {
       console.log(`BROKE OFF in ${name}: ${err?.stack ?? err}`);
       check(`${name}: runs to its end`, false);
+      ctx.settings.set(settings);
     }
-    if (results.slice(from).some((r) => !r.pass)) await startOver();
+    if (results.slice(from).every((r) => r.pass)) return;
+    try {
+      await startOver();
+    } catch (err) {
+      console.log(`BROKE OFF after ${name}: ${err?.stack ?? err}`);
+      check(`${name}: the page comes back after it`, false);
+    }
   };
 
   // ── projects home ───────────────────────────────────────────────────
@@ -268,9 +285,9 @@ const run = async () => {
 
   // ── enter the project ───────────────────────────────────────────────
   await part("enter the project", async () => {
+    home = project.id;
     await $(`document.querySelectorAll('.proj')[0].click();true`);
     await sleep(1800);
-    home = project.id;
     check("project route resolves to a view", /\/p\/.+\/v\/.+/.test(await $(`location.hash`)));
     check("sidebar lists every saved view", (await $(`document.querySelectorAll('.side-row.is-view').length`)) === allViews.length);
     check("the project opens on its first view", (await $(`location.hash`)).includes(allViews[0].id));
@@ -310,7 +327,7 @@ const run = async () => {
     check("its toast undoes the create", repos.boards.list(project.id).length === workstreamsBefore);
     check("the view head offers fields", (await $(`!!document.querySelector('.view-head .view-fields-btn')`)) === true);
     check("project settings appear once, pinned below the scrolling body", (await $(`document.querySelectorAll('.side-project-settings').length === 1 && !document.querySelector('.side-scroll .side-project-settings') && document.querySelector('.sidebar').lastElementChild.contains(document.querySelector('.side-project-settings'))`)) === true);
-    check("…bolder and larger than a nav row, with an accessible name", (await $(`(() => { const b = document.querySelector('.side-project-settings'); const row = document.querySelector('.side-row.is-view'); const cs = getComputedStyle(b); return Number(cs.fontWeight) >= 600 && parseFloat(cs.fontSize) > parseFloat(getComputedStyle(row).fontSize) && b.getAttribute('aria-label') === 'Project settings'; })()`)) === true);
+    check("…bolder and larger than a nav row, with an accessible name", (await $(`(() => { const b = document.querySelector('.side-project-settings'); const row = document.querySelector('.side-row.is-view'); const cs = getComputedStyle(b); return Number(cs.fontWeight) >= 600 && parseFloat(cs.fontSize) > parseFloat(getComputedStyle(row).fontSize) && b.getAttribute('aria-label').startsWith('Project settings'); })()`)) === true);
   });
 
   // ── the roster is sortable: a drop writes the view's rank ────────────
@@ -398,7 +415,8 @@ const run = async () => {
     // dnd-kit ignores synthetic events, so this uses trusted OS-level input.
     const keysOnBoard = await cardKeys();
     const dragged = repos.items.list({ projectId: project.id }).find((i) => i.status === "verifying" && keysOnBoard.split(",").includes(i.key));
-    if (dragged) {
+    if (!dragged) throw new Error("no card in Verifying to drag");
+    {
       await showVerifying();
       const box = await $(`(() => {
         const card = [...document.querySelectorAll('.card')].find(n => n.textContent.includes('${dragged.key}'));
@@ -445,7 +463,8 @@ const run = async () => {
       return true;
     };
     const first = repos.items.list({ projectId: project.id }).find((i) => i.status === "verifying" && keysOnBoard.split(",").includes(i.key));
-    if (first && (await dragInto(first.key, "Doing", 40))) {
+    if (!first || !(await dragInto(first.key, "Doing", 40))) throw new Error("no card in Verifying to drag");
+    {
       const second = repos.items.list({ projectId: project.id }).find((i) => i.status === "verifying" && keysOnBoard.split(",").includes(i.key));
       if (second) await dragInto(second.key, "Doing", 200);
       const shown = await columnOrder();
@@ -476,7 +495,8 @@ const run = async () => {
       const viewId = (await $(`location.hash`)).match(/\/v\/([^/?]+)/)?.[1];
       const db = repos.dbFor(project.id);
       const inDoing = repos.items.list({ projectId: project.id }).filter((i) => i.status === "doing" && keysOnBoard.split(",").includes(i.key));
-      if (viewId && inDoing.length >= 3) {
+      if (!viewId || inDoing.length < 3) throw new Error("the column needs three cards");
+      {
         db.prepare("DELETE FROM view_item_rank WHERE view_id = ?").run(viewId);
         for (const item of inDoing) repos.items.update(project.id, item.id, { rank: 0 }, "human");
         await $(`location.reload();true`);
@@ -601,6 +621,11 @@ const run = async () => {
     check("the graph draws a card node per issue still in play", (await $(`document.querySelectorAll('.react-flow__node .card').length`)) === graphOwned.length);
     check("and says how many settled ones it leaves out", settled.length > 0 && (await $(`document.querySelector('.graph-region').textContent`)).includes(`Show ${settled.length} settled`));
     check("the dependencies draw as arrows", (await $(`document.querySelectorAll('.react-flow__edge').length`)) === edgesAmong(graphOwned));
+    await press(`document.querySelector('[data-testid="graph-settled"]')`);
+    await sleep(1000);
+    check("the settled ones can be shown, with their arrows", (await $(`document.querySelectorAll('.react-flow__node .card').length`)) === ownedNow().length && (await $(`document.querySelectorAll('.react-flow__edge').length`)) === edgesAmong(ownedNow()));
+    await press(`document.querySelector('[data-testid="graph-settled"]')`);
+    await sleep(1000);
     check("fitting the graph keeps cards readable", (await $(`new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a`)) >= 0.649);
     check("every edge is drawn in a colour the theme defines", (await $(`[...document.querySelectorAll('.react-flow__edge-path')].every((p) => { const c = getComputedStyle(p).stroke; return c && c !== 'none' && !c.startsWith('rgba(0, 0, 0, 0)'); })`)) === true);
 
@@ -700,7 +725,7 @@ const run = async () => {
     check("the activity ledger reads the oplog", (await $(`document.querySelectorAll('.detail .ledger-row').length`)) > 0);
     check("the detail says History, not oplog, and keeps the version number out of the fields", (await $(`(() => { const d = document.querySelector('.detail'); return !/oplog/i.test(d.innerText) && ![...d.querySelectorAll('.field-row dt')].some(n => n.textContent === 'Version'); })()`)) === true);
     check("writers are named in words, not author ids", (await $(`!/\\b(human|ai:[a-z-]+)\\b/.test(document.querySelector('.detail .ledger').innerText + ' ' + document.querySelector('.statusbar').innerText)`)) === true);
-    check("the writable fields render as controls", (await $(`[...document.querySelectorAll('.detail .field-select__control')].map(n => n.getAttribute('aria-label')).join()`)).startsWith("Work type,Status,Priority,Parent epic,Workstream"));
+    check("the writable fields render as controls", (await $(`[...document.querySelectorAll('.detail .field-select__control')].map(n => n.getAttribute('aria-label')).join()`)) === selects());
     await shot("09-detail-docked");
   });
 
@@ -1018,7 +1043,7 @@ const run = async () => {
     await press(`document.querySelector('button.fld-row[data-field="board"]')`);
     await sleep(600);
     check("the Workstream row opens the workstream editor", (await $(`document.querySelectorAll('.fld-editor[data-editor="workstream"] .fld-ws').length`)) === repos.boards.list(project.id).length);
-    const ui = repos.boards.list(project.id).find((b) => b.name === "UI");
+    const ui = repos.boards.list(project.id).find((b) => b.id === uiId);
     check(
       "a workstream row offers the project's repositories",
       (await $(`[...document.querySelectorAll('.fld-ws[data-board="${ui.id}"] select[aria-label^="Repository of"] option')].map(o => o.textContent).join('|')`)) === `No repository|${sampleRepo.name}|Choose a folder…`
@@ -1090,8 +1115,10 @@ const run = async () => {
   await part("project settings: the repositories its workstreams stand for", async () => {
     await press(`document.querySelector('.side-project-settings')`);
     await sleep(900);
-    // Settings open on Overview; Repositories is a pane of its own.
-    await press(`[...document.querySelectorAll('.project-settings-split .dlg-nav .side-row')].find((b) => (b.textContent ?? '').includes('Repositories'))`);
+    // Settings open on Overview; the code is a row of Storage & sync.
+    await press(projectPane("storage"));
+    await sleep(400);
+    await press(`document.querySelector('[data-place="code"] .places__row')`);
     await sleep(600);
     check("project settings list the project's repositories", (await $(`document.querySelectorAll('#psRepos .repo-row').length`)) === 1);
     check("a repository is named by its remote", (await $(`document.querySelector('#psRepos .repo-remote')?.textContent`)) === sampleRepo.remote);
@@ -1119,9 +1146,12 @@ const run = async () => {
     execSync(`git init -q -b main && git -c user.email=dev@localhost -c user.name=Dev commit -q --allow-empty -m start`, { cwd: localDir, stdio: "ignore" });
     const showOpenDialog = dialog.showOpenDialog;
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [localDir] });
-    check("a folder can be chosen as a repository", await press(`document.querySelector('#psRepos .repos-add-folder')`));
-    await sleep(1200);
-    dialog.showOpenDialog = showOpenDialog;
+    try {
+      check("a folder can be chosen as a repository", await press(`document.querySelector('#psRepos .repos-add-folder')`));
+      await sleep(1200);
+    } finally {
+      dialog.showOpenDialog = showOpenDialog;
+    }
     const localRepo = ctx.repos.list(project.id).find((r) => r.remote === localDir);
     check("a folder with no remote is added by its path, its checkout already set", !!localRepo && ctx.repos.checkout(localDir).checkout === localDir);
     // Its scan follows any pass already running, so wait for the state rather than call one.
@@ -1197,9 +1227,8 @@ const run = async () => {
     await sleep(600);
     check("choosing a menu row swaps the pane", (await $(`document.querySelector('.dlg-body .sec-title')?.textContent`)) === "Web search");
     check("and takes the pane it replaced out of the body", (await $(`!!document.querySelector('.mode-grid')`)) === false);
-    // the tallest pane and the shortest one leave the sheet exactly the same size
     check("the sheet keeps its frame across panes", (await $(sheetBox)) === boxOnAppearance);
-    await checkCentred("settings on its shortest pane");
+    await checkCentred("settings on another pane");
   });
 
   // ── language ─────────────────────────────────────────────────────────
@@ -1322,7 +1351,6 @@ const run = async () => {
       })()`);
     const fixture = path.join(__dirname, "../../../packages/mcp-client/tests/fixtures/stdio-server.mjs");
     await openSettings("Tools");
-    // Agent access heads the pane; the servers Tomrade reaches follow it.
     check("MCP servers close the Tools pane, below agent access", (await $(`[...document.querySelectorAll('.dlg-body .sec-title')].map((n) => n.textContent).join('|')`)).endsWith("|Agent access|MCP servers"));
     check("with nothing connected it says how to start", (await $(`!!document.querySelector('[data-testid="mcp-add"]') && !!document.querySelector('[data-testid="mcp-import-open"]')`)) === true);
     await press(`document.querySelector('[data-testid="mcp-import-open"]')`);
@@ -1420,14 +1448,14 @@ const run = async () => {
     check("the embedded pet stage sits immediately above the composer", (await $(`document.querySelector('.ai-foot > .pet-stage + .ai-composer') !== null`)) === true);
     check("the embedded pet exposes its task state", (await $(`document.querySelector('.pet-stage')?.dataset.petState`)) === "idle");
     // The workstream is a chip beside the engine's, opening a menu — not a form field.
-    const ui = repos.boards.list(project.id).find((b) => b.name === "UI");
+    const ui = repos.boards.list(project.id).find((b) => b.id === uiId);
     await press(`document.querySelector('.ai-knobs .ai-ws')`);
     await sleep(500);
     check(
       "the assistant offers the whole project or one workstream",
       (await $(`[...document.querySelectorAll('.menu-row.is-radio .m-name')].map(n => n.textContent).join('|')`)) === ["Whole project", ...repos.boards.list(project.id).map((b) => b.name)].join("|")
     );
-    await press(`[...document.querySelectorAll('.menu-row.is-radio')].find(r => r.querySelector('.m-name')?.textContent === 'UI')`);
+    await press(`[...document.querySelectorAll('.menu-row.is-radio')].find(r => r.querySelector('.m-name')?.textContent === '${ui.name}')`);
     await sleep(1400);
     check("picking a workstream starts a thread on it", ctx.agent.store.threads(project.id).some((th) => th.boardId === ui.id));
     check("with no checkout here, the panel says the agent cannot run", (await $(`document.querySelector('.ai-workdir.is-problem')?.textContent ?? ''`)).includes("No local checkout"));
@@ -1484,7 +1512,7 @@ const run = async () => {
     check("⌘B collapses the sidebar to its rail", (await $(`!!document.querySelector('.side-rail') && !document.querySelector('.sidebar')`)) === true);
     check("a railed sidebar hands view switching to the view head", (await $(`getComputedStyle(document.querySelector('.board-nav')).display`)) !== "none");
     check("the collapsed sidebar is remembered", (await $(`localStorage.getItem('tomrade.sidebar.open')`)) === "0");
-    check("the rail keeps project settings as a labelled gear", (await $(`document.querySelector('.side-rail .rail-project-settings')?.getAttribute('aria-label')`)) === "Project settings");
+    check("the rail keeps project settings as a labelled gear", (await $(`document.querySelector('.side-rail .rail-project-settings')?.getAttribute('aria-label')`) ?? "").startsWith("Project settings"));
     await shot("18-sidebar-railed");
     await press(`document.querySelector('.side-rail .btn-icon')`);
     await sleep(600);
@@ -1521,7 +1549,7 @@ const run = async () => {
     check("the issue route renders the standalone sheet", (await $(`!!document.querySelector('.issue-wrap')`)) === true);
     check("the ledger names the write, not just 'updated'", (await $(`[...document.querySelectorAll('.ledger-txt')].some(n => /locked title and body|set status to/.test(n.textContent))`)) === true);
     check("the field strip lays out horizontally, custom fields included", (await $(`document.querySelectorAll('.issue-wrap .issue-sheet__fact').length`)) === 10 + repos.fields.custom(project.id).length);
-    check("the standalone sheet is editable too", (await $(`[...document.querySelectorAll('.issue-wrap .field-select__control')].map(n => n.getAttribute('aria-label')).join()`)).startsWith("Work type,Status,Priority,Parent epic,Workstream"));
+    check("the standalone sheet is editable too", (await $(`[...document.querySelectorAll('.issue-wrap .field-select__control')].map(n => n.getAttribute('aria-label')).join()`)) === selects());
     check("a locked issue explains the lock", (await $(`!!document.querySelector('.lockbar')`)) === true);
     check("dependencies render as chips that open the issue", (await $(`document.querySelectorAll('.issue-wrap .label-set__chip.label-set__chip--dep').length`)) >= 3);
     await shot("20-issue-detail");
@@ -1543,8 +1571,9 @@ const run = async () => {
        Reload for a genuinely cold client. */
     await $(`location.hash = '#/p/${project.id}/i/${doomed.id}';true`);
     await sleep(400);
+    const back = loaded();
     win.webContents.reload();
-    await new Promise((resolve) => win.webContents.once("did-finish-load", resolve));
+    await back;
     await sleep(2600);
     check("the issue sheet offers a permanent delete", (await $(`!!document.querySelector('.titlebar .purge-btn')`)) === true);
     check("the delete control is not one more field", (await $(`document.querySelectorAll('.issue-wrap .issue-sheet__fact').length`)) === 10 + repos.fields.custom(project.id).length);
@@ -1626,8 +1655,9 @@ const run = async () => {
        `staleTime`; a hash change keeps the SPA and its cache alive. Reload. */
     await $(`location.hash = '#/';true`);
     await sleep(400);
+    const back = loaded();
     win.webContents.reload();
-    await new Promise((resolve) => win.webContents.once("did-finish-load", resolve));
+    await back;
     await sleep(2600);
     check("the projects grid renders a card per project", (await $(`document.querySelectorAll('.proj').length`)) === 3);
 
@@ -1636,32 +1666,32 @@ const run = async () => {
     await press(gearFor("Throwaway"));
     await sleep(800);
     check("a project card opens its own settings sheet", (await $(`!!document.querySelector('#psName')`)) === true);
-    check("the key prefix is stated, not offered", (await $(`document.querySelector('#psPrefix')?.readOnly`)) === true);
-    check("the sheet names the id an agent uses over MCP", (await $(`document.querySelector('#psId')?.value`)) === throwaway.id);
+    check("the key prefix is stated, not offered", (await $(`document.querySelector('#psPrefix')?.tagName`)) === "SPAN");
+    check("the sheet names the id an agent uses over MCP", (await $(`document.querySelector('#psId')?.textContent`)) === throwaway.id);
     await checkCentred("project settings");
     await shot("25-project-settings");
 
-    // the archive switch is a draft like every other control on a settings sheet
-    await press(settingsNav("Lifecycle"));
+    // nothing on the sheet waits for a Save: a switch and a field are written as they are left
+    check("the sheet has no Save to forget", (await $(`!!document.querySelector('.sheet-project-settings .dlg-foot')`)) === false);
+    await typeInto("#psName", "Throwaway renamed");
+    await $(`document.querySelector('#psName').dispatchEvent(new FocusEvent('focusout', { bubbles: true }));true`);
+    await sleep(900);
+    check("leaving the field writes the project name", repos.projects.get(throwaway.id).name === "Throwaway renamed");
+    await press(projectPane("lifecycle"));
     await sleep(400);
     await press(`document.querySelector('.cfg-row .switch')`);
-    await sleep(300);
-    check("the archive switch reads back its draft state", (await $(`document.querySelector('.cfg-row .switch')?.getAttribute('aria-checked')`)) === "true");
-    await press(`[...document.querySelectorAll('.dlg-foot .btn-ghost')].pop()`);
     await sleep(700);
-    check("Cancel discards the project draft", repos.projects.get(throwaway.id).archived === false);
-
-    await press(gearFor("Throwaway"));
+    check("the archive switch is written at once", repos.projects.get(throwaway.id).archived === true && (await $(`document.querySelector('.cfg-row .switch')?.getAttribute('aria-checked')`)) === "true");
+    await press(`document.querySelector('.cfg-row .switch')`);
     await sleep(700);
-    await typeInto("#psName", "Throwaway renamed");
-    await press(`[...document.querySelectorAll('.dlg-foot .btn-secondary')].pop()`);
-    await sleep(1200);
-    check("Save writes the project name", repos.projects.get(throwaway.id).name === "Throwaway renamed");
+    check("and taken back the same way", repos.projects.get(throwaway.id).archived === false);
+    await $(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true`);
+    await sleep(700);
     check("the grid re-reads the renamed project", (await $(`[...document.querySelectorAll('.proj-name')].some(n => n.textContent === 'Throwaway renamed')`)) === true);
 
     await press(gearFor("Throwaway renamed"));
     await sleep(700);
-    await press(settingsNav("Lifecycle"));
+    await press(projectPane("lifecycle"));
     await sleep(400);
     await press(`document.querySelector('.del-proj')`);
     await sleep(800);
@@ -1676,11 +1706,9 @@ const run = async () => {
     // one sheet, two faces: Escape steps back to the settings rather than out
     await $(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true`);
     await sleep(700);
-    check("Escape on the confirmation returns to the settings face", (await $(`!!document.querySelector('.sheet-project-settings .dlg-nav')`)) === true);
+    check("Escape on the confirmation returns to the settings face", (await $(`!!document.querySelector('.del-proj')`)) === true);
     check("Escape cancelled the delete rather than confirming it", repos.projects.get(throwaway.id) !== null);
 
-    await press(settingsNav("Lifecycle"));
-    await sleep(400);
     await press(`document.querySelector('.del-proj')`);
     await sleep(700);
     await typeInto("#dpName", "Throwaway");
@@ -1719,11 +1747,16 @@ const run = async () => {
 
     await press(gearFor("Tomrade"));
     await sleep(900);
-    await press(settingsNav("Data & sync"));
+    await press(projectPane("storage"));
     await sleep(600);
+    check("a project without a remote says so before anything is unfolded", (await $(`document.querySelector('[data-place="data"]')?.dataset.state`)) === "unset" && (await $(`!!document.querySelector('[data-testid="places-unset"]')`)) === true);
+    await press(`document.querySelector('[data-place="data"] .places__row')`);
+    await sleep(700);
     check("the sheet names the project's folder", (await $(`document.querySelector('.stg-dir')?.textContent`)) === projectDir);
     check("a folder of its own says so", (await $(`document.querySelector('.stg-origin')?.textContent`) ?? "").includes("A folder of its own"));
     check("the folder can be changed, not only read", (await $(`!!document.querySelector('.stg-change')`)) === true);
+    await press(`document.querySelector('.place-choose')`);
+    await sleep(400);
     check("a remote is offered for a folder of its own", (await $(`!!document.querySelector('#stgProvider')`)) === true);
     check(
       "every remote transport is offered, and no folder pretends to be one",
@@ -1748,12 +1781,12 @@ const run = async () => {
     check("and the folder's manifest says so", !JSON.parse(fs.readFileSync(path.join(projectDir, ".tomrade", "project.json"), "utf8")).exports.includes("agent"));
     check("nothing of it is left in the folder", !fs.existsSync(path.join(projectDir, ".tomrade", "plugins", "agent")));
 
-    check("the sheet reports the folder in step", (await $(`[...document.querySelectorAll('.stg-status .tag')].some(t => t.textContent === 'In step')`)) === true);
+    check("the sheet reports the folder in step", (await $(`document.querySelector('.stg-status')?.dataset.state`)) === "synced");
     const writtenAt = fs.statSync(path.join(projectDir, ".tomrade", "state", "items.jsonl")).mtimeMs;
     await press(`document.querySelector('.stg-sync')`);
     await sleep(1800);
     check("syncing an unchanged project rewrites nothing", fs.statSync(path.join(projectDir, ".tomrade", "state", "items.jsonl")).mtimeMs === writtenAt);
-    check("and still reads as in step", (await $(`[...document.querySelectorAll('.stg-status .tag')].some(t => t.textContent === 'In step')`)) === true);
+    check("and still reads as in step", (await $(`document.querySelector('.stg-status')?.dataset.state`)) === "synced");
     check("the cache can be rebuilt from the folder", (await $(`!!document.querySelector('.stg-rebuild')`)) === true);
     await shot("29-project-published");
 
@@ -1841,7 +1874,7 @@ const run = async () => {
     check("retrying them all waits for one that is not already under way", (await $(`document.querySelector('.hub-attach-all')?.disabled ?? true`)) === missing.every((e) => e.state === "restoring"));
     // One pane says where everything lives: the folder above, the cache under it, and no Data pane of its own.
     check("and the cache folder beneath it", (await $(`document.querySelector('#hubCache')?.value`)) === path.join(WORK, "cache"));
-    check("so there is no separate Data pane", (await $(`!!${settingsNav("Data")}`)) === false);
+    check("so there is no separate Data pane", (await $(`[...document.querySelectorAll('.dlg-nav .side-row')].some(r => r.textContent.includes('Data'))`)) === false);
     await shot("30-hub-pane");
     await $(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true`);
     await sleep(500);
@@ -1849,8 +1882,7 @@ const run = async () => {
 
   // ── opening a project someone else published ────────────────────────
   await part("opening a project someone else published", async () => {
-    // The round trip that matters for a team: publish, leave, and come back to it
-    // from the destination alone — no clone by hand, no id typed in.
+    // The round trip that matters for a team: publish, leave, and come back to it from the folder.
     const handoffDir = path.join(WORK, "handoff");
     handoff = repos.projects.create({ name: "Handoff", keyPrefix: "HND" }, { dir: handoffDir });
     await sleep(300);
@@ -1862,8 +1894,9 @@ const run = async () => {
 
     await $(`location.hash = '#/';true`);
     await sleep(400);
+    const back = loaded();
     win.webContents.reload();
-    await new Promise((resolve) => win.webContents.once("did-finish-load", resolve));
+    await back;
     await sleep(2600);
     check("the project it left is gone from the grid", (await $(`[...document.querySelectorAll('.proj-name')].some(n => n.textContent === 'Handoff')`)) === false);
 

@@ -24,6 +24,8 @@ export interface TurnInput {
   ticket?: { id: string; key: string; title: string; branch: string | null; workType?: "coding" | "general"; body?: string | null; outside?: boolean; completionPolicy?: "merge" | "human"; waitsOn?: OpenDependency[] };
   execution?: GeneralExecution;
   input: UserInput;
+  /** Nobody wrote anything: the agent went on by itself (`io.goesOn`), and this turn listens to it. `input` is empty. */
+  onward?: boolean;
   /** Full persisted history, the triggering user message included. */
   messages: ThreadMessage[];
   cards: CardView[];
@@ -126,6 +128,13 @@ export interface TurnIO {
    */
   steerTo?(forward: (steer: SteerInput) => Promise<boolean>): void;
   steered?(id: string): void;
+  /**
+   * For an engine whose agent goes on by itself once a turn is over (a command it left in the background finished):
+   * opens a run for it, whose turn comes with `onward`. Meant to be called after this turn ended. `what` is the
+   * agent's word on what set it going; `still` turns false once a turn listens to it, whoever began that turn.
+   * Resolves false when nothing may run in the conversation now: the engine then stops the agent.
+   */
+  goesOn?(about: { what: string | null; still(): boolean }): Promise<boolean>;
   /**
    * For an engine that keeps its own session: the conversation so far, to lead the first prompt of a
    * session it starts without `resume` (empty when there is nothing before this message).

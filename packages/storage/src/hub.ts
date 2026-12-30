@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { CatalogProject, RemoteRef } from "@tomradex/hub";
+import { RemoteRef, type CatalogProject } from "@tomradex/hub";
 import type { StorageStatus } from "./types.js";
 import { errorMessage, writeFileAtomic } from "@tomradex/contracts";
 
@@ -58,14 +58,26 @@ export class HubManifestUnreadableError extends Error {
   }
 }
 
+/** A record without a name to go by is passed over, so that one does not keep the others from being read. */
+export function parseHubManifest(text: string): HubManifest {
+  const raw = JSON.parse(text) as Partial<HubManifest> | null;
+  if (!raw || typeof raw !== "object" || [raw.projects, raw.repos, raw.removed].some((list) => list !== undefined && !Array.isArray(list))) throw new Error("not a Hub manifest");
+  return sortManifest({ v: 1, projects: raw.projects ?? [], repos: (raw.repos ?? []).filter((r) => typeof r?.remote === "string"), removed: raw.removed ?? [] });
+}
+
+/** The projects as this machine can act on them: what of a record does not read counts as not said. The manifest itself keeps it as it is. */
+export const usableProjects = (projects: HubProject[]): HubProject[] =>
+  named(projects).map((p) => {
+    const text = (value: unknown, or: string) => (typeof value === "string" ? value : or);
+    return { ...p, name: text(p.name, p.id), keyPrefix: text(p.keyPrefix, ""), remote: RemoteRef.safeParse(p.remote).data ?? null, hint: typeof p.hint === "string" ? p.hint : null };
+  });
+
 /** Null when there is no manifest yet. One that is there but does not read throws: written over as empty, it would lose every other machine's projects. */
 export function readHubManifest(dir: string): HubManifest | null {
   const file = path.join(dir, HUB_MANIFEST);
   if (!fs.existsSync(file)) return null;
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<HubManifest> | null;
-    if (!raw || typeof raw !== "object" || [raw.projects, raw.repos, raw.removed].some((list) => list !== undefined && !Array.isArray(list))) throw new Error("not a Hub manifest");
-    return sortManifest({ v: 1, projects: raw.projects ?? [], repos: raw.repos ?? [], removed: raw.removed ?? [] });
+    return parseHubManifest(fs.readFileSync(file, "utf8"));
   } catch (error) {
     throw new HubManifestUnreadableError(file, errorMessage(error));
   }

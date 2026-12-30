@@ -1366,6 +1366,23 @@ describe("the Hub as a repository", () => {
     expect((await b.storage.hubInfo()).attachable).toEqual([]);
   });
 
+  it("a record nobody can read in the remote's catalog does not stop the two from being joined", async () => {
+    const a = await machine("hub-null");
+    const hubRemote = bareRemote();
+    await a.storage.bindHub("git", { remote: hubRemote, branch: "main" });
+    const other = fs.mkdtempSync(path.join(root, "hub-other-"));
+    git(["clone", "-q", hubRemote, "."], other);
+    const theirs = JSON.parse(fs.readFileSync(path.join(other, "hub.json"), "utf8")) as { projects: Record<string, unknown>[] };
+    const joined = { ...theirs.projects[0], id: "from-there", name: "From there" };
+    fs.writeFileSync(path.join(other, "hub.json"), JSON.stringify({ ...theirs, projects: [null, joined] }));
+    git(["-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qam", "theirs"], other);
+    git(["push", "-q", "origin", "HEAD:main"], other);
+    a.projects.create({ name: "Another" });
+    expect((await a.storage.syncHub()).state).toBe("synced");
+    const names = (JSON.parse(git(["show", "main:hub.json"], hubRemote)) as { projects: { name: string }[] }).projects.map((p) => p.name);
+    expect(names).toEqual(expect.arrayContaining(["Another", "From there"]));
+  });
+
   it("a Hub push the remote turns away is not taken for one that landed", async () => {
     const a = await machine("hub-rejected");
     const hubRemote = bareRemote();

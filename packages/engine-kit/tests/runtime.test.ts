@@ -73,6 +73,34 @@ describe("bounded thread runtimes", () => {
     } finally { pool.close(); vi.useRealTimers(); }
   });
 
+  it("never closes a runtime whose agent left work going, by age or by the cap, until that work is over", async () => {
+    vi.useFakeTimers();
+    const closed: string[] = [];
+    const made = new Map<string, Runtime>();
+    const create = (name: string, working: boolean) => (): Runtime => {
+      const runtime: Runtime = { token: name, cwd: "/tmp", alive: true, busy: false, working, close() { closed.push(name); this.alive = false; }, async turn() { return { stop: "end" }; } };
+      made.set(name, runtime);
+      return runtime;
+    };
+    const pool = new RuntimePool(1, 50);
+    try {
+      await pool.run("busy", "f", create("busy", true), input("busy"), io());
+      await pool.run("a", "f", create("a", false), input("a"), io());
+      await pool.run("b", "f", create("b", false), input("b"), io());
+      expect(closed).toEqual(["a"]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(closed).toEqual(["a", "b"]);
+      made.get("busy")!.working = false;
+      made.get("busy")!.rested!();
+      await vi.advanceTimersByTimeAsync(49);
+      expect(closed).toEqual(["a", "b"]);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(closed).toEqual(["a", "b", "busy"]);
+      // nothing is left to listen to
+      await expect(pool.run("busy", "f", create("busy", false), { ...input("busy"), onward: true }, io())).rejects.toThrow("ended before it could go on");
+    } finally { pool.close(); vi.useRealTimers(); }
+  });
+
   it("keeps input open across turns and releases waiting consumers on close", async () => {
     const q = new MessageQueue<string>();
     const reader = q[Symbol.asyncIterator]();

@@ -48,6 +48,7 @@
     "test:devices": "electron scripts/devices-check.mjs",
     "test:updates": "electron scripts/updates-check.mjs",
     "test:public-repo": "electron scripts/public-repo-check.mjs",
+    "test:project-settings": "electron scripts/project-settings-check.mjs",
     "test:extensions": "electron scripts/extensions-check.mjs",
     "test:plugins-ui": "electron scripts/plugins-ui-check.mjs",
     "test:plugin-layout": "electron scripts/plugin-layout-check.mjs",

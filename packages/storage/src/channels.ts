@@ -7,7 +7,7 @@ import type { RemoteRef } from "@tomradex/hub";
 import type { SyncProgress } from "@tomradex/git";
 import type { HubManifest } from "./hub.js";
 import type { RestoreSummary } from "./restore.js";
-import type { AttentionView, ConnectionState, StorageInfo, StorageProviderView, StorageStatus } from "./types.js";
+import type { AttentionView, ConnectionState, LocalOnly, RebuildResult, SetupCheck, StorageInfo, StorageProviderView, StorageStatus } from "./types.js";
 
 declare module "@tomradex/ipc" {
   interface Channels {
@@ -21,6 +21,8 @@ declare module "@tomradex/ipc" {
     /** The person says the repository in the project's folder is the project's own, to be committed and pushed whole. */
     "storage.claim": (projectId: string) => StorageInfo;
     "storage.setAutoCommit": (projectId: string, on: boolean) => StorageInfo;
+    /** Keep the project's data or its files on this machine only, by choice; false takes the choice back. */
+    "storage.setLocalOnly": (projectId: string, what: LocalOnly, on: boolean) => StorageInfo;
     "storage.setExports": (projectId: string, namespaces: string[], shown?: string[]) => StorageInfo;
     /** Give a dedicated repository a remote and push. Refused for a shared checkout. */
     "storage.bind": (projectId: string, providerId: string, config: Record<string, unknown>) => StorageStatus;
@@ -31,9 +33,15 @@ declare module "@tomradex/ipc" {
     /** Clone a published project into the Hub and open it; returns its id. */
     "storage.attachRemote": (providerId: string, config: Record<string, unknown>) => string;
     /** Drop the cache and read the folder again. */
-    "storage.rebuild": (projectId: string) => StorageStatus;
+    "storage.rebuild": (projectId: string) => RebuildResult;
     "storage.browse": (providerId: string) => { label: string; config: unknown }[];
     "storage.draft": (providerId: string, name: string) => unknown;
+    /** Whether a destination is already there: asked before making one, which would otherwise write into it. */
+    "storage.exists": (providerId: string, config: Record<string, unknown>) => boolean;
+    /** Make a private destination; false when one of that name is there, which is left alone. */
+    "storage.create": (providerId: string, config: Record<string, unknown>) => boolean;
+    /** What setting up a remote would take along, and whether `branch` is free beside the project's data. */
+    "storage.setupCheck": (projectId: string, branch?: string) => SetupCheck;
     "storage.connection": (providerId: string) => ConnectionState;
     "storage.connect": (providerId: string, secret: string) => ConnectionState;
     "storage.signIn": (providerId: string) => ConnectionState;

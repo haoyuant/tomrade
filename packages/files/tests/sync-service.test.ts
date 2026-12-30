@@ -430,6 +430,123 @@ describe("the project's own repository", { timeout: 60_000 }, () => {
     }
   });
 
+  it("keeps the project on one branch and the files on another as both go on, and brings both back on another computer", async () => {
+    const withFolder = { name: "scoped-folder-backend", inject: ["files"], apply: (c: { files: Files }) => void c.files.register(folderBackend) };
+    const a = await machine([storageGit, withFolder]);
+    const id = a.project.id;
+    const remote = bare();
+    try {
+      expect((await a.ctx.storage.setLocalOnly(id, "data", true)).localOnly).toEqual(["data"]);
+      expect((await a.ctx.storage.setLocalOnly(id, "files", true)).localOnly).toEqual(["data", "files"]);
+      await a.ctx.files.write(id, "notes.md", "hello\n");
+      await a.ctx.storage.bind(id, "git", { remote, branch: "main" });
+      expect((await a.ctx.storage.info(id)).localOnly).toEqual(["files"]);
+      await a.ctx.files.bind(id, "scoped-folder", { path: remote, directory: "", branch: "files" });
+      expect((await a.ctx.storage.info(id)).localOnly).toEqual([]);
+
+      a.ctx.items.create({ title: "Written later", projectId: id, boardId: a.board.id, by: "human" });
+      await a.ctx.files.write(id, "more.md", "more\n");
+      expect((await a.ctx.storage.sync(id)).state).toBe("synced");
+      expect((await a.ctx.files.sync(id)).state).toBe("synced");
+      expect((await a.ctx.storage.statusFor(id)).state).toBe("synced");
+      expect(git(remote, "ls-tree", "--name-only", "main").split("\n").filter((name) => !name.startsWith("."))).toEqual([]);
+      expect(git(remote, "ls-tree", "--name-only", "files").split("\n")).toEqual(expect.arrayContaining(["more.md", "notes.md"]));
+      expect(git(remote, "ls-tree", "--name-only", "files").split("\n")).not.toContain(".tomrade");
+    } finally {
+      await a.ctx.fiber.dispose();
+    }
+
+    const b = await machine([storageGit, withFolder]);
+    try {
+      expect(await b.ctx.storage.attachRemote("git", { remote, branch: "main" })).toBe(id);
+      expect(b.ctx.items.list({ projectId: id }).map((i) => i.title)).toContain("Written later");
+      expect((await b.ctx.files.sync(id)).state).toBe("synced");
+      expect((await b.ctx.files.read(id, "more.md"))?.body).toBe("more\n");
+    } finally {
+      await b.ctx.fiber.dispose();
+    }
+  });
+
+  it("tells that the folder's history holds conversations once they were saved there, also after they no longer travel", async () => {
+    const { ctx, project } = await machine([storageGit]);
+    const id = project.id;
+    try {
+      ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
+        tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+      });
+      ctx.db.for(id).prepare("INSERT INTO plugin_talk_lines (id, project_id, body) VALUES ('t1', ?, 'between us')").run(id);
+      await ctx.storage.setExports(id, []);
+      await ctx.storage.bind(id, "git", { remote: bare(), branch: "main" });
+      expect((await ctx.storage.setupCheck(id)).heldPrivate).toBe(false);
+      await ctx.storage.setExports(id, ["talk"]);
+      await ctx.storage.setExports(id, []);
+      await ctx.storage.unbind(id);
+      expect((await ctx.storage.setupCheck(id)).heldPrivate).toBe(true);
+    } finally {
+      await ctx.fiber.dispose();
+    }
+  });
+
+  it("tells of what is only in the folder's index or history, on a merged side and under an old name too", async () => {
+    const { ctx, project } = await machine([storageGit]);
+    const id = project.id;
+    try {
+      const { dir } = await ctx.storage.info(id);
+      const at = dir!;
+      await ctx.storage.bind(id, "git", { remote: bare(), branch: "main" });
+      expect((await ctx.storage.setupCheck(id)).others).toEqual([]);
+      fs.writeFileSync(path.join(at, ".env"), "SECRET=1");
+      git(at, "add", "-A");
+      git(at, "commit", "-qm", "one");
+      fs.appendFileSync(path.join(at, ".gitignore"), ".env\n");
+      expect((await ctx.storage.setupCheck(id)).others).toEqual([".env"]);
+      git(at, "rm", "-q", "--cached", ".env");
+      fs.rmSync(path.join(at, ".env"));
+      git(at, "add", "-A");
+      git(at, "commit", "-qm", "gone");
+      expect((await ctx.storage.setupCheck(id)).others).toEqual([".env"]);
+
+      const talk = path.join(at, ".tomrade", "plugins", "talk");
+      ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL)" }], {
+        tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+      });
+      git(at, "checkout", "-qb", "side");
+      fs.mkdirSync(talk, { recursive: true });
+      fs.writeFileSync(path.join(talk, "old.jsonl"), "{}\n".repeat(20));
+      git(at, "add", "-A");
+      git(at, "commit", "-qm", "talk");
+      git(at, "mv", ".tomrade/plugins/talk/old.jsonl", "moved.jsonl");
+      git(at, "commit", "-qm", "renamed");
+      git(at, "rm", "-q", "moved.jsonl");
+      git(at, "commit", "-qm", "gone");
+      git(at, "checkout", "-q", "main");
+      git(at, "commit", "-q", "--allow-empty", "-m", "meanwhile");
+      git(at, "merge", "-q", "--no-ff", "-m", "merged", "side");
+      expect(await ctx.storage.setupCheck(id)).toMatchObject({ others: [".env", "moved.jsonl"], heldPrivate: true });
+
+      // Committed as plain files once, a repository of its own since: the history still has them.
+      fs.mkdirSync(path.join(at, "code"));
+      fs.writeFileSync(path.join(at, "code", "secret"), "");
+      git(at, "add", "-A");
+      git(at, "commit", "-qm", "code");
+      git(at, "init", "-q", path.join(at, "code"));
+      expect((await ctx.storage.setupCheck(id)).others).toEqual([".env", "code", "moved.jsonl"]);
+
+      // The other side of a merge under way goes out with the commit that ends it.
+      git(at, "checkout", "-qb", "late");
+      fs.writeFileSync(path.join(at, "passing.txt"), "");
+      git(at, "add", "passing.txt");
+      git(at, "commit", "-qm", "in");
+      git(at, "rm", "-q", "passing.txt");
+      git(at, "commit", "-qm", "out");
+      git(at, "checkout", "-q", "main");
+      git(at, "merge", "-q", "--no-ff", "--no-commit", "late");
+      expect((await ctx.storage.setupCheck(id)).others).toContain("passing.txt");
+    } finally {
+      await ctx.fiber.dispose();
+    }
+  });
+
   it("stops a root binding made before the project took the repository", async () => {
     const { ctx, project } = await machine([storageGit]);
     const id = project.id;
