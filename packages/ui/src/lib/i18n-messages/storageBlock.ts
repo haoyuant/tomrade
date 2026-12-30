@@ -41,6 +41,7 @@ export const storageBlock = {
     travelsPublicNote: "This repository is public, so “{{what}}” stays on this machine. Anything pushed before is still in the repository's history.",
     includePrivate: "Include “{{what}}”",
     includePrivateNote: "It travels with the project to this repository, where anyone who can read the repository can read it. A public repository never gets it.",
+    includeEarlier: "Earlier versions in this folder's git history go with it.",
     exportCodeLink: "Code links",
 
     syncing: "Syncing…",
@@ -120,6 +121,7 @@ export const storageBlock = {
     travelsPublicNote: "这个仓库是公开的，所以“{{what}}”只留在这台电脑上。之前推送过的内容仍在仓库的历史记录里。",
     includePrivate: "包括“{{what}}”",
     includePrivateNote: "它会随项目同步到这个仓库，能读取这个仓库的人都能看到。公开仓库永远不会收到它。",
+    includeEarlier: "这个文件夹的 git 历史里以前的版本也会一起过去。",
     exportCodeLink: "代码关联",
 
     syncing: "同步中…",

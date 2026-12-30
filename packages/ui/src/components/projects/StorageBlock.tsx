@@ -47,7 +47,7 @@ function stateOf(t: (key: MessageKey) => string): Record<SyncState, { label: str
 const NAMESPACE_LABEL: Partial<Record<string, MessageKey>> = { agent: "storageBlock.exportAgent", brief: "storageBlock.exportBrief", code_link: "storageBlock.exportCodeLink" };
 /** A namespace nobody named yet still reads as words, not an identifier. */
 const humanize = (namespace: string) => namespace.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
-const useNamespaceLabel = () => {
+export const useNamespaceLabel = () => {
   const { t } = useI18n();
   return (namespace: string) => {
     const key = NAMESPACE_LABEL[namespace];
@@ -460,6 +460,7 @@ function RemoteSection({
                       <span className="cfg-name">{t("storageBlock.includePrivate", { what: labelOf(entry.namespace) })}</span>
                     </label>
                     <p className="meta-txt dense">{t("storageBlock.includePrivateNote")}</p>
+                    {!entry.asks && info!.exports.includes(entry.namespace) && <p className="meta-txt dense">{t("storageBlock.includeEarlier")}</p>}
                   </div>
                 ))}
                 {check.heldPrivate && <p className="meta-txt dense cli-warn">{t("places.conversationsEarlier")}</p>}

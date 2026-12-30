@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { Context } from "cordis";
 import { z } from "zod";
 import { disposeFresh, fresh, settle, spawnBudget } from "@tomradex/testkit";
@@ -408,6 +408,23 @@ describe("what a person did not agree to send", () => {
     expect(b.brief()).toBe("the mate's private notes");
   }, spawnBudget(20_000));
 
+  it("is ticked by nobody on a machine that opens a project without one", async () => {
+    const bag = await boot("empty");
+    const a = bag.on(bag.ctx.projects.create({ name: "Shop" }).id);
+    await a.storage.publish(a.id);
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    expect([await b.ticked(), (await b.storage.info(b.id)).awaiting]).toEqual([[], ["brief"]]);
+    b.store.setBrief(b.id, "the mate's private notes");
+    await b.sync();
+    nowhere("private notes", remote, b.dir());
+    await b.tick("brief");
+    await b.sync();
+    await a.sync();
+    expect(a.brief()).toBe("the mate's private notes");
+  }, spawnBudget(20_000));
+
   it("is not written into somebody's code because the project there lists it", async () => {
     const a = await owner();
     const code = checkout();
@@ -485,6 +502,79 @@ describe("a brief that waits here", () => {
     expect(await b.ticked()).toEqual(["agent"]);
     nowhere("private notes", remote, b.dir());
   }, spawnBudget(20_000));
+});
+
+describe("a rebuild of the cache", () => {
+  const TEAMS = "Shop: the team's.";
+  /** As `waiting`, with the project's own brief come into the folder and not read yet. */
+  async function unread() {
+    const all = await waiting();
+    all.a.store.setBrief(all.a.id, TEAMS);
+    await all.a.sync();
+    git(["pull", "-q", "origin", "main"], all.b.dir());
+    return all;
+  }
+
+  it("does not send a brief that waits", async () => {
+    const { b, remote } = await waiting();
+    await b.storage.rebuild(b.id);
+    expect(await b.ticked()).toEqual(["agent"]);
+    expect((await b.storage.info(b.id)).awaiting).toEqual(["brief"]);
+    await b.storage.publish(b.id);
+    await b.sync();
+    expect(b.brief()).toBe("the mate's private notes");
+    nowhere("private notes", remote, b.dir());
+  }, spawnBudget(20_000));
+
+  it("takes in the project's where there is one by now", async () => {
+    const { b, remote } = await unread();
+    await b.storage.rebuild(b.id);
+    expect([b.brief(), b.previous(), await b.ticked()]).toEqual([TEAMS, "the mate's private notes", ["agent", "brief"]]);
+    await b.sync();
+    nowhere("private notes", remote, b.dir());
+  }, spawnBudget(20_000));
+
+  it("that fails leaves it waiting", async () => {
+    const { b, remote } = await unread();
+    const saving = vi.spyOn(b.storage as unknown as { savePublished(): void }, "savePublished").mockImplementationOnce(() => {
+      throw new Error("no room");
+    });
+    await expect(b.storage.rebuild(b.id)).rejects.toThrow("no room");
+    saving.mockRestore();
+    expect([b.brief(), await b.ticked()]).toEqual(["the mate's private notes", ["agent"]]);
+    await b.sync();
+    expect([b.brief(), b.previous()]).toEqual([TEAMS, "the mate's private notes"]);
+    nowhere("private notes", remote, b.dir());
+  }, spawnBudget(20_000));
+
+  it("leaves one that was unticked as it is here, whatever the folder holds", async () => {
+    const a = await owner();
+    await a.tick("agent");
+    byAnEarlierTomrade(a.dir(), (state) => void (state.plugins.brief = { plugin_brief_texts: [{ project_id: a.id, body: "Shop: somebody's.", updated_at: Date.now() + 60_000 }] }));
+    await a.storage.rebuild(a.id);
+    expect([a.brief(), await a.ticked()]).toEqual(["Shop: sells tea.", ["agent"]]);
+  });
+
+  it("has what only the old cache held written out", async () => {
+    const a = await owner();
+    await a.storage.publish(a.id);
+    // As after a stop before it was written: no write of it is waiting its turn.
+    a.ctx.db.for(a.id).prepare("UPDATE plugin_brief_texts SET body = ?").run("Shop: not written yet.");
+    const schedule = vi.spyOn(a.storage as unknown as { schedule(id: string): void }, "schedule");
+    await a.storage.rebuild(a.id);
+    expect(schedule).toHaveBeenCalledWith(a.id);
+    await a.storage.flushAll();
+    expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: not written yet."]);
+  });
+
+  it("names the brief alone when that cannot be read", async () => {
+    const a = await owner();
+    await a.storage.publish(a.id);
+    a.ctx.db.for(a.id).exec("DROP TABLE plugin_brief_texts; CREATE VIEW plugin_brief_texts AS SELECT 1 AS rowid, project_id, abs(-9223372036854775807 - 1) AS body, 1 AS updated_at FROM plugin_agent_threads");
+    const { unkept } = await a.storage.rebuild(a.id);
+    expect(unkept?.plugins).toEqual(["brief"]);
+    expect(a.brief()).toBe("Shop: sells tea.");
+  });
 });
 
 /** However the brief comes to travel by itself, the project's stands and what was written here meanwhile stays here, to be had back. */
