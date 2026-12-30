@@ -6,7 +6,7 @@ import { Context, Service } from "cordis";
 import { z } from "zod";
 import type {} from "@tomradex/ipc";
 import { Catalog, RemoteRef, type CatalogDamage } from "./catalog.js";
-import { FolderTakenError, folderName, isSameFolder, isWithin, projectIn } from "./folders.js";
+import { FolderTakenError, folderName, isSameFolder, isWithin, projectIn, shown } from "./folders.js";
 import { HUB_WORDS } from "./words.js";
 import { type HubReader, localeOf, readJsonOr, writeJsonAtomic } from "@tomradex/contracts";
 
@@ -137,36 +137,52 @@ export class Hub extends Service implements HubReader {
     return { deviceId: this.deviceId, dir: this.dir, projectsDir: this.projectsDir, defaultDir: this.defaultDir, configured: this.configured, cloudEnabled: this.cloudEnabled, catalogProblem: this.catalog.corrupt };
   }
 
-  /** A fresh folder under the Hub for a project, named after it: neither there yet nor another project's. */
+  /** A fresh folder under the Hub for a project, named after it: neither there yet nor another project's, nor around one. */
   folderFor(name: string): string | null {
     if (!this.dir) return null;
     const base = path.join(this.projectsDir, folderName(name));
-    const taken = (dir: string) => fs.existsSync(dir) || this.catalog.projects().some((p) => p.dir && isSameFolder(p.dir, dir));
+    const taken = (dir: string) => fs.existsSync(dir) || this.catalog.projects().some((p) => p.dir && isWithin(p.dir, dir));
     let candidate = base;
     for (let n = 2; taken(candidate); n++) candidate = `${base}-${n}`;
     return candidate;
   }
 
-  /** Throws when a folder about to be a project's is another's: by what is written in it, else by what this machine knows. */
+  /**
+   * Throws when a folder about to be a project's is another's, by what is written in it or by what this machine knows,
+   * or when one would lie in the other. The folder a project already has is never refused for where it lies.
+   */
   refuseTaken(dir: string, projectId?: string): void {
+    const w = HUB_WORDS(localeOf(this.home));
+    const known = this.catalog.projects().flatMap((p) => (p.dir ? [{ id: p.id, name: shown(p.name), dir: p.dir }] : []));
+    const here = known.filter((p) => isSameFolder(p.dir, dir));
+    const mine = here.some((p) => p.id === projectId);
     const written = projectIn(dir);
-    if (written?.id !== undefined && written.id === projectId) return;
-    const here = this.catalog.projects().filter((p) => p.dir && isSameFolder(p.dir, dir));
+    const own = written?.id !== undefined && written.id === projectId;
+    if (mine && own) return;
     const other = here.find((p) => p.id !== projectId);
     // A manifest that does not read says nothing of whose it is: in the project's own folder it is its own, damaged.
-    const owner = written?.id !== undefined ? written : (other ?? (here.length ? null : written));
-    if (!owner) return;
-    const w = HUB_WORDS(localeOf(this.home));
-    throw new FolderTakenError(owner.name ? w("folderTaken", { name: owner.name }) : w("folderTakenUnnamed"));
+    const owner = written?.id !== undefined && !own ? written : (other ?? (mine || own ? null : written));
+    if (owner) throw new FolderTakenError(owner.name ? w("folderTaken", { name: owner.name }) : w("folderTakenUnnamed"), owner.name);
+    if (mine) return;
+
+    const root = this.projectsDir;
+    if (isWithin(root, dir)) throw new FolderTakenError(w("folderOfAll", { dir: root }));
+    const others = known.filter((p) => p.id !== projectId);
+    // A project an earlier build let have the folder of all projects does not keep the rest from their usual place.
+    const usual = isWithin(dir, root);
+    const outer = others.find((p) => isWithin(dir, p.dir) && !(usual && isWithin(root, p.dir)));
+    if (outer) throw new FolderTakenError(w("folderInside", { name: outer.name }), outer.name);
+    const inner = others.find((p) => isWithin(p.dir, dir));
+    if (inner) throw new FolderTakenError(w("folderAround", { name: inner.name }), inner.name);
   }
 
-  /** The other projects whose folder would go with this one's, by name. */
+  /** What would go with this project's folder: other projects, by name, and the folder of all projects, by its path. */
   othersIn(dir: string, projectId: string): string[] {
     const known = this.catalog.projects();
     const others = known.filter((p) => p.id !== projectId && p.dir && isWithin(p.dir, dir));
     const written = projectIn(dir);
     const unknown = written?.id !== undefined && written.id !== projectId && !others.some((p) => p.id === written.id) ? [written.name ?? ""] : [];
-    return [...others.map((p) => p.name), ...unknown];
+    return [...others.map((p) => shown(p.name)), ...unknown, ...(isWithin(this.projectsDir, dir) ? [this.projectsDir] : [])];
   }
 
   overwriteCatalog(): HubInfo {
@@ -188,6 +204,10 @@ export class Hub extends Service implements HubReader {
   /** Choose (or move to) the Hub folder. The folder is created; nothing is moved into it here. */
   configure(dir: string): HubInfo {
     const resolved = path.resolve(dir);
+    const root = path.join(resolved, "projects");
+    // Every new project would lie in that one's folder.
+    const outer = isSameFolder(root, this.projectsDir) ? undefined : this.catalog.projects().find((p) => p.dir && isWithin(root, p.dir));
+    if (outer) throw new FolderTakenError(HUB_WORDS(localeOf(this.home))("hubInside", { dir: root, name: shown(outer.name) }), shown(outer.name));
     fs.mkdirSync(resolved, { recursive: true });
     this.state = { ...this.state, dir: resolved };
     this.persist();

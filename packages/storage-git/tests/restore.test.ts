@@ -97,6 +97,33 @@ describe("restoring the projects the Hub names", () => {
     expect(String(readArtifact(dir!)!.manifest.project.id)).toBe(real.id);
   });
 
+  it("opens no copy another project shares the folder of, says which, and goes on once that one has moved", async () => {
+    const a = await machine("a");
+    a.items.create({ title: "Kept", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    await a.storage.publish(a.project.id);
+    const b = await machine("b", { autoRestore: true });
+    const real = b.projects.create({ name: "Real" });
+    await settle();
+    const own = b.hub.catalog.project(real.id)!.dir!;
+    // As earlier builds left it: the folder holds one project and is registered for another.
+    const shared = path.join(b.hub.projectsDir, "shared");
+    fs.cpSync(a.dir, shared, { recursive: true });
+    b.hub.catalog.patchProject(real.id, { dir: shared });
+    names(b.hubDir, record(a.project.id, { name: a.project.name }));
+    expect(await b.storage.restoreMissing()).toEqual([]);
+    const [entry] = b.storage.restores().entries;
+    expect(entry).toMatchObject({ projectId: a.project.id, state: "failed" });
+    expect(entry.detail).toContain("“Real”");
+    expect(entry.detail).toContain(shared);
+    await expect(b.storage.locate(a.project.id, shared)).rejects.toThrow(/“Real”.*Give that project another folder/);
+    expect(b.hub.catalog.project(a.project.id)).toBeNull();
+    expect(b.ctx.db.has(a.project.id)).toBe(false);
+
+    await b.storage.setFolder(real.id, own);
+    expect(await b.storage.locate(a.project.id, shared)).toBe(a.project.id);
+    expect(b.items.list({ projectId: a.project.id }).map((i) => i.title)).toEqual(["Kept"]);
+  });
+
   it("the untouched sample project makes way too, but a used one stays, still out of the catalog", async () => {
     const a = await machine("a");
     const remote = bareRemote();

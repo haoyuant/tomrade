@@ -1011,7 +1011,10 @@ describe("a dedicated repository", () => {
     await a.storage.bind(a.project.id, "git", { remote: bareRemote(), branch: "main" });
     const inner = path.join(a.dir, "inner");
     const other = a.projects.create({ name: "Inner", keyPrefix: "IN" });
-    await a.storage.setFolder(other.id, inner);
+    await settle();
+    // As earlier builds left it: one project's folder in another's.
+    fs.renameSync(a.hub.catalog.project(other.id)!.dir!, inner);
+    a.hub.catalog.patchProject(other.id, { dir: inner, git: "shared" });
     await a.storage.setFolder(other.id, path.join(root, `plain-${n++}`));
     expect(git(["config", "tomrade.project"], a.dir)).toBe(a.project.id);
   });
