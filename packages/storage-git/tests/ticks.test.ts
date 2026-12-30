@@ -1109,13 +1109,17 @@ describe("commits never pushed", () => {
       expect((await a.storage.statusFor(a.id)).state).toBe("synced");
     }, spawnBudget(20_000));
 
-    it.each(["connected again", "disconnected first"] as const)("wait for the host when that remote is %s", async (how) => {
+    it.each(["connected again", "disconnected first", "connected by another spelling", "connected by its file address"] as const)("wait for the host when that remote is %s", async (how) => {
       const { a, remote } = await remade("a readme");
       host.visibility = null;
       const tip = git(["rev-parse", "main"], remote);
       await a.storage.publish(a.id);
-      if (how === "disconnected first") await a.storage.unbind(a.id);
-      await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+      if (how === "disconnected first") {
+        await a.storage.unbind(a.id);
+        expect((await a.storage.statusFor(a.id)).state).not.toBe("error");
+      }
+      const spelled = { "connected by another spelling": `${remote}/`, "connected by its file address": `file://${remote}` }[how as string] ?? remote;
+      await a.storage.bind(a.id, "hosted", { remote: spelled, branch: "main" });
       expect(git(["rev-parse", "main"], remote)).toBe(tip);
       expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringContaining("Who can read it") });
       host.visibility = "public";
@@ -1271,6 +1275,57 @@ describe("commits never pushed", () => {
     expect(a.storage.entry(a.id)!.visibility).toBe("public");
     expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
     expect(pushed(remote)).toEqual(["notes"]);
+  }, spawnBudget(20_000));
+
+  it.each(["the same, known to be public", "another"] as const)("wait for the host when the remote connected after the last was taken off is %s", async (which) => {
+    const a = await owner();
+    const same = which !== "another";
+    host.visibility = same ? "public" : "private";
+    let remote = bareRemote();
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    await a.storage.unbind(a.id);
+    if (!same) remote = bareRemote();
+    a.say("a2", "said since");
+    expect((await a.tick("notes", "talk")).exports).toEqual(["notes", "talk"]);
+    host.visibility = null;
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    expect(everPushed(remote)).not.toContain("said since");
+    host.visibility = "public";
+    await a.sync();
+    await a.storage.publish(a.id);
+    expect(pushed(remote)).toEqual(["notes"]);
+    expect(everPushed(remote)).not.toContain("said since");
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+  }, spawnBudget(20_000));
+
+  it("are judged by the later answer when a remote is connected twice at once", async () => {
+    const a = await owner();
+    host.visibility = "private";
+    await a.storage.bind(a.id, "hosted", { remote: bareRemote(), branch: "main" });
+    const remote = bareRemote();
+    const provider = (a.storage as unknown as { get(id: string): { visibility(): Promise<RemoteVisibility> } }).get("hosted");
+    const answers: (RemoteVisibility | null)[] = [null, "public"];
+    provider.visibility = async () => {
+      const said = answers.shift();
+      if (!said) throw new Error("no answer");
+      return said;
+    };
+    await Promise.all([1, 2].map(() => a.storage.bind(a.id, "hosted", { remote, branch: "main" })));
+    expect(a.storage.entry(a.id)!.visibility).toBe("public");
+    expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
+  }, spawnBudget(20_000));
+
+  it("are no error while the host is silent and there are none to push", async () => {
+    const a = await owner();
+    host.visibility = "private";
+    const remote = bareRemote();
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    host.visibility = null;
+    expect((await a.storage.bind(a.id, "hosted", { remote, branch: "main" })).state).toBe("synced");
+    a.say("a2", "said since");
+    await a.storage.publish(a.id);
+    expect((await a.storage.statusFor(a.id)).state).toBe("error");
+    expect(everPushed(remote)).not.toContain("said since");
   }, spawnBudget(20_000));
 
   it("go to a branch named within the last one's name", async () => {

@@ -1462,12 +1462,13 @@ export class Storage extends Service implements StorageReader {
     const probe = await this.askRemote(entry.dir!, remote.branch, "act", recorder);
     if (probe === "offline") return false; // the commit waits
     if (this.doubted(projectId)) await this.checkVisibility(projectId);
+    const counts = probe === "exists" ? await g.aheadBehind(remote.branch) : null;
     if (this.doubted(projectId)) {
+      if (counts?.ahead === 0 && counts.behind === 0) return true; // nothing waits for the answer
       this.pushFailed.set(projectId, { state: "error", detail: STORAGE_WORDS(localeOf(this.home))("remoteReplaced") });
       this.notify(projectId);
       return false;
     }
-    const counts = probe === "exists" ? await g.aheadBehind(remote.branch) : null;
     if (counts && counts.behind > 0) {
       recorder?.step("merging");
       if (counts.ahead === 0) {
@@ -2276,24 +2277,20 @@ export class Storage extends Service implements StorageReader {
     await this.inTurn(projectId, async () => {
       this.refuseMoved(projectId, dir);
       this.refuseOff(projectId);
-      const before = this.mustEntry(projectId).remote;
-      const was = await this.targetOf(before);
+      const was = await this.targetOf(this.mustEntry(projectId).remote);
+      const another = was !== null && !(await this.reaches(g, was.url, target.url, true));
       await g.setRemote(target.url);
       await this.forgetAsks(dir, g);
       // Of two branches, one named within the other, git cannot keep both.
       if (was?.url === target.url && was.branch !== target.branch) await g.forgetTips();
       await this.mark(projectId, dir, remote);
-      if (before && was?.url !== target.url) {
-        // What was asked, answered or doubted so far was about another remote.
-        this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, visibility: null, visibilityAt: null });
-        this.answered.set(projectId, ++this.asks);
-        if (visibility) this.noteVisibility(projectId, visibility, this.asks);
-      } else {
-        // Connecting again answers nothing by itself: what was known holds only once the host says so. One settled since this was asked stands.
-        const latest = this.latest(projectId, asked);
-        this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, ...(latest ? { visibilityAt: null } : {}) });
-        if (visibility && latest) this.noteVisibility(projectId, visibility, asked);
-      }
+      // What was asked or doubted since was about the last remote.
+      if (another) this.answered.set(projectId, asked);
+      const latest = this.latest(projectId, asked);
+      // Once a host has answered, connecting takes a new answer: the last one was for another repository, or for one that may be another by now.
+      const known = this.mustEntry(projectId).visibility;
+      this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, ...(latest ? { visibility: another && known ? "unknown" : known, visibilityAt: null } : {}) });
+      if (visibility && latest) this.noteVisibility(projectId, visibility, asked);
       this.scheduleHubWrite();
       if ((await g.probe(target.branch)) !== "exists" || !(await g.fetch(target.branch))) return;
       const counts = await g.aheadBehind(target.branch);
@@ -2343,10 +2340,11 @@ export class Storage extends Service implements StorageReader {
     return this.info(projectId);
   }
 
-  /** A doubt about who can read it outlives the remote: connected again, it is answered first. */
+  /** That a host has answered is kept: connected again, it is asked first. */
   private forgetRemote(projectId: string): void {
-    this.hub.catalog.patchProject(projectId, { remote: null, visibility: this.doubted(projectId) ? "unknown" : null, visibilityAt: null });
+    this.hub.catalog.patchProject(projectId, { remote: null, visibility: this.mustEntry(projectId).visibility && "unknown", visibilityAt: null });
     this.lastState.delete(projectId);
+    this.pushFailed.delete(projectId);
     this.scheduleHubWrite();
   }
 
