@@ -7,7 +7,7 @@ import os from "node:os";
 import { createClaudeCodeEngine } from "../src/index.js";
 import { Tools } from "@tomradex/tools";
 import { Mcp } from "@tomradex/mcp";
-import type { Engine, SteerInput, TurnInput, TurnIO } from "@tomradex/agent";
+import type { Engine, TurnInput, TurnIO } from "@tomradex/agent";
 
 let dir: string;
 let log: string;
@@ -57,23 +57,38 @@ it("goes on past the CLI's own turn on a cut-off background task to the answer t
   expect(next.costUsd).toBeCloseTo(0.02);
 }, 15_000);
 
-it("stops during the CLI's own turn without leaving the message to run unheard, and answers the next one", async () => {
+const answered = () => logged().filter((line) => line.answering).length;
+
+it.each(["SLOW_NOTICE", "LATE_NOTICE", "TWO_NOTICES", "a live session"])("stopped before its message is taken up (%s), leaves nothing to run unheard, and the next message is answered at once", async (when) => {
+  const live = when === "a live session";
+  if (live) {
+    expect((await turn("GOES_ON test it")).stop).toBe("end");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    said = [];
+  }
+  const before = answered();
   const abort = new AbortController();
-  const running = turn("SLOW_NOTICE release it", { signal: abort.signal });
-  await vi.waitFor(() => expect(said).toEqual(["the tests were cut off"]), { timeout: 10_000 });
+  const running = turn(`${when} release it`, { signal: abort.signal });
+  if (when === "LATE_NOTICE") await vi.waitFor(() => expect(logged().some((line) => line.type === "user")).toBe(true), { timeout: 10_000 });
+  else if (live) await new Promise((resolve) => setTimeout(resolve, 50));
+  else await vi.waitFor(() => expect(said).toEqual(["the tests were cut off"]), { timeout: 10_000 });
   abort.abort();
   expect((await running).stop).toBe("cancelled");
+  const next = turn("again");
   await new Promise((resolve) => setTimeout(resolve, 700));
-  expect(logged().filter((line) => line.answering)).toEqual([]);
-  expect((await turn("again")).stop).toBe("end");
+  expect((await next).stop).toBe("end");
   expect(said.at(-1)).toBe("released");
+  expect(answered()).toBe(before + 1);
 }, 20_000);
 
-it("takes messages sent mid-run only once its own message is being answered", async () => {
-  let forward: ((steer: SteerInput) => Promise<boolean>) | undefined;
+it.each(["SLOW_NOTICE", "TWO_NOTICES", "a live session"])("takes messages sent mid-run only once its own message is being answered (%s)", async (when) => {
+  if (when === "a live session") {
+    await turn("GOES_ON test it");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  }
+  const before = answered();
   const at: number[] = [];
-  const result = await turn("SLOW_NOTICE release it", { steerTo: (fn) => { forward = fn; at.push(logged().filter((line) => line.answering).length); } });
+  const result = await turn(`${when} release it`, { steerTo: () => { at.push(answered()); } });
   expect(result.stop, result.error).toBe("end");
-  expect(forward).toBeDefined();
-  expect(at).toEqual([1]);
+  expect(at).toEqual([before + 1]);
 }, 15_000);

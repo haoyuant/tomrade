@@ -69,6 +69,8 @@ export class ClaudeRuntime implements Runtime {
   /** The mode the session works under, as last set or reported. */
   private mode?: ClaudeCodeOptions["codePermissionMode"];
   private asks = new OpenAsks();
+  /** Whether this CLI names the messages a turn answers; unknown until it has answered one. */
+  private stamps?: boolean;
   private stderr = "";
   private keepStderr = (data: string) => { this.stderr = (this.stderr + data).slice(-STDERR_CAP); };
   private kit;
@@ -123,9 +125,10 @@ export class ClaudeRuntime implements Runtime {
       const consumed = new Set<string>();
       const promptId = randomUUID();
       let started = false;
-      // The CLI answers the prompt; until then a turn may be its own, which it runs first when a resumed session left a background task behind.
+      // The CLI is known to answer the prompt; until then a turn may be its own, which it runs first when a resumed session left a background task behind.
       let taken = false;
-      let own = false;
+      let noticed = false;
+      let withdrawn = false;
       // A steer cut the CLI's turn short, which can then end as an error: that is not the run's end.
       let cutting = false;
       let over = false;
@@ -170,22 +173,24 @@ export class ClaudeRuntime implements Runtime {
       turn.onAbort(() => {
         calm();
         // A plain interrupt leaves queued messages to run afterwards; ending the process drops them (the session resumes next turn).
-        if (own) {
-          // Closing alone gives the CLI two seconds more, in which it would take up the prompt; the SDK's types leave `cancelQueued` out.
+        if (waiting().length || (!taken && this.stamps !== false)) {
+          // Closing alone gives the CLI two seconds more, in which it would take them up; the SDK's types leave `cancelQueued` out.
+          withdrawn = true;
           interruptTimer ??= setTimeout(() => this.close(), 3000).unref();
           void (this.query as { interrupt(opts: { cancelQueued: boolean }): Promise<unknown> } | undefined)?.interrupt({ cancelQueued: true }).catch(() => {}).then(() => this.close());
           return;
         }
-        if (waiting().length) { this.close(); return; }
         // A protocol interrupt is scoped to this turn. Kill only on timeout.
         void this.query?.interrupt().catch(() => this.close());
         interruptTimer ??= setTimeout(() => this.close(), 3000).unref();
       });
       this.onFailure = (error) => finish(turn.failed(String(error), { error }));
       this.onMessage = (message) => {
-        if (consumedBy(message)?.includes(promptId)) { taken = true; own = false; }
-        else if (!taken && !started && message.type === "system" && message.subtype === "task_notification") own = true;
-        if (!started && message.type !== "result" && (taken || (!own && (message.type === "stream_event" || message.type === "assistant")))) {
+        if (consumedBy(message)?.length || ownTurn(message)) this.stamps = true;
+        else if (message.type === "result") this.stamps ??= false;
+        if (consumedBy(message)?.includes(promptId)) taken = true;
+        else if (message.type === "system" && message.subtype === "task_notification") noticed = true;
+        if (!started && message.type !== "result" && (taken || (!this.stamps && !noticed && (message.type === "stream_event" || message.type === "assistant")))) {
           started = true;
           io.steerTo?.(forward);
         }
@@ -265,10 +270,10 @@ export class ClaudeRuntime implements Runtime {
           io.progress(usage);
           const answered = consumedBy(message);
           // an older CLI does not say what it read: nothing is waited for
-          for (const uuid of answered ?? steers.keys()) consumed.add(uuid);
+          for (const uuid of answered ?? (ownTurn(message) ? [] : steers.keys())) consumed.add(uuid);
           place([...unplaced].filter((uuid) => consumed.has(uuid)));
           // the prompt is still to come: ending here would leave the agent answering it unheard
-          if (!taken && !turn.cancelled && (ownTurn(message) || answered?.length)) { own = false; return; }
+          if (!taken && !turn.cancelled && (ownTurn(message) || answered?.length)) { limit = null; return; }
           // the steer runs as the CLI's next turn, still part of this one
           if ((!message.is_error || cutting) && !turn.cancelled && waiting().length) { cutting = false; return; }
           over = true;
@@ -282,6 +287,8 @@ export class ClaudeRuntime implements Runtime {
             ...(io.resume && message.is_error && message.num_turns === 0 && lostConversation(error) ? { lostSession: true } : {}),
             ...(message.is_error && !turn.cancelled ? { details: turn.details({ result: message }) } : {}),
             ...(limited ? { limit: { until: limited.until ?? resetTime(limited.text ?? error) } } : {}) });
+          // at once: the next message must not find a process about to close
+          if (withdrawn) this.close();
         }
       };
       if (!this.query) {

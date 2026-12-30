@@ -1,6 +1,7 @@
 // Stands in for the Claude Code CLI resuming a session whose background command never finished (recorded with
 // 2.1.358, 2026-12-30): it first runs a turn of its own on the "stopped" notice, whose result names no message and
-// carries the origin task-notification, and only then the person's message, stamped from its init on.
+// carries the origin task-notification, and only then the person's message, stamped from its init on. In a live
+// session the same turn comes when a background command ends (GOES_ON).
 import readline from 'node:readline';
 import fs from 'node:fs';
 const log = process.env.TOMRADE_TEST_LOG;
@@ -23,18 +24,24 @@ const result = (text, uuid) => {
     usage: { input_tokens: 10, output_tokens: 3 }, modelUsage: { m: { inputTokens: 10 * n, outputTokens: 3 * n, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: n * 0.02, contextWindow: 200000, maxOutputTokens: 8192 } },
     permission_denials: [], ...(uuid ? stamp(uuid) : { origin: { kind: 'task-notification' } }) });
 };
+const notice = () => send({ type: 'system', subtype: 'task_notification', task_id: 'b1', status: 'stopped', output_file: '', summary: 'The command did not finish' });
+async function own(slow) {
+  init();
+  if (slow) {
+    said('the tests were cut off');
+    await Promise.race([sleep(500), new Promise((r) => { cut = r; })]);
+  }
+  result('');
+  await sleep(50);
+}
 async function run(m) {
   const prompt = typeof m.message.content === 'string' ? m.message.content : m.message.content[0].text;
   if (!noticed) {
     noticed = true;
-    send({ type: 'system', subtype: 'task_notification', task_id: 'b1', status: 'stopped', output_file: '', summary: 'The command did not finish' });
-    init();
-    if (prompt.includes('SLOW_NOTICE')) {
-      said('the tests were cut off');
-      await Promise.race([sleep(500), new Promise((r) => { cut = r; })]);
-    }
-    result('');
-    await sleep(50);
+    if (prompt.includes('LATE_NOTICE')) await sleep(300);
+    notice();
+    if (prompt.includes('TWO_NOTICES')) { notice(); await own(false); }
+    await own(/SLOW_NOTICE|TWO_NOTICES/.test(prompt));
   }
   if (dropped) return;
   note({ answering: prompt.split('\n')[0] });
@@ -47,6 +54,7 @@ async function run(m) {
   }
   said('released', m.uuid);
   result('released', m.uuid);
+  if (prompt.includes('GOES_ON')) turns = turns.then(async () => { await sleep(100); notice(); await own(true); });
 }
 let turns = Promise.resolve();
 for await (const line of readline.createInterface({ input: process.stdin })) {
@@ -54,9 +62,9 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   note(m);
   if (m.type === 'control_response') answers.get(m.response.request_id)?.(m.response.response);
   if (m.type === 'control_request') {
+    if (m.request.subtype === 'interrupt') { dropped = !!m.request.cancel_queued; cut?.(); await sleep(60); }
     send({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id,
       response: m.request.subtype === 'initialize' ? { commands: [], models: [], agents: [], output_style: 'default', available_output_styles: [], account: {} } : {} } });
-    if (m.request.subtype === 'interrupt') { dropped = !!m.request.cancel_queued; cut?.(); }
   }
   if (m.type === 'user') turns = turns.then(() => run(m));
 }
