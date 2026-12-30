@@ -1903,8 +1903,8 @@ export class Agent extends Service implements AgentReader {
   }
 
   /** The conversation is over, or goes on elsewhere: what its agent left going in the background ends with it. */
-  private dropRuntime(thread: ThreadSummary): void {
-    this.engines.get(this.answering(thread.engine))?.release?.({ projectId: thread.projectId, threadId: thread.id });
+  private dropRuntime(thread: ThreadSummary, only?: { working?: boolean }): void {
+    this.engines.get(this.answering(thread.engine))?.release?.({ projectId: thread.projectId, threadId: thread.id }, only);
   }
 
   /** The stored files a message names, each one the thread's agent takes. */
@@ -1964,7 +1964,7 @@ export class Agent extends Service implements AgentReader {
     this.store.recordHold(projectId, threadId);
     // a turn that is on ends its own by its stop
     const thread = this.activeByThread.has(threadId) ? null : this.store.thread(projectId, threadId);
-    if (thread) this.dropRuntime(thread);
+    if (thread) this.dropRuntime(thread, { working: true });
   }
 
   cancel(runId: string): boolean {
@@ -2387,11 +2387,11 @@ export class Agent extends Service implements AgentReader {
         result = { stop: "error", error: errorMessage(err), details: describeFailure({ error: err }) };
       }
     } finally {
-      // Its engine was told of no stop, and nobody is left to hear an agent that went on by itself: it ends here.
-      if (!reached && (onward || rc.abort.signal.aborted)) this.dropRuntime(rc.thread);
       if (this.ctx.db.has(rc.projectId)) rc.settleRetry(result?.stop !== "error" && result?.stop !== "cancelled" && !!result);
       const final = await this.runFollowUps(rc, result ?? { stop: "error", error: "engine returned nothing" });
       await this.boundary(rc, "after", rc.handle.cwd);
+      // The engine may not have heard of the stop, before its turn or after it; and nobody else hears an agent that went on by itself.
+      if (rc.abort.signal.aborted || (onward && !reached)) this.dropRuntime(rc.thread, { working: true });
       // a mode picked too late for this turn holds for what goes on after it
       const mode = this.ctx.db.has(rc.projectId) ? this.store.thread(rc.projectId, rc.threadId)?.permissionMode : null;
       if (mode) rc.engine.follow?.({ projectId: rc.projectId, threadId: rc.threadId }, mode);

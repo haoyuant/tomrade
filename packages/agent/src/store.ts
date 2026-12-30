@@ -355,11 +355,11 @@ export class AgentStore {
     this.recordInput(projectId, `onward:${runId}`, threadId, "", runId, { kind: "onward" });
   }
 
-  /** How many of the thread's latest runs, one after the other, its agent began by itself. */
+  /** How many runs the thread's agent began by itself since anything else began one or the person last wrote. */
   onwardInARow(projectId: string, threadId: string): number {
     const onward = "SELECT run_id FROM plugin_agent_inputs WHERE thread_id = @threadId AND json_extract(source_json, '$.kind') = 'onward'";
-    const row = this.db(projectId).prepare(`SELECT COUNT(*) AS n FROM plugin_agent_runs WHERE thread_id = @threadId AND id IN (${onward})
-      AND rowid > COALESCE((SELECT MAX(rowid) FROM plugin_agent_runs WHERE thread_id = @threadId AND id NOT IN (${onward})), 0)`).get({ threadId }) as { n: number };
+    const row = this.db(projectId).prepare(`SELECT COUNT(*) AS n FROM plugin_agent_runs WHERE thread_id = @threadId AND id IN (${onward}) AND started_at > @wrote
+      AND started_at > COALESCE((SELECT MAX(started_at) FROM plugin_agent_runs WHERE thread_id = @threadId AND id NOT IN (${onward})), 0)`).get({ threadId, wrote: this.lastPersonInputAt(projectId, threadId) ?? 0 }) as { n: number };
     return row.n;
   }
 

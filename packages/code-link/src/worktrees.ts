@@ -353,8 +353,9 @@ export class Worktrees {
     if (!tree.checkout && !strays) return stays("git no longer knows this folder: it is removed only on its own row");
     // what an agent left running in the background there goes with the folder
     const agent = this.ctx.get("agent");
-    if (agent?.activeRuns().some(({ thread }) => tree.members?.includes(thread.id))) return stays("busy");
-    for (const threadId of tree.members ?? []) agent?.releaseRuntime(projectId, threadId);
+    const members = (tree.members ?? []).filter((threadId) => agent?.store.thread(projectId, threadId));
+    if (agent?.activeRuns().some(({ thread }) => members.includes(thread.id))) return stays("busy");
+    for (const threadId of members) agent?.releaseRuntime(projectId, threadId);
     const refused = tree.checkout ? await this.ctx.repos.removeWorktree(tree.checkout, tree.dir, tree.outside) : this.ctx.repos.removeStrayWorktree(tree.dir);
     if (refused) {
       this.ctx.logger.info(`worktree ${tree.dir} stays: ${refused}`);
@@ -564,6 +565,7 @@ export class Worktrees {
             repoId: repo.id,
             dir: found.dir,
             threadId: "",
+            members: inside.flatMap((session) => (session.threadId ? [session.threadId] : [])),
             branch: found.branch,
             owner: tickets.length ? "ticket" : "none",
             tickets: tickets.map(({ updatedAt: _updatedAt, ...ticket }) => ticket),

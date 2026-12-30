@@ -74,9 +74,9 @@ export class RuntimePool<T extends Runtime> {
     for (const [key] of idle.slice(0, Math.max(0, idle.length - this.limit))) this.evict(key);
   }
 
-  evict(key: string): void {
+  evict(key: string, only: { working?: boolean } = {}): void {
     const entry = this.entries.get(key);
-    if (!entry) return;
+    if (!entry || (only.working && !entry.runtime.working)) return;
     clearTimeout(entry.timer);
     this.entries.delete(key);
     entry.runtime.close();

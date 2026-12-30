@@ -30,6 +30,7 @@ async function own(tool) {
   if (tool) {
     const input = { command: 'make upload' };
     await ask({ subtype: 'hook_callback', callback_id: hook, input: { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: input }, tool_use_id: 'bash-1' });
+    note({ hook: true });
     note({ permission: (await ask({ subtype: 'can_use_tool', tool_name: 'Bash', input, tool_use_id: 'bash-1' })).behavior });
   }
   said('uploaded');
@@ -50,7 +51,7 @@ async function run(m) {
     turns = turns.then(async () => {
       if (prompt.includes('GAP')) await sleep(150);
       await own(!prompt.includes('NO_TOOL'));
-      if (prompt.includes('TWICE')) { over(); await own(false); }
+      if (prompt.includes('TWICE')) { over(); await own(prompt.includes('THEN_TOOL')); }
     });
   }, Number(later[1]));
 }

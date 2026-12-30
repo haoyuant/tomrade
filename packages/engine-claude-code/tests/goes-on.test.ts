@@ -163,3 +163,18 @@ it("ends when its turn is stopped before it is heard", async () => {
   expect((await turn("", { signal: stop.signal }, { onward: true })).stop).toBe("cancelled");
   expect(runtime.alive).toBe(false);
 }, 15_000);
+
+it("holds a tool of its second turn until that turn's own run listens", async () => {
+  let calls = 0;
+  const goesOn: TurnIO["goesOn"] = async () => {
+    // the second run is never opened
+    if (++calls > 1) return new Promise(() => {});
+    await pause(250);
+    void turn("", { goesOn }, { onward: true });
+    return true;
+  };
+  await turn("IN_30 NO_TOOL TWICE THEN_TOOL", { goesOn });
+  await vi.waitFor(() => expect(calls).toBe(2), { timeout: 5000 });
+  await pause(200);
+  expect(logged()).not.toContainEqual({ hook: true });
+}, 15_000);

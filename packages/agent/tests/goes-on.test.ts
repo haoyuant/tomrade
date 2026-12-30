@@ -149,6 +149,13 @@ it("ends what is left in the background with every stop: after the run, before t
     expect(t.released).toHaveLength(3);
     agent.hold(t.project.id, t.thread.id);
     expect(t.released).toHaveLength(4);
+
+    // stopped once the reply is over but the run is still being settled
+    const settling = t.ctx.on("agent/run-boundary", (run, _thread, phase) => { if (phase === "after") agent.cancel(run.id); });
+    await t.send("And again");
+    await t.idle();
+    settling();
+    expect(t.released).toHaveLength(5);
   } finally { await t.done(); }
 });
 
@@ -160,8 +167,8 @@ it("rests after twenty runs of its own in a row, saying so, until someone writes
     for (let i = 0; i < 20; i++) { expect(await t.goesOn()).toBe(true); await t.idle(); }
     expect(await t.goesOn()).toBe(false);
     expect(t.said().at(-1)).toEqual(["system", expect.stringContaining("went on by itself 20 times in a row")]);
-    await t.send("Go on");
-    await t.idle();
+    // a word into a run of its own counts as much as one that begins a run
+    t.ctx.agent.store.recordPersonInput(t.project.id, t.thread.id, t.ctx.agent.store.runs(t.project.id, t.thread.id)[0]!.id);
     expect(await t.goesOn()).toBe(true);
     await t.idle();
   } finally { await t.done(); }

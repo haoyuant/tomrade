@@ -372,8 +372,9 @@ export class ClaudeRuntime implements Runtime {
           allowedTools: ["mcp__tomrade__*", ...this.ctx.tools.served("run").map((tool) => `mcp__tomrade__${tool.name}`), ...options.allowTools],
           hooks: {
             PreToolUse: [{ timeout: HOOK_SECONDS, hooks: [async (hookInput) => {
-              // Tomrade's tools and the person's permission belong to a run: a tool waits for the one that is to hear it.
-              if (this.unheard) {
+              // Tomrade's tools and the person's permission belong to a run: a tool waits for the one that is to hear it,
+              // past an earlier turn's run when its own turn is kept behind that.
+              while (this.unheard) {
                 const late = setTimeout(() => this.close(), HEARD_MS).unref();
                 await new Promise<void>((resolve) => { this.onHeard.push(resolve); });
                 clearTimeout(late);

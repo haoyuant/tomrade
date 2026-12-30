@@ -95,7 +95,7 @@ export function pooledEngine<T extends Runtime>(ctx: Context, opts: { create(inp
       return pool.run(`${input.projectId}:${input.threadId}`, opts.fingerprint ? `${fingerprint}:${opts.fingerprint(input, io)}` : fingerprint,
         () => opts.create(input), input, io);
     },
-    release: (thread) => pool.evict(`${thread.projectId}:${thread.threadId}`),
+    release: (thread, only) => pool.evict(`${thread.projectId}:${thread.threadId}`, only),
     follow: (thread, mode) => pool.follow(`${thread.projectId}:${thread.threadId}`, mode)
   };
 }
