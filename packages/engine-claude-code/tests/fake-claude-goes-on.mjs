@@ -25,9 +25,11 @@ const result = (text, uuid) => {
     permission_denials: [], ...(uuid ? stamp(uuid) : { origin: { kind: 'task-notification', producer: 'session-task' } }) });
 };
 const over = () => { system('task_notification', { task_id: 'b1', status: 'completed', output_file: '', summary: 'Background command "make test" completed (exit code 0)' }); tasks(); };
-// TASK_<id>_<ms> begins one of several, OVER_<id> ends one within the turn, and the turn about what ended follows at once.
-const live = new Set();
-const end = (...ids) => { for (const id of ids) { live.delete(id); system('task_notification', { task_id: id, status: 'completed', output_file: '', summary: id + ' is over' }); } tasks(...[...live].map((id) => [id])); };
+// TASK_<id>_<ms> begins one of several, OVER_<id> ends one within the turn. Each that ends
+// after it gets a turn of its own, and so does each event of a Monitor (recorded 2026-12-31): EVENT_<ms>, no task ends.
+const live = new Map();
+const list = () => tasks(...live.entries());
+const end = (id) => { live.delete(id); system('task_notification', { task_id: id, status: 'completed', output_file: '', summary: id + ' is over' }); list(); };
 async function own(tool) {
   init();
   if (tool) {
@@ -42,17 +44,20 @@ async function own(tool) {
 async function run(m) {
   const prompt = typeof m.message.content === 'string' ? m.message.content : m.message.content[0].text;
   init(m.uuid);
+  if (prompt.includes('RESTORED')) { live.set('old', {}); list(); }
+  // as the CLI does, it is heard before the first tool begins a task
+  send({ type: 'stream_event', parent_tool_use_id: null, ...stamp(m.uuid), event: { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 0 } } } });
   const later = /IN_(\d+)/.exec(prompt);
   if (prompt.includes('WATCHER')) tasks(['w1', { ambient: true }]);
   if (later || prompt.includes('SERVER')) tasks(['b1']);
-  for (const [, id] of prompt.matchAll(/TASK_([a-z]+)/g)) { live.add(id); tasks(...[...live].map((x) => [x])); }
+  for (const [, id] of prompt.matchAll(/TASK_([a-z]+)/g)) { live.set(id, {}); list(); }
   const timed = [...prompt.matchAll(/TASK_([a-z]+)_(\d+)/g)];
   for (const [, id] of prompt.matchAll(/OVER_([a-z]+)/g)) end(id);
   said('waiting', m.uuid);
   if (prompt.includes('AT_ONCE')) { tasks(['b1']); over(); }
   result('waiting', m.uuid);
   if (prompt.includes('AT_ONCE')) await own(false);
-  if (prompt.includes('THEN_OWN')) await own(false);
+  for (const [, ms] of prompt.matchAll(/EVENT_(\d+)/g)) setTimeout(() => { turns = turns.then(() => own(false)); }, Number(ms));
   for (const [, id, ms] of timed) setTimeout(() => { end(id); turns = turns.then(() => own(false)); }, Number(ms));
   if (later) setTimeout(() => {
     over();

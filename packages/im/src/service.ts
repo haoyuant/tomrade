@@ -1230,8 +1230,9 @@ export class Im extends Service {
         const queue = this.waiting(rows).filter(r => r !== row);
         if (text === "/status") {
           const doing = this.activity.get(b.thread_id);
+          const asked = this.asked(b, detail);
           const lines = [this.w("currentProject", { project: this.home.projects.get(b.project_id)?.name ?? b.project_id }),
-            detail.pending ? this.w("waitingAnswer", { question: detail.pending.question.text })
+            asked ? this.w("waitingAnswer", { question: asked.pending.question.text })
             : busy ? (doing ? this.w("workingOn", { doing: activityText(this.w, doing) }) : this.w("working")) : this.w("noTask")];
           if (queue.length) lines.push(this.w("waitingCount", { n: queue.length }));
           this.enqueue(b, `status:${row.id}`, { text: lines.join("\n") }, reply);
@@ -1273,7 +1274,7 @@ export class Im extends Service {
         }
         if (text === "/stop") {
           const run = this.home.agent.activeRuns().find(r => r.thread.id === b.thread_id);
-          if ((run || detail.pending) && b.actor_id !== event.actor.id) this.refuse(this.w("onlyInitiatorStops"));
+          if ((run || detail.pending) && this.askerOf(b, run?.run.id ?? this.asked(b, detail)?.runId ?? null) !== event.actor.id) this.refuse(this.w("onlyInitiatorStops"));
           const stopped = run ? this.home.agent.cancel(run.run.id) : this.home.agent.cancelWaiting(b.project_id, b.thread_id);
           this.store.run("UPDATE plugin_im_inbox SET state = 'cancelled' WHERE binding_id = ? AND state = 'queued' AND id != ?", b.id, row.id);
           this.enqueue(b, `stop:${row.id}`, { text: stopped ? this.w("stopRequested") : this.w("stoppedNothing") }, reply);
@@ -2455,7 +2456,8 @@ export class Im extends Service {
         if (message.role === "agent" && message.block.type === "card" && this.visible(b, message.runId)) this.offerCheckouts(b, message.block, id);
         this.store.run("UPDATE plugin_im_bindings SET cursor = ? WHERE id = ?", message.seq, b.id);
       }
-      this.pending(b, this.visible(b, detail.runs.at(-1)?.id ?? null) ? detail.pending : null);
+      const asked = this.asked(b, detail);
+      this.pending(b, asked?.pending ?? null, asked?.runId ?? null);
       this.releaseHeld(b, detail);
       // Settles a progress message whose `done` event was missed, e.g. across a restart; never posts a new one.
       for (const run of detail.runs.filter(r => r.status !== "running")) {
@@ -2508,7 +2510,28 @@ export class Im extends Service {
     }
   }
 
-  private pending(b: Binding, pending: PendingView | null) {
+  /** The question that waits, where the run that asked it shows: a later run leaves it waiting, and may show elsewhere. */
+  private asked(b: Binding, detail: { pending: PendingView | null; messages: { runId: string | null; block: Block }[] }): { pending: PendingView; runId: string | null } | null {
+    const { pending } = detail;
+    const message = pending && detail.messages.find(m => m.block.type === "question" && m.block.id === pending.question.id);
+    return message && this.visible(b, message.runId) ? { pending, runId: message.runId } : null;
+  }
+
+  /** Who asked here for what a run does; whoever wrote last when nobody here did. */
+  private askerOf(b: Binding, runId: string | null): string {
+    const seen = new Set<string>();
+    const find = (id: string): string | null => {
+      if (seen.has(id)) return null;
+      seen.add(id);
+      const row = this.store.get<Inbox>("SELECT * FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ? ORDER BY seq LIMIT 1", b.id, id);
+      if (row) return (JSON.parse(row.event_json) as ImInbound).actor.id;
+      for (const from of this.home.agent.store.onwardFrom(b.project_id, id) ?? []) { const actor = find(from); if (actor) return actor; }
+      return null;
+    };
+    return (runId && find(runId)) || b.actor_id;
+  }
+
+  private pending(b: Binding, pending: PendingView | null, askedIn: string | null) {
     const runId = this.home.agent.store.runs(b.project_id, b.thread_id).at(-1)?.id ?? null;
     const previous = this.store.all<Action>("SELECT * FROM plugin_im_actions WHERE binding_id = ? AND retired = 0 AND question_id NOT LIKE 'cmd:%' AND question_id NOT LIKE 'remind:%'", b.id);
     for (const a of previous) if (a.question_id !== pending?.question.id || a.thread_id !== b.thread_id || a.run_id !== runId || a.expires_at < Date.now()) {
@@ -2524,10 +2547,11 @@ export class Im extends Service {
     if (!pending) return;
     const id = `question:${b.id}:${pending.question.id}`;
     if (this.store.get("SELECT 1 FROM plugin_im_actions WHERE binding_id = ? AND question_id = ? AND run_id = ? AND consumed = 0 AND expires_at > ?", b.id, pending.question.id, runId, Date.now())) return;
+    const asker = this.askerOf(b, askedIn);
     // A token with a value is one choice; without, the answer comes from the action or the /answer reply.
     const issue = (value: string | null) => {
       const t = token();
-      this.store.run("INSERT INTO plugin_im_actions (token, binding_id, thread_id, question_id, actor_id, run_id, value_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", t, b.id, b.thread_id, pending.question.id, b.actor_id, runId, value === null ? null : JSON.stringify(value), Date.now() + this.config.actionTtlMs, Date.now());
+      this.store.run("INSERT INTO plugin_im_actions (token, binding_id, thread_id, question_id, actor_id, run_id, value_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", t, b.id, b.thread_id, pending.question.id, asker, runId, value === null ? null : JSON.stringify(value), Date.now() + this.config.actionTtlMs, Date.now());
       return t;
     };
     const { question } = pending;

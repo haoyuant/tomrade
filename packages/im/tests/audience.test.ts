@@ -30,6 +30,7 @@ afterEach(() => { own = []; ios.clear(); });
 const turn: Engine["turn"] = async (input, io) => {
   const text = input.onward ? own.shift()! : input.input.kind === "text" ? input.input.text : "";
   ios.set(io.run.threadId, io);
+  if (text === "which") { await io.tools.execute("ask_user", { question: `Which one, for ${input.onward ? "it" : "me"}?`, options: ["A", "B"] }); return { stop: "end" }; }
   if (text === "fail") return { stop: "error", error: "The upload was refused" };
   if (text === "wait") await new Promise((resolve) => io.signal.addEventListener("abort", resolve));
   if (io.signal.aborted) return { stop: "cancelled" };
@@ -40,7 +41,7 @@ const turn: Engine["turn"] = async (input, io) => {
   return { stop: "end" };
 };
 
-async function boot(im: Record<string, unknown> = {}, route: Record<string, unknown> = {}) {
+async function boot(im: Record<string, unknown> = {}, route: Record<string, unknown> = {}, people = ["owner"]) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "tomrade-im-audience-"));
   const delivered: ImDelivery[] = [];
   const ios = new Map<string, AdapterIO>();
@@ -54,7 +55,7 @@ async function boot(im: Record<string, unknown> = {}, route: Record<string, unkn
   const base = { connectionId: "bot", tenantId: "team", projectId: world.project.id, engine: "test", allowedActors: ["owner"] };
   const set = (extra: Record<string, unknown> = im) => world.ctx.settings.set({ ...world.ctx.settings.get(), im: ImSettings.parse({ connections: [{ id: "bot", adapterId: "test_im" }],
     identities: [{ connectionId: "bot", tenantId: "team", actorId: "owner", pairedAt: 1 }],
-    routes: [{ ...base, id: "dm", conversationId: "dm-owner", ...route }, { ...base, id: "group", conversationId: "room", allowGroups: true }], ...extra }) });
+    routes: [{ ...base, id: "dm", conversationId: "dm-owner", ...route }, { ...base, id: "group", conversationId: "room", allowGroups: true, allowedActors: people }], ...extra }) });
   set();
   await expect.poll(() => ios.has("bot")).toBe(true);
   const receive = (e: ImInbound) => ios.get("bot")!.receive(e);
@@ -454,6 +455,49 @@ describe("what the agent goes on with by itself after background work", () => {
     await w.desktop(threadId, "private again");
     await goOn(w, threadId, "built", [run]);
     await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:built");
+  });
+
+  it("leaves a question the desktop's run asked to the desktop, and keeps the group's own in the group", async () => {
+    const w = await boot();
+    const { threadId, run } = await fromRoom(w);
+    const asked = () => w.delivered.filter(d => d.address.conversationId === "room" && d.content.text.startsWith("Which one"));
+    await w.desktop(threadId, "which");
+    await goOn(w, threadId, "built", [run]);
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:built");
+    await idle(w);
+    await w.receive(group("s1", "/status"));
+    await expect.poll(() => w.to("room").length, { timeout: 5000 }).toBeGreaterThan(2);
+    await idle(w);
+    expect(w.to("room").filter(text => text.includes("Which one"))).toEqual([]);
+
+    const { question } = w.ctx.agent.thread(w.project.id, threadId).pending!;
+    w.ctx.agent.send(w.project.id, threadId, { kind: "answer", questionId: question.id, value: "A" });
+    await idle(w);
+    await w.receive(group("g2", "which"));
+    await expect.poll(() => asked().length, { timeout: 5000 }).toBeGreaterThan(0);
+    const mine = lastRun(w, threadId);
+    await idle(w);
+    await goOn(w, threadId, "built again", [mine]);
+    await idle(w);
+    await w.receive(press("p1", asked().at(-1)!.content.actions![1].token, "room"));
+    await expect.poll(() => w.ctx.agent.thread(w.project.id, threadId).pending, { timeout: 5000 }).toBeNull();
+  });
+
+  it("asks the one whose work it is, not who wrote last", async () => {
+    const w = await boot({}, {}, ["owner", "other"]);
+    const { threadId, run } = await fromRoom(w);
+    await w.receive({ ...group("g2", "thanks"), actor: { id: "other", isBot: false } } as ImInbound);
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:thanks");
+    await idle(w);
+    await goOn(w, threadId, "ask", [run]);
+    const card = () => w.delivered.filter(d => d.address.conversationId === "room" && d.content.actions?.length).at(-1);
+    await expect.poll(card, { timeout: 5000 }).toBeDefined();
+    const token = card()!.content.actions![0].token;
+    await w.receive({ ...press("p1", token, "room"), actor: { id: "other", isBot: false } } as ImInbound);
+    await new Promise(r => setTimeout(r, 200));
+    expect(w.ctx.agent.thread(w.project.id, threadId).pending?.kind).toBe("permission");
+    await w.receive(press("p2", token, "room"));
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("permission:Allow");
   });
 
   it("follows a turn the desktop shared, and leaves the next share to the desktop", async () => {
