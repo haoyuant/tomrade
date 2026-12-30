@@ -4,7 +4,7 @@ import { Context, Service } from "cordis";
 import { z } from "zod";
 import { CORE_INDEXES_SQL, CORE_TABLES_SQL } from "./schema.js";
 import { migrateCore } from "./migrate.js";
-import { ProjectDb, ProjectNotOpenError } from "./project-db.js";
+import { ProjectDb, ProjectNotOpenError, ProjectPathError } from "./project-db.js";
 import { applyRegistration, ensureMigrationsTable, validateRegistration, type Migration, type MigrateOptions, type PluginRegistration } from "./registry.js";
 import type { DbReader } from "@tomradex/contracts";
 import type {} from "@tomradex/ipc";
@@ -53,9 +53,6 @@ export interface AsideCache {
 export const KEPT_DAYS = 30;
 /** Written into a cache set aside once the one in its place holds; without it, the one set aside is the good one. */
 const SUPERSEDED = "superseded";
-/** A project's id names folders here and may come from someone else's manifest, so nothing that leads elsewhere is one. */
-const PROJECT_ID = /^[A-Za-z0-9_-]{1,128}$/;
-export const isProjectId = (id: unknown): id is string => typeof id === "string" && PROJECT_ID.test(id);
 /** On Windows a scanner or indexer may hold a file for a moment. */
 const PATIENT = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const;
 /** Deletes a cache's folder, the database before the mark beside it: cut short or refused, what is left is not taken for another. */
@@ -172,10 +169,11 @@ export class Db extends Service implements DbReader {
 
   /** Close and delete the cache. The project's folder, where the truth is, is not touched here. */
   remove(projectId: string): void {
+    // The one in use goes last: until then nothing old can take its place.
+    const folders = this.inMemory ? [] : (["aside", "kept", "projects"] as const).map((kind) => this.folder(kind, projectId));
     this.close(projectId);
     this.shut.delete(projectId);
-    // An id that names no folder of ours has none to delete. The one in use goes last: until then nothing old can take its place.
-    if (!this.inMemory && isProjectId(projectId)) for (const kind of ["aside", "kept", "projects"] as const) discard(this.folder(kind, projectId));
+    for (const folder of folders) discard(folder);
   }
 
   /**
@@ -281,8 +279,11 @@ export class Db extends Service implements DbReader {
   }
 
   private folder(kind: "projects" | "aside" | "kept", projectId: string): string {
-    if (!isProjectId(projectId)) throw new Error(`${JSON.stringify(projectId)} is not a project's id`);
-    return path.join(this.config.dir, kind, projectId);
+    const root = path.join(this.config.dir, kind);
+    const dir = path.join(root, projectId);
+    // `remove` deletes this folder whole: it is right below `root` and named as the id is, so no other project's either.
+    if (path.dirname(dir) !== root || path.basename(dir) !== projectId) throw new ProjectPathError(projectId);
+    return dir;
   }
 
   /**

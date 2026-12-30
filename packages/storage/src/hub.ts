@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { RemoteRef, type CatalogProject } from "@tomradex/hub";
 import type { StorageStatus } from "./types.js";
-import { isProjectId } from "@tomradex/db";
 import { errorMessage, writeFileAtomic } from "@tomradex/contracts";
 
 /** A Hub catalog backend. Project folder storage is independent of this port. */
@@ -38,11 +37,14 @@ export interface HubManifest {
 
 export const emptyHub = (): HubManifest => ({ v: 1, projects: [], repos: [], removed: [] });
 
+/** A record without so much as a text for an id names nothing, and one of them must not keep the others from being read. */
+const named = <T extends { id: string }>(records: T[]): T[] => records.filter((r) => typeof r?.id === "string");
+
 const sortManifest = (m: HubManifest): HubManifest => ({
   v: 1,
-  projects: [...m.projects].sort((a, b) => a.id.localeCompare(b.id)),
+  projects: named(m.projects).sort((a, b) => a.id.localeCompare(b.id)),
   repos: [...m.repos].sort((a, b) => a.remote.localeCompare(b.remote)),
-  removed: [...m.removed].sort((a, b) => a.id.localeCompare(b.id))
+  removed: named(m.removed).sort((a, b) => a.id.localeCompare(b.id))
 });
 
 /** The Hub folder holds a manifest that cannot be read; nothing is written over it until it can. */
@@ -60,20 +62,14 @@ export class HubManifestUnreadableError extends Error {
 export function parseHubManifest(text: string): HubManifest {
   const raw = JSON.parse(text) as Partial<HubManifest> | null;
   if (!raw || typeof raw !== "object" || [raw.projects, raw.repos, raw.removed].some((list) => list !== undefined && !Array.isArray(list))) throw new Error("not a Hub manifest");
-  const named = <T>(list: T[] | undefined, key: keyof T) => (list ?? []).filter((each) => typeof each?.[key] === "string");
-  return sortManifest({ v: 1, projects: named(raw.projects, "id"), repos: named(raw.repos, "remote"), removed: named(raw.removed, "id") });
+  return sortManifest({ v: 1, projects: raw.projects ?? [], repos: (raw.repos ?? []).filter((r) => typeof r?.remote === "string"), removed: raw.removed ?? [] });
 }
 
-/**
- * The projects as this machine can act on them. A record is another machine's writing: its id comes to name folders
- * here, so one that is no project's is passed over, and what else does not read counts as not said. The manifest itself
- * keeps them as they are.
- */
+/** The projects as this machine can act on them: what of a record does not read counts as not said. The manifest itself keeps it as it is. */
 export const usableProjects = (projects: HubProject[]): HubProject[] =>
-  projects.flatMap((p) => {
-    if (!isProjectId(p?.id)) return [];
+  named(projects).map((p) => {
     const text = (value: unknown, or: string) => (typeof value === "string" ? value : or);
-    return [{ ...p, name: text(p.name, p.id), keyPrefix: text(p.keyPrefix, ""), remote: RemoteRef.safeParse(p.remote).data ?? null, hint: typeof p.hint === "string" ? p.hint : null }];
+    return { ...p, name: text(p.name, p.id), keyPrefix: text(p.keyPrefix, ""), remote: RemoteRef.safeParse(p.remote).data ?? null, hint: typeof p.hint === "string" ? p.hint : null };
   });
 
 /** Null when there is no manifest yet. One that is there but does not read throws: written over as empty, it would lose every other machine's projects. */

@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { Context } from "cordis";
 import { afterAll, describe, expect, it } from "vitest";
-import { Db, ProjectNotOpenError, projectPredicate } from "@tomradex/db";
+import { Db, ProjectNotOpenError, ProjectPathError, projectPredicate } from "@tomradex/db";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-pool-"));
 // Each pool keeps its files open until its context goes; Windows will not delete an open file.
@@ -49,6 +49,27 @@ describe("the pool", () => {
     expect(fs.existsSync(path.join(cache, "hub.db"))).toBe(true);
     ctx.db.remove("p1");
     expect(fs.existsSync(path.join(cache, "projects", "p1"))).toBe(false);
+  });
+
+  it("opens and removes nothing outside its own folder, whatever the id", async () => {
+    const top = path.join(dir, "guard");
+    const cache = path.join(top, "cache");
+    const ctx = context();
+    await ctx.plugin(Db, { dir: cache });
+    ctx.db.open("kept");
+    const kept = [path.join(top, "victim", "file"), path.join(cache, "projects", "kept", "inside", "file")];
+    for (const file of kept) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "theirs");
+    }
+    for (const id of ["../../victim", "..", ".", "", "/", "kept/inside", "kept/..", "../projects", "x/../kept", "./kept", "kept/", "kept/.", path.join(top, "victim"), ...(path.sep === "\\" ? ["..\\..\\victim", "x\\..\\kept"] : [])]) {
+      expect(() => ctx.db.open(id), id).toThrow(ProjectPathError);
+      expect(() => ctx.db.remove(id), id).toThrow(ProjectPathError);
+    }
+    for (const file of kept) expect(fs.readFileSync(file, "utf8")).toBe("theirs");
+    expect(fs.readdirSync(path.join(top, "victim"))).toEqual(["file"]);
+    expect(fs.readdirSync(path.join(cache, "projects"))).toEqual(["kept"]);
+    expect(ctx.db.openIds()).toEqual(["kept"]);
   });
 
   it("applies a plugin registration to open files, to files opened later, and once per file", async () => {

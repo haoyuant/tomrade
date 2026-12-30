@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { CORE_SCHEMA_VERSION, isProjectId, seedDefaultViews, type PluginRegistration, type Queryable } from "@tomradex/db";
+import { CORE_SCHEMA_VERSION, seedDefaultViews, type PluginRegistration, type Queryable } from "@tomradex/db";
 import { isName, ticksFor, type Ticks } from "./ticks.js";
 import { NewerSchemaError } from "./types.js";
-import { writeFileAtomic } from "@tomradex/contracts";
+import { isProjectId, refusedId, writeFileAtomic } from "@tomradex/contracts";
 
 /** The slice of a connection the artifact needs; a project's `ProjectDb` satisfies it. */
 export interface StateDb extends Queryable {
@@ -541,8 +541,8 @@ export function parseArtifact(raw: ArtifactFiles, where: string, opts: { verify?
   if (MARKERS.test(manifestText)) throw new ConflictMarkersError(path.join(where, manifestRel));
   const manifest = JSON.parse(manifestText) as ProjectManifest;
   if (typeof manifest?.project?.id !== "string") throw new Error(`${path.join(where, manifestRel)} is not a Tomrade project manifest`);
-  if (!isProjectId(manifest.project.id)) throw new Error(`${path.join(where, manifestRel)} names a project id Tomrade does not accept`);
   if (manifest.schemaVersion > CORE_SCHEMA_VERSION) throw new NewerSchemaError(manifest.schemaVersion, CORE_SCHEMA_VERSION);
+  if (!isProjectId(manifest.project.id)) throw new Error(`${path.join(where, manifestRel)}: ${refusedId(manifest.project.id)}`);
 
   const parseRows = (body: string, columns?: readonly string[]): Record<string, unknown>[] =>
     body

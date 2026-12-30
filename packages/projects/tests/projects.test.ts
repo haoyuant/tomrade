@@ -53,6 +53,25 @@ describe("projects", () => {
     expect(views.listForProject(project.id).map((v) => v.name)).toEqual(["Backlog", "Recently updated", "By status", "By epic", "By priority", "By workstream"]);
   });
 
+  it("starts without a project whose id leads out of the cache, and leaves alone what it points at", async () => {
+    const userData = path.join(root, "led-out");
+    const first = await bootFrom(userData);
+    const kept = first.projects.create({ name: "Kept" });
+    const victim = path.join(userData, "victim", "file");
+    fs.mkdirSync(path.dirname(victim));
+    fs.writeFileSync(victim, "theirs");
+    // As a build that did not check ids would have it.
+    const bad = ["../../victim", `x/../${kept.id}`, kept.id.toUpperCase(), "hub"];
+    for (const id of bad) first.hub.catalog.upsertProject({ id, name: "Astray" });
+    await first.fiber.dispose();
+    const again = await bootFrom(userData);
+    expect(again.projects.list().map((p) => p.name)).toContain(kept.name);
+    for (const id of bad) expect(again.hub.catalog.project(id), id).toBeNull();
+    expect(again.db.openIds().sort()).toEqual(again.projects.list().map((p) => p.id).sort());
+    expect(fs.readdirSync(path.dirname(victim))).toEqual(["file"]);
+    await again.fiber.dispose();
+  });
+
   it("names the seeded workstream and views in the language asked for", async () => {
     const { projects, boards, views } = await fresh();
     const p = projects.create({ name: "番茄", locale: "zh-CN" });

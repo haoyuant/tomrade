@@ -9,7 +9,7 @@ import { keyPrefixFor, type CreateProjectInput, type Project, type ProjectPatch 
 import type {} from "@tomradex/ipc";
 import { defineTool } from "@tomradex/tools";
 import { splitLegacy } from "./legacy.js";
-import type { ProjectsReader } from "@tomradex/contracts";
+import { isProjectId, refusedId, type ProjectsReader } from "@tomradex/contracts";
 
 declare module "cordis" {
   interface Context {
@@ -83,6 +83,12 @@ export class Projects extends Service implements ProjectsReader {
   [Service.init]() {
     this.adoptLegacy();
     for (const entry of this.hub.catalog.projects()) {
+      if (!isProjectId(entry.id)) {
+        // Registered before ids were checked. Its folder stays, and so does whatever is where the id points.
+        this.home.logger.warn(`projects: took ${JSON.stringify(entry.name)} off the list: ${refusedId(entry.id)}`);
+        this.hub.catalog.removeProject(entry.id);
+        continue;
+      }
       try {
         this.db.open(entry.id);
       } catch (error) {
