@@ -30,6 +30,7 @@ import {
   digestState,
   exportState,
   hasArtifact,
+  hasMoved,
   importPlugins,
   importState,
   movedTo,
@@ -791,7 +792,7 @@ export class Storage extends Service implements StorageReader {
       return own.some((table) => db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get()) || shared.some((state) => Object.values(state?.plugins?.[ns] ?? {}).some((rows) => rows.length));
     };
     const what = off.find(holds);
-    if (what) throw new Error(STORAGE_WORDS(localeOf(this.home))("pluginOff", { what }));
+    if (what) throw new Error(STORAGE_WORDS(localeOf(this.home))("pluginOff", { what: MOVED.find((m) => m.to === what)?.ns ?? what }));
   }
 
   /** What was asked about a folder says nothing of the one the project moved to meanwhile. */
@@ -814,7 +815,7 @@ export class Storage extends Service implements StorageReader {
     return (ns) => {
       if (!this.freely(ns) || (entry.git === "shared" && this.declared(ns)!.private)) return false;
       const moved = MOVED.find((m) => m.to === ns);
-      if (!moved || !projectId || (theirs && broughtForward(theirs).plugins?.[ns]?.[moved.as]?.length)) return true;
+      if (!moved || !projectId || hasMoved(theirs, moved, projectId)) return true;
       return !this.db(projectId).prepare(`SELECT 1 FROM ${moved.as} LIMIT 1`).get();
     };
   }
@@ -856,7 +857,7 @@ export class Storage extends Service implements StorageReader {
   private settledAt(entry: CatalogProject, git: GitOrigin, stays: boolean): Settled {
     const ticked = union(entry.exports, entry.keptExports);
     const awaiting = stays ? entry.awaiting : this.following(entry.awaiting, git);
-    const free = union(Object.keys(entry.ticks).filter((ns) => entry.ticks[ns]!.on), awaiting).filter(this.joining({ git }, entry.id, null));
+    const free = union(Object.keys(entry.ticks).filter((ns) => entry.ticks[ns]!.on), awaiting).filter(this.joining({ git }, entry.id, stays ? this.loadPublished(entry.id) : null));
     const exports = git === "shared" ? [] : this.allowedExports(union(ticked, free), entry.visibility);
     return { ticks: entry.ticks, exports, awaiting: awaiting.filter((ns) => !exports.includes(ns)), keptExports: this.keptFrom(git, ticked, entry.awaiting) };
   }
@@ -868,7 +869,7 @@ export class Storage extends Service implements StorageReader {
 
   /** What a person's checkout holds back of what is ticked, for when the project leaves it. */
   private keptFrom(git: GitOrigin, ticked: string[], awaiting: string[]): string[] | null {
-    return git === "shared" ? union(ticked, awaiting.filter((ns) => !this.asks(ns))) : null;
+    return git === "shared" ? union(ticked, awaiting.filter((ns) => this.declared(ns)?.private === false)) : null;
   }
 
   /** What may travel to a remote this visible: anything but `private` namespaces when it is public. */
@@ -1145,7 +1146,7 @@ export class Storage extends Service implements StorageReader {
     const goes = (ns: string, table: string) => {
       const along = movedTo(ns, table);
       // Unticked here, and there without its new place: an earlier Tomrade's, which writes it as long as the other travels. Taken out, it would come back for ever.
-      if (along) return listed.includes(ns) && (listed.includes(along) ? !registered.has(along) : !from?.plugins[along]);
+      if (along) return listed.includes(ns) && (listed.includes(along) ? !registered.has(along) || waiting.includes(along) : !from?.plugins[along]);
       const declared = this.declared(ns);
       const always = !!declared?.always.includes(table);
       if (registered.has(ns)) return waiting.includes(ns) && !always;
@@ -1219,7 +1220,7 @@ export class Storage extends Service implements StorageReader {
 
   /** Whether the rows that moved to this table here were changed in their old one after the published copy, by a Tomrade that had yet to write that out. */
   private laterHere(projectId: string, entry: CatalogProject, ns: string, table: string): boolean {
-    const moved = MOVED.find((m) => m.to === ns && m.as === table && entry.exports.includes(m.ns));
+    const moved = MOVED.find((m) => m.to === ns && m.as === table && entry.exports.includes(m.ns) && entry.exports.includes(ns));
     if (!moved) return false;
     const published = new Map((this.publishedRows(projectId)[ns]?.[table] ?? []).map((row) => [row[moved.key], Number(row[moved.later])]));
     const here = this.db(projectId).prepare(`SELECT ${moved.key} AS id, ${moved.later} AS at FROM ${table}`).all() as { id: string; at: number }[];
@@ -1936,7 +1937,7 @@ export class Storage extends Service implements StorageReader {
     const ours = this.exportFor(projectId, { ...entry, exports: travels, awaiting: [] });
     // A brief that joins only now meets the project's own: that one stands, and this machine's is not sent out over it.
     const travelled = union(entry.exports, entry.keptExports);
-    for (const { to, as } of MOVED) if (!travelled.includes(to) && theirs.plugins?.[to]?.[as]?.length) delete ours.plugins[to];
+    for (const moved of MOVED) if (!travelled.includes(moved.to) && hasMoved(theirs, moved, projectId)) delete ours.plugins[moved.to];
     const checkpoint = base?.manifest.snapshot?.checkpoint ?? {};
     const since = (device: string) => checkpoint[device] ?? 0;
     const ourOps: LogOp[] = this.oplog
@@ -2577,14 +2578,16 @@ export class Storage extends Service implements StorageReader {
     const own = !!remote && (!how.found || this.entry(projectId)?.git === "dedicated");
     if (own) await this.mark(projectId, dir, remote);
     const patch: Partial<CatalogProject> = remote ? { remote, ...(own ? { git: "dedicated" } : {}) } : {};
-    if (own) {
-      // Taken for a person's own checkout until the mark, it held back what may join in the project's.
-      const { exports, awaiting } = this.mustEntry(projectId);
-      const joins = awaiting.filter(this.joining({ git: "dedicated" }, projectId, this.loadPublished(projectId)));
-      Object.assign(patch, { exports: union(exports, joins), awaiting: awaiting.filter((ns) => !joins.includes(ns)) });
-    }
     if (how.withheld?.length) patch.withheld = how.withheld;
     if (Object.keys(patch).length) this.hub.catalog.patchProject(projectId, patch);
+    if (own) {
+      // Taken for a person's own checkout until the mark, it held back what may join in the project's. A quit asks nobody, so who can read it is asked first.
+      const joins = () => this.mustEntry(projectId).awaiting.filter(this.joining({ git: "dedicated" }, projectId, this.loadPublished(projectId)));
+      if (joins().length) await this.checkVisibility(projectId, true);
+      const { exports, awaiting } = this.mustEntry(projectId);
+      const now = joins();
+      this.hub.catalog.patchProject(projectId, { exports: union(exports, now), awaiting: awaiting.filter((ns) => !now.includes(ns)) });
+    }
     if (remote) this.scheduleHubWrite();
     // A copy that was already on disk may be behind its remote, or ahead of it.
     if (how.found && own) await this.sync(projectId).catch((e) => this.warn(projectId, e));

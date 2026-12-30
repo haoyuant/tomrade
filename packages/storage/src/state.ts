@@ -152,9 +152,10 @@ export function broughtForward(state: ProjectState, last: ProjectState | null = 
     if (!(now || (old && listed.includes(ns))) || recordedIn(manifest)?.[to]?.on === false) continue;
     // A Tomrade that does not know the namespace leaves it off its list, but its file is there: nobody unticked it.
     if (!listed.includes(to)) manifest = { ...manifest, exports: [...listed, to].sort() };
-    if (!old) continue;
+    // No brief is ever deleted: an empty copy is what a merge of an earlier Tomrade left where it had none to compare with.
+    if (!old?.length) continue;
     const texts = (rows: Record<string, unknown>[] = []) => JSON.stringify(rows.map((row) => row?.[text]));
-    const time = (rows: Record<string, unknown>[]) => Math.max(0, ...rows.map((row) => Number(row?.[at]) || 0));
+    const time = (rows: Record<string, unknown>[]) => rows.reduce((top, row) => Math.max(top, Number(row?.[at]) || 0), 0);
     if (now?.length && texts(now) !== texts(old)) {
       const before = last?.plugins?.[ns]?.[table];
       const beside = last?.plugins?.[to]?.[as] ?? before;
@@ -166,6 +167,11 @@ export function broughtForward(state: ProjectState, last: ProjectState | null = 
     plugins = { ...plugins, [to]: { ...plugins[to], [as]: old.map((row) => pick(row, columns)) } };
   }
   return { ...state, manifest, plugins };
+}
+
+/** Whether a state has the project's own row of a table that moved, wherever it was written. */
+export function hasMoved(state: ProjectState | null, moved: (typeof MOVED)[number], projectId: string): boolean {
+  return !!state && (broughtForward(state).plugins?.[moved.to]?.[moved.as] ?? []).some((row) => row?.[moved.key] === projectId && typeof row[moved.text] === "string");
 }
 
 /** Rows in declared column order, so `JSON.stringify` is canonical. */

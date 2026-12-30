@@ -397,7 +397,10 @@ describe("what a person did not agree to send", () => {
     await b.sync();
     expect((await b.storage.info(b.id)).awaiting).toEqual(["brief"]);
     nowhere("private notes", remote, b.dir());
+    // Nor is it ticked by having been in a code repository meanwhile.
+    await b.storage.setFolder(b.id, checkout());
     await b.storage.setFolder(b.id, tmp("next"));
+    expect(await b.ticked()).toEqual([]);
     expect(inFolder(b.dir())).toEqual([]);
     expect(b.brief()).toBe("the mate's private notes");
   }, spawnBudget(20_000));
@@ -424,19 +427,111 @@ describe("what a person did not agree to send", () => {
     const a = await owner();
     const remote = bareRemote();
     await bind(a, remote, "hosted");
-    const b = await mate(remote, null);
-    await b.storage.unbind(b.id).catch(() => undefined);
+    const bag = await boot("without", null);
+    const b = bag.on(await bag.ctx.storage.attachRemote("hosted", { remote, branch: "main" }));
     host.visibility = "public";
     const open = bareRemote();
-    await bind(b, open, "hosted").catch(() => undefined);
-    await b.storage.publish(b.id).catch(() => undefined);
-    expect(everPushed(open)).not.toContain("sells tea");
-    await b.upgrade();
-    expect(b.brief()).toBe("Shop: sells tea.");
+    await expect(bind(b, open, "hosted")).rejects.toThrow(/agent/);
+    expect(everPushed(open)).toBe("");
+    // The one it has turning public is not asked first.
+    await b.sync();
+    expect(pushed(remote)).toEqual([]);
+    await a.sync();
+    expect(a.brief()).toBe("Shop: sells tea.");
   }, spawnBudget(20_000));
 });
 
+/** B wrote a brief of its own after unticking it; A, who has none, ticked it again, so B's waits. */
+async function waiting() {
+  const bag = await boot("empty");
+  const a = bag.on(bag.ctx.projects.create({ name: "Shop" }).id);
+  await a.storage.publish(a.id);
+  const remote = bareRemote();
+  await bind(a, remote);
+  const b = await mate(remote);
+  await b.tick("agent");
+  await b.sync();
+  b.store.setBrief(b.id, "the mate's private notes");
+  await a.sync();
+  await a.tick("brief");
+  await a.sync();
+  await b.sync();
+  expect((await b.storage.info(b.id)).awaiting).toEqual(["brief"]);
+  return { a, b, remote };
+}
+
+describe("a brief that waits here", () => {
+  it("is not sent once the project has one, though it is the later and the plugin was off meanwhile", async () => {
+    const { a, b, remote } = await waiting();
+    await b.off();
+    a.store.setBrief(a.id, "Shop: the team's.");
+    b.ctx.db.for(b.id).prepare("UPDATE plugin_brief_texts SET updated_at = ?").run(Date.now() + 60_000);
+    await a.sync();
+    await b.sync();
+    await b.upgrade();
+    await b.sync();
+    expect([b.brief(), b.previous()]).toEqual(["Shop: the team's.", "the mate's private notes"]);
+    nowhere("private notes", remote, b.dir());
+  }, spawnBudget(20_000));
+
+  it("does not join for a row of some other project", async () => {
+    const { b, remote } = await waiting();
+    byAnEarlierTomrade(b.dir(), (state) => void (state.plugins.brief = { plugin_brief_texts: [{ project_id: "another", body: "x", updated_at: 1 }] }));
+    await b.storage.refresh(b.id);
+    await b.sync();
+    expect(await b.ticked()).toEqual(["agent"]);
+    nowhere("private notes", remote, b.dir());
+  }, spawnBudget(20_000));
+});
+
+it("a public repository opened and left at once gets no brief", async () => {
+  host.visibility = "private";
+  const a = await owner();
+  const remote = bareRemote();
+  await bind(a, remote, "hosted");
+  host.visibility = "public";
+  const bag = await boot("visitor");
+  const b = bag.on(await bag.ctx.storage.attachRemote("hosted", { remote, branch: "main" }));
+  b.store.setBrief(b.id, "written on the way out");
+  await b.storage.flushAll();
+  expect(everPushed(remote)).not.toContain("on the way out");
+}, spawnBudget(20_000));
+
 describe("no brief is lost", () => {
+  it("to an empty copy that an earlier Tomrade's merge left", async () => {
+    const a = await owner();
+    await a.tick("agent", "brief");
+    byAnEarlierTomrade(a.dir(), (state) => void (state.plugins.agent!.plugin_agent_briefs = []));
+    await a.storage.refresh(a.id);
+    await a.storage.publish(a.id);
+    expect(a.brief()).toBe("Shop: sells tea.");
+    expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: sells tea."]);
+  });
+
+  it("by a change in somebody's code, where an earlier Tomrade keeps it", async () => {
+    const a = await earlier(true);
+    const code = checkout();
+    fs.cpSync(path.join(a.dir(), ARTIFACT_DIR), path.join(code, ARTIFACT_DIR), { recursive: true });
+    const bag = await boot("reader");
+    const b = bag.on(await bag.ctx.storage.attach(code));
+    b.items.create({ title: "A change", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
+    await b.storage.publish(b.id);
+    expect(rowsAt(code, OLD)).toEqual(["Shop: sells tea."]);
+  }, spawnBudget(20_000));
+
+  it("by claiming the repository it came in: it goes on travelling", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const clone = tmp("clone");
+    git(["clone", "-q", remote, clone], root);
+    const bag = await boot("claimer");
+    const b = bag.on(await bag.ctx.storage.attach(clone));
+    expect(await b.ticked()).toEqual([]);
+    await b.storage.claim(b.id);
+    expect(await b.ticked()).toEqual(["brief"]);
+  }, spawnBudget(20_000));
+
   it("by opening a project of an earlier Tomrade while the plugin is off", async () => {
     const a = await earlier(true);
     const remote = bareRemote();
