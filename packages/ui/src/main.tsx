@@ -84,8 +84,9 @@ if (window.tomrade) {
   subscribe("storage.restoresChanged", () => void queryClient.invalidateQueries({ queryKey: keys.restores }));
   // A project was created, renamed, archived or removed — in this window or another.
   subscribe("projects.changed", () => void queryClient.invalidateQueries({ queryKey: keys.projects }));
-  // The Hub folder was chosen or moved, or its remote changed.
+  // The Hub folder was chosen or moved, or its remote changed; a new project's folder is under it.
   subscribe("hub.changed", () => {
+    void queryClient.invalidateQueries({ queryKey: ["projects", "newFolder"] });
     void queryClient.invalidateQueries({ queryKey: keys.hub });
     void queryClient.invalidateQueries({ queryKey: keys.hubRemote });
   });

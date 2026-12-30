@@ -59,6 +59,7 @@ export const keys = {
   themeImage: (themeId: string, slot: string) => ["themeImage", themeId, slot] as const,
   updates: ["updates"] as const,
   hub: ["hub"] as const,
+  newProjectFolder: (name: string) => ["projects", "newFolder", name] as const,
   hubRemote: ["storage", "hub"] as const,
   reposAll: ["repos"] as const,
   repos: (projectId: string) => ["repos", projectId] as const,
