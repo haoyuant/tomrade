@@ -1298,6 +1298,60 @@ describe("commits never pushed", () => {
     expect((await a.storage.statusFor(a.id)).state).toBe("synced");
   }, spawnBudget(20_000));
 
+  it.each(["the same", "another"] as const)("are judged by what the host says of %s repository, not by an answer from before it was connected", async (which) => {
+    const a = await owner();
+    let remote = bareRemote();
+    await bind(a, remote);
+    if (which === "another") remote = bareRemote();
+    a.say("a2", "said since");
+    const provider = (a.storage as unknown as { get(id: string): { visibility(): Promise<RemoteVisibility> } }).get("hosted");
+    const answers: ((_: RemoteVisibility) => void)[] = [];
+    provider.visibility = () => new Promise((resolve) => answers.push(resolve));
+    const binding = a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    await vi.waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    const syncing = a.sync();
+    await settle();
+    const answering = setInterval(() => answers.splice(0).forEach((answer) => answer("public")), 50);
+    await Promise.all([binding, syncing]).finally(() => clearInterval(answering));
+    expect(a.storage.entry(a.id)!.visibility).toBe("public");
+    expect(everPushed(remote)).not.toContain("said since");
+  }, spawnBudget(20_000));
+
+  it("are not let out by an answer to a question from before the remote was connected again", async () => {
+    const a = await owner();
+    host.visibility = "private";
+    const remote = bareRemote();
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    const provider = (a.storage as unknown as { get(id: string): { visibility(): Promise<RemoteVisibility> } }).get("hosted");
+    const ask = provider.visibility;
+    let answer: ((_: RemoteVisibility) => void) | null = null;
+    provider.visibility = () => new Promise((resolve) => (answer = resolve));
+    const syncing = a.sync();
+    await vi.waitFor(() => expect(answer).not.toBeNull());
+    provider.visibility = ask;
+    host.visibility = null;
+    await a.storage.unbind(a.id);
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    a.say("a2", "said since");
+    answer!("private");
+    await syncing;
+    await a.storage.publish(a.id);
+    expect(everPushed(remote)).not.toContain("said since");
+  }, spawnBudget(20_000));
+
+  it("wait for the host when another remote takes the last one's place", async () => {
+    const a = await owner();
+    host.visibility = "private";
+    await a.storage.bind(a.id, "hosted", { remote: bareRemote(), branch: "main" });
+    const remote = bareRemote();
+    host.visibility = null;
+    expect((await a.storage.bind(a.id, "hosted", { remote, branch: "main" })).state).toBe("error");
+    expect(git(["branch", "--list"], remote)).toBe("");
+    host.visibility = "private";
+    await a.sync();
+    expect(pushed(remote)).toEqual(["notes", "talk"]);
+  }, spawnBudget(20_000));
+
   it("are judged by the later answer when a remote is connected twice at once", async () => {
     const a = await owner();
     host.visibility = "private";

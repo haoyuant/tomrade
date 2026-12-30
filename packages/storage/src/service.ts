@@ -2271,26 +2271,19 @@ export class Storage extends Service implements StorageReader {
       if (theirs !== null && theirs !== projectId) throw new ForeignProjectError(projectId, theirs);
     }
     const remote = { provider: providerId, config };
-    const asked = ++this.asks;
-    const visibility = await this.askVisibility(projectId, remote);
-    // In its turn: a push under way goes where it was judged for, and the next one knows who can read this remote.
+    // In its turn: a push under way goes where it was judged for, and the next one asks who can read this remote.
     await this.inTurn(projectId, async () => {
       this.refuseMoved(projectId, dir);
       this.refuseOff(projectId);
       const was = await this.targetOf(this.mustEntry(projectId).remote);
-      const another = was !== null && !(await this.reaches(g, was.url, target.url, true));
       await g.setRemote(target.url);
       await this.forgetAsks(dir, g);
       // Of two branches, one named within the other, git cannot keep both.
       if (was?.url === target.url && was.branch !== target.branch) await g.forgetTips();
       await this.mark(projectId, dir, remote);
-      // What was asked or doubted since was about the last remote.
-      if (another) this.answered.set(projectId, asked);
-      const latest = this.latest(projectId, asked);
-      // Once a host has answered, connecting takes a new answer: the last one was for another repository, or for one that may be another by now.
-      const known = this.mustEntry(projectId).visibility;
-      this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, ...(latest ? { visibility: another && known ? "unknown" : known, visibilityAt: null } : {}) });
-      if (visibility && latest) this.noteVisibility(projectId, visibility, asked);
+      // Nothing asked before this counts. Once a host has answered, nothing is pushed until the publish below, or a later one, has a new answer.
+      this.answered.set(projectId, ++this.asks);
+      this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, visibility: this.mustEntry(projectId).visibility && "unknown", visibilityAt: null });
       this.scheduleHubWrite();
       if ((await g.probe(target.branch)) !== "exists" || !(await g.fetch(target.branch))) return;
       const counts = await g.aheadBehind(target.branch);
