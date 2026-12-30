@@ -87,7 +87,7 @@ async function run() {
   await escape();
 
   if (await openPage()) await press("terminal");
-  check("the terminal's Try it opens the repositories where agents connect", await waitFor(`${pane} === "Repositories"`));
+  check("the terminal's Try it opens the repositories where agents connect", await waitFor(`document.querySelector('.dlg-nav [data-pane="storage"]')?.getAttribute('aria-current') === 'true' && document.querySelector('[data-place="code"] .places__row')?.getAttribute('aria-expanded') === 'true'`));
   await escape();
 
   if (await openPage()) await press("im");

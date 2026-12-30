@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import type { Project } from "@tomradex/domain";
 import { Icon } from "~/components/icons";
 import { Dialog, DialogBody, DialogFoot, DialogHead } from "~/components/ui/dialog";
 import { Eyebrow } from "~/components/ui/atoms";
@@ -9,6 +10,7 @@ import { pickDirectory } from "~/lib/shell";
 import { errorSpec, useToast } from "~/lib/toast";
 import { isCommitKey } from "~/lib/keys";
 import { reportAction } from "~/lib/analytics";
+import { SetupFace } from "./SetupFace";
 
 /** Prefix preview mirrors keyPrefixFor() in the domain: first three letters, uppercased. */
 const previewPrefix = (name: string) => name.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3) || "ISS";
@@ -27,6 +29,11 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
   const [dirEdit, setDirEdit] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState(false);
+  /** Made, and now asked where it syncs to; leaving that opens it. */
+  const [made, setMade] = useState<Project | null>(null);
+
+  const openNow = useRef(open);
+  openNow.current = open;
 
   const key = prefix || previewPrefix(name);
   const suggested = useNewProjectFolder(name.trim(), open);
@@ -51,17 +58,31 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
       {
         onSuccess: (project) => {
           reportAction("project.list", "create");
-          onOpenChange(false);
+          // Closed while it was being made: it opens as asked, with nothing more to ask.
+          if (openNow.current) setMade(project);
+          else enter(project);
           setName("");
           setDescription("");
           setPrefix("");
           setDirEdit(null);
-          void navigate({ to: "/p/$projectId", params: { projectId: project.id } });
         },
         onError: (err) => toast(errorSpec(err))
       }
     );
   };
+
+  const enter = (project: Project) => {
+    setMade(null);
+    onOpenChange(false);
+    void navigate({ to: "/p/$projectId", params: { projectId: project.id } });
+  };
+
+  if (made)
+    return (
+      <Dialog open={open} onOpenChange={(next) => !next && enter(made)} label={t("places.setupTitle")} className="sheet-md">
+        <SetupFace project={made} fresh onLeave={() => enter(made)} />
+      </Dialog>
+    );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} label={t("newProjectDialog.dialogLabel")}>

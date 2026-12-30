@@ -38,6 +38,8 @@ export const CatalogProject = z.object({
   awaiting: z.array(z.string()).default([]),
   /** In a shared checkout: commit the `.tomrade` subtree after publishing. Never push. */
   autoCommit: z.boolean().default(false),
+  /** What the person chose to keep on this machine only, so nothing asks them for a remote again. Emptied by giving it one. */
+  localOnly: z.array(z.enum(["data", "files"])).default([]),
   lastPublishedDigest: z.string().nullable().default(null),
   lastSyncAt: z.number().nullable().default(null),
   /** The last oplog seq already appended to the folder's log; the write-through catches up from here. */

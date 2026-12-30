@@ -80,6 +80,40 @@ describe("restoring the projects the Hub names", () => {
     expect(staged(b.hubDir)).toEqual([]);
   });
 
+  it("says which record has an id that is none, and no folder goes for it and the others come back", async () => {
+    const a = await machine("a");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const b = await machine("b", { autoRestore: true });
+    const victim = path.join(b.hubDir, "victim");
+    fs.mkdirSync(victim);
+    fs.writeFileSync(path.join(victim, "mine"), "");
+    const out = "x/../../victim";
+    // On Windows, and wherever `.restoring-x` lies already, the first step leads somewhere.
+    fs.mkdirSync(path.join(b.hubDir, "projects", ".restoring-x"));
+    names(b.hubDir, record(out, { remote: viaGit(bareRemote()) }), record(a.project.id, { name: a.project.name, remote: viaGit(remote) }));
+    const file = path.join(b.hubDir, "hub.json");
+    const written = JSON.parse(fs.readFileSync(file, "utf8")) as { projects: unknown[] };
+    fs.writeFileSync(file, JSON.stringify({ ...written, projects: [...written.projects, { id: 5 }, null, {}] }));
+    expect(await b.storage.restoreMissing()).toEqual([a.project.id]);
+    expect(b.storage.restores().entries).toMatchObject([{ projectId: out, state: "failed" }]);
+    expect(fs.existsSync(path.join(victim, "mine"))).toBe(true);
+  });
+
+  it("a record that is only half there does not keep the others from coming back", async () => {
+    const a = await machine("a");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const b = await machine("b", { autoRestore: true });
+    names(b.hubDir, record(a.project.id, { name: a.project.name, remote: viaGit(remote) }));
+    const file = path.join(b.hubDir, "hub.json");
+    const written = JSON.parse(fs.readFileSync(file, "utf8")) as { projects: unknown[] };
+    const halves = [{ id: "no-config", remote: { provider: "git" } }, { id: "no-remote", name: 5, remote: "x" }];
+    fs.writeFileSync(file, JSON.stringify({ ...written, projects: [...halves, ...written.projects] }));
+    expect(await b.storage.restoreMissing()).toEqual([a.project.id]);
+    expect(b.storage.restores().entries).toMatchObject([{ projectId: "no-config", state: "failed" }, { projectId: "no-remote", state: "not-backed-up" }]);
+  });
+
   it("the first-run project makes way without the folder another project is in", async () => {
     const a = await machine("a");
     const remote = bareRemote();

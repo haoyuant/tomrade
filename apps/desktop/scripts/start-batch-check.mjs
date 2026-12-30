@@ -230,11 +230,13 @@ const run = async () => {
   // ── the merge policy, under the project's repositories ───────────────
   await press(`document.querySelector('.rail-project-settings') ?? document.querySelector('.side-project-settings')`);
   await sleep(600);
-  await press(`[...document.querySelectorAll('.dlg-nav button')].find((b) => /Repositor/i.test(b.textContent))`);
+  await press(`document.querySelector('.dlg-nav [data-pane="storage"]')`);
+  await sleep(400);
+  await press(`document.querySelector('[data-place="code"] .places__row')`);
   await sleep(800);
   const policy = await $(`(() => { const s = document.querySelector('select.repo-merge-policy'); return s ? { value: s.value, options: [...s.options].map((o) => o.textContent) } : null; })()`);
   check("the repository shows the merge policy, set to ask", policy?.value === "ask" && policy.options.length === 3, policy);
-  await $(`document.querySelector('select.repo-merge-policy')?.scrollIntoView({ block: 'center' });true`);
+  await $(`document.querySelector('.place-more[data-more="code"]').open = true; document.querySelector('select.repo-merge-policy')?.scrollIntoView({ block: 'center' });true`);
   await sleep(300);
   await shot("06-merge-policy.png");
   check("harness reached the end", true);

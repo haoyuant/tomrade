@@ -53,7 +53,7 @@ What needs setting up
   conversation runs on Claude Code, Codex or Pi.
 - Claude Code, Codex or Pi installed and signed in (`claude`, `codex login`,
   `pi` then /login) — for Start.
-- A repository: Project settings → Repositories adds it and picks the local
+- A repository: Project settings → Storage & sync adds it and picks the local
   checkout; Fields → the workstream links it. Only coding tickets need one.
 
 Things you can do for them right away: plan an idea into tickets

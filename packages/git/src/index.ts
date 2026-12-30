@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
 
@@ -197,6 +198,9 @@ export const sameFolder = (a: string, b: string): boolean => {
   }
 };
 
+/** `git log` as a push would send it: no replacements, and no setting of the person's that leaves files out or puts a signature's words among them. */
+const WHOLE_LOG = ["--no-replace-objects", "-c", "log.showSignature=false", "-c", "log.showRoot=true", "-c", "log.diffMerges=separate", "log"];
+
 /**
  * Whether the folder of a worktree Tomrade made is still one to git, whatever branch it is on: without a usable `.git`,
  * git fails there or finds itself deep inside the repository around it. Not for a folder within a bare repository or a
@@ -375,7 +379,7 @@ export class GitFolder {
    */
   async commit(message: string, subtree?: string): Promise<boolean> {
     if (subtree && (await this.merging())) return false;
-    await this.git(subtree ? ["add", "-A", "--", subtree] : ["add", "-A"], { cwd: this.dir });
+    await this.stage(subtree);
     if (!subtree) await this.dropEmbeddedRepositories();
     const merge = !subtree && (await this.merging());
     if (!merge && !(await this.staged(subtree))) return false;
@@ -388,6 +392,20 @@ export class GitFolder {
       throw error;
     }
     return true;
+  }
+
+  /** git refuses to add anything while a repository without a commit lies in the folder; such a one is left out, as those with commits are. */
+  private async stage(subtree?: string): Promise<void> {
+    const all = subtree ? ["add", "-A", "--", subtree] : ["add", "-A"];
+    if ((await this.git(all, { cwd: this.dir, ok: true })).code === 0) return;
+    const loose = (await this.git(["ls-files", "-o", "--exclude-standard", "-z", "--", subtree ?? "."], { cwd: this.dir })).stdout.split("\0");
+    const empty: string[] = [];
+    for (const p of loose) {
+      const at = path.join(this.dir, p);
+      if (p.endsWith("/") && (await isWorktreeRoot(this.git, at)) && (await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: at, ok: true })).code !== 0) empty.push(p);
+    }
+    // With none left out it fails again, in git's own words.
+    await this.git(!empty.length ? all : [...all, ...(subtree ? [] : ["--", ":(top)"]), ...empty.map((p) => `:(top,exclude,literal)${p.replace(/\/$/, "")}`)], { cwd: this.dir });
   }
 
   private async staged(subtree?: string): Promise<boolean> {
@@ -518,6 +536,67 @@ export class GitFolder {
   async mergeBase(branch: string, name = "origin"): Promise<string | null> {
     const r = await this.git(["merge-base", "HEAD", `${name}/${branch}`], { cwd: this.dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;
+  }
+
+  /** What a commit made now would stand on: HEAD, and every other side of a merge under way. */
+  private async tips(): Promise<string[]> {
+    if ((await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: this.dir, ok: true })).code !== 0) return [];
+    if (!(await this.merging())) return ["HEAD"];
+    // A line a side; `MERGE_HEAD` as a name means only the first.
+    const at = (await this.git(["rev-parse", "--git-path", "MERGE_HEAD"], { cwd: this.dir })).stdout.replace(/\r?\n$/, "");
+    const sides = fs.readFileSync(path.resolve(this.dir, at), "utf8").split(/\s+/).filter(Boolean);
+    // The file may be anyone's writing, and git would take a line that is no commit for an option.
+    if (!sides.every((side) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(side))) throw new Error(`${at} names something other than commits`);
+    return ["HEAD", ...sides];
+  }
+
+  /** Whether any commit a push from here would send ever touched one of these paths, on a merged side too. */
+  async everHeld(rels: string[]): Promise<boolean> {
+    const tips = await this.tips();
+    if (!rels.length || !tips.length) return false;
+    const r = await this.git([...WHOLE_LOG, "-1", "--full-history", "--format=%H", ...tips, "--", ...rels.map((rel) => rel.split(path.sep).join("/"))], { cwd: this.dir });
+    return r.stdout.trim() !== "";
+  }
+
+  /** Names directly under a folder that a push from here would send from its history, those in `known` aside. */
+  async everUnder(rel: string, known: string[]): Promise<string[]> {
+    const tips = await this.tips();
+    if (!tips.length) return [];
+    const under = `${rel.split(path.sep).join("/")}/`;
+    const r = await this.git([...WHOLE_LOG, "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, "--", `:(top,literal)${under}`, ...known.map((name) => `:(top,exclude,literal)${under}${name}`)], { cwd: this.dir });
+    return [...new Set(r.stdout.split("\0").filter((p) => p.startsWith(under)).map((p) => p.slice(under.length).split("/")[0]!))].sort();
+  }
+
+  /**
+   * Names at the top of the folder, those in `own` aside, that committing it whole and pushing would send: what lies here
+   * and is not ignored, what is tracked though ignored since, and what the history holds though it is gone. Also told of
+   * a folder that is no repository yet.
+   */
+  async wouldSend(own: string[]): Promise<string[]> {
+    const outside = ["--", ".", ...own.map((name) => `:(top,exclude,literal)${name}`)];
+    const listed = (stdout: string) => stdout.split("\0").filter(Boolean);
+    const untracked = ["ls-files", "-o", "--exclude-standard", "--directory", "--no-empty-directory", "-z", ...outside];
+    const top = await this.toplevel();
+    const found: string[] = [];
+    // A repository in here is left out of the commit (`dropEmbeddedRepositories`), if git takes it for one; what the index or the history holds under its name is not.
+    const loose = async (paths: string[]) => {
+      for (const p of paths) if (!(p.indexOf("/") === p.length - 1 && fs.existsSync(path.join(this.dir, p, ".git")) && (await isWorktreeRoot(this.git, path.join(this.dir, p))))) found.push(p);
+    };
+    if (top && sameFolder(top, this.dir)) {
+      await loose(listed((await this.git(untracked, { cwd: this.dir })).stdout));
+      found.push(...listed((await this.git(["ls-files", "-c", "-z", ...outside], { cwd: this.dir })).stdout));
+      const tips = await this.tips();
+      if (tips.length) found.push(...listed((await this.git([...WHOLE_LOG, "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, ...outside], { cwd: this.dir })).stdout));
+    } else {
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-git-"));
+      try {
+        await this.git(["init", "-q", "--bare", scratch], { cwd: this.dir });
+        await loose(listed((await this.git(["--git-dir", scratch, "--work-tree", this.dir, ...untracked], { cwd: this.dir })).stdout));
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    }
+    return [...new Set(found.map((p) => p.split("/")[0]!))].sort();
   }
 
   /** A file's content at a commit, or null when it did not exist there. */
