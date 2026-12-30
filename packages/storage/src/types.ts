@@ -44,6 +44,8 @@ export interface SetupCheck {
   heldPrivate: boolean;
   /** The branch asked about, in the repository the project's data is in: `free` only when that is private just now and has no such branch. Null when none was asked about. */
   branch: "free" | "taken" | "public" | "unknown" | null;
+  /** Why the project's data cannot get a remote as things are, in the person's language; null when it can. */
+  refused: string | null;
 }
 
 /** Who can read a remote: anyone, only those given access, or the host can't say. */

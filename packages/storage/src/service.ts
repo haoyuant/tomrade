@@ -686,7 +686,7 @@ export class Storage extends Service implements StorageReader {
     const { dir } = entry;
     const beside = branch ? await this.besideData(projectId, branch) : null;
     // In somebody's own repository nothing but Tomrade's subtree is committed, and pushing is theirs.
-    if (!dir || entry.git === "shared") return { others: [], heldPrivate: false, branch: beside };
+    if (!dir || entry.git === "shared") return { others: [], heldPrivate: false, branch: beside, refused: null };
     const g = this.git(dir);
     const own = (await g.origin(true)) === "dedicated";
     const plugins = path.join(ARTIFACT_DIR, "plugins");
@@ -697,7 +697,17 @@ export class Storage extends Service implements StorageReader {
     const others = [...(await g.wouldSend(OWN_NAMES)), ...[...unknown].sort().map((ns) => `${plugins.split(path.sep).join("/")}/${ns}`)];
     const privates = this.exportable().filter((e) => e.private).map((e) => path.join(plugins, e.namespace));
     const heldPrivate = own && (await g.everHeld(privates));
-    return { others, heldPrivate, branch: beside };
+    return { others, heldPrivate, branch: beside, refused: this.refusedNow(projectId) };
+  }
+
+  /** Why the project's data cannot get a remote now, said before a repository is made for it. */
+  private refusedNow(projectId: string): string | null {
+    try {
+      this.refuseOff(projectId);
+      return null;
+    } catch (error) {
+      return errorMessage(error);
+    }
   }
 
   /** Whether a branch beside the project's data can be taken for something else: asked now, since a repository may have been made public or the branch pushed from elsewhere. */
@@ -2481,6 +2491,9 @@ export class Storage extends Service implements StorageReader {
         for (const [namespace, tables] of Object.entries(staying.plugins)) {
           try {
             importPlugins(db, { [namespace]: tables }, registrations, () => "add");
+            // What changed in the folder and was not taken in here yet is newer than the row this cache had.
+            const news = Object.keys(tables).map((table) => [table, without(state.plugins?.[namespace]?.[table] ?? [], before?.plugins?.[namespace]?.[table])]);
+            importPlugins(db, { [namespace]: Object.fromEntries(news) }, registrations, () => "add");
             // A column the new tables lack is left out by the import.
             if (Object.entries(tables).some(([table, rows]) => rows[0] && Object.keys(rows[0]).some((c) => !columnsOf(db, table).includes(c)))) unkept.add(namespace);
           } catch (error) {
@@ -2559,7 +2572,7 @@ export class Storage extends Service implements StorageReader {
 
   /**
    * Plugin data only this cache holds, for a rebuild to put back: what is not ticked here, less the rows the folder gave
-   * (`published`), and what is ticked but not in the folder. Each table is read on its own, since the cache may be
+   * (`published`) and still has the table of, and what is ticked but not in the folder. Each table is read on its own, since the cache may be
    * damaged; `lost` names the plugins with rows that cannot be read, or that are switched off, so nothing here knows
    * their tables. All of them when the cache is not open.
    */
@@ -2575,11 +2588,11 @@ export class Storage extends Service implements StorageReader {
     const lost = new Set<string>();
     for (const part of stateParts(db, projectId, { registrations, exports })) {
       if (!part.namespace || !exports.includes(part.namespace)) continue;
-      const mine = ticked.includes(part.namespace);
-      if (mine && state.plugins?.[part.namespace]?.[part.table]) continue;
+      const there = state.plugins?.[part.namespace]?.[part.table];
+      if (there && ticked.includes(part.namespace)) continue;
       try {
         const rows = readPart(db, projectId, part).map((r) => r.row);
-        (plugins[part.namespace] ??= {})[part.table] = mine ? rows : without(rows, published?.plugins?.[part.namespace]?.[part.table]);
+        (plugins[part.namespace] ??= {})[part.table] = !there ? rows : without(rows, published?.plugins?.[part.namespace]?.[part.table]);
       } catch {
         lost.add(part.namespace);
       }

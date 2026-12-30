@@ -35,19 +35,20 @@ export function usePushCheck(projectId: string, opts: { enabled: boolean; busy: 
   const others = (opts.data && checked.data?.others) || [];
   const readyWith = (names: string[]) => !opts.data || !names.length || agreed === keyOf(names);
   const heldPrivate = opts.data && !!checked.data?.heldPrivate;
+  const refused = opts.data ? (checked.data?.refused ?? null) : null;
   return {
-    ready: !!checked.data && readyWith(others),
+    ready: !!checked.data && !refused && readyWith(others),
     heldPrivate,
     branch: checked.data?.branch ?? null,
     again: async () => {
       const { data } = await checked.refetch({ throwOnError: true });
-      const ready = !!data && readyWith(data.others) && (heldPrivate || !opts.data || !data.heldPrivate);
+      const ready = !!data && !(opts.data && data.refused) && readyWith(data.others) && (heldPrivate || !opts.data || !data.heldPrivate);
       if (!ready) toast({ body: t("places.checkChanged") });
       return { ready, branch: data?.branch ?? null };
     },
-    notice: checked.error ? (
+    notice: checked.error || refused ? (
       <div className="stack-2" role="alert">
-        <p className="meta-txt dense" style={{ color: "var(--danger)" }}>{t("places.checkFailed", { why: message(checked.error) })}</p>
+        <p className="meta-txt dense" style={{ color: "var(--danger)" }}>{refused && !checked.error ? refused : t("places.checkFailed", { why: message(checked.error) })}</p>
         <button type="button" className="btn btn-ghost" style={{ alignSelf: "flex-start" }} disabled={checked.isFetching} onClick={() => void checked.refetch()}>
           {t("places.checkAgain")}
         </button>

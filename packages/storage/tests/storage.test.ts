@@ -1171,11 +1171,11 @@ describe("ctx.storage", () => {
       expect(readArtifact(dir)!.plugins!.talk!.plugin_talk_lines!.map((r) => r.id)).toEqual(["t2"]);
     });
 
-    it("keeps this machine's own of a conversation both have, and the folder theirs", async () => {
+    it("goes by the folder for a conversation both have", async () => {
       const { storage, project, dir, lines } = await talking();
       arrive(dir, project.id, [["t1", "as they have it"]]);
       await storage.rebuild(project.id);
-      expect(lines()).toEqual([{ body: "only here" }]);
+      expect(lines()).toEqual([{ body: "as they have it" }]);
       await storage.publish(project.id);
       expect(readArtifact(dir)!.plugins!.talk!.plugin_talk_lines).toMatchObject([{ body: "as they have it" }]);
     });
@@ -1487,7 +1487,7 @@ describe("ctx.storage", () => {
 
   it("names what a first push would take along from the folder, and leaves out what is Tomrade's or ignored", async () => {
     const { storage, project, dir } = await machine();
-    expect(await storage.setupCheck(project.id)).toEqual({ others: [], heldPrivate: false, branch: null });
+    expect(await storage.setupCheck(project.id)).toEqual({ others: [], heldPrivate: false, branch: null, refused: null });
     fs.writeFileSync(path.join(dir, ".env"), "SECRET=1");
     fs.writeFileSync(path.join(dir, "taxes.txt"), "");
     fs.mkdirSync(path.join(dir, "node_modules"));
