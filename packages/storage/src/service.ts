@@ -4,7 +4,7 @@ import path from "node:path";
 import { Context, Service } from "cordis";
 import { z } from "zod";
 import type { Db, ProjectDb } from "@tomradex/db";
-import type { CatalogProject, Hub, RemoteRef } from "@tomradex/hub";
+import { FolderTakenError, type CatalogProject, type Hub, type RemoteRef } from "@tomradex/hub";
 import type {} from "@tomradex/settings";
 import type {} from "@tomradex/alerts";
 import type { Oplog } from "@tomradex/oplog";
@@ -242,7 +242,12 @@ export class Storage extends Service implements StorageReader {
       git: this.runGit,
       projectsDir: () => (this.hub.dir ? path.join(this.hub.dir, "projects") : null),
       folderFor: (name) => this.folderFor(name),
-      adopt: (id, dir, remote, how) => this.adopt(id, dir, remote, how),
+      adopt: (id, dir, remote, how) =>
+        this.adopt(id, dir, remote, how).catch((error) => {
+          // Nobody chose this folder, so "choose another one" would not help.
+          if (!(error instanceof FolderTakenError) || !error.owner) throw error;
+          throw new Error(STORAGE_WORDS(localeOf(this.home))("restoreOverlaps", { dir, name: error.owner }));
+        }),
       changed: () => this.home.get("ipc")?.send("storage.restoresChanged"),
       restored: (id) => this.restored(id),
       warn: (m) => this.home.logger.warn(`storage: ${m}`),
@@ -1974,6 +1979,8 @@ export class Storage extends Service implements StorageReader {
     if (this.entry(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
     // A repository somebody else put there is theirs until they say otherwise, whatever the folder says of itself.
     const git = await this.detectOrigin(dir, (await this.git(dir).ownership().catch(() => null))?.project === projectId);
+    // In one step with the entry below, and before there is anything to undo.
+    this.hub.refuseTaken(dir, projectId);
     const pool = this.ctx.db as Db;
     const db = pool.open(projectId);
     try {

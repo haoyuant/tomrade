@@ -649,6 +649,59 @@ describe("ctx.storage", () => {
     expect(hub.catalog.project(projects.create({ name: "Chosen" }, { dir: chosen }).id)!.dir).toBe(chosen);
   });
 
+  it("opens no project from a folder that another has, or that is in or around another's, and leaves nothing behind", async () => {
+    const { storage, hub, project, ctx } = await machine();
+    const from = await machine();
+    from.items.create({ title: "Kept", projectId: from.project.id, boardId: from.board.id, by: "human" });
+    const state = exportState(from.db, from.project.id);
+    const place = tmp("place");
+    const at = (...names: string[]) => path.join(place, ...names);
+    for (const [has, opened, says] of [
+      [at("same"), at("same"), /already belongs/],
+      [at("outer"), at("outer", "deep"), /inside the folder/],
+      [at("around", "deep"), at("around"), /holds the folder/]
+    ] as const) {
+      fs.mkdirSync(has, { recursive: true });
+      hub.catalog.patchProject(project.id, { dir: has });
+      writeArtifact(opened, state);
+      const manifest = read(opened, "project.json");
+      const refused = await storage.attach(opened).catch((e: Error) => e);
+      expect(refused).toBeInstanceOf(FolderTakenError);
+      expect((refused as Error).message).toMatch(says);
+      expect((refused as Error).message).toContain(project.name);
+      expect(hub.catalog.projects().map((p) => p.id)).toEqual([project.id]);
+      expect(ctx.db.has(from.project.id)).toBe(false);
+      expect(read(opened, "project.json")).toBe(manifest);
+    }
+    // Beside it, the same project opens.
+    writeArtifact(at("free"), state);
+    expect(await storage.attach(at("free"))).toBe(from.project.id);
+  });
+
+  it("moves no project into another's folder or around it, and leaves two that lie so already as they are", async () => {
+    const { projects, storage, hub, items, board, project, dir } = await machine();
+    const other = projects.create({ name: "Other" });
+    await settle();
+    const before = hub.catalog.project(other.id)!.dir!;
+    const inside = path.join(dir, "inside");
+    await expect(storage.setFolder(other.id, inside)).rejects.toThrow(FolderTakenError);
+    await expect(storage.setFolder(other.id, hub.projectsDir)).rejects.toThrow(FolderTakenError);
+    expect(() => projects.create({ name: "Third" }, { dir: inside })).toThrow(FolderTakenError);
+    expect(fs.existsSync(inside)).toBe(false);
+    expect(hub.catalog.project(other.id)!.dir).toBe(before);
+
+    // As earlier builds left it.
+    fs.renameSync(before, inside);
+    hub.catalog.patchProject(other.id, { dir: inside });
+    items.create({ title: "Outer goes on", projectId: project.id, boardId: board.id, by: "human" });
+    for (const [id, own] of [[project.id, dir], [other.id, inside]] as const) {
+      expect((await storage.setFolder(id, own)).dir).toBe(own);
+      expect((await storage.publish(id)).state).toBe("synced");
+      await storage.rebuild(id);
+    }
+    expect(items.list({ projectId: project.id }).map((i) => i.title)).toEqual(["Outer goes on"]);
+  });
+
   it("lets one of two projects take a folder both ask for at once", async () => {
     const { projects, storage, hub, hubDir } = await machine();
     const [a, b] = [projects.create({ name: "A" }), projects.create({ name: "B" })];

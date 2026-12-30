@@ -52,9 +52,12 @@ export function projectIn(dir: string): { id?: string; name?: string } | null {
   return { ...(typeof id === "string" ? { id } : {}), ...(typeof name === "string" ? { name: shown(name) } : {}) };
 }
 
-/** The folder is another project's already. */
+/** The folder is another project's already, in one, or around one; `owner` is that project's name where it is known. */
 export class FolderTakenError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly owner?: string
+  ) {
     super(message);
     this.name = "FolderTakenError";
   }

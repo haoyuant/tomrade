@@ -182,6 +182,60 @@ describe("project folders", () => {
     expect(() => hub.refuseTaken(at("broken"), "p5")).toThrow(/Beside/);
   });
 
+  it("refuses a folder another project is registered in, though it holds the asking project's own data", async () => {
+    const hub = await boot("both");
+    const shared = path.join(dir, "both", "shared");
+    write(shared, JSON.stringify({ project: { id: "p9", name: "Elsewhere" } }));
+    hub.catalog.upsertProject({ id: "p2", name: "Astray", dir: shared });
+    expect(() => hub.refuseTaken(shared, "p9")).toThrow(/Astray/);
+  });
+
+  it("refuses a folder inside another project's, or around one", async () => {
+    const hub = await boot("nested");
+    const at = (...names: string[]) => path.join(dir, "nested", ...names);
+    fs.mkdirSync(at("code", "outer", "deep"), { recursive: true });
+    fs.symlinkSync(at("code", "outer", "deep"), at("link"), "junction");
+    hub.catalog.upsertProject({ id: "p1", name: "Outer", dir: at("code", "outer") });
+    for (const inside of [at("code", "outer", "deep"), at("link"), at("link", "new"), at("code", "outer", "not", "there")]) expect(() => hub.refuseTaken(inside, "p2")).toThrow(/inside the folder of the project “Outer”/);
+    expect(() => hub.refuseTaken(at("code"), "p2")).toThrow(/holds the folder of the project “Outer”/);
+    expect(() => hub.refuseTaken(at("code"))).toThrow(FolderTakenError);
+    // Beside it, or its own folder's inside and outside: nobody else's.
+    for (const free of [at("code", "outer-2"), at("code", "other")]) expect(() => hub.refuseTaken(free, "p2")).not.toThrow();
+    for (const own of [at("code"), at("code", "outer", "deep")]) expect(() => hub.refuseTaken(own, "p1")).not.toThrow();
+    // As earlier builds left them, one in the other: each may choose its own folder again.
+    hub.catalog.upsertProject({ id: "p2", name: "Inner", dir: at("code", "outer", "deep") });
+    expect(() => hub.refuseTaken(at("code", "outer"), "p1")).not.toThrow();
+    expect(() => hub.refuseTaken(at("link"), "p2")).not.toThrow();
+  });
+
+  it.skipIf(!fs.existsSync(os.tmpdir().toUpperCase()))("knows a folder by other capitals", async () => {
+    const hub = await boot("capitals");
+    const at = (...names: string[]) => path.join(dir, "capitals", ...names);
+    fs.mkdirSync(at("Outer", "Deep"), { recursive: true });
+    hub.catalog.upsertProject({ id: "p1", name: "Outer", dir: at("outer") });
+    expect(() => hub.refuseTaken(at("OUTER"), "p2")).toThrow(/already belongs/);
+    expect(() => hub.refuseTaken(at("OUTER", "deep"), "p2")).toThrow(/inside the folder/);
+    expect(() => hub.refuseTaken(at("OUTER"), "p1")).not.toThrow();
+  });
+
+  it("never gives a project the folder all projects are kept in, or one above it", async () => {
+    const hub = await boot("root");
+    hub.configure(path.join(dir, "root", "Hub"));
+    for (const above of [hub.projectsDir, path.join(dir, "root", "Hub"), path.join(dir, "root")]) expect(() => hub.refuseTaken(above, "p1")).toThrow(/keeps its projects/);
+    // An earlier build let one in: it stays where it is, and new projects still get their usual place.
+    hub.catalog.upsertProject({ id: "p1", name: "All", dir: path.join(dir, "root", "Hub") });
+    expect(() => hub.refuseTaken(path.join(dir, "root", "Hub"), "p1")).not.toThrow();
+    expect(() => hub.refuseTaken(hub.folderFor("New")!)).not.toThrow();
+    expect(() => hub.refuseTaken(path.join(dir, "root", "Hub", "elsewhere"))).toThrow(/“All”/);
+  });
+
+  it("offers no folder that would go around another project's", async () => {
+    const hub = await boot("around");
+    hub.configure(path.join(dir, "around", "Hub"));
+    hub.catalog.upsertProject({ id: "away", name: "Away", dir: path.join(hub.projectsDir, "new", "inside") });
+    expect(hub.folderFor("New")).toBe(path.join(hub.projectsDir, "new-2"));
+  });
+
   it("reads a manifest anyone may have written without being held up or flooded by it", async () => {
     const hub = await boot("hostile");
     const at = (name: string) => path.join(dir, "hostile", name);
