@@ -16,6 +16,10 @@ export interface Runtime {
   working?: boolean;
   /** Set by the pool; the runtime calls it when `working` turns false. */
   rested?: () => void;
+  /** Its permission mode is no longer the one it was opened with, which its fingerprint still names. */
+  strayed?: boolean;
+  /** Between turns: what still works in the background goes on under this permission mode, or ends. */
+  follow?(mode: string): void;
   close(): void;
   turn(input: TurnInput, io: TurnIO, warm: boolean): Promise<TurnResult>;
 }
@@ -35,7 +39,7 @@ export class RuntimePool<T extends Runtime> {
     if (entry?.runtime.busy) throw new Error("A turn is already active on this runtime");
     // Only the process already going on by itself can be listened to: neither changed settings nor a lost one make a new one.
     if (input.onward) { if (!entry?.runtime.alive) throw new Error("The agent's process ended before it could go on"); }
-    else if (entry && (!entry.runtime.alive || entry.fingerprint !== fingerprint || entry.runtime.session !== io.resume)) {
+    else if (entry && (!entry.runtime.alive || entry.fingerprint !== fingerprint || entry.runtime.strayed || entry.runtime.session !== io.resume)) {
       this.evict(key); entry = undefined;
     }
     const warm = !!entry;
@@ -77,6 +81,13 @@ export class RuntimePool<T extends Runtime> {
     this.entries.delete(key);
     entry.runtime.close();
   }
+  follow(key: string, mode: string): void { this.entries.get(key)?.runtime.follow?.(mode); }
+
+  /** A project closed: nothing of its conversations works on. One in a turn ends with that turn's stop. */
+  evictProject(projectId: string): void {
+    for (const [key, { runtime }] of [...this.entries]) if (key.startsWith(`${projectId}:`) && !runtime.busy) this.evict(key);
+  }
+
   close(): void { for (const key of this.entries.keys()) this.evict(key); }
 }
 

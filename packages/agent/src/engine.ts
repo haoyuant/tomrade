@@ -286,6 +286,8 @@ export interface Engine {
   turn(input: TurnInput, io: TurnIO): Promise<TurnResult>;
   /** Closes the warm runtime it keeps for this thread, if any, so another process may take up the thread's session (a terminal resuming it). Absent: it keeps none. */
   release?(thread: { projectId: string; threadId: string }): void;
+  /** The person changed the permission mode with no turn on: what its agent left working in the background follows it, or ends. Absent: nothing works between its turns. */
+  follow?(thread: { projectId: string; threadId: string }, mode: string): void;
 }
 
 export interface EngineTerminal {

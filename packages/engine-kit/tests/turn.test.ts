@@ -11,7 +11,7 @@ const io = (): TurnIO => ({ emit() {}, delta() {}, progress() {}, signal: new Ab
 
 const ctx = (url: string | null = "http://127.0.0.1:1/mcp") => {
   const disposers: (() => void)[] = [];
-  const fake = { mcp: { url, bindRun: () => () => {} }, effect: (fn: () => () => void) => { disposers.push(fn()); }, get: () => undefined };
+  const fake = { mcp: { url, bindRun: () => () => {} }, effect: (fn: () => () => void) => { disposers.push(fn()); }, get: () => undefined, on: () => () => {} };
   return { ctx: fake as unknown as Context, dispose: () => disposers.forEach((d) => d()) };
 };
 

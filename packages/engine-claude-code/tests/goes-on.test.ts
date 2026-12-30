@@ -119,3 +119,47 @@ it("is idle with only a watcher left, and a stop ends what runs in the backgroun
   expect((await turn("again", { signal: stop.signal, emit: () => stop.abort() })).stop).toBe("cancelled");
   expect(runtime.alive).toBe(false);
 }, 15_000);
+
+it("keeps a second turn of its own for a run of its own when both came before anyone listened", async () => {
+  const runs: Promise<TurnResult>[] = [];
+  const goesOn: TurnIO["goesOn"] = async () => {
+    await pause(250);
+    while (runs.length && runtime.busy) await pause(10);
+    runs.push(turn("", { goesOn }, { onward: true, permissionMode: "acceptEdits" }));
+    return true;
+  };
+  await turn("IN_30 NO_TOOL TWICE", { goesOn }, { permissionMode: "default" });
+  await vi.waitFor(() => expect(runs).toHaveLength(2), { timeout: 5000 });
+  for (const result of await Promise.all(runs)) expect(result.stop, result.error).toBe("end");
+  expect(said).toEqual(["waiting", "uploaded", "uploaded"]);
+}, 15_000);
+
+it("is not taken for idle between the end of its last task and the turn about it", async () => {
+  pool = new RuntimePool(0, IDLE);
+  const goesOn = vi.fn(async () => false);
+  await turn("IN_30 GAP NO_TOOL", { goesOn });
+  await vi.waitFor(() => expect(goesOn).toHaveBeenCalledOnce(), { timeout: 3000 });
+}, 15_000);
+
+it("follows a permission mode picked between turns, ends for one it cannot take, and never answers under a mode left behind", async () => {
+  await turn("SERVER", {}, { permissionMode: "default" });
+  const first = runtime;
+  pool.follow("thread", "plan");
+  await vi.waitFor(() => expect(logged()).toContainEqual({ mode: "plan" }), { timeout: 3000 });
+  expect(first.alive).toBe(true);
+  // the pool still knows it by the mode it was opened with
+  await turn("SERVER", {}, { permissionMode: "default" });
+  expect(first.alive).toBe(false);
+  expect(runtime).not.toBe(first);
+  pool.follow("thread", "local");
+  expect(runtime.alive).toBe(false);
+}, 15_000);
+
+it("ends when its turn is stopped before it is heard", async () => {
+  await turn("IN_30", { goesOn: () => new Promise(() => {}) });
+  await pause(200);
+  const stop = new AbortController();
+  stop.abort();
+  expect((await turn("", { signal: stop.signal }, { onward: true })).stop).toBe("cancelled");
+  expect(runtime.alive).toBe(false);
+}, 15_000);

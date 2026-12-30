@@ -363,6 +363,8 @@ interface SwitchOffer {
 /** A limit that does not say when it lifts is tried again after this; a thread limited this many runs in a row is left to the person. */
 const LIMIT_RETRY_MS = 15 * 60_000;
 const LIMIT_TRIES = 3;
+/** How many runs in a row an agent may begin by itself, enough for a batch of background tasks that end one by one. */
+const MAX_ONWARD = 20;
 /** Misses in a row (no answer in time, or an error) after which playbook recommendations stop asking the worker model a while. */
 const PLAYBOOK_MISSES_TO_PAUSE = 3;
 const PLAYBOOK_PAUSE_MS = 15 * 60_000;
@@ -1670,6 +1672,7 @@ export class Agent extends Service implements AgentReader {
         rc.io.emit({ type: "note", text: `The ${mode} mode could not reach the running turn (${errorMessage(error)}); it applies from the next turn` });
       });
     }
+    if (!rc) this.engines.get(thread.engine)?.follow?.({ projectId, threadId }, mode);
     return this.store.thread(projectId, threadId)!;
   }
 
@@ -1872,9 +1875,14 @@ export class Agent extends Service implements AgentReader {
     if (!about.still()) return true;
     const thread = this.ctx.db.has(projectId) ? this.store.thread(projectId, threadId) : null;
     if (!thread || !this.mayGoOn(thread, engine)) return false;
+    if (this.store.onwardInARow(projectId, threadId) >= MAX_ONWARD) {
+      this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("wentOnEnough", { title: engine.title, n: MAX_ONWARD }) }, null);
+      return false;
+    }
     const { msg, run } = this.store.transaction(projectId, () => {
       const run = this.store.beginRun(projectId, threadId, engine.id);
-      const what = about.what?.trim();
+      this.store.recordOnward(projectId, threadId, run.id);
+      const what = redactSecrets(about.what ?? "").replace(/\s+/g, " ").trim();
       const text = what ? this.words()("wentOnWhat", { title: engine.title, what: what.length > 300 ? `${what.slice(0, 299)}…` : what }) : this.words()("wentOn", { title: engine.title });
       return { run, msg: this.store.appendMessage(projectId, threadId, "system", { type: "note", text }, run.id) };
     });
@@ -1888,8 +1896,8 @@ export class Agent extends Service implements AgentReader {
     const { projectId, id } = thread;
     const item = thread.itemId ? this.itemOf(projectId, thread.itemId) : null;
     return !thread.archived && this.engines.get(this.answering(thread.engine)) === engine
-      && !this.store.runningElsewhere(projectId, id) && this.store.mayWake(projectId, id)
-      && !item?.humanLocked && (!!thread.execution || item?.status !== "done")
+      && !this.store.runningElsewhere(projectId, id) && !this.store.lastRunElsewhere(projectId, id) && this.store.mayWake(projectId, id)
+      && !item?.humanLocked && (!!thread.execution || item?.status !== "done") && item?.status !== "cancelled"
       && !(thread.execution && this.generalTakeovers.has(`${projectId}:${thread.itemId}`))
       && !this.ctx.bail("agent/before-send", thread);
   }
@@ -1950,9 +1958,13 @@ export class Agent extends Service implements AgentReader {
     return true;
   }
 
-  /** The work here was ended or taken elsewhere: no wake-up starts it again before another run does. */
+  /** The work here was ended or taken elsewhere: no wake-up starts it again before another run does, and what its agent left in the background ends. */
   hold(projectId: string, threadId: string): void {
-    if (this.ctx.db.has(projectId)) this.store.recordHold(projectId, threadId);
+    if (!this.ctx.db.has(projectId)) return;
+    this.store.recordHold(projectId, threadId);
+    // a turn that is on ends its own by its stop
+    const thread = this.activeByThread.has(threadId) ? null : this.store.thread(projectId, threadId);
+    if (thread) this.dropRuntime(thread);
   }
 
   cancel(runId: string): boolean {
@@ -2293,6 +2305,7 @@ export class Agent extends Service implements AgentReader {
 
   private async drive(rc: RunCtx, input: UserInput, { recovering = false, onward = false }: { recovering?: boolean; onward?: boolean } = {}): Promise<void> {
     let result: TurnResult | null = null;
+    let reached = false;
     try {
       // an agent going on by itself answers no question that waits for the person
       const routed = onward ? "engine" : await this.routePending(rc, input);
@@ -2353,7 +2366,8 @@ export class Agent extends Service implements AgentReader {
       if (turnInput.cwd && turnInput.purpose !== "backlog") rc.io.run.scratch.set("mediaWorkdir", turnInput.cwd);
       await this.boundary(rc, "before", turnInput.cwd);
       // Stopped while the folder was being read: the engine is not started only to be told so.
-      result = rc.abort.signal.aborted ? { stop: "cancelled" } : await rc.engine.turn(turnInput, rc.io);
+      if (rc.abort.signal.aborted) result = { stop: "cancelled" };
+      else { reached = true; result = await rc.engine.turn(turnInput, rc.io); }
       if (result.lostSession && rc.io.resume && !rc.abort.signal.aborted) {
         // Its session is gone (another config folder, cleared history): rather than failing every
         // message on the same dead id, run the turn again in a new session with the conversation carried in.
@@ -2373,9 +2387,14 @@ export class Agent extends Service implements AgentReader {
         result = { stop: "error", error: errorMessage(err), details: describeFailure({ error: err }) };
       }
     } finally {
+      // Its engine was told of no stop, and nobody is left to hear an agent that went on by itself: it ends here.
+      if (!reached && (onward || rc.abort.signal.aborted)) this.dropRuntime(rc.thread);
       if (this.ctx.db.has(rc.projectId)) rc.settleRetry(result?.stop !== "error" && result?.stop !== "cancelled" && !!result);
       const final = await this.runFollowUps(rc, result ?? { stop: "error", error: "engine returned nothing" });
       await this.boundary(rc, "after", rc.handle.cwd);
+      // a mode picked too late for this turn holds for what goes on after it
+      const mode = this.ctx.db.has(rc.projectId) ? this.store.thread(rc.projectId, rc.threadId)?.permissionMode : null;
+      if (mode) rc.engine.follow?.({ projectId: rc.projectId, threadId: rc.threadId }, mode);
       this.finish(rc, final);
     }
   }

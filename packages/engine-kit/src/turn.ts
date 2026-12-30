@@ -83,9 +83,10 @@ export async function runTurn(io: TurnIO, spec: TurnSpec, body: (turn: TurnFrame
  * process may take up that thread's session. `fingerprint` names what else
  * makes a thread's runtime stale.
  */
-export function pooledEngine<T extends Runtime>(ctx: Context, opts: { create(input: TurnInput): T; fingerprint?(input: TurnInput, io: TurnIO): string }): Required<Pick<Engine, "turn" | "release">> {
+export function pooledEngine<T extends Runtime>(ctx: Context, opts: { create(input: TurnInput): T; fingerprint?(input: TurnInput, io: TurnIO): string }): Required<Pick<Engine, "turn" | "release" | "follow">> {
   const pool = new RuntimePool<T>();
   ctx.effect(() => () => pool.close());
+  ctx.on("db/closed", (projectId) => pool.evictProject(projectId));
   return {
     async turn(input, io) {
       const url = ctx.mcp.url;
@@ -94,6 +95,7 @@ export function pooledEngine<T extends Runtime>(ctx: Context, opts: { create(inp
       return pool.run(`${input.projectId}:${input.threadId}`, opts.fingerprint ? `${fingerprint}:${opts.fingerprint(input, io)}` : fingerprint,
         () => opts.create(input), input, io);
     },
-    release: (thread) => pool.evict(`${thread.projectId}:${thread.threadId}`)
+    release: (thread) => pool.evict(`${thread.projectId}:${thread.threadId}`),
+    follow: (thread, mode) => pool.follow(`${thread.projectId}:${thread.threadId}`, mode)
   };
 }

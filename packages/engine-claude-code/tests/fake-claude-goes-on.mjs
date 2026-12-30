@@ -45,12 +45,20 @@ async function run(m) {
   if (prompt.includes('AT_ONCE')) { tasks(['b1']); over(); }
   result('waiting', m.uuid);
   if (prompt.includes('AT_ONCE')) await own(false);
-  if (later) setTimeout(() => { over(); turns = turns.then(() => own(true)); }, Number(later[1]));
+  if (later) setTimeout(() => {
+    over();
+    turns = turns.then(async () => {
+      if (prompt.includes('GAP')) await sleep(150);
+      await own(!prompt.includes('NO_TOOL'));
+      if (prompt.includes('TWICE')) { over(); await own(false); }
+    });
+  }, Number(later[1]));
 }
 let turns = Promise.resolve();
 for await (const line of readline.createInterface({ input: process.stdin })) {
   const m = JSON.parse(line);
   note(m);
+  if (m.type === 'control_request' && m.request.subtype === 'set_permission_mode') note({ mode: m.request.mode });
   if (m.type === 'control_response') answers.get(m.response.request_id)?.(m.response.response);
   if (m.type === 'control_request') {
     if (m.request.subtype === 'initialize') hook = m.request.hooks.PreToolUse[0].hookCallbackIds[0];
