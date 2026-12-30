@@ -5,7 +5,7 @@ import type { FilesInfo, FilesStatus } from "@tomradex/files";
 import type { StorageInfo } from "@tomradex/storage";
 import { codePlace, countNeeds, dataPlace, filesPlace, filesRepoNameFor, forSample, isRepoName, repoNameFor, setupPlans } from "../src/lib/places";
 
-const info = (over: Partial<StorageInfo> = {}): StorageInfo => ({ projectId: "p", dir: "/hub/p", git: "none", remote: null, origin: null, autoCommit: false, state: "synced", localOnly: [], exports: [], exportable: [], claimable: false, visibility: null, logWindowDays: 90, ...over });
+const info = (over: Partial<StorageInfo> = {}): StorageInfo => ({ projectId: "p", dir: "/hub/p", git: "none", remote: null, origin: null, autoCommit: false, state: "synced", localOnly: [], exports: [], awaiting: [], exportable: [], claimable: false, visibility: null, logWindowDays: 90, ...over });
 const github = { provider: "github", config: { owner: "acme", repo: "app-tomrade", branch: "main" } };
 const files = (status: Partial<FilesStatus> = {}, remote: FilesInfo["remote"] = null): FilesInfo => ({ projectId: "p", dir: "/hub/p/files", remote, status: { state: remote ? "synced" : "local", location: null, lastSyncAt: null, ...status } as FilesStatus });
 const shared = { backend: "github", config: {} };

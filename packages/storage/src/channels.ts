@@ -23,7 +23,7 @@ declare module "@tomradex/ipc" {
     "storage.setAutoCommit": (projectId: string, on: boolean) => StorageInfo;
     /** Keep the project's data or its files on this machine only, by choice; false takes the choice back. */
     "storage.setLocalOnly": (projectId: string, what: LocalOnly, on: boolean) => StorageInfo;
-    "storage.setExports": (projectId: string, namespaces: string[]) => StorageInfo;
+    "storage.setExports": (projectId: string, namespaces: string[], shown?: string[]) => StorageInfo;
     /** Give a dedicated repository a remote and push. Refused for a shared checkout. */
     "storage.bind": (projectId: string, providerId: string, config: Record<string, unknown>) => StorageStatus;
     "storage.unbind": (projectId: string) => StorageInfo;

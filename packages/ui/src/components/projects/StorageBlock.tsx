@@ -111,7 +111,7 @@ export function StorageBlock({ projectId, choosing }: { projectId: string; choos
   const toggleExport = (namespace: string, on: boolean) => {
     const current = info.data?.exports ?? [];
     const next = on ? [...new Set([...current, namespace])] : current.filter((n) => n !== namespace);
-    setExports.mutate(next, { onError: (error) => toast({ body: message(error) }) });
+    setExports.mutate({ namespaces: next, shown: current }, { onError: (error) => toast({ body: message(error) }) });
   };
   const closed = info.data?.visibility === "public";
   const privates = (info.data?.exportable ?? []).filter((e) => e.private);
@@ -207,6 +207,11 @@ export function StorageBlock({ projectId, choosing }: { projectId: string; choos
             <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
               {shared ? t("storageBlock.travelsNoteShared") : t("storageBlock.travelsNote")}
             </p>
+            {info.data!.awaiting.length > 0 && !closed && (
+              <p className="meta-txt dense stg-awaiting-note" style={{ marginTop: "var(--space-2)" }}>
+                {t("storageBlock.travelsAwaitingNote", { what: info.data!.awaiting.map(labelOf).join(", ") })}
+              </p>
+            )}
             {closed && privates.length > 0 ? (
               <p className="meta-txt dense stg-private-note" data-visibility="public" style={{ marginTop: "var(--space-2)" }}>
                 {t("storageBlock.travelsPublicNote", { what: privates.map((e) => labelOf(e.namespace)).join(", ") })}

@@ -1138,6 +1138,9 @@ describe("ctx.storage", () => {
       ctx.db.open(projectId);
     };
 
+    /** What SQLite looks in to say whether the table has a row. */
+    const ASKED = "sqlite_autoindex_plugin_talk_lines_1";
+
     it("cures tickets that cannot be read, and carries the conversations over", async () => {
       const { ctx, storage, items, project, lines, kept } = await talking();
       damage(ctx, project.id, "items");
@@ -1162,15 +1165,19 @@ describe("ctx.storage", () => {
       expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
       expect(lines()).toHaveLength(2);
       expect(lines()).toEqual(expect.arrayContaining([{ body: "only here" }, { body: "theirs" }]));
+      // Nobody ticked them here, so the folder keeps theirs alone.
+      expect(storage.entry(project.id)).toMatchObject({ exports: [], awaiting: ["talk"] });
       await storage.publish(project.id);
-      expect(readArtifact(dir)!.plugins!.talk!.plugin_talk_lines!.map((r) => r.id)).toContain("t2");
+      expect(readArtifact(dir)!.plugins!.talk!.plugin_talk_lines!.map((r) => r.id)).toEqual(["t2"]);
     });
 
-    it("goes by the folder for a conversation both have", async () => {
+    it("keeps this machine's own of a conversation both have, and the folder theirs", async () => {
       const { storage, project, dir, lines } = await talking();
       arrive(dir, project.id, [["t1", "as they have it"]]);
       await storage.rebuild(project.id);
-      expect(lines()).toEqual([{ body: "as they have it" }]);
+      expect(lines()).toEqual([{ body: "only here" }]);
+      await storage.publish(project.id);
+      expect(readArtifact(dir)!.plugins!.talk!.plugin_talk_lines).toMatchObject([{ body: "as they have it" }]);
     });
 
     it("keeps the old cache when this machine's conversations cannot be read and another's have just arrived", async () => {
@@ -1251,9 +1258,11 @@ describe("ctx.storage", () => {
       expect([old!, young!, other].map((at) => fs.existsSync(at))).toEqual([false, true, true]);
     });
 
-    it("tells of a plugin that is switched off, whose rows it cannot carry over", async () => {
-      const { storage, project, off } = await talking();
+    it("waits for a plugin that is switched off, unless the cache cannot say what it has there; then it tells, and keeps that cache", async () => {
+      const { ctx, storage, project, off } = await talking();
       off();
+      await expect(storage.rebuild(project.id)).rejects.toThrow(/talk.*is off/);
+      damage(ctx, project.id, ASKED);
       const { unkept } = await storage.rebuild(project.id);
       expect(unkept?.plugins).toEqual(["talk"]);
       expect(fs.existsSync(path.join(unkept!.at!, "project.db"))).toBe(true);
@@ -1263,6 +1272,7 @@ describe("ctx.storage", () => {
       const { ctx, hub, storage, project, dir, off } = await talking();
       await storage.setExports(project.id, ["talk"]);
       off();
+      damage(ctx, project.id, ASKED);
       const real = hub.catalog.patchProject.bind(hub.catalog);
       // As the catalog is left by a stop there: nothing said once the old cache is out of use.
       const stopped = vi.spyOn(hub.catalog, "patchProject").mockImplementation((id, patch) => ("lastPublishedDigest" in patch ? null : real(id, patch)));
@@ -1279,6 +1289,7 @@ describe("ctx.storage", () => {
       const { ctx, hub, storage, project, off } = await talking();
       await storage.setExports(project.id, ["talk"]);
       off();
+      damage(ctx, project.id, ASKED);
       const real = fs.writeFileSync;
       const held = vi.spyOn(fs, "writeFileSync").mockImplementation((file, ...rest) => {
         if (String(file).endsWith("superseded")) throw new Error("no room");
@@ -1358,6 +1369,7 @@ describe("ctx.storage", () => {
     it("finishes though the catalog cannot be written, and keeps logging new edits", async () => {
       const { ctx, hub, storage, items, board, project, dir, off } = await talking();
       off();
+      damage(ctx, project.id, ASKED);
       const log = path.join(dir, ARTIFACT_DIR, "log");
       const files = (fs.readdirSync(log, { recursive: true }) as string[]).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(log, f));
       for (const f of files) fs.writeFileSync(f, `${fs.readFileSync(f, "utf8").trim().split("\n").pop()}\n`);

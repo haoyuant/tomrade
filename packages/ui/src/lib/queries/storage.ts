@@ -58,7 +58,7 @@ export function useSetLocalOnly(projectId: string) {
 export function useSetExports(projectId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (namespaces: string[]) => invoke("storage.setExports", projectId, namespaces),
+    mutationFn: ({ namespaces, shown }: { namespaces: string[]; shown: string[] }) => invoke("storage.setExports", projectId, namespaces, shown),
     onSettled: () => invalidateProject(qc, projectId)
   });
 }

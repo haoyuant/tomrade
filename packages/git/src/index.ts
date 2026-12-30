@@ -85,7 +85,7 @@ export const GIT_ENV = {
 };
 
 export interface Git {
-  (args: string[], opts?: { cwd?: string; ok?: boolean; stdin?: string; onStderr?: (text: string) => void; timeout?: number }): Promise<{ stdout: string; stderr?: string; code: number; timedOut?: boolean }>;
+  (args: string[], opts?: { cwd?: string; ok?: boolean; stdin?: string; onStderr?: (text: string) => void; timeout?: number; maxBuffer?: number }): Promise<{ stdout: string; stderr?: string; code: number; timedOut?: boolean }>;
 }
 
 /**
@@ -121,7 +121,7 @@ export function gitRunner(binary: string, defaultCwd?: string, credentials?: () 
     const argv = [...credentialArgs(credentials?.() ?? []), ...args];
     for (let attempt = 0; ; attempt++) {
       try {
-        const { stdout, stderr } = await execGit(binary, argv, { cwd, maxBuffer: 16 * 1024 * 1024, stdin: opts.stdin, onStderr: opts.onStderr, timeout: opts.timeout });
+        const { stdout, stderr } = await execGit(binary, argv, { cwd, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, stdin: opts.stdin, onStderr: opts.onStderr, timeout: opts.timeout });
         return { stdout, stderr, code: 0 };
       } catch (error) {
         const e = error as { code?: number | string | null; signal?: string | null; killed?: boolean; stderr?: string | Buffer; stdout?: string | Buffer };
@@ -339,11 +339,24 @@ export class GitFolder {
     return true;
   }
 
-  /** Every sync calls this: a remote already at `url` is left alone rather than written to the config again. */
+  /** Every sync calls this: a remote already at `url` is left alone rather than written to the config again. What was seen at another address says nothing of this one. */
   async setRemote(url: string, name = "origin"): Promise<void> {
     const existing = await this.git(["remote", "get-url", name], { cwd: this.dir, ok: true });
     if (existing.code !== 0) await this.git(["remote", "add", name, url], { cwd: this.dir });
-    else if (existing.stdout.trim() !== url) await this.git(["remote", "set-url", name, url], { cwd: this.dir });
+    else if (existing.stdout.trim() === url) return;
+    else {
+      // git answers with an address its `insteadOf` rewrote; the one written down may be right all the same.
+      const held = await this.git(["config", "--get", `remote.${name}.url`], { cwd: this.dir, ok: true });
+      if (held.stdout.trim() === url) return;
+      await this.git(["remote", "set-url", name, url], { cwd: this.dir });
+    }
+    await this.forgetTips(name);
+  }
+
+  /** Drop what was last seen of the remote's branches. */
+  async forgetTips(name = "origin"): Promise<void> {
+    const seen = await this.git(["for-each-ref", "--format=%(refname)", `refs/remotes/${name}/`], { cwd: this.dir });
+    for (const ref of seen.stdout.split("\n").filter(Boolean)) await this.git(["update-ref", "--no-deref", "-d", ref], { cwd: this.dir });
   }
 
   /** Put back what is gone of origin; what is there is left as it is. */
@@ -437,9 +450,13 @@ export class GitFolder {
     return r.code === 0 ? r.stdout.trim() : null;
   }
 
-  /** `ok`: an unreachable remote is an answer, not a failure. With `onStderr`, git reports its progress there. */
+  /**
+   * `ok`: an unreachable remote is an answer, not a failure. With `onStderr`, git reports its progress there. A clone of
+   * one branch keeps the tip of that one alone, so where another's goes is said here; what comes from an address has none.
+   * Said so, git would bring the tags along, and one that clashes with a tag here fails the whole fetch.
+   */
   async fetch(branch: string, name = "origin", onStderr?: (text: string) => void): Promise<boolean> {
-    const r = await this.git(["fetch", onStderr ? "--progress" : "-q", "--", name, branch], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    const r = await this.git(["fetch", onStderr ? "--progress" : "-q", "--no-tags", "--", name, /[:/\\]/.test(name) ? branch : `+refs/heads/${branch}:refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
     return r.code === 0;
   }
 
@@ -464,15 +481,56 @@ export class GitFolder {
 
   /**
    * A refusal (non-fast-forward, a hook, no access) or a lost connection is reported with git's words, never forced;
-   * `stale` marks the refusal that only says the remote moved since we last fetched. With `onStderr`, git reports its
-   * progress there.
+   * `stale` marks the refusal that only says the remote moved since we last fetched. With `onto`, the
+   * commit that was judged goes, whatever HEAD is by now, and only where the branch there is still at `base` (null: not
+   * there at all) and `head` follows it. With `onStderr`, git reports its progress there.
    */
-  async push(branch: string, name = "origin", onStderr?: (text: string) => void): Promise<PushResult> {
-    const r = await this.git(["push", onStderr ? "--progress" : "-q", name, `HEAD:refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+  async push(branch: string, onto?: { head: string; base: string | null }, onStderr?: (text: string) => void): Promise<PushResult> {
+    // A lease alone would let a push take back what it does not follow.
+    if (onto?.base && !(await this.follows(onto.base, onto.head))) return { ok: false, reach: "denied", stale: true };
+    const lease = onto ? [`--force-with-lease=refs/heads/${branch}:${onto.base ?? ""}`] : [];
+    const r = await this.git(["push", onStderr ? "--progress" : "-q", ...lease, "origin", `${onto?.head ?? "HEAD"}:refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    if (r.code === 0 && onto) await this.git(["update-ref", `refs/remotes/origin/${branch}`, onto.head], { cwd: this.dir, ok: true });
     if (r.code === 0) return { ok: true };
     const detail = pushWords(r.stderr ?? "");
     if (r.timedOut) return { ok: false, reach: "offline", detail };
     return { ok: false, reach: detail && BROKE_OFF.test(detail) ? "offline" : reachOf(detail), detail, ...(STALE.test(r.stderr ?? "") ? { stale: true } : {}) };
+  }
+
+  /**
+   * The files under `dir` a push of `head` would take to a remote whose tip is `base` (null: it has nothing yet), in every version
+   * no commit there has: also what a later commit took out again. `now` where the last commit still has that version.
+   */
+  async unsent(dir: string, head: string, base: string | null, counts: (file: string) => boolean): Promise<{ file: string; now: boolean }[]> {
+    const versions = async (...range: string[]) => {
+      const { stdout } = await this.git(["rev-list", "--objects", "--full-history", ...range, "--", dir], { cwd: this.dir, maxBuffer: 512 * 1024 * 1024 });
+      return stdout.split("\n").flatMap((line) => (line.endsWith(".jsonl") ? [{ id: line.slice(0, line.indexOf(" ")), file: line.slice(line.indexOf(" ") + 1) }] : []));
+    };
+    const ours = (await versions(head, ...(base ? ["--not", base] : []))).filter((v) => v.id !== EMPTY_BLOB && counts(v.file));
+    if (!ours.length) return [];
+    // The range leaves out only what the remote's last commits have, not its whole past.
+    const theirs = new Set(base ? (await versions(base)).map((v) => v.id) : []);
+    const now = new Set((await this.paths(["ls-tree", "-r", "-z", head, "--", dir])).map((line) => line.split(/\s/)[2]));
+    return ours.filter((v) => !theirs.has(v.id)).map((v) => ({ file: v.file, now: now.has(v.id) }));
+  }
+
+  async head(): Promise<string> {
+    return (await this.git(["rev-parse", "--verify", "HEAD"], { cwd: this.dir })).stdout.trim();
+  }
+
+  /** Whether `head` has all of `commit`, so that putting it there takes nothing back. */
+  async follows(commit: string, head: string): Promise<boolean> {
+    return (await this.git(["merge-base", "--is-ancestor", commit, head], { cwd: this.dir, ok: true })).code === 0;
+  }
+
+  /** One commit on `base` (null: on nothing) in place of all those after it up to `head`, with the same files. Null, and nothing done, where one of them does not begin with `prefix`: it is somebody's own. */
+  async squash(message: string, prefix: string, head: string, base: string | null): Promise<string | null> {
+    const { stdout: subjects } = await this.git(["log", "--format=%s", base ? `${base}..${head}` : head], { cwd: this.dir });
+    if (!subjects.replace(/\n$/, "").split("\n").every((subject) => subject.startsWith(prefix))) return null;
+    await this.ensureIdentity();
+    const one = (await this.git(["commit-tree", `${head}^{tree}`, ...(base ? ["-p", base] : []), "-m", message], { cwd: this.dir })).stdout.trim();
+    await this.git(["update-ref", "-m", message, "HEAD", one, head], { cwd: this.dir });
+    return one;
   }
 
   async mergeBase(branch: string, name = "origin"): Promise<string | null> {
@@ -674,11 +732,14 @@ const OFFLINE = /could not resolve|failed to connect|couldn't connect|connection
 
 const reachOf = (detail: string | undefined): "offline" | "denied" => (detail && OFFLINE.test(detail) ? "offline" : "denied");
 
+/** The content of an empty file, the same for every one of them. */
+const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
 /** A push that began and lost the connection is the network too, not the server saying no. */
 const BROKE_OFF = /hung up unexpectedly|early EOF|RPC failed|unexpected disconnect/i;
 
 /** The remote has commits we have not fetched: a fetch and a merge, then the push goes. */
-const STALE = /\[rejected\].*\((?:fetch first|non-fast-forward)\)/;
+const STALE = /\[rejected\].*\((?:fetch first|non-fast-forward|stale info)\)/;
 
 const PROGRESS = /^(?:remote: )?(?:Enumerating|Counting|Compressing|Writing|Resolving|Delta compression|Total \d)/i;
 

@@ -174,7 +174,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
       if (hasData) {
         // Before the first push: what has gone up once stays in the repository's history.
         const exports = conversations ? [...new Set([...info.exports, ...privates])] : info.exports.filter((n) => !privates.includes(n));
-        if (exports.length !== info.exports.length) await setExports.mutateAsync(exports);
+        if (exports.length !== info.exports.length) await setExports.mutateAsync({ namespaces: exports, shown: info.exports });
         const status = await bindData.mutateAsync({ providerId: HOST, config: { ...repos[0]!, branch: "main" } });
         made.delete(madeKey(repos[0]!));
         if (status.state !== "synced") late.push(t("places.doneNotYet", { what: what("data"), detail: status.detail ?? "" }));
