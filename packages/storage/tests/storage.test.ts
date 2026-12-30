@@ -627,6 +627,30 @@ describe("ctx.storage", () => {
     expect(other).toBe(b.project.id);
   });
 
+  it("reads no project whose id could name a folder elsewhere, and touches nothing there", async () => {
+    const top = tmp("ids");
+    const { storage, hub, project, db, dir } = await machine({ cacheDir: path.join(top, "cache") });
+    const victim = path.join(top, "victim", "file");
+    fs.mkdirSync(path.dirname(victim));
+    fs.writeFileSync(victim, "theirs");
+    const state = exportState(db, project.id);
+    const write = (id: string, name: unknown) => {
+      const folder = tmp("hostile");
+      writeArtifact(folder, { ...state, manifest: { ...state.manifest, project: { ...state.manifest.project, id, name: name as string } } });
+      return folder;
+    };
+    for (const id of ["../../victim", "..\\..\\victim", "..", "", "a/b", "/victim", path.join(top, "victim"), "C:\\victim", "a\u0000b", project.id.toUpperCase(), "a".repeat(129), "hub", "constructor", "nul", "com1"]) {
+      // With a name that does not import either: what a failed import takes back must not be somebody's folder.
+      for (const name of ["Hostile", { not: "text" }]) await expect(storage.attach(write(id, name)), id).rejects.toThrow(/is not an id Tomrade gives a project/);
+    }
+    expect(fs.readdirSync(path.dirname(victim))).toEqual(["file"]);
+    expect(fs.readdirSync(path.join(top, "cache", "projects"))).toEqual([project.id]);
+    expect(hub.catalog.projects().map((p) => p.id)).toEqual([project.id]);
+    expect(String(readArtifact(dir)!.manifest.project.id)).toBe(project.id);
+    // The id the first versions gave.
+    expect(await storage.attach(write("default", "First"))).toBe("default");
+  });
+
   it("gives projects named in Chinese a folder each, written and with files of their own", async () => {
     const { projects, storage, hub } = await machine();
     const made = [projects.create({ name: "记账" }), projects.create({ name: "读书笔记" }), projects.create({ name: "记账" })];

@@ -63,6 +63,14 @@ export class ProjectDb {
   }
 }
 
+/** The id would put the project's cache somewhere other than its own folder below `projects`. */
+export class ProjectPathError extends Error {
+  constructor(public readonly projectId: string) {
+    super(`${JSON.stringify(projectId.slice(0, 80))} names no cache folder of its own`);
+    this.name = "ProjectPathError";
+  }
+}
+
 export class ProjectNotOpenError extends Error {
   constructor(public readonly projectId: string) {
     super(`Project ${projectId} is not open on this machine`);

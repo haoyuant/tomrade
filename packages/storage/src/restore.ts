@@ -5,7 +5,7 @@ import { GitFolder, cleanRemote, cloneBranch, probeUrl, sameFolder, type Git } f
 import type { HubManifest, HubProject } from "./hub.js";
 import { ARTIFACT_DIR, MANIFEST, projectIdOf, readClone, type ProjectState } from "./state.js";
 import type { RemoteTarget, StorageProvider } from "./types.js";
-import { errorMessage } from "@tomradex/contracts";
+import { errorMessage, isProjectId, refusedId } from "@tomradex/contracts";
 
 /**
  * Where a project the Hub names, and this machine lacks, stands. `queued`,
@@ -266,6 +266,8 @@ export class Restorer {
   }
 
   private async attempt(e: RestoreEntry, record: HubProject): Promise<boolean> {
+    // The id names the folder the clone is made in, and that is deleted after.
+    if (!isProjectId(record.id)) return this.settle(e, "failed", refusedId(record.id));
     const found = this.findLocal(record.id);
     if (!record.remote) {
       if (!found) return this.settle(e, "not-backed-up");

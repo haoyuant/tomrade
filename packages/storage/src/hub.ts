@@ -37,11 +37,14 @@ export interface HubManifest {
 
 export const emptyHub = (): HubManifest => ({ v: 1, projects: [], repos: [], removed: [] });
 
+/** A record without so much as a text for an id names nothing, and one of them must not keep the others from being read. */
+const named = <T extends { id: string }>(records: T[]): T[] => records.filter((r) => typeof r?.id === "string");
+
 const sortManifest = (m: HubManifest): HubManifest => ({
   v: 1,
-  projects: [...m.projects].sort((a, b) => a.id.localeCompare(b.id)),
+  projects: named(m.projects).sort((a, b) => a.id.localeCompare(b.id)),
   repos: [...m.repos].sort((a, b) => a.remote.localeCompare(b.remote)),
-  removed: [...m.removed].sort((a, b) => a.id.localeCompare(b.id))
+  removed: named(m.removed).sort((a, b) => a.id.localeCompare(b.id))
 });
 
 /** The Hub folder holds a manifest that cannot be read; nothing is written over it until it can. */
