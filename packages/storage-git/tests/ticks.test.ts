@@ -80,7 +80,7 @@ const hosted = {
 
 const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0 };
 
-async function boot(device: string, plugins = [talkPlugin, notesPlugin], config: { remoteFreshMs?: number } = {}) {
+async function boot(device: string, plugins = [talkPlugin, notesPlugin], config: { remoteFreshMs?: number; snapshotIdleMs?: number } = {}) {
   const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, plugins: [[Storage, { ...QUIET, ...config }], storageGit, hosted] });
   const loaded = new Map<string, { dispose(): Promise<void> }>();
   const load = async (plugin: typeof talkPlugin) => {
@@ -120,7 +120,7 @@ async function boot(device: string, plugins = [talkPlugin, notesPlugin], config:
 }
 
 /** A machine whose project carries both, with a line and a page in it. */
-async function owner(device = "owner", config: { remoteFreshMs?: number } = {}) {
+async function owner(device = "owner", config: { remoteFreshMs?: number; snapshotIdleMs?: number } = {}) {
   const bag = await boot(device, undefined, config);
   const m = bag.on(bag.project.id);
   m.say("a1");
@@ -1404,6 +1404,44 @@ describe("commits never pushed", () => {
     expect(pushed(remote)).toEqual(["notes"]);
   }, spawnBudget(20_000));
 
+  it.each(["changes", "deletes"] as const)("stay as they are here while the host is silent, whatever a teammate %s there", async (does) => {
+    const a = await owner();
+    a.say("a2");
+    host.visibility = "private";
+    const remote = bareRemote();
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    const b = await mate(remote);
+    await b.tick("notes", "talk");
+    await a.sync();
+    if (does === "changes") b.say("a1", "changed by the mate");
+    else b.ctx.db.for(b.id).prepare("DELETE FROM plugin_talk_lines WHERE id = 'a2'").run();
+    b.ticket("From the mate");
+    await b.sync();
+    host.visibility = null;
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    await a.sync();
+    expect((await a.storage.statusFor(a.id)).state).toBe("error");
+    expect(a.said()).toEqual(["a1", "a2"]);
+    host.visibility = "public";
+    await a.sync();
+    expect(a.said()).toEqual(["a1", "a2"]);
+    expect(a.items.list({ projectId: a.id }).map((i) => i.title)).toContain("From the mate");
+    expect(pushed(remote)).toEqual(["notes"]);
+  }, spawnBudget(20_000));
+
+  it("go on by themselves, and the status says no more of it, once the settings have asked who can read the remote", async () => {
+    const a = await owner("owner", { snapshotIdleMs: 50 });
+    host.visibility = "private";
+    await a.storage.bind(a.id, "hosted", { remote: bareRemote(), branch: "main" });
+    const remote = bareRemote();
+    host.visibility = null;
+    expect((await a.storage.bind(a.id, "hosted", { remote, branch: "main" })).state).toBe("error");
+    host.visibility = "private";
+    await a.storage.setupCheck(a.id, "beside");
+    await vi.waitFor(() => expect(pushed(remote)).toEqual(["notes", "talk"]), { timeout: 10_000 });
+    await vi.waitFor(async () => expect((await a.storage.statusFor(a.id)).state).toBe("synced"), { timeout: 10_000 });
+  }, spawnBudget(20_000));
+
   it("are judged by the answer there is when a remote is connected twice at once", async () => {
     const a = await owner();
     host.visibility = "private";
@@ -1554,4 +1592,50 @@ it("a folder's files with names no plugin has are left out, and do not stop it s
   await a.storage.publish(a.id);
   expect((await a.storage.statusFor(a.id)).state).toBe("synced");
   expect(readArtifact(a.dir())!.tables.items.map((i) => i.title)).toContain("Goes on");
+});
+
+describe("a folder something else changed, not read here yet", () => {
+  const titles = (m: Awaited<ReturnType<typeof mate>>) => m.items.list({ projectId: m.id }).map((i) => i.title);
+
+  it.each(["while the remote is connected", "when it is connected again", "with commits of this machine still to push"] as const)("is taken in along with what others pushed, %s", async (when) => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    if (when === "when it is connected again") await a.storage.unbind(a.id);
+    b.ticket("From the mate");
+    b.note("p2");
+    await b.sync();
+    if (when === "with commits of this machine still to push") {
+      a.ticket("Not pushed yet");
+      const away = `${remote}.away`;
+      fs.renameSync(remote, away);
+      await a.storage.publish(a.id);
+      fs.renameSync(away, remote);
+    }
+    edit(a.dir(), (state) => void state.plugins.notes!.plugin_notes_pages!.push({ ...state.plugins.notes!.plugin_notes_pages![0], id: "p3", body: "by hand" }));
+    if (when === "when it is connected again") await bind(a, remote);
+    await a.sync();
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+    expect(titles(a)).toContain("From the mate");
+    expect(a.noted()).toEqual(["p1", "p2", "by hand"]);
+    await b.sync();
+    expect(b.noted()).toEqual(["p1", "p2", "by hand"]);
+  }, spawnBudget(20_000));
+
+  it("is not committed while it does not read, and nothing here is written over it", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    b.ticket("From the mate");
+    await b.sync();
+    const file = path.join(a.dir(), ARTIFACT_DIR, "state", "items.jsonl");
+    const torn = `${fs.readFileSync(file, "utf8")}<<<<<<< ours\n`;
+    fs.writeFileSync(file, torn);
+    const head = git(["rev-parse", "HEAD"], a.dir());
+    await a.sync().catch(() => undefined);
+    expect(fs.readFileSync(file, "utf8")).toBe(torn);
+    expect(git(["rev-parse", "HEAD"], a.dir())).toBe(head);
+  }, spawnBudget(20_000));
 });

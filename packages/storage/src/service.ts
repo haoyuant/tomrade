@@ -976,10 +976,11 @@ export class Storage extends Service implements StorageReader {
   private noteVisibility(projectId: string, visibility: RemoteVisibility, asked: number): void {
     this.answered.set(projectId, asked);
     const current = this.mustEntry(projectId);
+    const waited = this.doubted(projectId);
     const exports = this.allowedExports(current.exports, visibility);
     const closed = union(current.exports, current.awaiting).filter((ns) => !this.allowedExports([ns], visibility).length);
     this.hub.catalog.patchProject(projectId, { visibility, visibilityAt: Date.now(), exports, awaiting: current.awaiting.filter((ns) => !closed.includes(ns)), ticks: decided(current.ticks, closed, false) });
-    if (exports.length !== current.exports.length) this.schedule(projectId);
+    if (waited || exports.length !== current.exports.length) this.schedule(projectId);
     if (visibility !== current.visibility || exports.length !== current.exports.length) this.notify(projectId);
   }
 
@@ -1949,13 +1950,19 @@ export class Storage extends Service implements StorageReader {
         recorder?.locate({ remote: remote.url, branch: remote.branch });
         if ((await this.askRemote(entry.dir, remote.branch, "act", recorder)) === "exists") {
           const counts = await g.aheadBehind(remote.branch);
-          if (counts && counts.behind > 0) recorder?.step("merging");
-          // Our own snapshot, written while nothing was committed here, would stand in a fast-forward's way.
-          if (counts && counts.behind > 0 && counts.ahead === 0 && this.folderDigest(entry.dir, this.verifies(projectId)).digest === entry.lastPublishedDigest && (await g.commit(`${COMMIT_PREFIX}catch-up`))) counts.ahead = 1;
-          if (counts && counts.behind > 0 && counts.ahead === 0) await g.fastForward(remote.branch);
-          else if (counts && counts.behind > 0) {
-            await this.mergeRemote(projectId, entry, g, remote.branch);
-            return;
+          // What is private here must not be replaced from a repository anyone may write to by now.
+          if (counts && counts.behind > 0 && this.doubted(projectId)) await this.checkVisibility(projectId);
+          if (counts && counts.behind > 0 && !this.doubted(projectId)) {
+            recorder?.step("merging");
+            // Taken in and committed first: what changed in the folder, or our own snapshot written while nothing was committed here, would stand in a fast-forward's way.
+            this.absorbFolder(projectId);
+            const now = this.mustEntry(projectId);
+            if (counts.ahead === 0 && this.folderDigest(entry.dir, this.verifies(projectId)).digest === now.lastPublishedDigest && (await g.commit(`${COMMIT_PREFIX}catch-up`))) counts.ahead = 1;
+            if (counts.ahead > 0) {
+              await this.mergeRemote(projectId, now, g, remote.branch);
+              return;
+            }
+            await g.fastForward(remote.branch);
           }
         }
       }
