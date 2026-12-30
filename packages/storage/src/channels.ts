@@ -21,7 +21,7 @@ declare module "@tomradex/ipc" {
     /** The person says the repository in the project's folder is the project's own, to be committed and pushed whole. */
     "storage.claim": (projectId: string) => StorageInfo;
     "storage.setAutoCommit": (projectId: string, on: boolean) => StorageInfo;
-    "storage.setExports": (projectId: string, namespaces: string[]) => StorageInfo;
+    "storage.setExports": (projectId: string, namespaces: string[], shown?: string[]) => StorageInfo;
     /** Give a dedicated repository a remote and push. Refused for a shared checkout. */
     "storage.bind": (projectId: string, providerId: string, config: Record<string, unknown>) => StorageStatus;
     "storage.unbind": (projectId: string) => StorageInfo;

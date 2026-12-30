@@ -1784,6 +1784,7 @@ declared** in `tables` — the registry refuses a namespace that does not say:
   namespace is not offered as a choice. Add `private: true` for rows meant
   only for the people the project is shared with, such as conversations: the
   namespace starts unticked in a new project, where the others start ticked,
+  has to be ticked on each machine before that machine's rows travel,
   and is kept off while the project's remote is known to
   be public (a provider's `visibility` says so), and this machine's rows are
   never replaced by what such a remote holds.
@@ -1801,7 +1802,8 @@ unchanged.
 Every project is a **folder the user can see** — by default
 `<Hub>/projects/<slug>/` under the Hub folder (`~/Tomrade`) chosen on first
 run — holding `.tomrade/`: `project.json` (identity, schema version, a digest of
-the state files and a `checkpoint` of each machine's furthest op), `state/` (one
+the state files, a `checkpoint` of each machine's furthest op, and under `ticks`
+when each plugin's data was last ticked or unticked), `state/` (one
 `<table>.jsonl` per core table, sorted by id), `log/<device>.jsonl` (each
 machine's own change log, append-only, written through on every commit, compacted
 to a window), `plugins/<ns>/<table>.jsonl` (plugin tables the project exports),
@@ -1891,7 +1893,7 @@ file beside the settings that holds only the short-lived one.
 | `ctx.storage.refresh(projectId)` | Take the folder's (or remote's) changes: import or merge |
 | `ctx.storage.sync(projectId)` | `refresh`, then `publish` |
 | `ctx.storage.setFolder(projectId, dir)` | Move the project to another folder; the old one is left alone |
-| `ctx.storage.setExports(projectId, ns[])` | Which plugin namespaces travel (shared through the manifest) |
+| `ctx.storage.setExports(projectId, ns[], shown?)` | Which plugin namespaces travel (shared through the manifest); what differs from `shown`, else from what travels now, is recorded as ticked or unticked |
 | `ctx.storage.bind(projectId, providerId, config)` | Give a dedicated repository a remote; refused for a shared checkout |
 | `ctx.storage.attach(dir)` / `attachRemote(providerId, config)` | Open a folder, or clone a published project into the Hub |
 | `ctx.storage.rebuild(projectId)` | Drop the cache and read the folder again, history included |

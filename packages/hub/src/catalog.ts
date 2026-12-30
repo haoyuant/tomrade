@@ -32,6 +32,10 @@ export const CatalogProject = z.object({
   exports: z.array(z.string()).default([]),
   /** What travelled before the project moved into a person's checkout, where nothing does by itself: back once it leaves, or the repository is the project's after all. */
   keptExports: z.array(z.string()).nullable().default(null),
+  /** Each time a person ticked or unticked a namespace, here or on another machine: the last word on it, and when. */
+  ticks: z.record(z.string(), z.object({ on: z.boolean(), at: z.number() })).default({}),
+  /** Namespaces the folder carries for others that nobody ticked here, though they need that: their files stay as they are, and nothing of this machine's joins them. */
+  awaiting: z.array(z.string()).default([]),
   /** In a shared checkout: commit the `.tomrade` subtree after publishing. Never push. */
   autoCommit: z.boolean().default(false),
   lastPublishedDigest: z.string().nullable().default(null),

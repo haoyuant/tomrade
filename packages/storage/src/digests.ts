@@ -1,5 +1,5 @@
 import type { ProjectDb, Sqlite } from "@tomradex/db";
-import { digestLines, exportParts, hasRowid, lineOf, manifestOf, projectRow, readPart, stateParts, type ExportOptions, type PartRow, type ProjectState, type StatePart } from "./state.js";
+import { digestLines, exportParts, hasRowid, lineOf, manifestOf, projectRow, readPart, type ExportOptions, type PartRow, type ProjectState, type StatePart } from "./state.js";
 
 /** A row of a state file: the row, and its line there. */
 interface KeptRow {
@@ -20,6 +20,8 @@ interface KeptPart {
 interface Kept {
   db: ProjectDb;
   key: string;
+  /** Not this file's, so no counter of its tells of them: the same object is the same rows. */
+  carry: ExportOptions["carry"];
   parts: KeptPart[];
   digest: string;
 }
@@ -82,16 +84,22 @@ export class LocalDigests {
   private kept = new Map<string, Kept>();
 
   digest(projectId: string, db: ProjectDb, opts: ExportOptions): string {
+    return this.current(projectId, db, opts).digest;
+  }
+
+  private current(projectId: string, db: ProjectDb, opts: ExportOptions): Kept {
     const key = this.keyOf(db, opts);
     const kept = this.kept.get(projectId);
-    if (kept?.db !== db || kept.key !== key) {
-      const parts = stateParts(db, projectId, opts);
-      watch(db, parts);
-      touched(db.handle).clear();
-      return this.remember(projectId, db, key, parts.map((p) => keep(p, linesOf(readPart(db, projectId, p)))));
+    if (kept?.db === db && kept.key === key && kept.carry === opts.carry) {
+      this.catchUp(projectId, db, kept);
+      return kept;
     }
-    this.catchUp(projectId, db, kept);
-    return kept.digest;
+    touched(db.handle).clear();
+    const { state, parts, lines } = exportParts(db, projectId, opts);
+    watch(db, parts);
+    const read: Kept = { db, key, carry: opts.carry, parts: parts.map((p) => keep(p, lines.get(p.file)!)), digest: state.manifest.snapshot!.digest };
+    this.kept.set(projectId, read);
+    return read;
   }
 
   export(projectId: string, db: ProjectDb, opts: ExportOptions): ProjectState {
@@ -100,21 +108,10 @@ export class LocalDigests {
 
   /**
    * An export and its state files' bytes, kept for the next digest and the next export: only the rows a write
-   * touched are read again, and a file none of whose rows changed is the same bytes as before. Carried tables are
-   * not this file's to keep; then everything is read and there are no bytes to give.
+   * touched are read again, and a file none of whose rows changed is the same bytes as before.
    */
-  exportFiles(projectId: string, db: ProjectDb, opts: ExportOptions): { state: ProjectState; files?: Map<string, Buffer> } {
-    if (Object.keys(opts.carry ?? {}).length) return { state: exportParts(db, projectId, opts).state };
-    const key = this.keyOf(db, opts);
-    let kept = this.kept.get(projectId);
-    if (kept?.db === db && kept.key === key) this.catchUp(projectId, db, kept);
-    else {
-      touched(db.handle).clear();
-      const { state, parts, lines } = exportParts(db, projectId, opts);
-      watch(db, parts);
-      kept = { db, key, parts: parts.map((p) => keep(p, lines.get(p.file)!)), digest: state.manifest.snapshot!.digest };
-      this.kept.set(projectId, kept);
-    }
+  exportFiles(projectId: string, db: ProjectDb, opts: ExportOptions): { state: ProjectState; files: Map<string, Buffer> } {
+    const kept = this.current(projectId, db, opts);
     const tables: ProjectState["tables"] = {};
     const plugins: ProjectState["plugins"] = {};
     // Copies: whoever takes the state may change its rows, and the kept ones must stay as the file has them.
@@ -160,12 +157,6 @@ export class LocalDigests {
     k.order = order;
   }
 
-  private remember(projectId: string, db: ProjectDb, key: string, parts: KeptPart[]): string {
-    const digest = this.digestOf(parts);
-    this.kept.set(projectId, { db, key, parts, digest });
-    return digest;
-  }
-
   private digestOf(parts: KeptPart[]): string {
     return digestLines(new Map(parts.map((k) => [k.part.file, rowsOf(k).map((r) => r.line)])));
   }
@@ -176,6 +167,7 @@ export class LocalDigests {
       counters,
       [...(opts.exports ?? [])].sort(),
       opts.withhold ?? [],
+      opts.awaiting ?? [],
       (opts.registrations ?? []).map((r) => [r.namespace, r.scope, r.tables])
     ]);
   }

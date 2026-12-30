@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CORE_SCHEMA_VERSION, seedDefaultViews, type PluginRegistration, type Queryable } from "@tomradex/db";
+import { ticksFor, type Ticks } from "./ticks.js";
 import { NewerSchemaError } from "./types.js";
 import { writeFileAtomic } from "@tomradex/contracts";
 
@@ -99,6 +100,8 @@ export interface ProjectManifest {
   repo?: "dedicated";
   /** Plugin namespaces whose tables travel here. Shared, so every machine writes the same set. */
   exports?: string[];
+  /** The last time each namespace was ticked or unticked, and which; one nobody did has none. */
+  ticks?: Ticks;
   logWindowDays?: number;
   snapshot?: SnapshotInfo;
 }
@@ -146,6 +149,9 @@ export interface ExportOptions {
   /** Plugin registrations whose tables may travel; filtered by `exports`, except tables declared `always`. */
   registrations?: PluginRegistration[];
   exports?: string[];
+  ticks?: Ticks;
+  /** Of `exports`, those this machine adds nothing to: listed, with the rows `carry` has. */
+  awaiting?: string[];
   repo?: "dedicated";
   logWindowDays?: number;
   /** Every machine's furthest op present in this file, so a reader knows which log lines the snapshot already holds. */
@@ -153,7 +159,7 @@ export interface ExportOptions {
   at?: number;
   /** `<namespace>/<table>` this machine has never seen: left out, so an empty copy here never stands in for the real one elsewhere. */
   withhold?: string[];
-  /** Tables of plugins not registered here, as the folder last had them: written back unchanged rather than dropped. */
+  /** Tables this machine does not write, as the folder last had them: written back unchanged rather than dropped. */
   carry?: ProjectState["plugins"];
 }
 
@@ -193,7 +199,7 @@ export function stateParts(db: Queryable, projectId: string, opts: ExportOptions
   const exports = opts.exports ?? [];
   for (const reg of opts.registrations ?? []) {
     if (reg.scope !== "project") continue;
-    const chosen = exports.includes(reg.namespace);
+    const chosen = exports.includes(reg.namespace) && !opts.awaiting?.includes(reg.namespace);
     for (const [table, spec] of Object.entries(reg.tables).sort(([a], [b]) => a.localeCompare(b))) {
       if (!spec.export || !(chosen || spec.export.always)) continue;
       if (opts.withhold?.includes(`${reg.namespace}/${table}`)) continue;
@@ -257,24 +263,31 @@ export function exportParts(db: StateDb, projectId: string, opts: ExportOptions 
     else tables[part.table] = rows;
     lines.set(part.file, read.map((r) => ({ rowid: r.rowid, row: r.row, line: lineOf(r.row) })));
   }
-  const hashed = new Map<string, readonly Uint8Array[]>([...lines].map(([file, rows]) => [file, rows.map((r) => r.line)]));
   for (const [namespace, byTable] of Object.entries(opts.carry ?? {})) {
-    if (plugins[namespace] || !Object.keys(byTable).length) continue;
-    plugins[namespace] = byTable;
-    for (const [table, rows] of Object.entries(byTable)) hashed.set(path.join(ARTIFACT_DIR, PLUGINS_DIR, namespace, `${table}.jsonl`), rows.map(lineOf));
+    for (const [table, rows] of Object.entries(byTable)) {
+      if (plugins[namespace]?.[table]) continue;
+      (plugins[namespace] ??= {})[table] = rows;
+      const file = path.join(ARTIFACT_DIR, PLUGINS_DIR, namespace, `${table}.jsonl`);
+      // It reads no table here, so no write can change it.
+      parts.push({ file, table, namespace, reads: [], columns: [], order: "", rowid: false });
+      lines.set(file, rows.map((row) => ({ rowid: null, row, line: lineOf(row) })));
+    }
   }
+  const hashed = new Map<string, readonly Uint8Array[]>([...lines].map(([file, rows]) => [file, rows.map((r) => r.line)]));
   const state: ProjectState = { manifest: manifestOf(project, opts, digestLines(hashed)), tables, plugins };
   return { state, parts, lines };
 }
 
 /** The manifest an export writes, over the project's row and the state files' digest. */
 export function manifestOf(project: Record<string, unknown>, opts: ExportOptions, digest: string): ProjectManifest {
+  const ticks = ticksFor(opts.exports ?? [], opts.ticks ?? {});
   return {
     v: 2,
     schemaVersion: CORE_SCHEMA_VERSION,
     project: pick(project, PROJECT_COLUMNS),
     ...(opts.repo ? { repo: opts.repo } : {}),
     exports: [...(opts.exports ?? [])].sort(),
+    ...(ticks ? { ticks } : {}),
     logWindowDays: opts.logWindowDays ?? DEFAULT_LOG_WINDOW_DAYS,
     snapshot: { digest, at: opts.at ?? Date.now(), checkpoint: opts.checkpoint ?? {} }
   };
@@ -718,8 +731,8 @@ function replaceChanged(
 }
 
 /** Replace the tables of the plugins registered here with the given rows; the rest are not this machine's to read. */
-export function importPlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[]): void {
-  db.transaction(() => writePlugins(db, plugins, registrations));
+export function importPlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], additive: string[] = []): void {
+  db.transaction(() => writePlugins(db, plugins, registrations, additive));
 }
 
 function writePlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], additive: string[] = []): void {
