@@ -59,7 +59,7 @@ const before = {
   }
 };
 
-const host = { visibility: "public" as RemoteVisibility };
+const host = { visibility: "public" as RemoteVisibility, asked: null as (() => void) | null };
 const hosted = {
   name: "hosted",
   inject: ["storage"],
@@ -71,7 +71,10 @@ const hosted = {
         configSchema: z.object({ remote: z.string(), branch: z.string().default("main") }),
         defaults: { remote: "", branch: "main" },
         toRemote: (c) => ({ url: c.remote, branch: c.branch }),
-        visibility: async () => host.visibility
+        visibility: async () => {
+          host.asked?.();
+          return host.visibility;
+        }
       })
     );
   }
@@ -481,6 +484,98 @@ describe("a brief that waits here", () => {
     await b.sync();
     expect(await b.ticked()).toEqual(["agent"]);
     nowhere("private notes", remote, b.dir());
+  }, spawnBudget(20_000));
+});
+
+/** However the brief comes to travel by itself, the project's stands and what was written here meanwhile stays here, to be had back. */
+describe("a brief written here while it waited is not sent over the project's own", () => {
+  const TEAMS = "Shop: the team's.";
+  async function stands(b: Machine, a: Machine, remote: string) {
+    expect([b.brief(), b.previous(), await b.ticked()]).toEqual([TEAMS, "the mate's private notes", expect.arrayContaining(["brief"])]);
+    if (!b.storage.entry(b.id)!.remote) await bind(b, remote);
+    await b.sync();
+    await a.sync();
+    expect(a.brief()).toBe(TEAMS);
+    nowhere("private notes", remote, b.dir());
+  }
+  /** The project's repository, cloned by a person and opened as their own folder, where its brief waits. */
+  async function cloned() {
+    const a = await owner();
+    a.store.setBrief(a.id, TEAMS);
+    const remote = bareRemote();
+    await bind(a, remote);
+    const clone = tmp("clone");
+    git(["clone", "-q", remote, clone], root);
+    const bag = await boot("claimer");
+    const b = bag.on(await bag.ctx.storage.attach(clone));
+    b.store.setBrief(b.id, "the mate's private notes");
+    return { a, b, remote };
+  }
+
+  it("on a pull", async () => {
+    const { a, b, remote } = await waiting();
+    a.store.setBrief(a.id, TEAMS);
+    await a.sync();
+    await b.sync();
+    await stands(b, a, remote);
+  }, spawnBudget(20_000));
+
+  it("on a merge with other work not sent yet", async () => {
+    const { a, b, remote } = await waiting();
+    a.store.setBrief(a.id, TEAMS);
+    await a.sync();
+    b.items.create({ title: "Not sent yet", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
+    await b.storage.publish(b.id);
+    await b.sync();
+    await stands(b, a, remote);
+  }, spawnBudget(20_000));
+
+  it("on claiming the repository", async () => {
+    const { a, b, remote } = await cloned();
+    await b.storage.claim(b.id);
+    await stands(b, a, remote);
+  }, spawnBudget(20_000));
+
+  it("on claiming it with the conversations travelling too", async () => {
+    const { a, b, remote } = await cloned();
+    await a.tick("agent", "brief");
+    await a.sync();
+    git(["pull", "-q"], b.dir());
+    await b.storage.refresh(b.id);
+    await b.storage.claim(b.id);
+    await stands(b, a, remote);
+  }, spawnBudget(20_000));
+
+  it("on opening it, while its host is asked who can read it", async () => {
+    host.visibility = "private";
+    const a = await owner();
+    a.store.setBrief(a.id, TEAMS);
+    const remote = bareRemote();
+    await bind(a, remote, "hosted");
+    const bag = await boot("opener");
+    const b = bag.on(a.id);
+    host.asked = () => {
+      if (!b.storage.entry(a.id)) return;
+      host.asked = null;
+      b.store.setBrief(a.id, "the mate's private notes");
+    };
+    await bag.ctx.storage.attachRemote("hosted", { remote, branch: "main" });
+    expect(host.asked).toBe(null);
+    await stands(b, a, remote);
+  }, spawnBudget(20_000));
+
+  it("nor when the folder's two copies disagree about whose it is", async () => {
+    const { b, remote } = await waiting();
+    await b.tick();
+    byAnEarlierTomrade(b.dir(), (state) => {
+      state.manifest.exports = ["agent", "brief"];
+      state.plugins.brief = { plugin_brief_texts: [{ project_id: "another", body: "x", updated_at: 1 }] };
+      state.plugins.agent = { ...state.plugins.agent, plugin_agent_briefs: [{ project_id: b.id, body: TEAMS, previous_body: null, updated_at: Date.now() }] };
+    });
+    await b.storage.refresh(b.id);
+    await b.sync();
+    nowhere("private notes", remote, b.dir());
+    expect([b.brief(), b.previous()]).toEqual([TEAMS, "the mate's private notes"]);
   }, spawnBudget(20_000));
 });
 

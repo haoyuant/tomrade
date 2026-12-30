@@ -145,9 +145,12 @@ export const movedTo = (ns: string, table: string): string | undefined => MOVED.
  */
 export function broughtForward(state: ProjectState, last: ProjectState | null = null): ProjectState {
   let { manifest, plugins } = state;
-  for (const { ns, table, to, as, text, later: at, columns } of MOVED) {
-    const old = plugins?.[ns]?.[table]?.filter((row) => row && typeof row === "object");
-    const now = plugins?.[to]?.[as];
+  for (const { ns, table, to, as, key, text, later: at, columns } of MOVED) {
+    // The project's own rows only: one of another project, or with nothing to read in it, stands for neither copy.
+    const own = (rows?: Record<string, unknown>[]) => rows?.filter((row) => row && row[key] === projectIdOf(state) && typeof row[text] === "string");
+    const old = own(plugins?.[ns]?.[table]);
+    const now = own(plugins?.[to]?.[as]);
+    if (now && now.length !== plugins[to]![as]!.length) plugins = { ...plugins, [to]: { ...plugins[to], [as]: now } };
     const listed = listOf(manifest);
     if (!(now || (old && listed.includes(ns))) || recordedIn(manifest)?.[to]?.on === false) continue;
     // A Tomrade that does not know the namespace leaves it off its list, but its file is there: nobody unticked it.
@@ -170,8 +173,8 @@ export function broughtForward(state: ProjectState, last: ProjectState | null = 
 }
 
 /** Whether a state has the project's own row of a table that moved, wherever it was written. */
-export function hasMoved(state: ProjectState | null, moved: (typeof MOVED)[number], projectId: string): boolean {
-  return !!state && (broughtForward(state).plugins?.[moved.to]?.[moved.as] ?? []).some((row) => row?.[moved.key] === projectId && typeof row[moved.text] === "string");
+export function hasMoved(state: ProjectState | null, moved: (typeof MOVED)[number]): boolean {
+  return !!state && !!broughtForward(state).plugins?.[moved.to]?.[moved.as]?.length;
 }
 
 /** Rows in declared column order, so `JSON.stringify` is canonical. */
