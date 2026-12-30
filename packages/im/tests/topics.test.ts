@@ -139,7 +139,7 @@ describe("ticket topics in an IM group", () => {
     await w.receive(say("t1", "build it", { ...ROOM, topicId: "topic-1" }));
     await w.said(/^re:build it$/, "topic-1");
     await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
-    expect(await w.last().goesOn!({ what: null, still: () => true, from: [w.last().run.id] })).toBe(true);
+    expect(await w.last().goesOn!({ what: null, still: () => true })).toBe(true);
     await w.said(/^built$/, "topic-1");
     await new Promise(r => setTimeout(r, 150));
     expect(w.delivered().filter(d => d.content.text === "built").map(d => d.address.topicId)).toEqual(["topic-1"]);

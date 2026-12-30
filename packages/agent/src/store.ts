@@ -355,6 +355,14 @@ export class AgentStore {
     this.recordInput(projectId, `onward:${runId}`, threadId, "", runId, { kind: "onward" });
   }
 
+  /** For a run the agent began by itself, every run of its thread up to then that something else began; null for any other run. */
+  runsBeforeOnward(projectId: string, runId: string): string[] | null {
+    const db = this.db(projectId);
+    if (!db.prepare("SELECT 1 FROM plugin_agent_inputs WHERE request_id = ?").get(`onward:${runId}`)) return null;
+    return db.prepare(`SELECT r.id FROM plugin_agent_runs r JOIN plugin_agent_runs own ON own.id = ? AND r.thread_id = own.thread_id AND r.started_at <= own.started_at
+      WHERE NOT EXISTS (SELECT 1 FROM plugin_agent_inputs WHERE request_id = 'onward:' || r.id)`).pluck().all(runId) as string[];
+  }
+
   /** How many runs the thread's agent began by itself since anything else began one or the person last wrote. */
   onwardInARow(projectId: string, threadId: string): number {
     const onward = "SELECT run_id FROM plugin_agent_inputs WHERE thread_id = @threadId AND json_extract(source_json, '$.kind') = 'onward'";

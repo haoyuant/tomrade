@@ -57,6 +57,22 @@ it("opens a run that says what set the agent going, and leaves a question to the
   } finally { await t.done(); }
 });
 
+it("knows the runs before one of its own that something else began", async () => {
+  const t = await setup();
+  try {
+    const first = await t.send();
+    await t.idle();
+    for (let i = 0; i < 2; i++) { expect(await t.goesOn()).toBe(true); await t.idle(); }
+    const second = await t.send("And now?");
+    await t.idle();
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    const { store } = t.ctx.agent;
+    const runs = store.runs(t.project.id, t.thread.id).map((run) => store.runsBeforeOnward(t.project.id, run.id));
+    expect(runs).toEqual([null, [first], [first], null, [first, second]]);
+  } finally { await t.done(); }
+});
+
 it("waits for the turn before to settle, and opens nothing once another turn listens", async () => {
   const t = await setup();
   try {
