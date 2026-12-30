@@ -63,6 +63,14 @@ export function readLogs(dir: string): DeviceLog[] {
     .map((f) => ({ device: f.slice(0, -".jsonl".length), ops: parseLog(fs.readFileSync(path.join(logs, f), "utf8")) }));
 }
 
+/** The folder is anyone's to write: a line this build cannot take in is no line. */
+const isLine = (line: unknown): line is LogLine => {
+  if (!line || typeof line !== "object") return false;
+  const { at, patch, base, runId, ...rest } = line as Record<string, unknown>;
+  const optional = (value: unknown, type: string) => value === null || value === undefined || typeof value === type;
+  return typeof at === "number" && ["id", "by", "entity", "entityId", "op"].every((k) => typeof rest[k] === "string") && optional(patch, "object") && optional(base, "number") && optional(runId, "string");
+};
+
 export function parseLog(text: string): LogLine[] {
   const ops: LogLine[] = [];
   for (const raw of text.split("\n")) {
@@ -74,8 +82,7 @@ export function parseLog(text: string): LogLine[] {
     } catch {
       continue;
     }
-    if (!parsed || typeof parsed !== "object" || !("id" in parsed)) continue;
-    ops.push(parsed as LogLine);
+    if (isLine(parsed)) ops.push(parsed);
   }
   return ops;
 }

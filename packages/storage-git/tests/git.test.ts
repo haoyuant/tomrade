@@ -1101,6 +1101,33 @@ describe("a dedicated repository", () => {
     expect((await c.storage.bind(c.project.id, "git", { remote: bareRemote(), branch: "main" })).state).toBe("synced");
   });
 
+  it("chosen again after a while elsewhere, keeps what was made there and takes in what its remote has since", async () => {
+    const a = await machine("there-and-back");
+    const remote = bareRemote();
+    const add = (title: string) => a.items.create({ title, projectId: a.project.id, boardId: a.board.id, by: "human" });
+    const [gone, mine] = [add("Gone"), add("Mine")];
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    await a.storage.setFolder(a.project.id, path.join(root, `plain-${n++}`));
+    add("Made elsewhere");
+    a.items.delete(a.project.id, gone.id, "human");
+    await a.storage.publish(a.project.id);
+    teammateEdits(remote, (work) => {
+      const state = readArtifact(work)!;
+      state.tables.items.find((r) => r.id === mine.id)!.title = "Theirs";
+      state.manifest.snapshot!.digest = digestState(state);
+      writeArtifact(work, state);
+    });
+    // Left, it asks again whose the repository is.
+    await a.storage.setFolder(a.project.id, a.dir);
+    await a.storage.claim(a.project.id);
+    expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+    const titles = ["Made elsewhere", "Theirs"];
+    expect(a.items.list({ projectId: a.project.id }).map((i) => i.title).sort()).toEqual(titles);
+    const pushed = git(["show", "main:.tomrade/state/items.jsonl"], remote);
+    for (const title of titles) expect(pushed).toContain(title);
+    expect(pushed).not.toContain("Gone");
+  });
+
   it("forgets its remote, and takes its folder again, when the folder is gone", async () => {
     const a = await machine("gone");
     await a.storage.bind(a.project.id, "git", { remote: bareRemote(), branch: "main" });
