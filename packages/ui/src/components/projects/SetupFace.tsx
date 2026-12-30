@@ -212,7 +212,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
   const will = [
     makes ? t(makes === 1 ? "places.willCreateOne" : "places.willCreateTwo") : null,
     pushes && hasData ? t("places.willPushData") : null,
-    ...(pushes && hasData ? along.map((what) => t("places.willPushAlong", { what })) : []),
+    ...(pushes && hasData ? along.map((what) => t(info.git === "dedicated" ? "places.willPushAlongEarlier" : "places.willPushAlong", { what })) : []),
     pushes && hasFiles ? filesLine : null,
     plan === "local" ? t("places.willNothing") : null
   ].filter((line) => line !== null);

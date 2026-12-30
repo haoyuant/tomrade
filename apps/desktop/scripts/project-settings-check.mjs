@@ -170,7 +170,7 @@ const run = async () => {
   await press(`document.querySelector('.places-set-up')`);
   check("one repository for both is suggested, and named after the project", (await until(`!!document.querySelector('.setup-places__plan[data-plan="one"] input')?.checked`)) && (await $(`document.querySelector('#setupRepo')?.value`)) === "harbor-tomrade");
   check("conversations stay behind unless switched on", (await $(`document.querySelector('.setup-conversations')?.getAttribute('aria-checked')`)) === "false");
-  check("the brief, which goes along unasked, is named", (await text(".setup-places")).includes("“Project brief” is pushed too"), await text(".setup-places"));
+  check("the brief, which goes along unasked, is named", (await text(".setup-places")).includes("“Project brief” is pushed too") && !(await text(".setup-places")).includes("earlier versions"), await text(".setup-places"));
   await shot("settings-03-setup");
   await typeInto("#setupRepo", "mine-already");
   await until(`!document.querySelector('.setup-submit').disabled`);

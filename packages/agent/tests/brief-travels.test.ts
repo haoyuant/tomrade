@@ -461,7 +461,7 @@ describe("what a person did not agree to send", () => {
   }, spawnBudget(20_000));
 });
 
-/** B wrote a brief of its own after unticking it; A, who has none, ticked it again, so B's waits. */
+/** B opened a project of A's without a brief and wrote one of its own, which waits; its conversations travel. */
 async function waiting() {
   const bag = await boot("empty");
   const a = bag.on(bag.ctx.projects.create({ name: "Shop" }).id);
@@ -501,6 +501,76 @@ describe("a brief that waits here", () => {
     await b.sync();
     expect(await b.ticked()).toEqual(["agent"]);
     nowhere("private notes", remote, b.dir());
+  }, spawnBudget(20_000));
+});
+
+describe("where the brief waits", () => {
+  it("ticking only the conversations is no word on it: it goes on travelling elsewhere", async () => {
+    const { a, b, remote } = await waiting();
+    expect(b.storage.entry(b.id)!.ticks.brief).toBeUndefined();
+    await a.sync();
+    expect(await a.ticked()).toEqual(["brief"]);
+    a.store.setBrief(a.id, "Shop: the team's.");
+    // Not read by B yet: neither tick nor untick of its conversations takes it from the project.
+    await a.sync();
+    await b.storage.setExports(b.id, [], ["agent"]);
+    await b.storage.setExports(b.id, ["agent"], []);
+    await b.sync();
+    await a.sync();
+    expect([a.brief(), b.brief()]).toEqual(["Shop: the team's.", "Shop: the team's."]);
+    expect(pushed(remote)).toContain(BRIEF);
+  }, spawnBudget(20_000));
+
+  it("nor is ticking them in somebody's code, where the brief is held back", async () => {
+    const a = await owner();
+    const first = a.dir();
+    await a.storage.setFolder(a.id, checkout());
+    expect(await a.ticked()).toEqual([]);
+    await a.storage.setExports(a.id, ["agent"], []);
+    expect(a.storage.entry(a.id)!.ticks.brief).toBeUndefined();
+    expect(inFolder(a.dir())).not.toContain(BRIEF);
+    // The conversations were ticked for the code only; the brief goes on where it travelled.
+    await a.storage.setFolder(a.id, first);
+    expect(await a.ticked()).toEqual(["brief"]);
+  }, spawnBudget(20_000));
+
+  it.each(["pulled", "merged", "rebuilt", "read with the plugin off"])("one that was emptied (%s) neither starts it nor takes the place of the one here", async (how) => {
+    const { a, b, remote } = await waiting();
+    a.store.setBrief(a.id, "Shop: the team's.");
+    a.store.setBrief(a.id, "");
+    await a.sync();
+    if (how === "merged") {
+      b.items.create({ title: "Not sent yet", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
+      await b.storage.publish(b.id);
+    }
+    if (how === "rebuilt") {
+      git(["pull", "-q", "origin", "main"], b.dir());
+      await b.storage.rebuild(b.id);
+    }
+    if (how === "read with the plugin off") await b.off();
+    await b.sync();
+    if (how === "read with the plugin off") await b.upgrade();
+    await b.sync();
+    expect([b.brief(), await b.ticked(), (await b.storage.info(b.id)).awaiting]).toEqual(["the mate's private notes", ["agent"], ["brief"]]);
+    b.store.setBrief(b.id, "more private notes");
+    await b.sync();
+    nowhere("private notes", remote, b.dir());
+    // The person's own word sends it.
+    await b.tick("agent", "brief");
+    await b.sync();
+    await a.sync();
+    expect(a.brief()).toBe("more private notes");
+  }, spawnBudget(30_000));
+
+  it("emptying it where it travels empties it for everybody it travels with", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    a.store.setBrief(a.id, "");
+    await a.sync();
+    await b.sync();
+    expect([b.brief() || "", b.previous(), await b.ticked()]).toEqual(["", "Shop: sells tea.", ["brief"]]);
   }, spawnBudget(20_000));
 });
 

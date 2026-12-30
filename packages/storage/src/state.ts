@@ -172,9 +172,16 @@ export function broughtForward(state: ProjectState, last: ProjectState | null = 
   return { ...state, manifest, plugins };
 }
 
-/** Whether a state has the project's own row of a table that moved, wherever it was written. */
+/** Whether a state has a text of the project's own in a table that moved, wherever it was written; one that was emptied is none. */
 export function hasMoved(state: ProjectState | null, moved: (typeof MOVED)[number]): boolean {
-  return !!state && !!broughtForward(state).plugins?.[moved.to]?.[moved.as]?.length;
+  const rows = state ? broughtForward(state).plugins?.[moved.to]?.[moved.as] : undefined;
+  return !!rows?.some((row) => String(row[moved.text]).trim());
+}
+
+/** A state brought forward, for taking in: an emptied text is no reason to give up the one here, where what is here does not travel (`exports`). */
+export function lessEmptied(state: ProjectState, exports: string[]): ProjectState {
+  const emptied = MOVED.filter((m) => !exports.includes(m.to) && state.plugins?.[m.to]?.[m.as] && !hasMoved(state, m)).map((m) => m.to as string);
+  return emptied.length ? { ...state, plugins: Object.fromEntries(Object.entries(state.plugins).filter(([ns]) => !emptied.includes(ns))) } : state;
 }
 
 /** Rows in declared column order, so `JSON.stringify` is canonical. */

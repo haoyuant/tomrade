@@ -32,6 +32,7 @@ import {
   exportState,
   hasArtifact,
   hasMoved,
+  lessEmptied,
   importPlugins,
   importState,
   movedTo,
@@ -1317,7 +1318,9 @@ export class Storage extends Service implements StorageReader {
         if (this.declared(ns)?.always.includes(table)) return "replace";
         if (off(ns) || this.laterHere(projectId, entry, ns, table)) return null;
         // The cached rows of one that waits are older copies of the folder's; of one nobody ticked they are this machine's own.
-        return entry.exports.includes(ns) ? "replace" : entry.awaiting.includes(ns) ? "add" : "fill";
+        if (entry.exports.includes(ns)) return "replace";
+        const emptied = MOVED.some((m) => m.to === ns && !hasMoved(this.loadPublished(projectId), m));
+        return entry.awaiting.includes(ns) && !emptied ? "add" : "fill";
       });
     } catch (error) {
       this.warn(projectId, error);
@@ -1921,7 +1924,7 @@ export class Storage extends Service implements StorageReader {
     // What a public remote must not get, or was unticked, is not taken from it either, whatever its manifest lists: this machine's copy stands.
     const kept = (ns: string, table: string) => (placed.ticks[ns]?.on !== false && this.allowedExports([ns], entry.visibility).length > 0) || !this.declared(ns) || this.declared(ns)!.always.includes(table);
     // A merge's sides were brought forward before it.
-    const { plugins } = base === state ? broughtForward(state, this.loadPublished(projectId)) : state;
+    const { plugins } = base === state ? lessEmptied(broughtForward(state, this.loadPublished(projectId)), placed.exports) : state;
     const taken = { ...state, plugins: Object.fromEntries(Object.entries(plugins ?? {}).map(([ns, byTable]) => [ns, Object.fromEntries(Object.entries(byTable).filter(([table]) => kept(ns, table)))])) };
     const always = (ns: string) => registrations.some((r) => r.namespace === ns && Object.values(r.tables).some((t) => t.export && t.export.always));
     // A merge has this machine's rows in it already.
@@ -2040,7 +2043,7 @@ export class Storage extends Service implements StorageReader {
    * the common state is not `whole`, `base` speaks only for what the logs cover.
    */
   private mergeWith(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, whole = true): ProjectState {
-    const theirs = broughtForward(asRead, last);
+    const theirs = lessEmptied(broughtForward(asRead, last), placed.exports);
     const base = last && broughtForward(last);
     const own = this.hub.deviceId;
     // What the folder lists is merged with ours, though ours may stay here; what it does not stays out of it — merging
@@ -2353,8 +2356,9 @@ export class Storage extends Service implements StorageReader {
     const off = from.filter((ns) => !namespaces.includes(ns));
     // Rows the folder brought while it was unticked were left there.
     this.takePublished(projectId, on.filter((ns) => !entry.exports.includes(ns)), (ns, table) => (this.declared(ns)?.always.includes(table) ? null : "fill"));
-    // Ticked without what was once part of it, which the list showed unticked: a word on that too, as an earlier Tomrade sends both.
-    const left = MOVED.filter((m) => on.includes(m.ns) && known.includes(m.to) && !namespaces.includes(m.to) && !entry.ticks[m.to]).map((m) => m.to);
+    // Ticked without what was once part of it, which the list showed unticked: a word on that too, as an earlier Tomrade sends both. Not on one that is ticked: it waits, is held back here, or began to travel since the list was shown.
+    const ticked = union(entry.exports, entry.awaiting, entry.keptExports);
+    const left = MOVED.filter((m) => on.includes(m.ns) && known.includes(m.to) && !namespaces.includes(m.to) && !entry.ticks[m.to] && !ticked.includes(m.to)).map((m) => m.to);
     const less = (list: string[], gone: string[]) => list.filter((ns) => !gone.includes(ns));
     this.hub.catalog.patchProject(projectId, {
       ticks: decided(decided(entry.ticks, on, true), union(off, left), false),
@@ -2591,7 +2595,7 @@ export class Storage extends Service implements StorageReader {
       const last = this.loadPublished(projectId);
       const before = last && broughtForward(last);
       const travels = this.settled(this.mustEntry(projectId), state, () => last);
-      const theirs = this.lessRefused(broughtForward(state, last), travels, this.mustEntry(projectId).visibility);
+      const theirs = this.lessRefused(lessEmptied(broughtForward(state, last), travels.exports), travels, this.mustEntry(projectId).visibility);
       const staying = this.staying(projectId, theirs, before);
       const was = this.mustEntry(projectId).unimported;
       const unloaded = this.unimportedOf(state);
