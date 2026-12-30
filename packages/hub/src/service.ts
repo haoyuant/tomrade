@@ -182,7 +182,7 @@ export class Hub extends Service implements HubReader {
     const others = known.filter((p) => p.id !== projectId && p.dir && isWithin(p.dir, dir));
     const written = projectIn(dir);
     const unknown = written?.id !== undefined && written.id !== projectId && !others.some((p) => p.id === written.id) ? [written.name ?? ""] : [];
-    return [...others.map((p) => p.name), ...unknown, ...(isWithin(this.projectsDir, dir) ? [this.projectsDir] : [])];
+    return [...others.map((p) => shown(p.name)), ...unknown, ...(isWithin(this.projectsDir, dir) ? [this.projectsDir] : [])];
   }
 
   overwriteCatalog(): HubInfo {
@@ -207,7 +207,7 @@ export class Hub extends Service implements HubReader {
     const root = path.join(resolved, "projects");
     // Every new project would lie in that one's folder.
     const outer = isSameFolder(root, this.projectsDir) ? undefined : this.catalog.projects().find((p) => p.dir && isWithin(root, p.dir));
-    if (outer) throw new FolderTakenError(HUB_WORDS(localeOf(this.home))("folderInside", { name: shown(outer.name) }), shown(outer.name));
+    if (outer) throw new FolderTakenError(HUB_WORDS(localeOf(this.home))("hubInside", { dir: root, name: shown(outer.name) }), shown(outer.name));
     fs.mkdirSync(resolved, { recursive: true });
     this.state = { ...this.state, dir: resolved };
     this.persist();

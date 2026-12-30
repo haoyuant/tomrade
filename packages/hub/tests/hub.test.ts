@@ -234,7 +234,10 @@ describe("project folders", () => {
     const at = (...names: string[]) => path.join(dir, "moved", ...names);
     hub.configure(at("Hub"));
     hub.catalog.upsertProject({ id: "p1", name: `Outer\n${"x".repeat(200)}`, dir: at("outer") });
-    for (const inside of [at("outer"), at("outer", "hub")]) expect(() => hub.configure(inside)).toThrow(/^That folder is inside the folder of the project “Outer x{74}”/);
+    for (const inside of [at("outer"), at("outer", "hub")]) expect(() => hub.configure(inside)).toThrow(/in the folder of the project “Outer x{74}”\./);
+    hub.catalog.upsertProject({ id: "p3", name: "There", dir: at("Hub-3", "projects") });
+    expect(() => hub.configure(at("Hub-3"))).toThrow(`all projects in ${at("Hub-3", "projects")}, which is in the folder of the project “There”`);
+    expect(hub.othersIn(dir, "p3")).toContain(`Outer ${"x".repeat(74)}`);
     expect(fs.existsSync(at("outer"))).toBe(false);
     expect(hub.dir).toBe(at("Hub"));
     expect(hub.configure(at("Hub-2")).dir).toBe(at("Hub-2"));
