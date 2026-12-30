@@ -252,8 +252,22 @@ describe("the runs whose work it may go on about", () => {
     expect((await origins(2))[1]).toEqual(["group"]);
   });
 
-  it("are not named for a task of an earlier process, nor for a turn no task explains", async () => {
-    await turn("RESTORED EVENT_40", run("group"));
+  it.each(["TASK_mate", "TASK_feed", "SCHEDULE"])("include what wakes the CLI without keeping the process alive: %s", async (what) => {
+    await turn(what, run("desktop"));
+    silence();
+    await turn("TASK_a EVENT_40", run("group"));
+    expect(await origins(1)).toEqual([["desktop", "group"]]);
+  });
+
+  it("are not hidden by the CLI's own housekeeping, nor by a schedule of the same chat", async () => {
+    await turn("TASK_a UPKEEP EVENT_40", run("group"));
+    expect(await origins(1)).toEqual([["group"]]);
+    await turn("OVER_a SCHEDULE EVENT_40", run("group"));
+    expect((await origins(2))[1]).toEqual(["group"]);
+  });
+
+  it("are not named for a task of an earlier process, nor for a turn nothing explains", async () => {
+    await turn("RESTORED TASK_a EVENT_40", run("group"));
     expect(await origins(1)).toEqual([undefined]);
     runtime.close();
     runtime = undefined!;

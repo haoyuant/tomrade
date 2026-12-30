@@ -498,6 +498,26 @@ describe("what the agent goes on with by itself after background work", () => {
     expect(w.ctx.agent.thread(w.project.id, threadId).pending?.kind).toBe("permission");
     await w.receive(press("p2", token, "room"));
     await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("permission:Allow");
+    await idle(w);
+    // the one whose work it is may not write here any more
+    w.set({ routes: w.ctx.settings.get().im!.routes.map((r: { id: string }) => r.id === "group" ? { ...r, allowedActors: ["other"] } : r) });
+    await goOn(w, threadId, "ask", [run]);
+    await expect.poll(() => card()!.content.actions![0].token, { timeout: 5000 }).not.toBe(token);
+    await w.receive({ ...press("p3", card()!.content.actions![1].token, "room"), actor: { id: "other", isBot: false } } as ImInbound);
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("permission:Deny");
+  });
+
+  it("reminds a direct chat of a desktop question it does not show, whatever ran since", async () => {
+    const w = await boot({}, { desktopTurns: false });
+    await w.receive(dm("d1", "build it"));
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:build it");
+    await idle(w);
+    const threadId = w.binding("dm-owner").thread_id;
+    const run = lastRun(w, threadId);
+    await w.desktop(threadId, "which");
+    await goOn(w, threadId, "built", [run]);
+    await idle(w);
+    expect(w.ctx.im.remind({ projectId: w.project.id, threadId, kind: "question", title: "Test asks", body: "" })).toBe(true);
   });
 
   it("follows a turn the desktop shared, and leaves the next share to the desktop", async () => {

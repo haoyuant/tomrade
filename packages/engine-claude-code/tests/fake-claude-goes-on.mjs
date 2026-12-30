@@ -15,7 +15,12 @@ const answers = new Map();
 const ask = (request) => new Promise((resolve) => { const id = 'ask-' + Math.random(); answers.set(id, resolve); send({ type: 'control_request', request_id: id, request }); });
 const stamp = (uuid) => (uuid ? { user_message_uuid: uuid, user_message_uuids: [uuid] } : {});
 const init = (uuid) => system('init', { model: 'fixed-model', tools: [], mcp_servers: [], ...(uuid ? { user_message_uuids: [uuid] } : {}) });
-const tasks = (...list) => system('background_tasks_changed', { tasks: list.map(([task_id, extra]) => ({ task_id, task_type: 'local_bash', description: 'make test', ...extra })) });
+// A task is listed, then said to have started; one of an earlier process (old) is only listed, with the next change.
+const started = new Set(['old']);
+const tasks = (...list) => {
+  system('background_tasks_changed', { tasks: list.map(([task_id, extra]) => ({ task_id, task_type: 'local_bash', description: 'make test', ...extra })) });
+  for (const [task_id, extra] of list) if (!started.has(task_id)) { started.add(task_id); system('task_started', { task_id, description: 'make test', is_backgrounded: true, ...extra }); }
+};
 const said = (text, uuid) => send({ type: 'assistant', parent_tool_use_id: null, ...stamp(uuid),
   message: { id: 'm-' + Math.random(), role: 'assistant', content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 1 } } });
 const result = (text, uuid) => {
@@ -44,13 +49,16 @@ async function own(tool) {
 async function run(m) {
   const prompt = typeof m.message.content === 'string' ? m.message.content : m.message.content[0].text;
   init(m.uuid);
-  if (prompt.includes('RESTORED')) { live.set('old', {}); list(); }
+  if (prompt.includes('RESTORED')) live.set('old', {});
   // as the CLI does, it is heard before the first tool begins a task
   send({ type: 'stream_event', parent_tool_use_id: null, ...stamp(m.uuid), event: { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 0 } } } });
   const later = /IN_(\d+)/.exec(prompt);
   if (prompt.includes('WATCHER')) tasks(['w1', { ambient: true }]);
   if (later || prompt.includes('SERVER')) tasks(['b1']);
-  for (const [, id] of prompt.matchAll(/TASK_([a-z]+)/g)) { live.set(id, {}); list(); }
+  for (const [, id] of prompt.matchAll(/TASK_([a-z]+)/g)) { live.set(id, id === 'mate' ? { task_type: 'in_process_teammate' } : id === 'feed' ? { ambient: true } : {}); list(); }
+  if (prompt.includes('UPKEEP')) system('background_tasks_changed', { tasks: [...live.keys(), 'upkeep'].map((task_id) => ({ task_id, task_type: 'local_bash', description: '', ambient: task_id === 'upkeep' })) });
+  if (prompt.includes('SCHEDULE')) send({ type: 'assistant', parent_tool_use_id: null, ...stamp(m.uuid),
+    message: { id: 'm-' + Math.random(), role: 'assistant', content: [{ type: 'tool_use', id: 'cron-1', name: 'CronCreate', input: {} }], usage: { input_tokens: 10, output_tokens: 1 } } });
   const timed = [...prompt.matchAll(/TASK_([a-z]+)_(\d+)/g)];
   for (const [, id] of prompt.matchAll(/OVER_([a-z]+)/g)) end(id);
   said('waiting', m.uuid);

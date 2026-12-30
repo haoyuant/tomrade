@@ -1427,7 +1427,8 @@ export class Im extends Service {
   remind(n: ImReminder): boolean {
     if (!n.threadId || (n.kind !== "permission" && n.kind !== "question" && n.kind !== "stuck" && n.kind !== "suspect") || !this.home.db.has(n.projectId)) return false;
     const detail = this.home.agent.thread(n.projectId, n.threadId);
-    const runId = detail.runs.at(-1)?.id ?? null;
+    const pending = n.kind === "stuck" || n.kind === "suspect" ? null : detail.pending;
+    const runId = pending ? this.askedIn(detail) : detail.runs.at(-1)?.id ?? null;
     const bound = this.store.bindings().filter(b => b.thread_id === n.threadId && this.authorizedBinding(b));
     if (bound.some(b => !this.isGroup(b) && this.visible(b, runId))) return false;
     // Whoever started the IM conversation or watches its ticket, or everyone who paired with the desktop for a thread only the desktop knows.
@@ -1437,7 +1438,6 @@ export class Im extends Service {
     const known = [...bound, ...watching];
     const people = known.length ? known.map(b => [b.connection_id, b.actor_id] as const)
       : this.settings.identities.map(i => [i.connectionId, i.actorId] as const);
-    const pending = n.kind === "stuck" || n.kind === "suspect" ? null : detail.pending;
     let reached = false;
     for (const [connectionId, actorId] of new Map(people.map(p => [p.join("\u0000"), p])).values()) {
       const dm = this.directChat(connectionId, actorId);
@@ -2510,14 +2510,18 @@ export class Im extends Service {
     }
   }
 
-  /** The question that waits, where the run that asked it shows: a later run leaves it waiting, and may show elsewhere. */
-  private asked(b: Binding, detail: { pending: PendingView | null; messages: { runId: string | null; block: Block }[] }): { pending: PendingView; runId: string | null } | null {
-    const { pending } = detail;
-    const message = pending && detail.messages.find(m => m.block.type === "question" && m.block.id === pending.question.id);
-    return message && this.visible(b, message.runId) ? { pending, runId: message.runId } : null;
+  /** The run that asked the question that waits: a later one leaves it waiting, and may show elsewhere. */
+  private askedIn(detail: { pending: PendingView | null; messages: { runId: string | null; block: Block }[] }): string | null {
+    return detail.messages.find(m => m.block.type === "question" && m.block.id === detail.pending?.question.id)?.runId ?? null;
   }
 
-  /** Who asked here for what a run does; whoever wrote last when nobody here did. */
+  /** The question that waits, where the run that asked it shows. */
+  private asked(b: Binding, detail: { pending: PendingView | null; messages: { runId: string | null; block: Block }[] }): { pending: PendingView; runId: string | null } | null {
+    const runId = this.askedIn(detail);
+    return detail.pending && this.visible(b, runId) ? { pending: detail.pending, runId } : null;
+  }
+
+  /** Who asked here for what a run does; whoever wrote last when nobody here did, or they may not any more. */
   private askerOf(b: Binding, runId: string | null): string {
     const seen = new Set<string>();
     const find = (id: string): string | null => {
@@ -2528,7 +2532,8 @@ export class Im extends Service {
       for (const from of this.home.agent.store.onwardFrom(b.project_id, id) ?? []) { const actor = find(from); if (actor) return actor; }
       return null;
     };
-    return (runId && find(runId)) || b.actor_id;
+    const asker = runId && find(runId);
+    return asker && this.settings.routes.find(r => r.id === b.route_id)?.allowedActors.includes(asker) ? asker : b.actor_id;
   }
 
   private pending(b: Binding, pending: PendingView | null, askedIn: string | null) {

@@ -50,6 +50,8 @@ const ownTurn = (message: SDKMessage): boolean => message.type === "result" && m
 
 /** Background work that lasts as long as the session, done or not: it keeps no process alive. */
 const LASTING_TASKS = new Set(["in_process_teammate"]);
+/** Tools that have the CLI begin a turn later with no task to show for it. */
+const SCHEDULING_TOOLS = new Set(["CronCreate", "ScheduleWakeup"]);
 
 /** How long after its last background task the CLI may take to begin its turn about it. */
 const OWN_TURN_MS = 30_000;
@@ -85,10 +87,16 @@ export class ClaudeRuntime implements Runtime {
   private askedMode?: ClaudeCodeOptions["codePermissionMode"];
   private openedMode?: ClaudeCodeOptions["codePermissionMode"];
   private asks = new OpenAsks();
-  /** The background tasks alive in this process, each with the runs that may have begun it: null for one not known. */
-  private tasks = new Map<string, Set<string | null>>();
+  /** The background tasks alive in this process that keep it so. */
+  private tasks = new Set<string>();
+  /** Every task listed as alive, watchers and lasting ones too. */
+  private listed = new Set<string>();
   /** Those that ended, until the CLI has surely said all it will about them. */
-  private ended = new Map<string, Set<string | null>>();
+  private ended = new Set<string>();
+  /** The runs that may have begun each task this process was seen to start: null for one not known. */
+  private began = new Map<string, Set<string | null>>();
+  /** The runs that scheduled a later turn. */
+  private scheduled = new Set<string | null>();
   private spokeAt = 0;
   /** The agent did something in this process: a task listed before that was begun in an earlier one. */
   private acted = false;
@@ -452,24 +460,37 @@ export class ClaudeRuntime implements Runtime {
 
   /** What is known of the process whether or not a turn is on. */
   private track(message: SDKMessage): void {
-    if (message.type !== "system" || message.subtype !== "background_tasks_changed") return;
-    const before = this.tasks;
-    const live = message.tasks.filter((task) => !task.ambient && !LASTING_TASKS.has(task.task_type));
-    this.tasks = new Map(live.map((task) => [task.task_id, before.get(task.task_id) ?? this.beganBy()]));
-    for (const [id, runs] of before) if (!this.tasks.has(id)) this.ended.set(id, runs);
-    if (!before.size || this.tasks.size) return;
+    if (message.type === "assistant" && message.message.content.some((block) => block.type === "tool_use" && SCHEDULING_TOOLS.has(block.name)))
+      for (const run of this.beganBy()) this.scheduled.add(run);
+    if (message.type !== "system") return;
+    // listed just before it is said to have started; one from an earlier process is only listed
+    if (message.subtype === "task_started") this.began.set(message.task_id, this.beganBy(message.task_id));
+    if (message.subtype !== "background_tasks_changed") return;
+    const before = this.tasks.size;
+    this.tasks = new Set(message.tasks.filter((task) => !task.ambient && !LASTING_TASKS.has(task.task_type)).map((task) => task.task_id));
+    const listed = new Set(message.tasks.map((task) => task.task_id));
+    for (const id of this.listed) if (!listed.has(id)) this.ended.add(id);
+    this.listed = listed;
+    if (!before || this.tasks.size) return;
     clearTimeout(this.due);
     this.due = setTimeout(() => this.settled(), OWN_TURN_MS).unref();
   }
 
   /** The runs whose background work the CLI may be busy with or speak of now: it does not say which, and a task may set it going before it ends. */
-  private owners(): Set<string | null> {
-    return new Set([...this.tasks.values(), ...this.ended.values()].flatMap((runs) => [...runs]));
+  private owners(but?: string): Set<string | null> {
+    const runs = new Set(this.scheduled);
+    for (const id of [...this.listed, ...this.ended]) {
+      if (id === but) continue;
+      const began = this.began.get(id);
+      // the CLI's own housekeeping belongs to nobody
+      if (began || this.tasks.has(id)) for (const run of began ?? [null]) runs.add(run);
+    }
+    return runs;
   }
 
   /** The runs a task that shows up now may come from: the one that is on, and those whose own background work may have begun it. */
-  private beganBy(): Set<string | null> {
-    const runs = this.owners();
+  private beganBy(task?: string): Set<string | null> {
+    const runs = this.owners(task);
     if (this.activeIO) runs.add(this.activeIO.run.id);
     return this.acted && runs.size ? runs : new Set([null]);
   }
@@ -510,8 +531,8 @@ export class ClaudeRuntime implements Runtime {
       for await (const message of this.query!) {
         this.forget();
         this.spokeAt = Date.now();
-        this.track(message);
         if (message.type === "assistant" || message.type === "stream_event") this.acted = true;
+        this.track(message);
         this.pass(message);
       }
       this.onFailure?.(new Error(this.kit("inputEnded", { name: "Claude" })));
