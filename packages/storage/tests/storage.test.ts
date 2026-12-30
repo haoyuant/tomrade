@@ -52,9 +52,9 @@ const tmp = (name: string) => {
 const QUIET = { snapshotIdleMs: 60_000, snapshotMaxMs: 60_000, watch: false, reconcileMs: 0 };
 
 /** A machine: a Hub folder of its own, storage loaded, the boot reconcile finished. */
-async function machine(opts: { cacheDir?: string; storage?: Record<string, unknown> } = {}) {
+async function machine(opts: { cacheDir?: string; device?: string; storage?: Record<string, unknown> } = {}) {
   const hubDir = tmp("hub");
-  const bag = await fresh({ hubDir, cacheDir: opts.cacheDir, plugins: [[Storage, { ...QUIET, ...opts.storage }]] });
+  const bag = await fresh({ hubDir, cacheDir: opts.cacheDir, device: opts.device, plugins: [[Storage, { ...QUIET, ...opts.storage }]] });
   await settle();
   await bag.ctx.storage.ready;
   const dir = bag.hub.catalog.project(bag.project.id)!.dir!;
@@ -680,6 +680,341 @@ describe("ctx.storage", () => {
     expect(read(next, "state/items.jsonl")).toMatch(/Moving/);
     expect(fs.existsSync(path.join(dir, ARTIFACT_DIR, "project.json"))).toBe(true);
     expect((await storage.statusFor(project.id)).state).toBe("synced");
+  });
+
+  describe("a folder that holds an older state of the project, chosen as its folder", () => {
+    /** A project with two tickets and a demo plugin's notes that travel, published in `dir`. */
+    async function used(cacheDir?: string) {
+      const a = await machine({ cacheDir });
+      a.ctx.db.migrate("demo", [{ version: 1, up: "CREATE TABLE plugin_demo_notes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
+        tables: { plugin_demo_notes: { project: "project_id", export: { order: "id" } } }
+      });
+      const id = a.project.id;
+      const add = (title: string, on: { items: typeof a.items } = a) => on.items.create({ title, projectId: id, boardId: a.board.id, by: "human" });
+      const note = (body: string) => a.db.prepare("INSERT INTO plugin_demo_notes (id, project_id, body) VALUES ('n1', ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body").run(id, body);
+      const kept = add("Kept");
+      const gone = add("Gone");
+      note("old");
+      await a.storage.setExports(id, ["demo"]);
+      const titles = (on: { items: typeof a.items } = a) => on.items.list({ projectId: id }).map((i) => i.title).sort();
+      const written = (dir: string) => readArtifact(dir)!.tables.items.map((r) => String(r.title)).sort();
+      const work = () => {
+        add("New");
+        a.items.update(id, kept.id, { title: "Renamed" }, "human");
+        a.items.delete(id, gone.id, "human");
+        note("new");
+      };
+      return { ...a, id, add, note, kept, gone, titles, written, work };
+    }
+    /** Another machine that has the project in a copy of `dir`; what it writes goes back there. */
+    async function teammate(dir: string, change: (b: Awaited<ReturnType<typeof machine>>, id: string) => void) {
+      const b = await machine({ device: "teammate" });
+      const copy = tmp("teammate");
+      fs.cpSync(path.join(dir, ARTIFACT_DIR), path.join(copy, ARTIFACT_DIR), { recursive: true });
+      const id = await b.storage.attach(copy);
+      change(b, id);
+      await b.storage.publish(id);
+      fs.cpSync(path.join(copy, ARTIFACT_DIR), path.join(dir, ARTIFACT_DIR), { recursive: true });
+    }
+    const after = ["New", "Renamed"];
+
+    for (const [how, cache] of [["it left", true], ["it left before Tomrade kept what it left", false]] as const) {
+      it(`${how}, takes nothing back`, async () => {
+        const a = await used(cache ? tmp("cache") : undefined);
+        const next = tmp("next");
+        await a.storage.setFolder(a.id, next);
+        a.work();
+        await a.storage.publish(a.id);
+        await a.storage.setFolder(a.id, a.dir);
+        expect(a.titles()).toEqual(after);
+        expect(a.written(a.dir)).toEqual(after);
+        expect(readArtifact(a.dir)!.plugins.demo.plugin_demo_notes).toMatchObject([{ body: "new" }]);
+        // Its log tells the other machines of it.
+        expect(read(a.dir, `log/${a.hub.deviceId}.jsonl`)).toContain('"New"');
+        expect(a.ctx.oplog.historyFor(a.id, "item", a.kept.id).filter((e) => e.op === "merge")).toEqual([]);
+        expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+        // And there again, the other way round.
+        a.add("Last");
+        await a.storage.setFolder(a.id, next);
+        expect(a.written(next)).toEqual(["Last", ...after]);
+      });
+    }
+
+    it("copied from it and never its folder before, takes nothing back", async () => {
+      const a = await used(tmp("cache"));
+      const copy = tmp("copy");
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(copy, ARTIFACT_DIR), { recursive: true });
+      a.work();
+      await a.storage.setFolder(a.id, copy);
+      expect(a.titles()).toEqual(after);
+      expect(a.written(copy)).toEqual(after);
+    });
+
+    it("and that somebody went on writing in, is merged: what either side made, changed or deleted stays so", async () => {
+      const a = await used(tmp("cache"));
+      const theirs = a.add("Theirs to delete");
+      const field = a.ctx.fields.create({ projectId: a.id, name: "Points", type: "number" });
+      await a.storage.publish(a.id);
+      await a.storage.setFolder(a.id, tmp("next"));
+      a.work();
+      await a.storage.publish(a.id);
+      await teammate(a.dir, (b, id) => {
+        b.items.delete(id, theirs.id, "human");
+        a.add("From a teammate", b);
+        b.ctx.fields.update(id, field.id, { name: "Size" });
+      });
+      await a.storage.setFolder(a.id, a.dir);
+      const both = ["From a teammate", ...after];
+      expect(a.titles()).toEqual(both);
+      expect(a.written(a.dir)).toEqual(both);
+      expect(a.ctx.fields.list(a.id).map((f) => f.name)).toContain("Size");
+      expect(a.db.prepare("SELECT body FROM plugin_demo_notes").all()).toEqual([{ body: "new" }]);
+    });
+
+    describe("never its folder before, and that somebody went on writing in", () => {
+      async function copied() {
+        const a = await used(tmp("cache"));
+        const field = a.ctx.fields.create({ projectId: a.id, name: "Points", type: "number" });
+        await a.storage.publish(a.id);
+        const copy = tmp("copy");
+        fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(copy, ARTIFACT_DIR), { recursive: true });
+        const own = (names: unknown[]) => names.filter((name) => ["Points", "Mine", "Size", "Theirs"].includes(String(name))).sort();
+        const fields = () => own(a.ctx.fields.list(a.id).map((f) => f.name));
+        const notes = () => a.db.prepare("SELECT body FROM plugin_demo_notes").all();
+        return { ...a, copy, field, fields, notes, own };
+      }
+
+      it("loses no ticket either side made or changed", async () => {
+        const a = await copied();
+        a.work();
+        await a.storage.publish(a.id);
+        await teammate(a.copy, (b) => void a.add("From a teammate", b));
+        await a.storage.setFolder(a.id, a.copy);
+        expect(a.titles()).toEqual(expect.arrayContaining(["From a teammate", ...after]));
+        expect(a.titles()).not.toContain("Kept");
+        expect(a.notes()).toEqual([{ body: "new" }]);
+      });
+
+      it("loses nothing made here that no log tells of", async () => {
+        const a = await copied();
+        a.ctx.fields.create({ projectId: a.id, name: "Mine", type: "text" });
+        a.note("new");
+        await a.storage.publish(a.id);
+        await teammate(a.copy, (b) => void a.add("From a teammate", b));
+        await a.storage.setFolder(a.id, a.copy);
+        expect(a.titles()).toEqual(["From a teammate", "Gone", "Kept"]);
+        expect(a.fields()).toEqual(["Mine", "Points"]);
+        expect(a.notes()).toEqual([{ body: "new" }]);
+      });
+
+      it("loses nothing made there that no log tells of", async () => {
+        const a = await copied();
+        await sleep(5);
+        await teammate(a.copy, (b, id) => {
+          b.ctx.fields.update(id, a.field.id, { name: "Size" });
+          b.ctx.fields.create({ projectId: id, name: "Theirs", type: "text" });
+        });
+        a.work();
+        await a.storage.publish(a.id);
+        await a.storage.setFolder(a.id, a.copy);
+        expect(a.titles()).toEqual(after);
+        expect(a.fields()).toEqual(["Size", "Theirs"]);
+        expect(a.own(readArtifact(a.copy)!.tables.fields.map((f) => f.name))).toEqual(["Size", "Theirs"]);
+      });
+    });
+
+    it("and that holds another line of work by now, is no word that ours was deleted", async () => {
+      const a = await used(tmp("cache"));
+      const early = tmp("early");
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(early, ARTIFACT_DIR), { recursive: true });
+      a.add("Ours");
+      await a.storage.publish(a.id);
+      await a.storage.setFolder(a.id, tmp("next"));
+      await teammate(early, (b) => void a.add("Theirs", b));
+      fs.rmSync(path.join(a.dir, ARTIFACT_DIR), { recursive: true });
+      fs.cpSync(path.join(early, ARTIFACT_DIR), path.join(a.dir, ARTIFACT_DIR), { recursive: true });
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.titles()).toEqual(["Gone", "Kept", "Ours", "Theirs"]);
+    });
+
+    it("and that holds another line of work by now, is no word on what no log tells of either", async () => {
+      const a = await used(tmp("cache"));
+      const early = tmp("early");
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(early, ARTIFACT_DIR), { recursive: true });
+      a.ctx.fields.create({ projectId: a.id, name: "Mine", type: "text" });
+      a.note("mine");
+      await a.storage.publish(a.id);
+      await a.storage.setFolder(a.id, tmp("next"));
+      await teammate(early, (b) => void a.add("Theirs", b));
+      fs.rmSync(path.join(a.dir, ARTIFACT_DIR), { recursive: true });
+      fs.cpSync(path.join(early, ARTIFACT_DIR), path.join(a.dir, ARTIFACT_DIR), { recursive: true });
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.titles()).toEqual(["Gone", "Kept", "Theirs"]);
+      expect(a.ctx.fields.list(a.id).map((f) => f.name)).toContain("Mine");
+      expect(a.db.prepare("SELECT body FROM plugin_demo_notes").all()).toEqual([{ body: "mine" }]);
+    });
+
+    it("loses nothing made here under the numbers of work that was undone", async () => {
+      const a = await used(tmp("cache"));
+      const runId = "run-1";
+      for (const title of ["Run 1", "Run 2"]) a.db.prepare("UPDATE oplog SET run_id = ? WHERE entity_id = ?").run(runId, a.add(title).id);
+      await a.storage.publish(a.id);
+      const copy = tmp("copy");
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(copy, ARTIFACT_DIR), { recursive: true });
+      expect(a.ctx.oplog.undoRun(a.id, runId).reverted).toBe(2);
+      a.add("New 1");
+      a.add("New 2");
+      await a.storage.publish(a.id);
+      await teammate(copy, (b) => void a.add("Theirs", b));
+      await a.storage.setFolder(a.id, copy);
+      expect(a.titles()).toEqual(expect.arrayContaining(["Gone", "Kept", "New 1", "New 2", "Theirs"]));
+    });
+
+    it("can be chosen where both made a label of the same name", async () => {
+      const a = await used(tmp("cache"));
+      await a.storage.setFolder(a.id, tmp("next"));
+      const label = (m: { items: typeof a.items }, title: string) => m.items.create({ title, projectId: a.id, boardId: a.board.id, labels: ["ui"], by: "human" });
+      label(a, "Mine");
+      await teammate(a.dir, (b) => void label(b, "Theirs"));
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.items.list({ projectId: a.id }).filter((i) => i.labels.includes("ui")).map((i) => i.title).sort()).toEqual(["Mine", "Theirs"]);
+      expect(readArtifact(a.dir)!.tables.labels.filter((l) => l.name === "ui")).toHaveLength(1);
+    });
+
+    it.each([
+      ["one's id under another's name", (rows: Record<string, unknown>[]) => rows.map((r) => (r.name === "bug" ? { ...r, name: "ui" } : r))],
+      ["their names swapped", (rows: Record<string, unknown>[]) => rows.map((r) => ({ ...r, name: r.name === "bug" ? "ui" : r.name === "ui" ? "bug" : r.name }))],
+      ["one id for all", (rows: Record<string, unknown>[]) => rows.map((r) => ({ ...r, id: "0" }))]
+    ])("does not label tickets anew where its labels are muddled: %s", async (_, muddle) => {
+      const a = await used(tmp("cache"));
+      const names = ["bug", "security", "ui"];
+      for (const name of names) a.items.create({ title: name, projectId: a.id, boardId: a.board.id, labels: [name], by: "human" });
+      await a.storage.publish(a.id);
+      const copy = tmp("copy");
+      const state = readArtifact(a.dir)!;
+      state.tables.labels = muddle(state.tables.labels);
+      state.manifest.snapshot!.digest = digestState(state);
+      writeArtifact(copy, state);
+      // Refused or taken in: either way ours stay as they are.
+      await a.storage.setFolder(a.id, copy).catch(() => undefined);
+      const labelled = a.items.list({ projectId: a.id }).filter((i) => i.labels.length).map((i) => [i.title, ...i.labels]).sort();
+      expect(labelled).toEqual(names.map((name) => [name, name]));
+    });
+
+    it("does not put a label back on a ticket where somebody else made it too", async () => {
+      const a = await used(tmp("cache"));
+      const label = (labels: string[]) => a.items.update(a.id, a.kept.id, { labels }, "human");
+      label(["ui"]);
+      await a.storage.publish(a.id);
+      await a.storage.setFolder(a.id, tmp("next"));
+      label([]);
+      // Another machine's merge let our id go for a lesser one.
+      const state = readArtifact(a.dir)!;
+      const id = state.tables.labels[0]!.id;
+      state.tables.labels[0]!.id = "0";
+      for (const row of state.tables.item_labels) if (row.label_id === id) row.label_id = "0";
+      state.manifest.snapshot = { ...state.manifest.snapshot!, at: Date.now(), digest: digestState(state) };
+      writeArtifact(a.dir, state);
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.items.get(a.id, a.kept.id)!.labels).toEqual([]);
+    });
+
+    it("is not told by what it held the time before the last", async () => {
+      const a = await used(tmp("cache"));
+      const next = tmp("next");
+      await a.storage.setFolder(a.id, next);
+      await a.storage.setFolder(a.id, a.dir);
+      const late = a.add("Deleted since");
+      await a.storage.publish(a.id);
+      // Away while the project leaves it, so what it holds then is not kept.
+      const away = tmp("away");
+      fs.renameSync(path.join(a.dir, ARTIFACT_DIR), path.join(away, ARTIFACT_DIR));
+      await a.storage.setFolder(a.id, next);
+      a.items.delete(a.id, late.id, "human");
+      a.note("new");
+      await a.storage.publish(a.id);
+      fs.renameSync(path.join(away, ARTIFACT_DIR), path.join(a.dir, ARTIFACT_DIR));
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.titles()).toEqual(["Gone", "Kept"]);
+      expect(a.db.prepare("SELECT body FROM plugin_demo_notes").all()).toEqual([{ body: "new" }]);
+    });
+
+    it("with a digest in its manifest that its rows do not have, is not taken for the one published last", async () => {
+      const a = await used(tmp("cache"));
+      const copy = tmp("copy");
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(copy, ARTIFACT_DIR), { recursive: true });
+      const manifest = path.join(copy, ARTIFACT_DIR, "project.json");
+      fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, "utf8")), v: 1 }));
+      fs.writeFileSync(path.join(copy, ARTIFACT_DIR, "state", "items.jsonl"), "");
+      await a.storage.setFolder(a.id, copy);
+      expect(a.titles()).toEqual(["Gone", "Kept"]);
+    });
+
+    it("with lines in its logs that are none, is taken in without them", async () => {
+      const a = await used(tmp("cache"));
+      await a.storage.setFolder(a.id, tmp("next"));
+      a.work();
+      fs.writeFileSync(path.join(a.dir, ARTIFACT_DIR, "log", "evil.jsonl"), '{"id":7}\n{"id":"evil:1","at":"now"}\n{"id":"evil:2","at":1,"by":"human","entity":"item","entityId":"x","op":"update","patch":"y"}\n');
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.titles()).toEqual(after);
+      expect(a.db.prepare("SELECT COUNT(*) AS n FROM oplog WHERE device = 'evil'").get()).toEqual({ n: 0 });
+    });
+
+    it("keeps what came in since for a plugin that is not loaded here", async () => {
+      const a = await used();
+      const b = await machine({ device: "teammate", cacheDir: tmp("cache") });
+      const [old, next] = [tmp("old"), tmp("next")];
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(old, ARTIFACT_DIR), { recursive: true });
+      await b.storage.attach(old);
+      await b.storage.setFolder(a.id, next);
+      a.note("new");
+      await a.storage.publish(a.id);
+      fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(next, ARTIFACT_DIR), { recursive: true });
+      await b.storage.refresh(a.id);
+      a.add("Made there", b);
+      await b.storage.setFolder(a.id, old);
+      expect(readArtifact(old)!.plugins.demo.plugin_demo_notes).toMatchObject([{ body: "new" }]);
+      expect(a.written(old)).toContain("Made there");
+    });
+
+    // The first before anything is written, the others between one write and the next, as a crash would.
+    for (const step of ["mergeWith", "importForeignLogs", "savePublished"]) {
+      it(`is not chosen when ${step} fails: the project stays where it is, with all it has`, async () => {
+        const a = await used(tmp("cache"));
+        const next = tmp("next");
+        await a.storage.setFolder(a.id, next);
+        a.work();
+        await a.storage.publish(a.id);
+        const storage = a.storage as unknown as Record<string, unknown>;
+        storage[step] = () => { throw new Error("cut short"); };
+        await expect(a.storage.setFolder(a.id, a.dir)).rejects.toThrow(/cut short/);
+        delete storage[step];
+        expect(a.storage.entry(a.id)).toMatchObject({ dir: next, exports: ["demo"] });
+        await a.storage.reconcile(a.id);
+        expect(a.titles()).toEqual(after);
+        expect(a.written(next)).toEqual(after);
+        await a.storage.setFolder(a.id, a.dir);
+        expect(a.written(a.dir)).toEqual(after);
+      });
+    }
+  });
+
+  it("takes what was written in its folder after it was moved by hand, deletions too", async () => {
+    const a = await machine({ cacheDir: tmp("cache") });
+    const add = (title: string) => a.items.create({ title, projectId: a.project.id, boardId: a.board.id, by: "human" });
+    const gone = add("Gone");
+    add("Kept");
+    await a.storage.publish(a.project.id);
+    const b = await machine({ device: "teammate" });
+    const moved = tmp("moved");
+    fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(moved, ARTIFACT_DIR), { recursive: true });
+    fs.rmSync(a.dir, { recursive: true });
+    await b.storage.attach(moved);
+    b.items.delete(a.project.id, gone.id, "human");
+    await b.storage.publish(a.project.id);
+    add("Not written yet");
+    await a.storage.setFolder(a.project.id, moved);
+    expect(readArtifact(moved)!.tables.items.map((r) => r.title).sort()).toEqual(["Kept", "Not written yet"]);
   });
 
   it("rebuilds the cache from the folder, history included", async () => {

@@ -129,14 +129,18 @@ function lastTouch(log: LogOp[], entity: string, entityId: string, field: string
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** A delivery once closed is closed; else the row's own clock says which is later. */
+const later = (table: string, row: Row, other: Row): boolean => {
+  const closed = (r: Row) => table === "deliveries" && r.state !== "active";
+  return closed(row) !== closed(other) ? closed(row) : Number(row.updated_at ?? 0) > Number(other.updated_at ?? 0);
+};
+
 /** Which side wins one contested field. Later wins; a tie falls to the greater device id; silence falls to theirs. */
-function arbitrate(rule: TableRule, table: string, row: Row, other: Row, field: string, input: MergeInput): { took: "ours" | "theirs"; reason: string } {
+function arbitrate(rule: TableRule, table: string, base: Row | undefined, row: Row, other: Row, field: string, input: MergeInput): { took: "ours" | "theirs"; reason: string } {
   const entity = rule.entity;
   const id = rule.idColumn ? String(row[rule.idColumn]) : null;
-  // Two histories that never met: a row no log speaks for is told by its own clock, but a delivery once closed is closed.
-  const closed = (r: Row) => table === "deliveries" && r.state !== "active";
-  const ours = closed(row) !== closed(other) ? closed(row) : Number(row.updated_at ?? 0) > Number(other.updated_at ?? 0);
-  const silent = !input.base && ours ? ({ took: "ours", reason: "later" } as const) : ({ took: "theirs", reason: "no-log" } as const);
+  // No common state, and no log that speaks for the row: it is told by its own clock.
+  const silent = !base && later(table, row, other) ? ({ took: "ours", reason: "later" } as const) : ({ took: "theirs", reason: "no-log" } as const);
   if (!entity || !id) return silent;
   const logField = table === "item_values" ? `fields.${String(row.field_id)}` : (rule.fieldMap?.[field] ?? field);
   const o = lastTouch(input.logs.ours, entity, id, logField);
@@ -171,7 +175,7 @@ function mergeRow(table: string, rule: TableRule, base: Row | undefined, ours: R
     else if (base && same(t, b)) out[c] = o;
     else {
       // Both moved it away from the base (or there is no base to tell).
-      const verdict = arbitrate(rule, table, ours, theirs, c, input);
+      const verdict = arbitrate(rule, table, base, ours, theirs, c, input);
       out[c] = verdict.took === "ours" ? o : t;
       if (!winner) winner = verdict.took;
       if (rule.mode === "rows") {
@@ -303,7 +307,8 @@ function renumberKeys(items: Row[], oursCreated: Set<string>): Renumbered[] {
   return renumbered;
 }
 
-export function mergeStates(input: MergeInput): MergeResult {
+export function mergeStates(given: MergeInput): MergeResult {
+  const input = withSameLabels(given);
   const conflicts: ConflictNote[] = [];
   const tables: Record<string, Row[]> = {};
   const names = [...new Set([...Object.keys(input.rules), ...Object.keys(input.ours.tables), ...Object.keys(input.theirs.tables)])].sort();
@@ -337,6 +342,63 @@ export function mergeStates(input: MergeInput): MergeResult {
   const project = same(input.ours.project, input.theirs.project) ? input.ours.project : mergeRow("projects", projectRule, input.base?.project, input.ours.project, input.theirs.project, input, conflicts);
 
   return { merged: { project, tables }, conflicts, renumbered, attention };
+}
+
+/**
+ * A label made under one name on both sides is one label. Every side is read with the least id a name has on any of them,
+ * so each machine picks the same, and a ticket labelled under an id another machine has let go keeps its label. An id that
+ * goes by several names is a folder's fault, and is left as it is: it tells of no name.
+ */
+export function withSameLabels<T extends Pick<MergeInput, "base" | "ours" | "theirs">>(input: T): T {
+  const all = [input.base, input.ours, input.theirs].flatMap((side) => side?.tables.labels ?? []);
+  const nameOf = new Map<unknown, unknown>();
+  const unsure = new Set<unknown>();
+  for (const { id, name } of all) {
+    if (nameOf.has(id) && nameOf.get(id) !== name) unsure.add(id);
+    nameOf.set(id, name);
+  }
+  const least = new Map<unknown, unknown>();
+  for (const { id, name } of all) if (!unsure.has(id) && (!least.has(name) || String(id) < String(least.get(name)))) least.set(name, id);
+  const read = (state: MergeState): MergeState => {
+    const { labels, item_labels: worn } = state.tables;
+    const idOf = new Map((labels ?? []).map((r) => [r.id, unsure.has(r.id) ? r.id : least.get(r.name)]));
+    if ([...idOf].every(([id, stands]) => id === stands)) return state;
+    const folded = labels!.map((r): Row => ({ ...r, id: idOf.get(r.id) }));
+    const tables: MergeState["tables"] = { ...state.tables, labels: [...byKey(folded, ["id"]).values()] };
+    if (worn) tables.item_labels = [...byKey(worn.map((r): Row => ({ ...r, label_id: idOf.get(r.label_id) ?? r.label_id })), ["item_id", "label_id"]).values()];
+    return { ...state, tables };
+  };
+  return { ...input, base: input.base && read(input.base), ours: read(input.ours), theirs: read(input.theirs) };
+}
+
+/** The tables whose every change is in the logs, with the item, board or view it was made to. */
+const LOGGED = new Set(["items", "boards", "views", "item_values", "item_labels", "item_relations", "view_item_rank"]);
+
+/**
+ * A base for two states with no recorded one. `logged` is what the logs tell of, for the tables they cover. Of any other
+ * row nobody knows what came first: one that a side lacks is kept, unless its item was deleted there, and of two that
+ * differ the later stands, ours where they have no time.
+ */
+export function commonState(logged: MergeState | null, ours: MergeState, theirs: MergeState, rules: Record<string, TableRule>): MergeState {
+  const idsOf = (state: MergeState | null) => new Set((state?.tables.items ?? []).map((r) => r.id));
+  const [known, mine, their] = [idsOf(logged), idsOf(ours), idsOf(theirs)];
+  const deleted = (row: Row, there: Set<unknown>) => known.has(row.item_id) && !there.has(row.item_id);
+  const tables: MergeState["tables"] = {};
+  for (const table of new Set([...Object.keys(ours.tables), ...Object.keys(theirs.tables)])) {
+    if (LOGGED.has(table)) {
+      tables[table] = logged?.tables[table] ?? [];
+      continue;
+    }
+    const key = rules[table]?.key ?? ["id"];
+    const o = byKey(ours.tables[table] ?? [], key);
+    const t = byKey(theirs.tables[table] ?? [], key);
+    tables[table] = sortedKeys(o, t).flatMap((k) => {
+      const [a, b] = [o.get(k), t.get(k)];
+      if (a && b) return [later(table, b, a) ? a : b];
+      return (a ? deleted(a, their) : deleted(b!, mine)) ? [(a ?? b)!] : [];
+    });
+  }
+  return { project: theirs.project, tables };
 }
 
 /**
