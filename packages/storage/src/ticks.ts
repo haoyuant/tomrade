@@ -31,8 +31,8 @@ export function decided(ticks: Ticks, namespaces: string[], on: boolean, now = D
   return sorted({ ...ticks, ...Object.fromEntries(said) });
 }
 
-/** The folder is anyone's to write: what is no namespace's name is none. */
-const isName = (ns: unknown): ns is string => typeof ns === "string" && /^\w{1,64}$/.test(ns);
+/** The folder is anyone's to write: what is no namespace's or table's name is none, and `__proto__` is every object's. */
+export const isName = (name: unknown): name is string => typeof name === "string" && /^\w{1,128}$/.test(name) && !(name in {});
 
 export const listOf = (manifest: ProjectManifest): string[] => (Array.isArray(manifest.exports) ? [...new Set(manifest.exports.filter(isName))] : []);
 

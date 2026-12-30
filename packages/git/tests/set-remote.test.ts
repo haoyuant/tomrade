@@ -20,11 +20,14 @@ it("adds a missing remote, sets a different URL, and leaves one already right al
 
   await g.setRemote("https://example.com/a.git");
   expect(origin()).toBe("https://example.com/a.git");
-  expect(verbs()).toEqual(["remote get-url", "remote add"]);
+  expect(verbs()).toEqual(["remote get-url", "remote add", "for-each-ref --format=%(refname)"]);
+  execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@localhost", "commit", "-q", "--allow-empty", "-m", "one"], { cwd: dir });
+  execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: dir });
 
   await g.setRemote("https://example.com/b.git");
   expect(origin()).toBe("https://example.com/b.git");
-  expect(verbs()).toEqual(["remote get-url", "remote set-url"]);
+  expect(await g.tip("main")).toBeNull();
+  expect(verbs()).toContain("remote set-url");
 
   const config = fs.statSync(path.join(dir, ".git", "config")).mtimeMs;
   await g.setRemote("https://example.com/b.git");

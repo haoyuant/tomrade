@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CORE_SCHEMA_VERSION, seedDefaultViews, type PluginRegistration, type Queryable } from "@tomradex/db";
-import { ticksFor, type Ticks } from "./ticks.js";
+import { isName, ticksFor, type Ticks } from "./ticks.js";
 import { NewerSchemaError } from "./types.js";
 import { writeFileAtomic } from "@tomradex/contracts";
 
@@ -576,7 +576,7 @@ export function parseArtifact(raw: ArtifactFiles, where: string, opts: { verify?
     const table = path.basename(rel, ".jsonl");
     const body = files.get(rel)!;
     covered.set(rel, body);
-    (plugins[ns] ??= {})[table] = parseRows(body);
+    if (isName(ns) && isName(table)) (plugins[ns] ??= {})[table] = parseRows(body);
   }
   // The legacy manifest wrote the digest over the whole serialisation; only v2 can be checked.
   if (opts.verify !== false && manifest.v === 2 && manifest.snapshot && digestFiles(covered) !== manifest.snapshot.digest) throw new TornArtifactError(where);

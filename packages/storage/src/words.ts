@@ -24,7 +24,9 @@ export const STORAGE_WORDS = defineWords("storage", {
       "The repository in this folder also goes to {{origin}}, which is not the project's remote, so Tomrade commits and pushes nothing here. If the project belongs there, set that as its remote. If not, take the address out of origin (git remote -v lists them), then choose Sync now.",
     unpushedHistory:
       "Commits here that were never pushed still hold plugin data that no longer travels, and some of them are not Tomrade's, so Tomrade does not rewrite them and pushes nothing. Take .tomrade/plugins out of those commits, or move the project to a new folder, then choose Sync now.",
-    rebuildPluginOff: "The plugin “{{what}}” is off, and what it keeps on this machine is not in the folder, so a rebuild would lose it. Turn the plugin on, then rebuild."
+    pluginUnsaid:
+      "The plugin “{{what}}” is off and has not told this version of Tomrade whether its data is private. The remote is public, so Tomrade pushes nothing. Turn the plugin on once, then choose Sync now.",
+    rebuildPluginOff: "The plugin “{{what}}” is off, and what it keeps on this machine is not in the folder, so a rebuild would lose it. Turn the plugin on (install it again if it is gone), then rebuild."
   },
   zh: {
     stateLocal: "仅本机",
@@ -49,6 +51,7 @@ export const STORAGE_WORDS = defineWords("storage", {
       "这个文件夹里的仓库还连着 {{origin}}，那不是这个项目的远端，所以 Tomrade 不在这里提交也不推送。如果项目应该放在那里，请把它设为项目的远端。如果不是，请把这个地址从 origin 里去掉（用 git remote -v 查看），然后点“立即同步”。",
     unpushedHistory:
       "这里有一些从未推送过的提交，里面还有已经不再同步的插件数据，而且其中一些提交不是 Tomrade 做的，所以 Tomrade 不会改写它们，也不推送。请把 .tomrade/plugins 从这些提交里去掉，或把项目换到一个新文件夹，然后点“立即同步”。",
-    rebuildPluginOff: "插件“{{what}}”没有启用，它留在这台电脑上的内容不在文件夹里，重建会丢掉这些内容。请先启用这个插件，再重建。"
+    pluginUnsaid: "插件“{{what}}”没有启用，还没有告诉这个版本的 Tomrade 它的数据是否私密。远端是公开的，所以 Tomrade 不推送。请启用一次这个插件，然后点“立即同步”。",
+    rebuildPluginOff: "插件“{{what}}”没有启用，它留在这台电脑上的内容不在文件夹里，重建会丢掉这些内容。请先启用这个插件（已经卸载的话请重新安装），再重建。"
   }
 });

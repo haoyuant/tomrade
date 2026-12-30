@@ -335,11 +335,24 @@ export class GitFolder {
     return true;
   }
 
-  /** Every sync calls this: a remote already at `url` is left alone rather than written to the config again. */
+  /** Every sync calls this: a remote already at `url` is left alone rather than written to the config again. What was seen at another address says nothing of this one. */
   async setRemote(url: string, name = "origin"): Promise<void> {
     const existing = await this.git(["remote", "get-url", name], { cwd: this.dir, ok: true });
     if (existing.code !== 0) await this.git(["remote", "add", name, url], { cwd: this.dir });
-    else if (existing.stdout.trim() !== url) await this.git(["remote", "set-url", name, url], { cwd: this.dir });
+    else if (existing.stdout.trim() === url) return;
+    else {
+      // git answers with an address its `insteadOf` rewrote; the one written down may be right all the same.
+      const held = await this.git(["config", "--get", `remote.${name}.url`], { cwd: this.dir, ok: true });
+      if (held.stdout.trim() === url) return;
+      await this.git(["remote", "set-url", name, url], { cwd: this.dir });
+    }
+    await this.forgetTips(name);
+  }
+
+  /** Drop what was last seen of the remote's branches. */
+  async forgetTips(name = "origin"): Promise<void> {
+    const seen = await this.git(["for-each-ref", "--format=%(refname)", `refs/remotes/${name}/`], { cwd: this.dir });
+    for (const ref of seen.stdout.split("\n").filter(Boolean)) await this.git(["update-ref", "--no-deref", "-d", ref], { cwd: this.dir });
   }
 
   /** Put back what is gone of origin; what is there is left as it is. */
@@ -458,22 +471,31 @@ export class GitFolder {
   }
 
   /**
-   * Whether the commits the remote lacks put files under `dir` that the last of them has no more: a push takes them
-   * along all the same. `branch` is null for a remote that has nothing yet.
+   * The files under `dir` a push would take to a remote whose tip is `base` (null: it has nothing yet), in every version
+   * no commit there has: also what a later commit took out again. `now` where the last commit still has that version.
    */
-  async leavesBehind(dir: string, branch: string | null, name = "origin"): Promise<boolean> {
-    const range = branch ? `${name}/${branch}..HEAD` : "HEAD";
-    const put = await this.paths(["log", "-z", "-m", "--root", "--no-renames", "--diff-filter=AM", "--name-only", "--format=", range, "--", dir]);
-    if (!put.length) return false;
-    const there = new Set(await this.paths(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", dir]));
-    return put.some((file) => !there.has(file));
+  async unsent(dir: string, base: string | null, counts: (file: string) => boolean): Promise<{ file: string; now: boolean }[]> {
+    const versions = async (...range: string[]) => {
+      const { stdout } = await this.git(["rev-list", "--objects", "--full-history", ...range, "--", dir], { cwd: this.dir });
+      return stdout.split("\n").flatMap((line) => (line.endsWith(".jsonl") ? [{ id: line.slice(0, line.indexOf(" ")), file: line.slice(line.indexOf(" ") + 1) }] : []));
+    };
+    const ours = (await versions("HEAD", ...(base ? ["--not", base] : []))).filter((v) => v.id !== EMPTY_BLOB && counts(v.file));
+    if (!ours.length) return [];
+    // The range leaves out only what the remote's last commits have, not its whole past.
+    const theirs = new Set(base ? (await versions(base)).map((v) => v.id) : []);
+    const now = new Set((await this.paths(["ls-tree", "-r", "-z", "HEAD", "--", dir])).map((line) => line.split(/\s/)[2]));
+    return ours.filter((v) => !theirs.has(v.id)).map((v) => ({ file: v.file, now: now.has(v.id) }));
   }
 
-  /** One commit in place of all those the remote lacks, with the same files. False, and nothing done, where one of them does not begin with `prefix`: it is somebody's own. */
-  async squash(message: string, prefix: string, branch: string | null, name = "origin"): Promise<boolean> {
-    const base = branch && `${name}/${branch}`;
+  /** Whether HEAD has all of `commit`, so that what follows it here takes nothing back. */
+  async follows(commit: string): Promise<boolean> {
+    return (await this.git(["merge-base", "--is-ancestor", commit, "HEAD"], { cwd: this.dir, ok: true })).code === 0;
+  }
+
+  /** One commit on `base` (null: on nothing) in place of all those after it, with the same files. False, and nothing done, where one of them does not begin with `prefix`: it is somebody's own. */
+  async squash(message: string, prefix: string, base: string | null): Promise<boolean> {
     const { stdout: subjects } = await this.git(["log", "--format=%s", base ? `${base}..HEAD` : "HEAD"], { cwd: this.dir });
-    if (!subjects.trim().split("\n").every((subject) => subject.startsWith(prefix))) return false;
+    if (!subjects.replace(/\n$/, "").split("\n").every((subject) => subject.startsWith(prefix))) return false;
     await this.ensureIdentity();
     const head = (await this.git(["rev-parse", "HEAD"], { cwd: this.dir })).stdout.trim();
     const one = (await this.git(["commit-tree", `${head}^{tree}`, ...(base ? ["-p", base] : []), "-m", message], { cwd: this.dir })).stdout.trim();
@@ -618,6 +640,9 @@ const lastWords = (stderr: string): string | undefined => stderr.replace(/\/\/[^
 const OFFLINE = /could not resolve|failed to connect|couldn't connect|connection (refused|timed out|reset|closed)|network is unreachable|timed out|no route to host|ssl|tls|proxy|unable to look up/i;
 
 const reachOf = (detail: string | undefined): "offline" | "denied" => (detail && OFFLINE.test(detail) ? "offline" : "denied");
+
+/** The content of an empty file, the same for every one of them. */
+const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 
 /** A push that began and lost the connection is the network too, not the server saying no. */
 const BROKE_OFF = /hung up unexpectedly|early EOF|RPC failed|unexpected disconnect/i;

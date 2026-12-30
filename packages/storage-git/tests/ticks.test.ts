@@ -76,8 +76,8 @@ const hosted = {
 
 const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0 };
 
-async function boot(device: string, plugins = [talkPlugin, notesPlugin]) {
-  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, plugins: [[Storage, QUIET], storageGit, hosted] });
+async function boot(device: string, plugins = [talkPlugin, notesPlugin], config: { remoteFreshMs?: number } = {}) {
+  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, plugins: [[Storage, { ...QUIET, ...config }], storageGit, hosted] });
   const loaded = new Map<string, { dispose(): Promise<void> }>();
   const load = async (plugin: typeof talkPlugin) => {
     loaded.set(plugin.name, (await bag.ctx.plugin(plugin)) as unknown as { dispose(): Promise<void> });
@@ -116,8 +116,8 @@ async function boot(device: string, plugins = [talkPlugin, notesPlugin]) {
 }
 
 /** A machine whose project carries both, with a line and a page in it. */
-async function owner(device = "owner") {
-  const bag = await boot(device);
+async function owner(device = "owner", config: { remoteFreshMs?: number } = {}) {
+  const bag = await boot(device, undefined, config);
   const m = bag.on(bag.project.id);
   m.say("a1");
   m.note("p1");
@@ -491,6 +491,15 @@ describe("rows are never taken for deleted because a list lacks their plugin", (
     expect(a.noted()).toEqual(["p1", "p2 there"]);
     expect(inFolder(a.dir(), "notes")).toEqual(["p1", "p2 there"]);
   });
+
+  it("when it is ticked from settings that did not know it travels already", async () => {
+    const a = await owner();
+    a.note("p1", "p1, edited");
+    a.note("p9");
+    await a.storage.setExports(a.id, ["notes", "talk"], ["talk"]);
+    expect(a.noted()).toEqual(["p1, edited", "p9"]);
+    expect(inFolder(a.dir(), "notes")).toEqual(["p1, edited", "p9"]);
+  });
 });
 
 it("a second checkout of the same repository goes on carrying what the first did", async () => {
@@ -538,6 +547,25 @@ describe("a rebuild", () => {
     await a.load(talkPlugin);
     await a.storage.rebuild(a.id);
     expect(a.said()).toEqual(["a1", "a2"]);
+  });
+
+  it("goes on watching the folder when it waits, and does not wait for what the folder has", async () => {
+    const a = await owner();
+    const bag = await boot("other");
+    const b = bag.on(await bag.ctx.storage.attach(copyOf(a.dir())));
+    expect(b.said()).toEqual(["a1"]);
+    await b.unload(talkPlugin);
+    await b.storage.rebuild(b.id);
+    await b.load(talkPlugin);
+    expect(b.said()).toEqual(["a1"]);
+    b.say("b1");
+    await b.unload(talkPlugin);
+    let left = 0;
+    const storage = b.storage as unknown as { unwatch(id: string): void };
+    const unwatch = storage.unwatch.bind(b.storage);
+    storage.unwatch = (id) => (left++, unwatch(id));
+    await expect(b.storage.rebuild(b.id)).rejects.toThrow(/talk/);
+    expect(left).toBe(0);
   });
 });
 
@@ -597,6 +625,76 @@ describe("while its plugin is off", () => {
     expect(inFolder(next, "notes")).toEqual(["p1"]);
     expect(await b.ticked()).toEqual(["notes"]);
   });
+});
+
+describe("what others did while a plugin was off here", () => {
+  it("does not replace the rows of this machine when they ticked it again", async () => {
+    const a = await owner();
+    await a.tick("talk");
+    a.note("p9", "only here");
+    await a.unload(notesPlugin);
+    edit(a.dir(), (state) => {
+      state.manifest.exports = ["notes", "talk"];
+      state.manifest.ticks = { ...state.manifest.ticks, notes: { on: true, at: state.manifest.ticks!.notes!.at + 1 } };
+      state.plugins.notes = { plugin_notes_pages: [{ id: "p1", project_id: a.id, body: "p1" }] };
+    });
+    await a.storage.refresh(a.id);
+    await a.load(notesPlugin);
+    expect(a.noted()).toEqual(["p1", "only here"]);
+    await a.storage.publish(a.id);
+    expect(await a.ticked()).toEqual(["notes", "talk"]);
+    expect(inFolder(a.dir(), "notes")).toEqual(["p1", "only here"]);
+  });
+
+  it("is what is here once it is on, and not undone by ticking it", async () => {
+    const a = await owner();
+    const bag = await boot("other");
+    const b = bag.on(await bag.ctx.storage.attach(copyOf(a.dir())));
+    await b.unload(talkPlugin);
+    edit(b.dir(), (state) => (state.plugins.talk.plugin_talk_lines = [{ id: "a1", project_id: b.id, body: "a1, edited there" }]));
+    await b.storage.refresh(b.id);
+    await b.load(talkPlugin);
+    expect(b.said()).toEqual(["a1, edited there"]);
+    await b.tick("notes", "talk");
+    expect(inFolder(b.dir(), "talk")).toEqual(["a1, edited there"]);
+  });
+});
+
+describe("a plugin never seen here that was unticked", () => {
+  it("is not written again from an older list, nor into a folder where it was", async () => {
+    const a = await owner();
+    const listing = copyOf(a.dir());
+    await a.tick("talk");
+    const without = copyOf(a.dir());
+    const bag = await boot("other", [talkPlugin]);
+    const b = bag.on(await bag.ctx.storage.attach(copyOf(without)));
+    fs.cpSync(path.join(listing, ARTIFACT_DIR), path.join(b.dir(), ARTIFACT_DIR), { recursive: true });
+    await b.storage.refresh(b.id);
+    b.ticket("Something to write");
+    await b.storage.publish(b.id);
+    expect(inFolder(b.dir(), "notes")).toEqual([]);
+
+    const more = await boot("third", [talkPlugin]);
+    const c = more.on(await more.ctx.storage.attach(listing));
+    await c.storage.setFolder(c.id, without);
+    expect(manifestOf(without).exports).not.toContain("notes");
+    expect(inFolder(without, "notes")).toEqual([]);
+  });
+});
+
+it("a folder cannot make every object say that its data travels", async () => {
+  const a = await owner();
+  await a.tick("notes");
+  const planted = copyOf(a.dir());
+  const at = path.join(planted, ARTIFACT_DIR, "plugins", "__proto__");
+  fs.mkdirSync(at, { recursive: true });
+  fs.writeFileSync(path.join(at, "always.jsonl"), "");
+  try {
+    readArtifact(planted, { verify: false });
+    expect(({} as { always?: unknown }).always).toBeUndefined();
+  } finally {
+    delete (Object.prototype as { always?: unknown }).always;
+  }
 });
 
 describe("commits never pushed", () => {
@@ -665,6 +763,97 @@ describe("commits never pushed", () => {
     expect(git(["show", `main:${ARTIFACT_DIR}/state/items.jsonl`], remote)).toContain("From the mate");
     expect(everPushed(remote)).not.toContain("not sent yet");
   }, spawnBudget(20_000));
+
+  it("do not go to a new remote for what the last one had", async () => {
+    const a = await owner("owner", { remoteFreshMs: 60_000 });
+    host.visibility = "private";
+    await a.storage.bind(a.id, "hosted", { remote: bareRemote(), branch: "main" });
+    a.ticket("Sent there");
+    await a.sync();
+    // Asked just now: that answer is still fresh when the address changes.
+    await a.sync();
+    host.visibility = "public";
+    const remote = bareRemote();
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    expect(pushed(remote)).toEqual(["notes"]);
+    expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
+  });
+
+  it("do not take along what was unticked here and ticked again elsewhere", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    fs.renameSync(remote, `${remote}.away`);
+    a.say("a2", "said offline");
+    await a.storage.publish(a.id);
+    await a.tick("notes");
+    fs.renameSync(`${remote}.away`, remote);
+    await b.sync();
+    await b.tick("notes");
+    await b.tick("notes", "talk");
+    b.say("b1");
+    await b.sync();
+    await a.sync();
+    expect(pushed(remote)).toEqual(["notes", "talk"]);
+    expect(everPushed(remote)).not.toContain("said offline");
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+  }, spawnBudget(20_000));
+
+  it("take nothing back that was fetched just before they became one", async () => {
+    const { a, remote, back } = await offline();
+    await a.tick("notes");
+    back();
+    const b = await mate(remote);
+    const storage = a.storage as unknown as { clearToPush(...args: unknown[]): Promise<unknown> };
+    const clear = storage.clearToPush.bind(a.storage);
+    let came = false;
+    storage.clearToPush = async (...args) => {
+      if (!came) {
+        came = true;
+        b.ticket("From the mate");
+        await b.sync();
+        git(["fetch", "-q", "origin", "main"], a.dir());
+      }
+      return clear(...args);
+    };
+    await a.sync();
+    expect(git(["show", `main:${ARTIFACT_DIR}/state/items.jsonl`], remote)).toContain("From the mate");
+    expect(everPushed(remote)).not.toContain("said offline");
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+  }, spawnBudget(20_000));
+
+  it("go to a new remote with somebody's own among them where nothing was unticked", async () => {
+    const a = await owner();
+    await bind(a, bareRemote());
+    const old = path.join(a.dir(), ARTIFACT_DIR, "plugins", "notes", "plugin_notes_old.jsonl");
+    fs.writeFileSync(old, "{\"id\":\"o1\"}\n");
+    git(["add", "-A"], a.dir());
+    git(["commit", "-q", "-m", "My own"], a.dir());
+    fs.rmSync(old);
+    a.ticket("Another");
+    await a.sync();
+    const next = bareRemote();
+    await a.storage.unbind(a.id);
+    await bind(a, next);
+    expect(pushed(next)).toEqual(["notes", "talk"]);
+    expect(git(["log", "--format=%s"], next)).toContain("My own");
+  });
+
+  it("wait for a plugin that is off and has not said here whether it is private, where anyone can read them", async () => {
+    const a = await owner();
+    await a.unload(talkPlugin);
+    delete (a.ctx.hub.catalog as unknown as { data: { declared: Record<string, unknown> } }).data.declared.talk;
+    host.visibility = "public";
+    const remote = bareRemote();
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    expect(git(["for-each-ref"], remote)).toBe("");
+    expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringContaining("talk") });
+    await a.load(talkPlugin);
+    await a.sync();
+    expect(pushed(remote)).toEqual(["notes"]);
+    expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
+  });
 
   it("are not pushed when it is unticked while the push is about to start", async () => {
     const a = await owner();
