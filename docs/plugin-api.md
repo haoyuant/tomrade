@@ -984,10 +984,8 @@ What an engine is beyond its turns is said in a few grouped options:
   from `io.takeSteerInputs()` under `queue`; otherwise the message waits for
   the next turn, files included.
 - **An agent that goes on by itself** after its turn (a command it left in the
-  background finished): the engine calls `io.goesOn({ what, still, from })`, also
-  once that turn is over. `from` lists every run (`io.run.id`) whose work it
-  may be about; a group chat that does not show them all, or an engine that
-  leaves it out, does not show what follows. Tomrade opens a run and calls `turn` with
+  background finished): the engine calls `io.goesOn({ what, still })`, also
+  once that turn is over. Tomrade opens a run and calls `turn` with
   `input.onward`, which sends the agent nothing and only listens. `still()`
   turns false as soon as any turn listens. It resolves `false` when nothing
   may run in the conversation (the person stopped it, it is archived, its

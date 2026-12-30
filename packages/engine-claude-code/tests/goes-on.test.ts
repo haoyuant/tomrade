@@ -1,5 +1,5 @@
 import { fakeProgram, fresh, settle } from "@tomradex/testkit";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Context } from "cordis";
 import fs from "node:fs";
 import path from "node:path";
@@ -63,7 +63,7 @@ it("outlives the idle time with a command in the background, and its own turn af
   expect(runtime.alive).toBe(true);
   await vi.waitFor(() => expect(heard).toBeDefined(), { timeout: 5000 });
   const result = await heard!;
-  expect(goesOn).toHaveBeenCalledExactlyOnceWith({ what: 'Background command "make test" completed (exit code 0)', still: expect.any(Function), from: ["run"] });
+  expect(goesOn).toHaveBeenCalledExactlyOnceWith({ what: 'Background command "make test" completed (exit code 0)', still: expect.any(Function) });
   expect(result).toMatchObject({ stop: "end", metrics: { runtime: "warm" } });
   expect(result.costUsd).toBeCloseTo(0.02);
   expect(said).toEqual(["waiting", "uploaded"]);
@@ -178,100 +178,3 @@ it("holds a tool of its second turn until that turn's own run listens", async ()
   await pause(200);
   expect(logged()).not.toContainEqual({ hook: true });
 }, 15_000);
-
-describe("the runs whose work it may go on about", () => {
-  let from: (string[] | undefined)[];
-  let now: number;
-  const run = (id: string): Partial<TurnIO> => ({ run: { id } as TurnIO["run"], goesOn: async (about) => {
-    from.push(about.from?.toSorted());
-    const own = `own-${from.length}`;
-    void (async () => { while (runtime.busy) await pause(5); if (about.still()) await turn("", run(own), { onward: true }); })();
-    return true;
-  } });
-  /** What each turn the CLI began by itself since was said to come from. */
-  const origins = async (n: number) => {
-    await vi.waitFor(() => expect(from).toHaveLength(n), { timeout: 5000 });
-    await pause(60);
-    await vi.waitFor(() => expect(runtime.busy).toBe(false));
-    return from;
-  };
-  const silence = () => { now += 60_000; };
-
-  beforeEach(() => {
-    from = []; now = 0;
-    pool = new RuntimePool(3, 5000);
-    const real = Date.now.bind(Date);
-    vi.spyOn(Date, "now").mockImplementation(() => real() + now);
-  });
-  afterEach(() => { vi.restoreAllMocks(); });
-
-  it("are the one that began it, for each of two that end together", async () => {
-    await turn("TASK_a_40 TASK_b_40", run("group"));
-    expect(await origins(2)).toEqual([["group"], ["group"]]);
-  });
-
-  it("count work of another run while that runs, and until the CLI has surely said all about it", async () => {
-    await turn("TASK_server", run("desktop"));
-    await turn("TASK_a_40", run("group"));
-    expect(await origins(1)).toEqual([["desktop", "group"]]);
-    await turn("OVER_server", run("group"));
-    await turn("TASK_b_40", run("group"));
-    expect((await origins(2))[1]).toEqual(["desktop", "group"]);
-    silence();
-    await turn("TASK_c_40", run("group"));
-    expect((await origins(3))[2]).toEqual(["group"]);
-  });
-
-  it("drop what was read within a turn once silence follows, also when the next word comes with no turn between", async () => {
-    await turn("TASK_x", run("desktop"));
-    await turn("OVER_x", run("desktop"));
-    silence();
-    await turn("TASK_y TASK_z_150", run("group"));
-    await turn("OVER_y", run("desktop"));
-    silence();
-    expect(await origins(1)).toEqual([["group"]]);
-  });
-
-  it("include a watcher that speaks while it runs, whatever ended before", async () => {
-    await turn("TASK_watch EVENT_150", run("desktop"));
-    await turn("TASK_quick", run("group"));
-    await turn("OVER_quick", run("group"));
-    expect(await origins(1)).toEqual([["desktop", "group"]]);
-  });
-
-  it("include those of work that was under way and may have begun the task", async () => {
-    await turn("TASK_helper", run("desktop"));
-    await turn("TASK_nested", run("group"));
-    await turn("OVER_helper", run("desktop"));
-    silence();
-    await turn("EVENT_40", run("group"));
-    expect(await origins(1)).toEqual([["desktop", "group"]]);
-    await turn("OVER_nested", run("group"));
-    silence();
-    await turn("TASK_later EVENT_40", run("group"));
-    expect((await origins(2))[1]).toEqual(["group"]);
-  });
-
-  it.each(["TASK_mate", "TASK_feed", "SCHEDULE"])("include what wakes the CLI without keeping the process alive: %s", async (what) => {
-    await turn(what, run("desktop"));
-    silence();
-    await turn("TASK_a EVENT_40", run("group"));
-    expect(await origins(1)).toEqual([["desktop", "group"]]);
-  });
-
-  it("are not hidden by the CLI's own housekeeping, nor by a schedule of the same chat", async () => {
-    await turn("TASK_a UPKEEP EVENT_40", run("group"));
-    expect(await origins(1)).toEqual([["group"]]);
-    await turn("OVER_a SCHEDULE EVENT_40", run("group"));
-    expect((await origins(2))[1]).toEqual(["group"]);
-  });
-
-  it("are not named for a task of an earlier process, nor for a turn nothing explains", async () => {
-    await turn("RESTORED TASK_a EVENT_40", run("group"));
-    expect(await origins(1)).toEqual([undefined]);
-    runtime.close();
-    runtime = undefined!;
-    await turn("EVENT_40", run("group"));
-    expect((await origins(2))[1]).toBeUndefined();
-  });
-});

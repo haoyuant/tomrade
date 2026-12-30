@@ -15,12 +15,7 @@ const answers = new Map();
 const ask = (request) => new Promise((resolve) => { const id = 'ask-' + Math.random(); answers.set(id, resolve); send({ type: 'control_request', request_id: id, request }); });
 const stamp = (uuid) => (uuid ? { user_message_uuid: uuid, user_message_uuids: [uuid] } : {});
 const init = (uuid) => system('init', { model: 'fixed-model', tools: [], mcp_servers: [], ...(uuid ? { user_message_uuids: [uuid] } : {}) });
-// A task is listed, then said to have started; one of an earlier process (old) is only listed, with the next change.
-const started = new Set(['old']);
-const tasks = (...list) => {
-  system('background_tasks_changed', { tasks: list.map(([task_id, extra]) => ({ task_id, task_type: 'local_bash', description: 'make test', ...extra })) });
-  for (const [task_id, extra] of list) if (!started.has(task_id)) { started.add(task_id); system('task_started', { task_id, description: 'make test', is_backgrounded: true, ...extra }); }
-};
+const tasks = (...list) => system('background_tasks_changed', { tasks: list.map(([task_id, extra]) => ({ task_id, task_type: 'local_bash', description: 'make test', ...extra })) });
 const said = (text, uuid) => send({ type: 'assistant', parent_tool_use_id: null, ...stamp(uuid),
   message: { id: 'm-' + Math.random(), role: 'assistant', content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 1 } } });
 const result = (text, uuid) => {
@@ -30,11 +25,6 @@ const result = (text, uuid) => {
     permission_denials: [], ...(uuid ? stamp(uuid) : { origin: { kind: 'task-notification', producer: 'session-task' } }) });
 };
 const over = () => { system('task_notification', { task_id: 'b1', status: 'completed', output_file: '', summary: 'Background command "make test" completed (exit code 0)' }); tasks(); };
-// TASK_<id>_<ms> begins one of several, OVER_<id> ends one within the turn. Each that ends
-// after it gets a turn of its own, and so does each event of a Monitor (recorded 2026-12-31): EVENT_<ms>, no task ends.
-const live = new Map();
-const list = () => tasks(...live.entries());
-const end = (id) => { live.delete(id); system('task_notification', { task_id: id, status: 'completed', output_file: '', summary: id + ' is over' }); list(); };
 async function own(tool) {
   init();
   if (tool) {
@@ -49,24 +39,13 @@ async function own(tool) {
 async function run(m) {
   const prompt = typeof m.message.content === 'string' ? m.message.content : m.message.content[0].text;
   init(m.uuid);
-  if (prompt.includes('RESTORED')) live.set('old', {});
-  // as the CLI does, it is heard before the first tool begins a task
-  send({ type: 'stream_event', parent_tool_use_id: null, ...stamp(m.uuid), event: { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 0 } } } });
   const later = /IN_(\d+)/.exec(prompt);
   if (prompt.includes('WATCHER')) tasks(['w1', { ambient: true }]);
   if (later || prompt.includes('SERVER')) tasks(['b1']);
-  for (const [, id] of prompt.matchAll(/TASK_([a-z]+)/g)) { live.set(id, id === 'mate' ? { task_type: 'in_process_teammate' } : id === 'feed' ? { ambient: true } : {}); list(); }
-  if (prompt.includes('UPKEEP')) system('background_tasks_changed', { tasks: [...live.keys(), 'upkeep'].map((task_id) => ({ task_id, task_type: 'local_bash', description: '', ambient: task_id === 'upkeep' })) });
-  if (prompt.includes('SCHEDULE')) send({ type: 'assistant', parent_tool_use_id: null, ...stamp(m.uuid),
-    message: { id: 'm-' + Math.random(), role: 'assistant', content: [{ type: 'tool_use', id: 'cron-1', name: 'CronCreate', input: {} }], usage: { input_tokens: 10, output_tokens: 1 } } });
-  const timed = [...prompt.matchAll(/TASK_([a-z]+)_(\d+)/g)];
-  for (const [, id] of prompt.matchAll(/OVER_([a-z]+)/g)) end(id);
   said('waiting', m.uuid);
   if (prompt.includes('AT_ONCE')) { tasks(['b1']); over(); }
   result('waiting', m.uuid);
   if (prompt.includes('AT_ONCE')) await own(false);
-  for (const [, ms] of prompt.matchAll(/EVENT_(\d+)/g)) setTimeout(() => { turns = turns.then(() => own(false)); }, Number(ms));
-  for (const [, id, ms] of timed) setTimeout(() => { end(id); turns = turns.then(() => own(false)); }, Number(ms));
   if (later) setTimeout(() => {
     over();
     turns = turns.then(async () => {

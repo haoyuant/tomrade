@@ -1869,7 +1869,7 @@ export class Agent extends Service implements AgentReader {
   }
 
   /** The thread's agent went on by itself after its turn (`TurnIO.goesOn`): a run of its own hears it, unless a turn does already. */
-  private async goOn(projectId: string, threadId: string, engine: Engine, about: Parameters<NonNullable<TurnIO["goesOn"]>>[0]): Promise<boolean> {
+  private async goOn(projectId: string, threadId: string, engine: Engine, about: { what: string | null; still(): boolean }): Promise<boolean> {
     // The turn before is still being settled, or the person's next one is on its way to the engine.
     while (this.activeByThread.has(threadId) && about.still()) await new Promise((resolve) => setTimeout(resolve, 25));
     if (!about.still()) return true;
@@ -1881,7 +1881,7 @@ export class Agent extends Service implements AgentReader {
     }
     const { msg, run } = this.store.transaction(projectId, () => {
       const run = this.store.beginRun(projectId, threadId, engine.id);
-      this.store.recordOnward(projectId, threadId, run.id, about.from);
+      this.store.recordOnward(projectId, threadId, run.id);
       const what = redactSecrets(about.what ?? "").replace(/\s+/g, " ").trim();
       const text = what ? this.words()("wentOnWhat", { title: engine.title, what: what.length > 300 ? `${what.slice(0, 299)}…` : what }) : this.words()("wentOn", { title: engine.title });
       return { run, msg: this.store.appendMessage(projectId, threadId, "system", { type: "note", text }, run.id) };

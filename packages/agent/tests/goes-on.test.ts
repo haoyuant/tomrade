@@ -36,7 +36,7 @@ async function setup() {
   const send = async (text = "Release it") => { const { runId } = ctx.agent.send(project.id, thread.id, { kind: "text", text }); await expect.poll(() => turns.length).toBeGreaterThan(0); return runId; };
   return {
     ctx, project, thread, turns, released, followed, idle, send,
-    goesOn: (what: string | null = null, still = () => true, from?: string[]) => io.goesOn!({ what, still, from }),
+    goesOn: (what: string | null = null, still = () => true) => io.goesOn!({ what, still }),
     holding: (until: Promise<void> | undefined) => { hold = until; },
     said: () => ctx.agent.store.messages(project.id, thread.id).map((m) => [m.role, "text" in m.block ? m.block.text : m.block.type]),
     done: async () => { await ctx.fiber.dispose(); fs.rmSync(root, { recursive: true, force: true }); }
@@ -194,19 +194,5 @@ it("tells the engine a mode picked with no turn on", async () => {
   try {
     t.ctx.agent.setPermissionMode(t.project.id, t.thread.id, "plan");
     expect(t.followed).toEqual(["plan"]);
-  } finally { await t.done(); }
-});
-
-it("keeps which runs a run of the agent's own goes on from", async () => {
-  const t = await setup();
-  try {
-    const first = await t.send();
-    await t.idle();
-    expect(await t.goesOn(null, () => true, [first, "older"])).toBe(true);
-    await t.idle();
-    expect(await t.goesOn()).toBe(true);
-    await t.idle();
-    const from = t.ctx.agent.store.runs(t.project.id, t.thread.id).sort((a, b) => a.startedAt - b.startedAt).map((run) => t.ctx.agent.store.onwardFrom(t.project.id, run.id));
-    expect(from).toEqual([null, [first, "older"], []]);
   } finally { await t.done(); }
 });
