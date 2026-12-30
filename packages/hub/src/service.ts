@@ -6,7 +6,7 @@ import { Context, Service } from "cordis";
 import { z } from "zod";
 import type {} from "@tomradex/ipc";
 import { Catalog, RemoteRef, type CatalogDamage } from "./catalog.js";
-import { FolderTakenError, folderName, isSameFolder, isWithin, projectIn } from "./folders.js";
+import { FolderTakenError, folderName, isSameFolder, isWithin, projectIn, shown } from "./folders.js";
 import { HUB_WORDS } from "./words.js";
 import { type HubReader, localeOf, readJsonOr, writeJsonAtomic } from "@tomradex/contracts";
 
@@ -153,7 +153,7 @@ export class Hub extends Service implements HubReader {
    */
   refuseTaken(dir: string, projectId?: string): void {
     const w = HUB_WORDS(localeOf(this.home));
-    const known = this.catalog.projects().flatMap((p) => (p.dir ? [{ id: p.id, name: p.name, dir: p.dir }] : []));
+    const known = this.catalog.projects().flatMap((p) => (p.dir ? [{ id: p.id, name: shown(p.name), dir: p.dir }] : []));
     const here = known.filter((p) => isSameFolder(p.dir, dir));
     const mine = here.some((p) => p.id === projectId);
     const written = projectIn(dir);
@@ -176,13 +176,13 @@ export class Hub extends Service implements HubReader {
     if (inner) throw new FolderTakenError(w("folderAround", { name: inner.name }), inner.name);
   }
 
-  /** The other projects whose folder would go with this one's, by name. */
+  /** What would go with this project's folder: other projects, by name, and the folder of all projects, by its path. */
   othersIn(dir: string, projectId: string): string[] {
     const known = this.catalog.projects();
     const others = known.filter((p) => p.id !== projectId && p.dir && isWithin(p.dir, dir));
     const written = projectIn(dir);
     const unknown = written?.id !== undefined && written.id !== projectId && !others.some((p) => p.id === written.id) ? [written.name ?? ""] : [];
-    return [...others.map((p) => p.name), ...unknown];
+    return [...others.map((p) => p.name), ...unknown, ...(isWithin(this.projectsDir, dir) ? [this.projectsDir] : [])];
   }
 
   overwriteCatalog(): HubInfo {
@@ -204,6 +204,10 @@ export class Hub extends Service implements HubReader {
   /** Choose (or move to) the Hub folder. The folder is created; nothing is moved into it here. */
   configure(dir: string): HubInfo {
     const resolved = path.resolve(dir);
+    const root = path.join(resolved, "projects");
+    // Every new project would lie in that one's folder.
+    const outer = isSameFolder(root, this.projectsDir) ? undefined : this.catalog.projects().find((p) => p.dir && isWithin(root, p.dir));
+    if (outer) throw new FolderTakenError(HUB_WORDS(localeOf(this.home))("folderInside", { name: shown(outer.name) }), shown(outer.name));
     fs.mkdirSync(resolved, { recursive: true });
     this.state = { ...this.state, dir: resolved };
     this.persist();

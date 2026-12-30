@@ -36,7 +36,7 @@ export const isWithin = (dir: string, parent: string): boolean => {
 };
 
 /** A name from a folder anyone may have written, fit to say in one line. */
-const shown = (name: string): string => [...name.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim()].slice(0, 80).join("");
+export const shown = (name: string): string => [...name.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim()].slice(0, 80).join("");
 
 /** The project written in a folder, by the manifest storage keeps there: null for none, empty where it does not read. */
 export function projectIn(dir: string): { id?: string; name?: string } | null {

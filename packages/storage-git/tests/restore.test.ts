@@ -115,11 +115,11 @@ describe("restoring the projects the Hub names", () => {
     expect(entry).toMatchObject({ projectId: a.project.id, state: "failed" });
     expect(entry.detail).toContain("“Real”");
     expect(entry.detail).toContain(shared);
-    await expect(b.storage.locate(a.project.id, shared)).rejects.toThrow(/“Real”/);
+    await expect(b.storage.locate(a.project.id, shared)).rejects.toThrow(/“Real”.*Give that project another folder/);
     expect(b.hub.catalog.project(a.project.id)).toBeNull();
     expect(b.ctx.db.has(a.project.id)).toBe(false);
 
-    b.hub.catalog.patchProject(real.id, { dir: own });
+    await b.storage.setFolder(real.id, own);
     expect(await b.storage.locate(a.project.id, shared)).toBe(a.project.id);
     expect(b.items.list({ projectId: a.project.id }).map((i) => i.title)).toEqual(["Kept"]);
   });

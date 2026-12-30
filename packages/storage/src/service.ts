@@ -242,12 +242,7 @@ export class Storage extends Service implements StorageReader {
       git: this.runGit,
       projectsDir: () => (this.hub.dir ? path.join(this.hub.dir, "projects") : null),
       folderFor: (name) => this.folderFor(name),
-      adopt: (id, dir, remote, how) =>
-        this.adopt(id, dir, remote, how).catch((error) => {
-          // Nobody chose this folder, so "choose another one" would not help.
-          if (!(error instanceof FolderTakenError) || !error.owner) throw error;
-          throw new Error(STORAGE_WORDS(localeOf(this.home))("restoreOverlaps", { dir, name: error.owner }));
-        }),
+      adopt: (id, dir, remote, how) => this.adopt(id, dir, remote, how),
       changed: () => this.home.get("ipc")?.send("storage.restoresChanged"),
       restored: (id) => this.restored(id),
       warn: (m) => this.home.logger.warn(`storage: ${m}`),
@@ -1979,7 +1974,8 @@ export class Storage extends Service implements StorageReader {
     if (this.entry(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
     // A repository somebody else put there is theirs until they say otherwise, whatever the folder says of itself.
     const git = await this.detectOrigin(dir, (await this.git(dir).ownership().catch(() => null))?.project === projectId);
-    // In one step with the entry below, and before there is anything to undo.
+    // In one step with the entry below, and before there is anything to undo. Another call may have opened it meanwhile.
+    if (this.entry(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
     this.hub.refuseTaken(dir, projectId);
     const pool = this.ctx.db as Db;
     const db = pool.open(projectId);
@@ -2159,7 +2155,13 @@ export class Storage extends Service implements StorageReader {
       fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
       fs.writeFileSync(path.join(dir, rel), body, "utf8");
     }
-    await this.attach(dir, how.state);
+    try {
+      await this.attach(dir, how.state);
+    } catch (error) {
+      if (!how.found || !(error instanceof FolderTakenError) || !error.owner) throw error;
+      // The project is in this folder and no other, so "choose another one" would not help.
+      throw new FolderTakenError(STORAGE_WORDS(localeOf(this.home))("restoreOverlaps", { dir, name: error.owner }), error.owner);
+    }
     // A copy found on disk may be a person's own clone: it is the project's only with the mark, else they are asked.
     const own = !!remote && (!how.found || this.entry(projectId)?.git === "dedicated");
     if (own) await this.mark(projectId, dir, remote);

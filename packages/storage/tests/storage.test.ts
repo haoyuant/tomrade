@@ -678,6 +678,27 @@ describe("ctx.storage", () => {
     expect(await storage.attach(at("free"))).toBe(from.project.id);
   });
 
+  it("opens one of two copies of a project asked for at once", async () => {
+    const { storage, hub } = await machine();
+    const from = await machine();
+    const copies = [tmp("copy"), tmp("copy")];
+    for (const copy of copies) writeArtifact(copy, exportState(from.db, from.project.id));
+    const opened = await Promise.allSettled(copies.map((copy) => storage.attach(copy)));
+    expect(opened.map((o) => o.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(hub.catalog.project(from.project.id)!.dir).toBe(copies[opened.findIndex((o) => o.status === "fulfilled")]);
+  });
+
+  it("keeps the folder of all projects when a project an earlier build let have it is deleted", async () => {
+    const { projects, storage, hub, project, hubDir } = await machine();
+    const all = projects.create({ name: "All" });
+    await settle();
+    hub.catalog.patchProject(all.id, { dir: hubDir });
+    projects.remove(project.id);
+    expect((await storage.info(all.id)).alsoIn).toEqual([hub.projectsDir]);
+    projects.remove(all.id, { deleteFolder: true });
+    expect(fs.existsSync(hub.projectsDir)).toBe(true);
+  });
+
   it("moves no project into another's folder or around it, and leaves two that lie so already as they are", async () => {
     const { projects, storage, hub, items, board, project, dir } = await machine();
     const other = projects.create({ name: "Other" });

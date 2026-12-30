@@ -229,6 +229,21 @@ describe("project folders", () => {
     expect(() => hub.refuseTaken(path.join(dir, "root", "Hub", "elsewhere"))).toThrow(/“All”/);
   });
 
+  it("never keeps all projects in one project's folder", async () => {
+    const hub = await boot("moved");
+    const at = (...names: string[]) => path.join(dir, "moved", ...names);
+    hub.configure(at("Hub"));
+    hub.catalog.upsertProject({ id: "p1", name: `Outer\n${"x".repeat(200)}`, dir: at("outer") });
+    for (const inside of [at("outer"), at("outer", "hub")]) expect(() => hub.configure(inside)).toThrow(/^That folder is inside the folder of the project “Outer x{74}”/);
+    expect(fs.existsSync(at("outer"))).toBe(false);
+    expect(hub.dir).toBe(at("Hub"));
+    expect(hub.configure(at("Hub-2")).dir).toBe(at("Hub-2"));
+    // One an earlier build let have it goes on, and its folder is not deleted with it.
+    hub.catalog.upsertProject({ id: "p2", name: "All", dir: at("Hub-2") });
+    expect(hub.configure(at("Hub-2")).dir).toBe(at("Hub-2"));
+    expect(hub.othersIn(at("Hub-2"), "p2")).toEqual([hub.projectsDir]);
+  });
+
   it("offers no folder that would go around another project's", async () => {
     const hub = await boot("around");
     hub.configure(path.join(dir, "around", "Hub"));
