@@ -2285,13 +2285,6 @@ export class Storage extends Service implements StorageReader {
       this.answered.set(projectId, ++this.asks);
       this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, visibility: this.mustEntry(projectId).visibility && "unknown", visibilityAt: null });
       this.scheduleHubWrite();
-      if ((await g.probe(target.branch)) !== "exists" || !(await g.fetch(target.branch))) return;
-      const counts = await g.aheadBehind(target.branch);
-      // What was written while nothing was committed here would stand in its way; committed, the publish below merges it.
-      if (counts && counts.behind > 0 && counts.ahead === 0 && !(await g.commit(`${COMMIT_PREFIX}bind`))) {
-        await g.fastForward(target.branch);
-        await this.refreshInTurn(projectId);
-      }
     });
     const status = await this.publish(projectId, "bind");
     this.watch(projectId);

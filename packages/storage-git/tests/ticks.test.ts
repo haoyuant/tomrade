@@ -1352,7 +1352,29 @@ describe("commits never pushed", () => {
     expect(pushed(remote)).toEqual(["notes", "talk"]);
   }, spawnBudget(20_000));
 
-  it("are judged by the later answer when a remote is connected twice at once", async () => {
+  it.each(["changes", "deletes"] as const)("stay as they are here when a remote now public is connected again, whatever a teammate %s there", async (does) => {
+    const a = await owner();
+    a.say("a2");
+    host.visibility = "private";
+    const remote = bareRemote();
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    const b = await mate(remote);
+    await b.tick("notes", "talk");
+    await a.sync();
+    await a.storage.unbind(a.id);
+    if (does === "changes") b.say("a1", "changed by the mate");
+    else b.ctx.db.for(b.id).prepare("DELETE FROM plugin_talk_lines WHERE id = 'a2'").run();
+    b.ticket("From the mate");
+    await b.sync();
+    host.visibility = "public";
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    await a.sync();
+    expect(a.said()).toEqual(["a1", "a2"]);
+    expect(a.items.list({ projectId: a.id }).map((i) => i.title)).toContain("From the mate");
+    expect(pushed(remote)).toEqual(["notes"]);
+  }, spawnBudget(20_000));
+
+  it("are judged by the answer there is when a remote is connected twice at once", async () => {
     const a = await owner();
     host.visibility = "private";
     await a.storage.bind(a.id, "hosted", { remote: bareRemote(), branch: "main" });
