@@ -31,14 +31,17 @@ export function decided(ticks: Ticks, namespaces: string[], on: boolean, now = D
   return sorted({ ...ticks, ...Object.fromEntries(said) });
 }
 
-const listOf = (manifest: ProjectManifest): string[] => (Array.isArray(manifest.exports) ? manifest.exports.filter((ns) => typeof ns === "string") : []);
+/** The folder is anyone's to write: what is no namespace's name is none. */
+const isName = (ns: unknown): ns is string => typeof ns === "string" && /^\w{1,64}$/.test(ns);
 
-/** What a manifest records; null where an older Tomrade wrote it, which records nothing. The folder is anyone's to write. */
+export const listOf = (manifest: ProjectManifest): string[] => (Array.isArray(manifest.exports) ? [...new Set(manifest.exports.filter(isName))] : []);
+
+/** What a manifest records; null where an older Tomrade wrote it, which records nothing. */
 export function recordedIn(manifest: ProjectManifest): Ticks | null {
   const { ticks } = manifest;
   if (!ticks || typeof ticks !== "object") return null;
   const listed = listOf(manifest);
-  const valid = ([ns, tick]: [string, Tick | null]) => typeof tick?.on === "boolean" && Number.isSafeInteger(tick.at) && tick.at > 0 && tick.at <= LAST_DATE && (!tick.on || listed.includes(ns));
+  const valid = ([ns, tick]: [string, Tick | null]) => isName(ns) && typeof tick?.on === "boolean" && Number.isSafeInteger(tick.at) && tick.at > 0 && tick.at <= LAST_DATE && (!tick.on || listed.includes(ns));
   return sorted(Object.fromEntries(Object.entries(ticks).filter(valid).map(([ns, { on, at }]) => [ns, { on, at }])));
 }
 
@@ -58,10 +61,12 @@ export function agreed(ours: Ticks, theirs: ProjectManifest, base: () => Project
   let told = laterTicks(listedOnly(listed), recorded ?? {});
   if (!recorded) {
     const last = base();
-    const before = last ? laterTicks(listedOnly(listOf(last)), recordedIn(last) ?? {}) : {};
+    const known = last && recordedIn(last);
+    // An older Tomrade wrote that too: it knew of every word given until then.
+    const before = !last ? {} : known ? laterTicks(listedOnly(listOf(last)), known) : Object.fromEntries(listOf(last).map((ns) => [ns, { on: true, at: last.snapshot?.at ?? 0 }]));
     const gone = Object.entries(ours).filter(([ns, tick]) => tick.on && !listed.includes(ns) && Object.hasOwn(before, ns) && before[ns]!.on && tick.at <= before[ns]!.at);
     told = laterTicks(told, Object.fromEntries(gone.map(([ns, tick]) => [ns, { on: false, at: tick.at + 1 }])));
   }
   const ticks = laterTicks(ours, told);
-  return { ticks, lists: [...new Set(listed)].filter((ns) => ticks[ns]!.on) };
+  return { ticks, lists: listed.filter((ns) => ticks[ns]!.on) };
 }

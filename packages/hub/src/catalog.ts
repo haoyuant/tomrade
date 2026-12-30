@@ -73,8 +73,11 @@ const CatalogFile = z.object({
   v: z.literal(1).default(1),
   projects: z.array(CatalogProject).default([]),
   /** Keyed by the normalized remote URL, so two projects sharing a repository share one checkout. */
-  repos: z.record(z.string(), CatalogRepo).default({})
+  repos: z.record(z.string(), CatalogRepo).default({}),
+  /** What each plugin last said of its tables, for when it is off: whether its data is private, which tables travel once ticked, and which always do. */
+  declared: z.record(z.string(), z.object({ private: z.boolean(), ticked: z.array(z.string()), always: z.array(z.string()) })).default({})
 });
+type Declared = z.infer<typeof CatalogFile>["declared"];
 
 /** A catalog file that did not read whole: why, and the copy it was kept as. */
 export interface CatalogDamage {
@@ -95,7 +98,7 @@ const stamp = () => new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/
  * build wrote — would be gone with it.
  */
 export class Catalog {
-  private data: z.infer<typeof CatalogFile> = { v: 1, projects: [], repos: {} };
+  private data: z.infer<typeof CatalogFile> = { v: 1, projects: [], repos: {}, declared: {} };
   private damage: CatalogDamage | null = null;
 
   constructor(private readonly file: string | null) {
@@ -146,7 +149,7 @@ export class Catalog {
       const parsedRepo = CatalogRepo.safeParse(r);
       return parsedRepo.success ? [[remote, parsedRepo.data] as const] : [];
     });
-    this.data = { v: 1, projects: keptProjects, repos: Object.fromEntries(keptRepos) };
+    this.data = { v: 1, projects: keptProjects, repos: Object.fromEntries(keptRepos), declared: CatalogFile.shape.declared.safeParse((file as { declared?: unknown }).declared).data ?? {} };
     const of = projects.length + repos.length;
     const issue = parsed.error.issues[0];
     this.keep(text, { count: of - keptProjects.length - keptRepos.length, of }, issue ? `${issue.path.join(".") || "file"}: ${issue.message}` : "schema mismatch");
@@ -195,6 +198,16 @@ export class Catalog {
     const before = this.data.projects.length;
     this.data.projects = this.data.projects.filter((p) => p.id !== id);
     if (this.data.projects.length !== before) this.save();
+  }
+
+  declared(): Declared {
+    return this.data.declared;
+  }
+
+  declare(namespace: string, said: Declared[string]): void {
+    if (JSON.stringify(this.data.declared[namespace]) === JSON.stringify(said)) return;
+    this.data.declared = { ...this.data.declared, [namespace]: said };
+    this.save();
   }
 
   repos(): Record<string, CatalogRepo> {

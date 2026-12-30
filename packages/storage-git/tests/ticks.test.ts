@@ -10,8 +10,9 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Context } from "cordis";
 import { disposeFresh, fresh, settle, spawnBudget } from "@tomradex/testkit";
-import { ARTIFACT_DIR, Storage, digestState, readArtifact, writeArtifact, type ProjectState } from "@tomradex/storage";
-import storageGit from "@tomradex/storage-git";
+import { z } from "zod";
+import { ARTIFACT_DIR, Storage, digestState, readArtifact, writeArtifact, type ProjectState, type RemoteVisibility } from "@tomradex/storage";
+import storageGit, { createRemoteProvider } from "@tomradex/storage-git";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-ticks-"));
 afterAll(async () => {
@@ -54,10 +55,39 @@ const table = (ns: string, name: string, closed: boolean) => ({
 const talkPlugin = table("talk", "plugin_talk_lines", true);
 const notesPlugin = table("notes", "plugin_notes_pages", false);
 
+/** A host whose repositories anyone can read, or not. */
+const host = { visibility: "public" as RemoteVisibility };
+const hosted = {
+  name: "hosted",
+  inject: ["storage"],
+  apply(ctx: Context) {
+    ctx.storage.register(
+      createRemoteProvider({
+        id: "hosted",
+        title: "A hosted repository",
+        configSchema: z.object({ remote: z.string(), branch: z.string().default("main") }),
+        defaults: { remote: "", branch: "main" },
+        toRemote: (c) => ({ url: c.remote, branch: c.branch }),
+        visibility: async () => host.visibility
+      })
+    );
+  }
+};
+
 const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0 };
 
 async function boot(device: string, plugins = [talkPlugin, notesPlugin]) {
-  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, plugins: [[Storage, QUIET], storageGit, ...plugins] });
+  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, plugins: [[Storage, QUIET], storageGit, hosted] });
+  const loaded = new Map<string, { dispose(): Promise<void> }>();
+  const load = async (plugin: typeof talkPlugin) => {
+    loaded.set(plugin.name, (await bag.ctx.plugin(plugin)) as unknown as { dispose(): Promise<void> });
+    await settle();
+  };
+  const unload = async (plugin: typeof talkPlugin) => {
+    await loaded.get(plugin.name)!.dispose();
+    await settle();
+  };
+  for (const plugin of plugins) await load(plugin);
   await settle();
   await bag.ctx.storage.ready;
   const on = (id: string) => {
@@ -67,12 +97,15 @@ async function boot(device: string, plugins = [talkPlugin, notesPlugin]) {
     const put = (name: string) => (line: string, body = line) => void db().prepare(`INSERT OR REPLACE INTO ${name} (id, project_id, body) VALUES (?, ?, ?)`).run(line, id, body);
     return {
       ...bag,
+      load,
+      unload,
       id,
       storage,
       dir: () => storage.entry(id)!.dir!,
       say: put("plugin_talk_lines"),
       said: rows("plugin_talk_lines"),
       note: put("plugin_notes_pages"),
+      noted: rows("plugin_notes_pages"),
       ticked: async () => (await storage.info(id)).exports,
       ticket: (title: string) => bag.items.create({ title, projectId: id, boardId: bag.ctx.boards.defaultFor(id).id, by: "human" }),
       sync: () => storage.sync(id),
@@ -323,8 +356,7 @@ describe("a plugin nobody ticked here", () => {
     const { team } = await untouched();
     const bag = await boot("late", [notesPlugin]);
     const b = bag.on(await bag.ctx.storage.attach(team));
-    await b.ctx.plugin(talkPlugin);
-    await settle();
+    await b.load(talkPlugin);
     expect(b.said()).toEqual(["a1"]);
     b.say("b1", "said here");
     await b.storage.publish(b.id);
@@ -336,8 +368,7 @@ describe("a plugin nobody ticked here", () => {
     const { team } = await untouched();
     const bag = await boot("late", [talkPlugin]);
     const b = bag.on(await bag.ctx.storage.attach(team));
-    await b.ctx.plugin(notesPlugin);
-    await settle();
+    await b.load(notesPlugin);
     b.note("p2", "noted here");
     await b.storage.publish(b.id);
     expect(inFolder(team, "notes")).toEqual(["p1", "noted here"]);
@@ -412,3 +443,257 @@ it("two machines that unticked the same come to rest", async () => {
   expect([await a.ticked(), await b.ticked()]).toEqual([["talk"], []]);
   expect(pushed(remote)).toEqual(["talk"]);
 }, spawnBudget(20_000));
+
+describe("rows are never taken for deleted because a list lacks their plugin", () => {
+  it("when it was unticked there and ticked again here", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    await a.tick("notes");
+    b.say("b1");
+    await b.tick("notes", "talk");
+    await b.sync();
+    expect(b.said()).toEqual(["a1", "b1"]);
+    expect(inFolder(b.dir(), "talk")).toEqual(["a1", "b1"]);
+    await a.sync();
+    expect(a.said()).toEqual(["a1", "b1"]);
+  }, spawnBudget(20_000));
+
+  it("when an older Tomrade that wrote before unticks it, which still counts", async () => {
+    const a = await owner();
+    const drop = (state: ProjectState) => {
+      state.manifest.exports = ["talk"];
+      delete state.plugins.notes;
+    };
+    edit(a.dir(), (state) => state.plugins.notes.plugin_notes_pages.push({ id: "p2", project_id: a.id, body: "p2" }), true);
+    await a.storage.refresh(a.id);
+    expect(await a.ticked()).toEqual(["notes", "talk"]);
+    a.ticket("Not written yet");
+    edit(a.dir(), drop, true);
+    await a.storage.refresh(a.id);
+    await a.storage.publish(a.id);
+    expect(await a.ticked()).toEqual(["talk"]);
+    expect(a.noted()).toEqual(["p1", "p2"]);
+    expect(manifestOf(a.dir()).exports).toEqual(["talk"]);
+  });
+
+  it("when it is ticked again before the folder was written", async () => {
+    const a = await owner();
+    await a.tick("talk");
+    edit(a.dir(), (state) => {
+      state.manifest.exports = ["notes", "talk"];
+      state.plugins.notes = { plugin_notes_pages: ["p1", "p2"].map((id) => ({ id, project_id: a.id, body: `${id} there` })) };
+    }, true);
+    await a.storage.refresh(a.id);
+    expect(a.noted()).toEqual(["p1"]);
+    await a.tick("notes", "talk");
+    expect(a.noted()).toEqual(["p1", "p2 there"]);
+    expect(inFolder(a.dir(), "notes")).toEqual(["p1", "p2 there"]);
+  });
+});
+
+it("a second checkout of the same repository goes on carrying what the first did", async () => {
+  const a = await owner();
+  const [one, two] = [copyOf(a.dir(), checkout()), copyOf(a.dir(), checkout())];
+  const bag = await boot("other");
+  const b = bag.on(await bag.ctx.storage.attach(one));
+  await b.storage.setFolder(b.id, two);
+  expect(manifestOf(two).exports).toEqual(["notes", "talk"]);
+  expect(inFolder(two, "notes")).toEqual(["p1"]);
+  expect(inFolder(two, "talk")).toEqual(["a1"]);
+});
+
+it("a private plugin ticked in one folder is not thereby ticked in another that does not list it", async () => {
+  const a = await owner();
+  const team = copyOf(a.dir());
+  edit(team, (state) => {
+    state.manifest.exports = ["notes"];
+    delete state.plugins.talk;
+  }, true);
+  await a.storage.setFolder(a.id, team);
+  expect(await a.ticked()).toEqual(["notes"]);
+  expect(inFolder(team, "talk")).toEqual([]);
+});
+
+describe("a rebuild", () => {
+  it("keeps what others changed since in the rows that wait to be ticked here", async () => {
+    const a = await owner();
+    a.say("a2");
+    await a.storage.publish(a.id);
+    const bag = await boot("other");
+    const b = bag.on(await bag.ctx.storage.attach(copyOf(a.dir())));
+    b.say("b1");
+    edit(b.dir(), (state) => (state.plugins.talk.plugin_talk_lines = [{ id: "a1", project_id: b.id, body: "a1, edited there" }]));
+    await b.storage.rebuild(b.id);
+    expect(b.said()).toEqual(["a1, edited there", "b1"]);
+  });
+
+  it("keeps what is unticked, and waits for a plugin that is off", async () => {
+    const a = await owner();
+    await a.tick("notes");
+    a.say("a2");
+    await a.unload(talkPlugin);
+    await expect(a.storage.rebuild(a.id)).rejects.toThrow(/talk/);
+    await a.load(talkPlugin);
+    await a.storage.rebuild(a.id);
+    expect(a.said()).toEqual(["a1", "a2"]);
+  });
+});
+
+describe("while its plugin is off", () => {
+  it("what was unticked is not written again from an older list, nor over what is here once it is on", async () => {
+    const a = await owner();
+    const older = copyOf(a.dir());
+    await a.tick("notes");
+    a.say("a1", "gone on with");
+    a.say("a2");
+    await a.unload(talkPlugin);
+    fs.cpSync(path.join(older, ARTIFACT_DIR), path.join(a.dir(), ARTIFACT_DIR), { recursive: true });
+    await a.storage.refresh(a.id);
+    a.ticket("Something to write");
+    await a.storage.publish(a.id);
+    expect(manifestOf(a.dir()).exports).toEqual(["notes"]);
+    expect(inFolder(a.dir(), "talk")).toEqual([]);
+    await a.load(talkPlugin);
+    expect(a.said()).toEqual(["gone on with", "a2"]);
+  });
+
+  it("what is private does not go to a public remote", async () => {
+    const a = await owner();
+    await a.unload(talkPlugin);
+    const remote = bareRemote();
+    host.visibility = "public";
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    expect(pushed(remote)).toEqual(["notes"]);
+    expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
+  });
+
+  it("what is private does not go to a code repository, whether that lists it or not", async () => {
+    const a = await owner();
+    const team = copyOf(a.dir(), checkout());
+    edit(team, (state) => (state.plugins.talk.plugin_talk_lines = [{ id: "t1", project_id: a.id, body: "theirs" }]));
+    a.say("a2");
+    await a.storage.publish(a.id);
+    await a.unload(talkPlugin);
+    const empty = checkout();
+    await a.storage.setFolder(a.id, empty);
+    expect(inFolder(empty, "talk")).toEqual([]);
+    await a.storage.setFolder(a.id, team);
+    expect(inFolder(team, "talk")).toEqual(["theirs"]);
+    await a.load(talkPlugin);
+    expect(a.said()).toEqual(["a1", "a2", "theirs"]);
+  });
+
+  it("a plugin never seen here moves with the project, and travels once it is there", async () => {
+    const a = await owner();
+    const bag = await boot("other", [talkPlugin]);
+    const b = bag.on(await bag.ctx.storage.attach(copyOf(a.dir())));
+    const next = tmp("next");
+    await b.storage.setFolder(b.id, next);
+    expect(manifestOf(next).exports).toEqual(["notes"]);
+    await b.load(notesPlugin);
+    await b.storage.publish(b.id);
+    expect(inFolder(next, "notes")).toEqual(["p1"]);
+    expect(await b.ticked()).toEqual(["notes"]);
+  });
+});
+
+describe("commits never pushed", () => {
+  async function offline() {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const away = `${remote}.away`;
+    fs.renameSync(remote, away);
+    a.say("a2", "said offline");
+    await a.storage.publish(a.id);
+    return { a, remote, back: () => fs.renameSync(away, remote) };
+  }
+
+  it("do not take along what was unticked since", async () => {
+    const { a, remote, back } = await offline();
+    await a.tick("notes");
+    a.ticket("Made offline");
+    await a.storage.publish(a.id);
+    back();
+    await a.sync();
+    expect(pushed(remote)).toEqual(["notes"]);
+    expect(git(["show", `main:${ARTIFACT_DIR}/state/items.jsonl`], remote)).toContain("Made offline");
+    expect(everPushed(remote)).not.toContain("said offline");
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+  });
+
+  it("stay where they are when somebody's own are among them, and the status says why", async () => {
+    const { a, remote, back } = await offline();
+    fs.writeFileSync(path.join(a.dir(), "mine.md"), "mine");
+    git(["add", "mine.md"], a.dir());
+    git(["commit", "-q", "-m", "My own"], a.dir());
+    await a.tick("notes");
+    back();
+    await a.sync();
+    expect(everPushed(remote)).not.toContain("said offline");
+    expect(git(["log", "--format=%s"], a.dir())).toContain("My own");
+    expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringContaining("never pushed") });
+  });
+
+  it("do not take a private past to a public remote", async () => {
+    const a = await owner();
+    host.visibility = "private";
+    await a.storage.bind(a.id, "hosted", { remote: bareRemote(), branch: "main" });
+    await a.storage.unbind(a.id);
+    host.visibility = "public";
+    const remote = bareRemote();
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    expect(pushed(remote)).toEqual(["notes"]);
+    expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
+  });
+
+  it("do not take along what a teammate unticked before the news of it came", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    await b.tick("notes", "talk");
+    await b.sync();
+    await a.sync();
+    await a.tick("notes");
+    b.say("b1", "not sent yet");
+    b.ticket("From the mate");
+    await b.storage.publish(b.id);
+    expect(pushed(remote)).toEqual(["notes"]);
+    expect(git(["show", `main:${ARTIFACT_DIR}/state/items.jsonl`], remote)).toContain("From the mate");
+    expect(everPushed(remote)).not.toContain("not sent yet");
+  }, spawnBudget(20_000));
+
+  it("are not pushed when it is unticked while the push is about to start", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    a.say("a2", "said just now");
+    const storage = a.storage as unknown as { askRemote(...args: unknown[]): Promise<unknown> };
+    const ask = storage.askRemote.bind(a.storage);
+    let unticked: Promise<unknown> | null = null;
+    storage.askRemote = (...args) => {
+      unticked ??= a.tick("notes");
+      return ask(...args);
+    };
+    await a.storage.publish(a.id);
+    await unticked;
+    expect(pushed(remote)).toEqual(["notes"]);
+    expect(everPushed(remote)).not.toContain("said just now");
+  });
+});
+
+it("a list that is no list is taken for an empty one", async () => {
+  const a = await owner();
+  a.ticket("Gone there");
+  await a.storage.publish(a.id);
+  edit(a.dir(), (state) => {
+    (state.manifest as { exports: unknown }).exports = { notes: true };
+    state.tables.items = [];
+  });
+  await a.storage.refresh(a.id);
+  await a.storage.publish(a.id);
+  expect(Array.isArray(manifestOf(a.dir()).exports)).toBe(true);
+});

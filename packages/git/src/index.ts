@@ -457,6 +457,30 @@ export class GitFolder {
     return { ok: false, reach: detail && BROKE_OFF.test(detail) ? "offline" : reachOf(detail), detail, ...(STALE.test(r.stderr ?? "") ? { stale: true } : {}) };
   }
 
+  /**
+   * Whether the commits the remote lacks put files under `dir` that the last of them has no more: a push takes them
+   * along all the same. `branch` is null for a remote that has nothing yet.
+   */
+  async leavesBehind(dir: string, branch: string | null, name = "origin"): Promise<boolean> {
+    const range = branch ? `${name}/${branch}..HEAD` : "HEAD";
+    const put = await this.paths(["log", "-z", "-m", "--root", "--no-renames", "--diff-filter=AM", "--name-only", "--format=", range, "--", dir]);
+    if (!put.length) return false;
+    const there = new Set(await this.paths(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", dir]));
+    return put.some((file) => !there.has(file));
+  }
+
+  /** One commit in place of all those the remote lacks, with the same files. False, and nothing done, where one of them does not begin with `prefix`: it is somebody's own. */
+  async squash(message: string, prefix: string, branch: string | null, name = "origin"): Promise<boolean> {
+    const base = branch && `${name}/${branch}`;
+    const { stdout: subjects } = await this.git(["log", "--format=%s", base ? `${base}..HEAD` : "HEAD"], { cwd: this.dir });
+    if (!subjects.trim().split("\n").every((subject) => subject.startsWith(prefix))) return false;
+    await this.ensureIdentity();
+    const head = (await this.git(["rev-parse", "HEAD"], { cwd: this.dir })).stdout.trim();
+    const one = (await this.git(["commit-tree", `${head}^{tree}`, ...(base ? ["-p", base] : []), "-m", message], { cwd: this.dir })).stdout.trim();
+    await this.git(["update-ref", "-m", message, "HEAD", one, head], { cwd: this.dir });
+    return true;
+  }
+
   async mergeBase(branch: string, name = "origin"): Promise<string | null> {
     const r = await this.git(["merge-base", "HEAD", `${name}/${branch}`], { cwd: this.dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;

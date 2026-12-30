@@ -21,7 +21,10 @@ export const STORAGE_WORDS = defineWords("storage", {
     unclaimedRepository:
       "Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. If it is, confirm it under Folder: Tomrade then commits and pushes everything in the folder. If it is your own code, choose this folder again: Tomrade then writes only .tomrade, and your own git carries it.",
     otherOrigin:
-      "The repository in this folder also goes to {{origin}}, which is not the project's remote, so Tomrade commits and pushes nothing here. If the project belongs there, set that as its remote. If not, take the address out of origin (git remote -v lists them), then choose Sync now."
+      "The repository in this folder also goes to {{origin}}, which is not the project's remote, so Tomrade commits and pushes nothing here. If the project belongs there, set that as its remote. If not, take the address out of origin (git remote -v lists them), then choose Sync now.",
+    unpushedHistory:
+      "Commits here that were never pushed still hold plugin data that no longer travels, and some of them are not Tomrade's, so Tomrade does not rewrite them and pushes nothing. Take .tomrade/plugins out of those commits, or move the project to a new folder, then choose Sync now.",
+    rebuildPluginOff: "The plugin “{{what}}” is off, and what it keeps on this machine is not in the folder, so a rebuild would lose it. Turn the plugin on, then rebuild."
   },
   zh: {
     stateLocal: "仅本机",
@@ -43,6 +46,9 @@ export const STORAGE_WORDS = defineWords("storage", {
     unclaimedRepository:
       "Tomrade 无法确定这个文件夹里的仓库是不是这个项目专用的，所以不在这里提交也不推送。如果是，请在“文件夹”处确认：之后 Tomrade 会提交并推送这个文件夹里的所有内容。如果这是你自己的代码，请重新选择这个文件夹：之后 Tomrade 只写入 .tomrade，由你自己的 git 带走。",
     otherOrigin:
-      "这个文件夹里的仓库还连着 {{origin}}，那不是这个项目的远端，所以 Tomrade 不在这里提交也不推送。如果项目应该放在那里，请把它设为项目的远端。如果不是，请把这个地址从 origin 里去掉（用 git remote -v 查看），然后点“立即同步”。"
+      "这个文件夹里的仓库还连着 {{origin}}，那不是这个项目的远端，所以 Tomrade 不在这里提交也不推送。如果项目应该放在那里，请把它设为项目的远端。如果不是，请把这个地址从 origin 里去掉（用 git remote -v 查看），然后点“立即同步”。",
+    unpushedHistory:
+      "这里有一些从未推送过的提交，里面还有已经不再同步的插件数据，而且其中一些提交不是 Tomrade 做的，所以 Tomrade 不会改写它们，也不推送。请把 .tomrade/plugins 从这些提交里去掉，或把项目换到一个新文件夹，然后点“立即同步”。",
+    rebuildPluginOff: "插件“{{what}}”没有启用，它留在这台电脑上的内容不在文件夹里，重建会丢掉这些内容。请先启用这个插件，再重建。"
   }
 });

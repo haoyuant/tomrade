@@ -688,7 +688,7 @@ export function importState(db: StateDb, state: ProjectState, opts: { registrati
     // The counter is derived, never merged: past every key anyone has minted, and never below where it was.
     db.prepare("UPDATE projects SET next_key_num = MAX(next_key_num, COALESCE((SELECT MAX(key_num) FROM items WHERE project_id = @projectId), 0) + 1) WHERE id = @projectId").run({ projectId });
 
-    writePlugins(db, state.plugins ?? {}, opts.registrations ?? [], opts.additive ?? []);
+    writePlugins(db, state.plugins ?? {}, opts.registrations ?? [], (ns) => (opts.additive?.includes(ns) ? "add" : "replace"));
   });
 }
 
@@ -730,12 +730,15 @@ function replaceChanged(
   return true;
 }
 
-/** Replace the tables of the plugins registered here with the given rows; the rest are not this machine's to read. */
-export function importPlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], additive: string[] = []): void {
-  db.transaction(() => writePlugins(db, plugins, registrations, additive));
+/** What given rows do to a table: take its place, join it over the rows of the same key, or join it where no row has theirs. */
+export type Taking = (namespace: string, table: string) => "replace" | "add" | "fill";
+
+/** Write the given rows to the tables of the plugins registered here; the rest are not this machine's to read. */
+export function importPlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], taking: Taking): void {
+  db.transaction(() => writePlugins(db, plugins, registrations, taking));
 }
 
-function writePlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], additive: string[] = []): void {
+function writePlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], taking: Taking): void {
   const declared = new Map(registrations.filter((r) => r.scope === "project").map((r) => [r.namespace, r]));
   for (const [ns, tables] of Object.entries(plugins ?? {})) {
     const reg = declared.get(ns);
@@ -751,14 +754,15 @@ function writePlugins(db: StateDb, plugins: ProjectState["plugins"], registratio
       } catch {
         continue;
       }
-      const keep = additive.includes(ns);
+      const how = taking(ns, table);
+      const keep = how !== "replace";
       const cols = columns.filter((c) => rows.some((r) => c in r));
       const picked = rows.map((row) => pick(row, cols));
       // A column no row names takes its default on a replace; matched in place, the row would keep the old value.
-      if (picked.length && cols.length === columns.length && replaceChanged(db, table, cols, picked, { insert: "INSERT OR REPLACE", keep })) continue;
+      if (how !== "fill" && picked.length && cols.length === columns.length && replaceChanged(db, table, cols, picked, { insert: "INSERT OR REPLACE", keep })) continue;
       if (!keep) db.prepare(`DELETE FROM ${table}`).run();
       if (!picked.length) continue;
-      const stmt = db.prepare(`INSERT OR REPLACE INTO ${table} (${cols.join(", ")}) VALUES (${cols.map((c) => `@${c}`).join(", ")})`);
+      const stmt = db.prepare(`INSERT OR ${how === "fill" ? "IGNORE" : "REPLACE"} INTO ${table} (${cols.join(", ")}) VALUES (${cols.map((c) => `@${c}`).join(", ")})`);
       for (const row of picked) stmt.run(row);
     }
   }
