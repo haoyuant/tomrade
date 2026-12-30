@@ -1214,7 +1214,7 @@ export class Im extends Service {
       }
       const replay = this.home.agent.store.inputReceipt(b.project_id, `im:${row.id}`);
       if (replay) {
-        this.store.run("UPDATE plugin_im_inbox SET state = 'accepted', run_id = ? WHERE id = ?", replay.run_id, row.id); return;
+        this.took(b, row, replay.run_id); return;
       }
       // Withdrawals and edits are handled as they arrive and never queued; an old row is only settled.
       if (event.kind === "retract" || event.kind === "edit") { this.accept(row); return; }
@@ -1346,10 +1346,7 @@ export class Im extends Service {
         this.replace(b, `queued:${row.id}`, { text: this.w("runningNow") });
       }
       if (input.kind === "answer") this.store.run("UPDATE plugin_im_actions SET consumed = 1 WHERE binding_id = ? AND question_id = ?", b.id, input.questionId);
-      // An offer turned down begins no run: the one it names may be the desktop's.
-      const began = this.home.agent.store.run(b.project_id, runId)?.status === "running" || this.visible(b, runId);
-      this.store.run("UPDATE plugin_im_inbox SET state = 'accepted', run_id = ? WHERE id = ?", began ? runId : null, row.id);
-      if (began) this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
+      this.took(b, row, runId);
     } catch (e) {
       if (this.stopped) return;
       // No silent retries of rejected input or stale decisions.
@@ -1366,6 +1363,14 @@ export class Im extends Service {
           { anchor, visibleTo: anchor ? event.actor.id : null });
       }
     } finally { this.processing.delete(b.thread_id); }
+  }
+
+  /** What was written here went to this run, which is the conversation's from now on. An offer turned down begins none: it names an earlier one, maybe the desktop's. */
+  private took(b: Binding, row: Inbox, runId: string) {
+    const run = this.home.agent.store.run(b.project_id, runId);
+    const ours = run?.status === "running" || (!!run && run.startedAt >= row.created_at) || this.visible(b, runId);
+    this.store.run("UPDATE plugin_im_inbox SET state = 'accepted', run_id = ? WHERE id = ?", ours ? runId : null, row.id);
+    if (ours) this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
   }
 
   /**
@@ -1403,7 +1408,7 @@ export class Im extends Service {
   private claimShared(b: Binding, runId: string) {
     if (!b.share_next || this.store.get("SELECT 1 FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ?", b.id, runId)) return;
     // The desktop shares what it sends next, not what the agent goes on with meanwhile.
-    if (this.home.agent.store.beforeOnward(b.project_id, runId)) return;
+    if (this.home.agent.store.inputReceipt(b.project_id, `onward:${runId}`)) return;
     this.store.db.transaction(() => {
       this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
       this.store.run("UPDATE plugin_im_bindings SET share_next = 0 WHERE id = ?", b.id);
@@ -1560,9 +1565,14 @@ export class Im extends Service {
       : typeof answer === "string" && (pending.accepts === "text" || pending.question.freeText || options.includes(answer));
     if (!valid) this.refuse(this.w("invalidAnswer"));
     const event = JSON.parse(row.event_json) as ImInbound;
-    this.home.agent.send(projectId, a.thread_id, { kind: "answer", questionId, value: answer as string | string[] }, { requestId: `im:${row.id}`, source: {
+    const asked = this.askedIn(this.home.agent.thread(projectId, a.thread_id));
+    const { runId } = this.home.agent.send(projectId, a.thread_id, { kind: "answer", questionId, value: answer as string | string[] }, { requestId: `im:${row.id}`, source: {
       kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId, actor: actorId, event: event.eventId
     } });
+    // A chat that was asked hears what comes of the answer, though it was given here.
+    for (const chat of this.store.bindings()) if (asked && chat.project_id === projectId && chat.thread_id === a.thread_id && this.owns(chat, asked)) {
+      this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", chat.id, runId);
+    }
     this.store.run("UPDATE plugin_im_actions SET consumed = 1, retired = 1 WHERE binding_id = ? AND question_id = ?", b.id, a.question_id);
     const said = Array.isArray(answer) ? answer.join(", ") : String(answer);
     this.enqueue(b, `remind-answered:${row.id}`, { text: this.w("answered", { said }) }, { anchor: null });
@@ -2537,8 +2547,8 @@ export class Im extends Service {
   private pending(b: Binding, pending: PendingView | null) {
     const runId = this.home.agent.store.runs(b.project_id, b.thread_id).at(-1)?.id ?? null;
     const previous = this.store.all<Action>("SELECT * FROM plugin_im_actions WHERE binding_id = ? AND retired = 0 AND question_id NOT LIKE 'cmd:%' AND question_id NOT LIKE 'remind:%'", b.id);
-    for (const a of previous) if (a.question_id === pending?.question.id && a.thread_id === b.thread_id && a.expires_at >= Date.now()) {
-      // it waits through the runs that come meanwhile, on the same card
+    for (const a of previous) if (a.question_id === pending?.question.id && a.thread_id === b.thread_id && a.expires_at >= Date.now() && (a.run_id === runId || a.actor_id === b.actor_id)) {
+      // it waits through the runs that come meanwhile, on the same card; someone else who wrote since gets it anew
       if (a.run_id !== runId) this.store.run("UPDATE plugin_im_actions SET run_id = ? WHERE token = ?", runId, a.token);
     } else {
       this.store.run("UPDATE plugin_im_actions SET consumed = 1, retired = 1 WHERE token = ?", a.token);

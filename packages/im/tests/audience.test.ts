@@ -31,6 +31,7 @@ afterEach(() => { own = []; ios.clear(); });
 const turn: Engine["turn"] = async (input, io) => {
   const text = input.onward ? own.shift()! : input.input.kind === "text" ? input.input.text : "";
   ios.set(io.run.threadId, io);
+  if (input.input.kind === "answer") { io.emit({ type: "text", text: `answer:${input.input.value}` }); return { stop: "end" }; }
   if (text === "which") { await io.tools.execute("ask_user", { question: `Which one, for ${input.onward ? "it" : "me"}?`, options: ["A", "B"] }); return { stop: "end" }; }
   if (text === "fail") return { stop: "error", error: "The upload was refused" };
   if (text === "long") await new Promise<void>((resolve) => { finish = resolve; });
@@ -503,6 +504,9 @@ describe("what the agent goes on with by itself after background work", () => {
     await w.receive(group("g2", "Stay here"));
     await expect.poll(() => w.ctx.agent.store.pending(w.project.id, threadId)).toBeFalsy();
     await idle(w);
+    // the app closed before the chat noted it down, and reads it again
+    w.ctx.im.store.run("UPDATE plugin_im_inbox SET state = 'queued' WHERE event_json LIKE '%Stay here%'");
+    await expect.poll(() => w.ctx.im.store.get<{ state: string }>("SELECT state FROM plugin_im_inbox WHERE event_json LIKE '%Stay here%'")!.state, { timeout: 5000 }).toBe("accepted");
     await goOn(w, threadId, "secret");
     await idle(w);
     expect(w.to("room").join("\n")).not.toMatch(/secret|Private/);
@@ -524,6 +528,60 @@ describe("what the agent goes on with by itself after background work", () => {
     expect(w.to("room").join("\n")).not.toMatch(/secret|already handled/);
     await w.receive(press("p1", token, "room"));
     await expect.poll(() => w.ctx.agent.thread(w.project.id, threadId).pending, { timeout: 5000 }).toBeNull();
+  });
+
+  it("hears in the group what comes of its question answered in the direct chat, and nothing of the desktop's", async () => {
+    const w = await boot();
+    await w.receive(dm("d1", "hello"));
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:hello");
+    const threadId = await fromRoom(w);
+    let asked = 0;
+    const answer = async (id: string) => {
+      expect(w.ctx.im.remind({ projectId: w.project.id, threadId, kind: "question", title: "Test asks", body: "" })).toBe(true);
+      const cards = () => w.delivered.filter(d => d.address.conversationId === "dm-owner" && d.content.text.startsWith("**Test asks**") && d.content.actions?.length);
+      await expect.poll(() => cards().length, { timeout: 5000 }).toBe(asked += 1);
+      await w.receive(press(id, cards().at(-1)!.content.actions![0].token, "dm-owner"));
+      await expect.poll(() => w.ctx.agent.thread(w.project.id, threadId).pending, { timeout: 5000 }).toBeNull();
+      await idle(w);
+    };
+    await w.receive(group("g2", "which"));
+    await expect.poll(() => w.ctx.agent.thread(w.project.id, threadId).pending).toBeTruthy();
+    await idle(w);
+    await answer("p1");
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("answer:A");
+    await goOn(w, threadId, "built");
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:built");
+    await idle(w);
+
+    const heard = w.to("room").length;
+    await w.desktop(threadId, "which");
+    await answer("p2");
+    await goOn(w, threadId, "secret");
+    await idle(w);
+    expect(w.to("room")).toHaveLength(heard);
+  });
+
+  it("hands a question that still waits to whoever wrote in the group since", async () => {
+    const w = await boot();
+    w.set({ routes: w.ctx.settings.get().im!.routes.map((r: { id: string }) => r.id === "group" ? { ...r, allowedActors: ["owner", "other"] } : r) });
+    const threadId = await fromRoom(w);
+    const runId = w.ctx.agent.store.runs(w.project.id, threadId).at(-1)!.id;
+    const question = { id: "plan", text: "Apply the plan?", options: ["Apply", "Cancel"] };
+    w.ctx.agent.store.appendMessage(w.project.id, threadId, "agent", { type: "question", ...question }, runId);
+    const wait = () => w.ctx.agent.store.setPending(w.project.id, threadId, { kind: "workflow", workflow: "none", step: "ask", state: null, question, accepts: "options", waiveRule: null, waiveOn: [] });
+    wait();
+    await goOn(w, threadId, "built");
+    const cards = () => w.delivered.filter(d => d.address.conversationId === "room" && d.content.text === "Apply the plan?" && d.content.actions?.length);
+    await expect.poll(() => cards().length, { timeout: 5000 }).toBe(1);
+    await idle(w);
+    await w.receive({ ...group("g2", "looks fine"), actor: { id: "other", isBot: false } } as ImInbound);
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:looks fine");
+    wait();
+    await goOn(w, threadId, "built again");
+    await expect.poll(() => cards().length, { timeout: 5000 }).toBeGreaterThan(1);
+    await idle(w);
+    const { token } = cards().at(-1)!.content.actions![0];
+    expect(w.ctx.im.store.get<{ actor_id: string }>("SELECT actor_id FROM plugin_im_actions WHERE token = ?", token)!.actor_id).toBe("other");
   });
 
   it("follows a turn the desktop shared, and leaves an unused share to the desktop", async () => {
