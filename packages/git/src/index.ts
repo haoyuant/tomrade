@@ -358,8 +358,9 @@ export class GitFolder {
     return tip;
   }
 
+  /** Not written, the older one stands: what follows that is still told from what does not. */
   async noteSeen(branch: string, commit: string): Promise<void> {
-    await this.git(["update-ref", `${SEEN}${branch}`, commit], { cwd: this.dir });
+    await this.git(["update-ref", `${SEEN}${branch}`, commit], { cwd: this.dir, ok: true });
   }
 
   /** Drop what was last seen of the remote's branches. */

@@ -852,13 +852,19 @@ export class Storage extends Service implements StorageReader {
   private async checkVisibility(projectId: string, force = false): Promise<void> {
     const entry = this.entry(projectId);
     if (!entry?.remote || entry.git !== "dedicated" || !this.has(entry.remote.provider)) return;
-    if (!force && entry.visibilityAt !== null && Date.now() - entry.visibilityAt < this.config.visibilityMs) return;
+    if (!force && this.recent(entry.visibilityAt)) return;
     const asked = ++this.asks;
     const visibility = await this.askVisibility(projectId, entry.remote);
     if (!visibility || !this.latest(projectId, asked)) return;
     // Bound to another meanwhile, of which this says nothing.
     if (JSON.stringify(this.mustEntry(projectId).remote) !== JSON.stringify(entry.remote)) return;
     this.noteVisibility(projectId, visibility, asked);
+  }
+
+  /** A clock set back makes an answer old rather than good for ever. */
+  private recent(answeredAt: number | null): boolean {
+    const age = answeredAt === null ? -1 : Date.now() - answeredAt;
+    return age >= 0 && age < this.config.visibilityMs;
   }
 
   private latest(projectId: string, asked: number): boolean {
@@ -868,9 +874,9 @@ export class Storage extends Service implements StorageReader {
   /** The last answer was on a repository that may not be the one there now: nothing is pushed until there is another. */
   private doubtVisibility(dir: string): void {
     const entry = this.hub.catalog.projects().find((e) => e.dir === dir);
-    if (!entry || entry.visibility === null) return;
+    if (!entry?.remote) return;
     this.answered.set(entry.id, ++this.asks);
-    this.hub.catalog.patchProject(entry.id, { visibilityAt: null });
+    this.hub.catalog.patchProject(entry.id, { visibility: entry.visibility ?? "unknown", visibilityAt: null });
   }
 
   /** Without any answer so far a push goes, as it does where the host cannot say; after one that no longer holds, none does. */
@@ -935,9 +941,13 @@ export class Storage extends Service implements StorageReader {
 
   /** Where the project's remote is; null without one, and while its provider is not here to say. */
   private async urlOf(remote: RemoteRef | null): Promise<string | null> {
+    return (await this.targetOf(remote))?.url ?? null;
+  }
+
+  private async targetOf(remote: RemoteRef | null): Promise<{ url: string; branch: string } | null> {
     if (!remote || !this.has(remote.provider)) return null;
     const provider = this.get(remote.provider);
-    return (await provider.toRemote(provider.configSchema.parse(remote.config))).url;
+    return provider.toRemote(provider.configSchema.parse(remote.config));
   }
 
   /** Every address counts: what is pushed goes to each of them. */
@@ -1470,7 +1480,7 @@ export class Storage extends Service implements StorageReader {
     // Nothing of ours the remote lacks — nothing changed, or the merge's own publish pushed it: no push to make.
     if (probe === "exists" && (await g.aheadBehind(remote.branch))?.ahead === 0) return true;
     const base = probe === "exists" ? await g.tip(remote.branch) : null;
-    const clear = probe === "exists" && !base ? "stale" : await this.clearToPush(projectId, g, base, summary);
+    const clear = probe === "exists" && !base ? "stale" : await this.clearToPush(projectId, g, remote.branch, base, summary);
     if (clear === "no" || (clear === "stale" && again)) return false;
     recorder?.step("pushing");
     const pushed = clear === "stale" ? null : await g.push(remote.branch, { ...clear, base }, recorder?.stderr);
@@ -1505,10 +1515,12 @@ export class Storage extends Service implements StorageReader {
   }
 
   /** The commit that may be pushed to a remote whose tip is `base`, if any. What was committed before it was unticked, and never pushed, goes out of Tomrade's own commits here. */
-  private async clearToPush(projectId: string, g: GitFolder, base: string | null, summary: string): Promise<{ head: string } | "no" | "stale"> {
+  private async clearToPush(projectId: string, g: GitFolder, branch: string, base: string | null, summary: string): Promise<{ head: string } | "no" | "stale"> {
     let head: string | null = await g.head();
     // Fetched since the merge: one commit on that tip would take back what it brought.
     if (base && !(await g.follows(base, head))) return "stale";
+    // Somebody's own fetch may have brought `base` since Tomrade asked: asked again, it is told whose it is.
+    if (!(await this.asLastSeen(projectId, g, branch, base))) return "stale";
     const { past, unsaid } = await this.against(projectId, g, head, base);
     if (past && !unsaid) head = await g.squash(summary, COMMIT_PREFIX, head, base);
     if (unsaid || !head) {
@@ -1565,19 +1577,26 @@ export class Storage extends Service implements StorageReader {
       const { past, unsaid } = await this.against(projectId, g, head, null);
       if (past || unsaid || !(await this.sameOrigin(projectId))) return false;
     } else {
-      const clear = await this.clearToPush(projectId, g, base, summary);
+      const clear = await this.clearToPush(projectId, g, remote.branch, base, summary);
       if (typeof clear === "string") return false;
       head = clear.head;
     }
     return this.pushLanded(projectId, entry.dir!, remote.branch, await g.push(remote.branch, { head, base }));
   }
 
+  /** Whether a remote whose tip is `base` goes on from where Tomrade last saw it, with nothing in doubt about who can read it. */
+  private async asLastSeen(projectId: string, g: GitFolder, branch: string, base: string | null): Promise<boolean> {
+    // Read before the doubt is looked at: a doubt is there before what was seen moves on.
+    const seen = await g.seen(branch);
+    if (this.doubted(projectId)) return false;
+    return !seen || seen === base || (base !== null && (await g.follows(seen, base)));
+  }
+
   /** Whether what is known of the remote will do for a push that asks nothing: that it still is the one last seen, and who can read it where something private goes. */
   private async answersFor(projectId: string, g: GitFolder, branch: string, head: string, base: string | null): Promise<boolean> {
-    const seen = await g.seen(branch);
-    if (this.doubted(projectId) || (seen && !(base && (await g.follows(seen, base))))) return false;
+    if (!(await this.asLastSeen(projectId, g, branch, base))) return false;
     const { remote, visibilityAt } = this.mustEntry(projectId);
-    if (!this.get(remote!.provider).visibility || (visibilityAt !== null && Date.now() - visibilityAt < this.config.visibilityMs)) return true;
+    if (!this.get(remote!.provider).visibility || this.recent(visibilityAt)) return true;
     const closed = (file: string) => {
       const ns = path.posix.basename(path.posix.dirname(file));
       return this.declared(ns)?.private ?? this.ranHere(projectId, ns);
@@ -2257,12 +2276,24 @@ export class Storage extends Service implements StorageReader {
     await this.inTurn(projectId, async () => {
       this.refuseMoved(projectId, dir);
       this.refuseOff(projectId);
+      const before = this.mustEntry(projectId).remote;
+      const was = await this.targetOf(before);
       await g.setRemote(target.url);
       await this.forgetAsks(dir, g);
+      // Of two branches, one named within the other, git cannot keep both.
+      if (was?.url === target.url && was.branch !== target.branch) await g.forgetTips();
       await this.mark(projectId, dir, remote);
-      this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, visibility: null, visibilityAt: null });
-      // One settled since makes this answer an old one; the publish below asks again.
-      if (visibility && this.latest(projectId, asked)) this.noteVisibility(projectId, visibility, asked);
+      if (before && was?.url !== target.url) {
+        // What was asked, answered or doubted so far was about another remote.
+        this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, visibility: null, visibilityAt: null });
+        this.answered.set(projectId, ++this.asks);
+        if (visibility) this.noteVisibility(projectId, visibility, this.asks);
+      } else {
+        // Connecting again answers nothing by itself: what was known holds only once the host says so. One settled since this was asked stands.
+        const latest = this.latest(projectId, asked);
+        this.hub.catalog.patchProject(projectId, { git: "dedicated", remote, ...(latest ? { visibilityAt: null } : {}) });
+        if (visibility && latest) this.noteVisibility(projectId, visibility, asked);
+      }
       this.scheduleHubWrite();
       if ((await g.probe(target.branch)) !== "exists" || !(await g.fetch(target.branch))) return;
       const counts = await g.aheadBehind(target.branch);
@@ -2312,8 +2343,9 @@ export class Storage extends Service implements StorageReader {
     return this.info(projectId);
   }
 
+  /** A doubt about who can read it outlives the remote: connected again, it is answered first. */
   private forgetRemote(projectId: string): void {
-    this.hub.catalog.patchProject(projectId, { remote: null, visibility: null, visibilityAt: null });
+    this.hub.catalog.patchProject(projectId, { remote: null, visibility: this.doubted(projectId) ? "unknown" : null, visibilityAt: null });
     this.lastState.delete(projectId);
     this.scheduleHubWrite();
   }
