@@ -62,7 +62,7 @@ const answered = () => logged().filter((line) => line.answering).length;
 it.each(["SLOW_NOTICE", "LATE_NOTICE", "TWO_NOTICES", "a live session"])("stopped before its message is taken up (%s), leaves nothing to run unheard, and the next message is answered at once", async (when) => {
   const live = when === "a live session";
   if (live) {
-    expect((await turn("GOES_ON test it")).stop).toBe("end");
+    expect((await turn("GOES_ON test it", { goesOn: () => new Promise(() => {}) })).stop).toBe("end");
     await new Promise((resolve) => setTimeout(resolve, 250));
     said = [];
   }
@@ -79,11 +79,12 @@ it.each(["SLOW_NOTICE", "LATE_NOTICE", "TWO_NOTICES", "a live session"])("stoppe
   expect((await next).stop).toBe("end");
   expect(said.at(-1)).toBe("released");
   expect(answered()).toBe(before + 1);
+  expect(logged().filter((line) => line.spawn)).toHaveLength(2);
 }, 20_000);
 
 it.each(["SLOW_NOTICE", "TWO_NOTICES", "a live session"])("takes messages sent mid-run only once its own message is being answered (%s)", async (when) => {
   if (when === "a live session") {
-    await turn("GOES_ON test it");
+    await turn("GOES_ON test it", { goesOn: () => new Promise(() => {}) });
     await new Promise((resolve) => setTimeout(resolve, 80));
   }
   const before = answered();

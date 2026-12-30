@@ -351,6 +351,18 @@ export class AgentStore {
     return itsOwn && !db.prepare("SELECT 1 FROM plugin_agent_inputs WHERE thread_id = ? AND json_extract(source_json, '$.kind') = 'hold' AND created_at >= ? LIMIT 1").get(threadId, last?.started_at ?? 0);
   }
 
+  recordOnward(projectId: string, threadId: string, runId: string): void {
+    this.recordInput(projectId, `onward:${runId}`, threadId, "", runId, { kind: "onward" });
+  }
+
+  /** How many runs the thread's agent began by itself since anything else began one or the person last wrote. */
+  onwardInARow(projectId: string, threadId: string): number {
+    const onward = "SELECT run_id FROM plugin_agent_inputs WHERE thread_id = @threadId AND json_extract(source_json, '$.kind') = 'onward'";
+    const row = this.db(projectId).prepare(`SELECT COUNT(*) AS n FROM plugin_agent_runs WHERE thread_id = @threadId AND id IN (${onward}) AND started_at > @wrote
+      AND started_at > COALESCE((SELECT MAX(started_at) FROM plugin_agent_runs WHERE thread_id = @threadId AND id NOT IN (${onward})), 0)`).get({ threadId, wrote: this.lastPersonInputAt(projectId, threadId) ?? 0 }) as { n: number };
+    return row.n;
+  }
+
   /** A word the person sent into a running turn: no run of its own and nothing to retry, only the time counts. */
   recordPersonInput(projectId: string, threadId: string, runId: string): void {
     this.recordInput(projectId, `person:${randomUUID()}`, threadId, "", runId, { kind: "person" });
@@ -633,6 +645,12 @@ export class AgentStore {
     const rows = this.db(projectId).prepare("SELECT * FROM plugin_agent_runs WHERE thread_id = ? AND status = 'running'").all(threadId) as RunRow[];
     const row = rows.find((r) => elsewhere(r, this.here()));
     return row ? this.toRun(row) : null;
+  }
+
+  /** Whether another machine had the conversation's latest run: an agent here no longer knows all that was said. */
+  lastRunElsewhere(projectId: string, threadId: string): boolean {
+    const row = this.db(projectId).prepare("SELECT device FROM plugin_agent_runs WHERE thread_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(threadId) as Pick<RunRow, "device"> | undefined;
+    return !!row && elsewhere(row, this.here());
   }
 
   /** Stops the run another machine was driving, so this machine can go on with its conversation; `note` says so there. */
