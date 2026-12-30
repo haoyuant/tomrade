@@ -32,6 +32,15 @@ const bareRemote = () => {
   return dir;
 };
 
+/** A repository of somebody's own code. */
+const checkout = () => {
+  const dir = tmp("code");
+  git(["init", "-b", "main", "."], dir);
+  git(["config", "user.email", "dev@localhost"], dir);
+  git(["config", "user.name", "Dev"], dir);
+  return dir;
+};
+
 /** The conversations' and the brief's tables, as the agent plugin declares them now. */
 const now = {
   name: "agent-now",
@@ -69,9 +78,9 @@ const hosted = {
 };
 const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0, visibilityMs: 0 };
 
-async function boot(device: string, first = now) {
+async function boot(device: string, first: typeof now | null = now) {
   const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, plugins: [[Storage, QUIET], storageGit, hosted] });
-  let loaded = (await bag.ctx.plugin(first)) as unknown as { dispose(): Promise<void> };
+  let loaded = first && ((await bag.ctx.plugin(first)) as unknown as { dispose(): Promise<void> });
   await settle();
   await bag.ctx.storage.ready;
   const on = (id: string) => {
@@ -91,9 +100,15 @@ async function boot(device: string, first = now) {
       ticked: async () => (await storage.info(id)).exports,
       tick: (...namespaces: string[]) => storage.setExports(id, namespaces),
       sync: () => storage.sync(id),
-      /** The next version of Tomrade starts here. */
+      previous: () => store.briefView(id)?.previous ?? null,
+      /** The plugin is switched off; `upgrade` has it on again, in this version of Tomrade. */
+      off: async () => {
+        await loaded?.dispose();
+        loaded = null;
+        await settle();
+      },
       upgrade: async () => {
-        await loaded.dispose();
+        await loaded?.dispose();
         await settle();
         loaded = (await bag.ctx.plugin(now)) as unknown as { dispose(): Promise<void> };
         await settle();
@@ -125,8 +140,8 @@ async function earlier(chats: boolean) {
   return m;
 }
 const bind = (m: Machine, remote: string, provider = "git") => m.storage.bind(m.id, provider, { remote, branch: "main" });
-async function mate(remote: string) {
-  const bag = await boot("mate");
+async function mate(remote: string, first: typeof now | null = now) {
+  const bag = await boot("mate", first);
   return bag.on(await bag.ctx.storage.attachRemote("git", { remote, branch: "main" }));
 }
 
@@ -338,7 +353,196 @@ describe("an earlier Tomrade on the same project", () => {
     await b.sync();
     await a.sync();
     expect(b.brief()).toBe("Shop: the team's.");
+    expect(b.previous()).toBe("the mate's private notes");
     expect(a.brief()).toBe("Shop: the team's.");
     expect(everPushed(remote)).not.toContain("private notes");
   }, spawnBudget(20_000));
 });
+
+/** A text that is in no commit of a remote, and in none of a folder's plugin files. */
+const nowhere = (text: string, remote: string, dir: string) => {
+  expect(everPushed(remote)).not.toContain(text);
+  for (const file of inFolder(dir)) expect(fs.readFileSync(path.join(dir, plugins, file), "utf8")).not.toContain(text);
+};
+
+describe("what a person did not agree to send", () => {
+  it("is not in the brief that is sent: what was taken out of it before stays here, to go back to", async () => {
+    const a = await owner();
+    await a.tick("agent", "brief");
+    a.store.setBrief(a.id, "Shop: the password is tea.");
+    a.store.setBrief(a.id, "Shop: clean.");
+    const remote = bareRemote();
+    await bind(a, remote);
+    expect(everPushed(remote)).toContain("Shop: clean.");
+    nowhere("the password", remote, a.dir());
+    expect(a.previous()).toBe("Shop: the password is tea.");
+    expect(a.store.restoreBrief(a.id)).toBe(true);
+    expect([a.brief(), a.previous()]).toEqual(["Shop: the password is tea.", "Shop: clean."]);
+  }, spawnBudget(20_000));
+
+  it("waits here when a teammate without a brief ticks it, until it is ticked here or the project has one", async () => {
+    const bag = await boot("empty");
+    const a = bag.on(bag.ctx.projects.create({ name: "Shop" }).id);
+    await a.storage.publish(a.id);
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    await b.tick();
+    await b.sync();
+    b.store.setBrief(b.id, "the mate's private notes");
+    await a.sync();
+    await a.tick("brief");
+    await a.sync();
+    await b.sync();
+    await b.sync();
+    expect((await b.storage.info(b.id)).awaiting).toEqual(["brief"]);
+    nowhere("private notes", remote, b.dir());
+    await b.storage.setFolder(b.id, tmp("next"));
+    expect(inFolder(b.dir())).toEqual([]);
+    expect(b.brief()).toBe("the mate's private notes");
+  }, spawnBudget(20_000));
+
+  it("is not written into somebody's code because the project there lists it", async () => {
+    const a = await owner();
+    const code = checkout();
+    fs.cpSync(path.join(a.dir(), ARTIFACT_DIR), path.join(code, ARTIFACT_DIR), { recursive: true });
+    byAnEarlierTomrade(code, (state) => void (state.plugins = {}));
+    const bag = await boot("reader");
+    const b = bag.on(await bag.ctx.storage.attach(code));
+    b.store.setBrief(b.id, "written from a private talk");
+    b.items.create({ title: "A change", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
+    await b.storage.publish(b.id);
+    expect(b.storage.entry(b.id)!.git).toBe("shared");
+    expect((await b.storage.info(b.id)).awaiting).toEqual(["brief"]);
+    expect(inFolder(code)).toEqual([]);
+    await b.tick("brief");
+    expect(rowsAt(code, BRIEF)).toEqual(["written from a private talk"]);
+  }, spawnBudget(20_000));
+
+  it("does not go to a public repository from a machine where the plugin is off", async () => {
+    host.visibility = "private";
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote, "hosted");
+    const b = await mate(remote, null);
+    await b.storage.unbind(b.id).catch(() => undefined);
+    host.visibility = "public";
+    const open = bareRemote();
+    await bind(b, open, "hosted").catch(() => undefined);
+    await b.storage.publish(b.id).catch(() => undefined);
+    expect(everPushed(open)).not.toContain("sells tea");
+    await b.upgrade();
+    expect(b.brief()).toBe("Shop: sells tea.");
+  }, spawnBudget(20_000));
+});
+
+describe("no brief is lost", () => {
+  it("by opening a project of an earlier Tomrade while the plugin is off", async () => {
+    const a = await earlier(true);
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote, null);
+    await b.sync();
+    await b.upgrade();
+    expect(b.brief()).toBe("Shop: sells tea.");
+    await b.sync();
+    expect(git(["show", `main:${plugins}${BRIEF}`], remote)).toContain("sells tea");
+    expect(git(["show", `main:${plugins}${OLD}`], remote)).toContain("sells tea");
+  }, spawnBudget(20_000));
+
+  it("nor what an earlier Tomrade changed, by a machine where the plugin is off", async () => {
+    const a = await owner();
+    await a.tick("agent", "brief");
+    await a.off();
+    byAnEarlierTomrade(a.dir(), (state) => {
+      state.plugins.agent!.plugin_agent_briefs = [{ ...state.plugins.agent!.plugin_agent_briefs![0], body: "Shop: from the earlier one.", updated_at: Date.now() + 1_000 }];
+    });
+    await a.storage.refresh(a.id);
+    a.items.create({ title: "A change", projectId: a.id, boardId: a.ctx.boards.defaultFor(a.id).id, by: "human" });
+    await a.storage.publish(a.id);
+    expect(rowsAt(a.dir(), OLD)).toEqual(["Shop: from the earlier one."]);
+    await a.upgrade();
+    expect(a.brief()).toBe("Shop: from the earlier one.");
+    await a.storage.publish(a.id);
+    expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: from the earlier one."]);
+  });
+
+  it("nor changed back because the clock of an earlier Tomrade is behind, however often its folder is read", async () => {
+    const a = await owner();
+    await a.tick("agent", "brief");
+    byAnEarlierTomrade(a.dir(), (state) => {
+      state.plugins.agent!.plugin_agent_briefs = [{ ...state.plugins.agent!.plugin_agent_briefs![0], body: "Shop: from a slow clock.", updated_at: 5 }];
+    });
+    await a.storage.refresh(a.id);
+    expect(a.brief()).toBe("Shop: from a slow clock.");
+    byAnEarlierTomrade(a.dir(), (state) => void (state.manifest.project = { ...state.manifest.project, description: "Changed again" }));
+    await a.storage.refresh(a.id);
+    expect(a.brief()).toBe("Shop: from a slow clock.");
+    await a.storage.publish(a.id);
+    expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: from a slow clock."]);
+  });
+
+  it("nor replaced by one an earlier Tomrade wrote of its own, not seeing that there is one", async () => {
+    const a = await owner();
+    await a.storage.publish(a.id);
+    byAnEarlierTomrade(a.dir(), (state) => {
+      state.manifest.exports = ["agent", "brief"];
+      state.plugins.agent = { plugin_agent_briefs: [{ project_id: a.id, body: "Shop: guessed anew.", updated_at: Date.now() + 1_000, previous_body: null }] };
+    });
+    await a.storage.refresh(a.id);
+    await a.storage.publish(a.id);
+    expect(a.brief()).toBe("Shop: sells tea.");
+    expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: sells tea."]);
+  });
+
+  it("by coming back from a code repository to the folder the project left", async () => {
+    const a = await owner();
+    await a.storage.publish(a.id);
+    const first = a.dir();
+    await a.storage.setFolder(a.id, checkout());
+    a.store.setBrief(a.id, "Shop: changed meanwhile.");
+    await a.storage.publish(a.id);
+    await a.storage.setFolder(a.id, first);
+    expect(a.brief()).toBe("Shop: changed meanwhile.");
+  }, spawnBudget(20_000));
+
+  it("by rebuilding the cache before a change of it was written out", async () => {
+    const a = await owner();
+    await a.storage.publish(a.id);
+    a.store.setBrief(a.id, "Shop: not written yet.");
+    await a.storage.rebuild(a.id);
+    expect(a.brief()).toBe("Shop: not written yet.");
+  });
+});
+
+it("a manifest an earlier Tomrade goes on listing the brief in is not written again for that", async () => {
+  const a = await owner();
+  await a.tick("agent", "brief");
+  await a.tick("agent");
+  byAnEarlierTomrade(a.dir(), (state) => void (state.manifest.exports = ["agent", "brief"]));
+  const manifest = path.join(a.dir(), ARTIFACT_DIR, "project.json");
+  const left = fs.readFileSync(manifest, "utf8");
+  await a.storage.refresh(a.id);
+  await a.storage.publish(a.id);
+  expect(fs.readFileSync(manifest, "utf8")).toBe(left);
+  expect(await a.ticked()).toEqual(["agent"]);
+});
+
+it("commits of the brief go out where only the conversations wait to be ticked", async () => {
+  const a = await earlier(true);
+  const remote = bareRemote();
+  await bind(a, remote);
+  const b = await mate(remote);
+  const away = `${remote}.away`;
+  fs.renameSync(remote, away);
+  b.store.setBrief(b.id, "Shop: one.");
+  await b.storage.publish(b.id);
+  fs.writeFileSync(path.join(b.dir(), "own.txt"), "mine");
+  git(["add", "own.txt"], b.dir());
+  git(["-c", "user.name=Me", "-c", "user.email=me@localhost", "commit", "-qm", "my own"], b.dir());
+  b.store.setBrief(b.id, "Shop: two.");
+  await b.storage.publish(b.id);
+  fs.renameSync(away, remote);
+  expect((await b.sync()).state).toBe("synced");
+  expect(git(["show", `main:${plugins}${BRIEF}`], remote)).toContain("Shop: two.");
+}, spawnBudget(20_000));

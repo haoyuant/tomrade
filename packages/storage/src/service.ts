@@ -72,8 +72,8 @@ import { bestEffort, contract, errorMessage, localeOf, type StorageReader } from
 const COMMIT_PREFIX = "tomrade: ";
 
 /** Of a catalog entry, what says which plugin data travels. */
-type Travels = Pick<CatalogProject, "exports" | "awaiting" | "keptExports" | "ticks" | "visibility">;
-type Settled = Omit<Travels, "visibility">;
+type Travels = Pick<CatalogProject, "exports" | "awaiting" | "keptExports" | "ticks" | "visibility" | "git">;
+type Settled = Omit<Travels, "visibility" | "git">;
 
 const union = (...lists: (string[] | null)[]): string[] => [...new Set(lists.flatMap((list) => list ?? []))].sort();
 
@@ -729,7 +729,10 @@ export class Storage extends Service implements StorageReader {
   /** What a plugin says of its tables, or last said while it is off; undefined for one this machine never had. */
   private declared(namespace: string): { private: boolean; byDefault?: boolean; ticked: string[]; always: string[] } | undefined {
     const known = this.hub.catalog.declared();
-    return Object.hasOwn(known, namespace) ? known[namespace] : undefined;
+    if (Object.hasOwn(known, namespace)) return known[namespace];
+    // Off since before its rows moved, a plugin has said nothing of where they are now.
+    const moved = MOVED.find((m) => m.to === namespace);
+    return moved && { private: true, byDefault: true, ticked: [moved.as], always: [] };
   }
 
   /** Whether a namespace travels only once a person here ticked it. */
@@ -741,7 +744,7 @@ export class Storage extends Service implements StorageReader {
   private noteDeclared(): void {
     const exportable = new Map(this.exportable().map((e) => [e.namespace, e]));
     for (const { namespace, tables } of (this.ctx.db as Db).registrations("project")) {
-      if (!this.declared(namespace)) this.tickedAsBefore(namespace);
+      if (!Object.hasOwn(this.hub.catalog.declared(), namespace)) this.tickedAsBefore(namespace);
       const { private: closed = false, tables: ticked = [] } = exportable.get(namespace) ?? {};
       const byDefault = closed && ticked.every((table) => { const spec = tables[table]!.export; return spec && (!spec.private || spec.byDefault); });
       this.hub.catalog.declare(namespace, { private: closed, ...(byDefault ? { byDefault } : {}), ticked, always: Object.keys(tables).filter((table) => tables[table]!.export && !ticked.includes(table)) });
@@ -778,7 +781,7 @@ export class Storage extends Service implements StorageReader {
   private refuseOff(projectId: string, there: ProjectState | null = null): void {
     const db = this.db(projectId);
     const list = (sql: string) => (db.prepare(sql).all() as { name: string }[]).map((r) => r.name);
-    const off = union(Object.keys(this.hub.catalog.declared()), list("SELECT namespace AS name FROM plugin_migrations")).filter((ns) => !this.loaded(ns));
+    const off = union(Object.keys(this.hub.catalog.declared()), MOVED.map((m) => m.to), list("SELECT namespace AS name FROM plugin_migrations")).filter((ns) => !this.loaded(ns));
     if (!off.length) return;
     const tables = list("SELECT name FROM sqlite_master WHERE type = 'table'");
     const shared = [this.lastShared(projectId, this.mustEntry(projectId).dir), there];
@@ -803,6 +806,19 @@ export class Storage extends Service implements StorageReader {
   /** Whether a namespace may join what travels because someone else ticked it; one that asks waits for a person here, and any one for its plugin, which has rows of its own to join. */
   private readonly freely = (namespace: string): boolean => this.loaded(namespace) && !this.asks(namespace);
 
+  /**
+   * Those that join `entry` by what `theirs` lists. Who reads a person's own checkout is not known, so nothing private does
+   * there; nor does what was written here (`projectId`) while the project has none of it: that would be sent on nobody's word.
+   */
+  private joining(entry: Pick<Travels, "git">, projectId: string | null, theirs: ProjectState | null): (namespace: string) => boolean {
+    return (ns) => {
+      if (!this.freely(ns) || (entry.git === "shared" && this.declared(ns)!.private)) return false;
+      const moved = MOVED.find((m) => m.to === ns);
+      if (!moved || !projectId || (theirs && broughtForward(theirs).plugins?.[ns]?.[moved.as]?.length)) return true;
+      return !this.db(projectId).prepare(`SELECT 1 FROM ${moved.as} LIMIT 1`).get();
+    };
+  }
+
   /** What the project's folder lists: what travels from here, and what it carries for others. */
   private listed(entry: Travels): string[] {
     return this.allowedExports(union(entry.exports, entry.awaiting), entry.visibility);
@@ -816,10 +832,10 @@ export class Storage extends Service implements StorageReader {
   }
 
   /** What travels once the folder the project is in was read again: what it lists, less what a person unticked since. */
-  private settled(entry: Travels, theirs: ProjectState, base: () => ProjectState | null): Settled {
+  private settled(entry: Travels, projectId: string | null, theirs: ProjectState, base: () => ProjectState | null): Settled {
     const { ticks, lists } = this.agreedWith(entry, broughtForward(theirs).manifest, base);
     const on = (ns: string) => ticks[ns]!.on;
-    const exports = this.allowedExports(union(entry.exports.filter(on), lists.filter(this.freely)), entry.visibility);
+    const exports = this.allowedExports(union(entry.exports.filter(on), lists.filter(this.joining(entry, projectId, theirs))), entry.visibility);
     return { ticks: given(ticks), exports, awaiting: lists.filter((ns) => !exports.includes(ns)), keptExports: entry.keptExports?.filter(on) ?? null };
   }
 
@@ -829,8 +845,9 @@ export class Storage extends Service implements StorageReader {
     const on = (ns: string) => ticks[ns]!.on;
     const ticked = union(before.exports, before.keptExports).filter(on);
     // One it does not list travels there only on a person's word, and that is no word on who may read what is private there.
+    const joining = this.joining({ git }, before.id, theirs);
     const joins = (ns: string) => same || lists.includes(ns) || (ticks[ns]!.at > 0 && !this.asks(ns));
-    const exports = this.allowedExports(git === "shared" ? lists.filter(this.freely) : union(ticked, Object.keys(ticks).filter((ns) => on(ns) && this.freely(ns))).filter(joins), before.visibility);
+    const exports = this.allowedExports(git === "shared" ? lists.filter(joining) : union(ticked, Object.keys(ticks).filter((ns) => on(ns) && joining(ns))).filter(joins), before.visibility);
     const awaiting = union(lists, this.following(before.awaiting, git).filter(on)).filter((ns) => !exports.includes(ns));
     return { ticks: given(ticks), exports, awaiting, keptExports: this.keptFrom(git, ticked, before.awaiting.filter(on)) };
   }
@@ -839,7 +856,7 @@ export class Storage extends Service implements StorageReader {
   private settledAt(entry: CatalogProject, git: GitOrigin, stays: boolean): Settled {
     const ticked = union(entry.exports, entry.keptExports);
     const awaiting = stays ? entry.awaiting : this.following(entry.awaiting, git);
-    const free = union(Object.keys(entry.ticks).filter((ns) => entry.ticks[ns]!.on), awaiting).filter(this.freely);
+    const free = union(Object.keys(entry.ticks).filter((ns) => entry.ticks[ns]!.on), awaiting).filter(this.joining({ git }, entry.id, null));
     const exports = git === "shared" ? [] : this.allowedExports(union(ticked, free), entry.visibility);
     return { ticks: entry.ticks, exports, awaiting: awaiting.filter((ns) => !exports.includes(ns)), keptExports: this.keptFrom(git, ticked, entry.awaiting) };
   }
@@ -1128,7 +1145,7 @@ export class Storage extends Service implements StorageReader {
     const goes = (ns: string, table: string) => {
       const along = movedTo(ns, table);
       // Unticked here, and there without its new place: an earlier Tomrade's, which writes it as long as the other travels. Taken out, it would come back for ever.
-      if (along) return listed.includes(ns) && !listed.includes(along) && !from?.plugins[along];
+      if (along) return listed.includes(ns) && (listed.includes(along) ? !registered.has(along) : !from?.plugins[along]);
       const declared = this.declared(ns);
       const always = !!declared?.always.includes(table);
       if (registered.has(ns)) return waiting.includes(ns) && !always;
@@ -1163,7 +1180,7 @@ export class Storage extends Service implements StorageReader {
   /** The namespaces of `state` the cache could not take in, for want of their plugin here. */
   private unimportedOf(state: ProjectState): string[] {
     const registered = new Set((this.ctx.db as Db).registrations("project").map((r) => r.namespace));
-    return Object.keys(state.plugins ?? {}).filter((ns) => !registered.has(ns)).sort();
+    return Object.keys(broughtForward(state).plugins ?? {}).filter((ns) => !registered.has(ns)).sort();
   }
 
   /**
@@ -1178,11 +1195,11 @@ export class Storage extends Service implements StorageReader {
     const registrations = pool.registrations("project");
     const ready = entry.unimported.filter((ns) => registrations.some((r) => r.namespace === ns));
     // It waited only for its plugin to say that nobody here needs to tick it.
-    const joins = entry.awaiting.filter(this.freely);
+    const joins = entry.awaiting.filter(this.joining(entry, projectId, this.loadPublished(projectId)));
     if (!ready.length && !joins.length) return;
     const off = (ns: string) => entry.ticks[ns]?.on === false;
     try {
-      this.takePublished(projectId, ready, (ns, table) => {
+      this.takePublished(projectId, union(ready, joins), (ns, table) => {
         if (this.declared(ns)?.always.includes(table)) return "replace";
         if (off(ns) || this.laterHere(projectId, entry, ns, table)) return null;
         // The cached rows of one that waits are older copies of the folder's; of one nobody ticked they are this machine's own.
@@ -1433,8 +1450,8 @@ export class Storage extends Service implements StorageReader {
       const current = JSON.parse(fs.readFileSync(path.join(dir, ARTIFACT_DIR, "project.json"), "utf8")) as ProjectState["manifest"];
       // The checkpoint alone is no change worth a commit: each machine counts what it has taken in, and two writing their
       // own count in turn would never stop. Nor are ticks an older Tomrade left out: it would leave them out again.
-      // The same goes for a namespace it does not know.
-      const unknown = (ns: string) => !current.ticks && !listOf(current).includes(ns) && MOVED.some((m) => m.to === ns);
+      // The same goes for a namespace it does not know, which it lists or not by what it merged last.
+      const unknown = (ns: string) => !current.ticks && MOVED.some((m) => m.to === ns);
       const strip = (m: ProjectState["manifest"]) => JSON.stringify({ ...m, exports: m.exports?.filter((ns) => !unknown(ns)), ticks: current.ticks && m.ticks, snapshot: m.snapshot ? { ...m.snapshot, at: 0, checkpoint: {} } : undefined });
       return strip(current) !== strip(state.manifest);
     } catch {
@@ -1513,7 +1530,7 @@ export class Storage extends Service implements StorageReader {
     const goes = (file: string) => {
       const [ns, table] = partsOf(file);
       const along = movedTo(ns, table);
-      if (along && !travels.includes(along)) return false;
+      if (along) return travels.includes(along);
       const declared = this.declared(ns);
       return declared ? declared.always.includes(table) || travels.includes(ns) : entry.ticks[ns]?.on !== false;
     };
@@ -1767,7 +1784,7 @@ export class Storage extends Service implements StorageReader {
     if (onDisk === entry.lastPublishedDigest) return this.takeForeignLogs(projectId, entry.dir);
     const local = this.localDigest(projectId, entry);
     const base = this.loadPublished(projectId);
-    const travels = this.settled(entry, state, () => base);
+    const travels = this.settled(entry, projectId, state, () => base);
     // Of what only others ticked, the digest does not tell whether it changed here.
     if (local === entry.lastPublishedDigest && !(base && travels.awaiting.length)) {
       this.importInto(projectId, entry, state, state, travels);
@@ -1790,7 +1807,7 @@ export class Storage extends Service implements StorageReader {
     // What a public remote must not get, or was unticked, is not taken from it either, whatever its manifest lists: this machine's copy stands.
     const kept = (ns: string, table: string) => (placed.ticks[ns]?.on !== false && this.allowedExports([ns], entry.visibility).length > 0) || !this.declared(ns) || this.declared(ns)!.always.includes(table);
     // A merge's sides were brought forward before it.
-    const { plugins } = base === state ? broughtForward(state) : state;
+    const { plugins } = base === state ? broughtForward(state, this.loadPublished(projectId)) : state;
     const taken = { ...state, plugins: Object.fromEntries(Object.entries(plugins ?? {}).map(([ns, byTable]) => [ns, Object.fromEntries(Object.entries(byTable).filter(([table]) => kept(ns, table)))])) };
     const always = (ns: string) => registrations.some((r) => r.namespace === ns && Object.values(r.tables).some((t) => t.export && t.export.always));
     // A merge has this machine's rows in it already.
@@ -1885,7 +1902,7 @@ export class Storage extends Service implements StorageReader {
       if (body !== null) theirLogs.push({ device: path.basename(rel, ".jsonl"), ops: parseLog(body) });
     }
     const now = this.mustEntry(projectId);
-    this.mergeWith(projectId, now, base, theirs, theirLogs, this.settled(now, theirs, () => base));
+    this.mergeWith(projectId, now, base, theirs, theirLogs, this.settled(now, projectId, theirs, () => base));
     // Merge first: written before, their logs are local edits git refuses to merge over.
     await g.beginMerge(branch);
     // Their log files are content we would otherwise overwrite: write them into our folder before the merge commit.
@@ -1910,7 +1927,7 @@ export class Storage extends Service implements StorageReader {
    * the common state is not `whole`, `base` speaks only for what the logs cover.
    */
   private mergeWith(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, whole = true): ProjectState {
-    const theirs = broughtForward(asRead);
+    const theirs = broughtForward(asRead, last);
     const base = last && broughtForward(last);
     const own = this.hub.deviceId;
     // What the folder lists is merged with ours, though ours may stay here; what it does not stays out of it — merging
@@ -1918,7 +1935,8 @@ export class Storage extends Service implements StorageReader {
     const travels = this.listed({ ...entry, ...placed });
     const ours = this.exportFor(projectId, { ...entry, exports: travels, awaiting: [] });
     // A brief that joins only now meets the project's own: that one stands, and this machine's is not sent out over it.
-    for (const { to, as } of MOVED) if (!entry.exports.includes(to) && theirs.plugins?.[to]?.[as]?.length) delete ours.plugins[to];
+    const travelled = union(entry.exports, entry.keptExports);
+    for (const { to, as } of MOVED) if (!travelled.includes(to) && theirs.plugins?.[to]?.[as]?.length) delete ours.plugins[to];
     const checkpoint = base?.manifest.snapshot?.checkpoint ?? {};
     const since = (device: string) => checkpoint[device] ?? 0;
     const ourOps: LogOp[] = this.oplog
@@ -2370,7 +2388,7 @@ export class Storage extends Service implements StorageReader {
       createdAt: Number(state.manifest.project.created_at ?? Date.now()),
       dir,
       git,
-      ...this.settled({ exports: [], awaiting: [], keptExports: null, ticks: {}, visibility: null }, state, () => null),
+      ...this.settled({ exports: [], awaiting: [], keptExports: null, ticks: {}, visibility: null, git }, null, state, () => null),
       lastPublishedDigest: digest,
       lastSyncAt: Date.now(),
       unimported: this.unimportedOf(state)
@@ -2443,26 +2461,28 @@ export class Storage extends Service implements StorageReader {
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
       // What does not travel from here is nowhere else: it outlives the cache, less the rows the folder gave.
       const { exports: travels } = this.mustEntry(projectId);
-      const published = this.loadPublished(projectId)?.plugins ?? {};
+      const last = this.loadPublished(projectId);
+      const published = (last && broughtForward(last).plugins) ?? {};
       // It may have gone off while the above was written; from here to the end nothing waits.
       this.refuseOff(projectId);
       this.unwatch(projectId);
       const pool = this.ctx.db as Db;
       const registrations = pool.registrations("project");
-      const stays = this.exportable().map((e) => e.namespace).filter((ns) => !travels.includes(ns));
+      // A change of the brief is in no log, so one not written out yet is told by its text alone.
+      const stays = this.exportable().map((e) => e.namespace).filter((ns) => !travels.includes(ns) || MOVED.some((m) => m.to === ns));
       const { plugins } = exportState(this.db(projectId), projectId, { registrations: registrations.filter((r) => stays.includes(r.namespace)), exports: stays });
       for (const [ns, byTable] of Object.entries(plugins)) {
         for (const [table, rows] of Object.entries(byTable)) byTable[table] = without(rows, published[ns]?.[table]);
       }
       pool.remove(projectId);
       const db = pool.open(projectId);
-      importState(db, broughtForward(state), { registrations });
+      importState(db, broughtForward(state, last), { registrations });
       importPlugins(db, plugins, registrations, () => "add");
       // Every machine's log, this one's included: history comes back without snapshots, as evidence.
       for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
       this.savePublished(projectId, state);
-      const last = db.prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
-      this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: last.m ?? 0, unimported: this.unimportedOf(state) });
+      const top = db.prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
+      this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: top.m ?? 0, unimported: this.unimportedOf(state) });
       this.watch(projectId);
       this.home.emit("storage/imported", projectId);
       this.home.emit("projects/changed", projectId);
@@ -2557,6 +2577,12 @@ export class Storage extends Service implements StorageReader {
     const own = !!remote && (!how.found || this.entry(projectId)?.git === "dedicated");
     if (own) await this.mark(projectId, dir, remote);
     const patch: Partial<CatalogProject> = remote ? { remote, ...(own ? { git: "dedicated" } : {}) } : {};
+    if (own) {
+      // Taken for a person's own checkout until the mark, it held back what may join in the project's.
+      const { exports, awaiting } = this.mustEntry(projectId);
+      const joins = awaiting.filter(this.joining({ git: "dedicated" }, projectId, this.loadPublished(projectId)));
+      Object.assign(patch, { exports: union(exports, joins), awaiting: awaiting.filter((ns) => !joins.includes(ns)) });
+    }
     if (how.withheld?.length) patch.withheld = how.withheld;
     if (Object.keys(patch).length) this.hub.catalog.patchProject(projectId, patch);
     if (remote) this.scheduleHubWrite();
