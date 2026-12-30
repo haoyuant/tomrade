@@ -62,7 +62,7 @@ describe("the pool", () => {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, "theirs");
     }
-    for (const id of ["../../victim", "..", ".", "", "/", "kept/inside", "kept/..", "../projects", path.join(top, "victim"), ...(path.sep === "\\" ? ["..\\..\\victim"] : [])]) {
+    for (const id of ["../../victim", "..", ".", "", "/", "kept/inside", "kept/..", "../projects", "x/../kept", "./kept", "kept/", "kept/.", path.join(top, "victim"), ...(path.sep === "\\" ? ["..\\..\\victim", "x\\..\\kept"] : [])]) {
       expect(() => ctx.db.open(id), id).toThrow(ProjectPathError);
       expect(() => ctx.db.remove(id), id).toThrow(ProjectPathError);
     }

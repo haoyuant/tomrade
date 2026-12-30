@@ -61,11 +61,13 @@ describe("projects", () => {
     fs.mkdirSync(path.dirname(victim));
     fs.writeFileSync(victim, "theirs");
     // As a build that did not check ids would have it.
-    first.hub.catalog.upsertProject({ id: "../../victim", name: "Astray" });
+    const bad = ["../../victim", `x/../${kept.id}`, kept.id.toUpperCase(), "hub"];
+    for (const id of bad) first.hub.catalog.upsertProject({ id, name: "Astray" });
     await first.fiber.dispose();
     const again = await bootFrom(userData);
     expect(again.projects.list().map((p) => p.name)).toContain(kept.name);
-    expect(again.hub.catalog.project("../../victim")).toBeNull();
+    for (const id of bad) expect(again.hub.catalog.project(id), id).toBeNull();
+    expect(again.db.openIds().sort()).toEqual(again.projects.list().map((p) => p.id).sort());
     expect(fs.readdirSync(path.dirname(victim))).toEqual(["file"]);
     await again.fiber.dispose();
   });

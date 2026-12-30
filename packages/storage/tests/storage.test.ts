@@ -639,7 +639,7 @@ describe("ctx.storage", () => {
       writeArtifact(folder, { ...state, manifest: { ...state.manifest, project: { ...state.manifest.project, id, name: name as string } } });
       return folder;
     };
-    for (const id of ["../../victim", "..\\..\\victim", "..", "", "a/b", "/victim", path.join(top, "victim"), "C:\\victim", "a\u0000b", project.id.toUpperCase(), "a".repeat(129)]) {
+    for (const id of ["../../victim", "..\\..\\victim", "..", "", "a/b", "/victim", path.join(top, "victim"), "C:\\victim", "a\u0000b", project.id.toUpperCase(), "a".repeat(129), "hub", "constructor", "nul", "com1"]) {
       // With a name that does not import either: what a failed import takes back must not be somebody's folder.
       for (const name of ["Hostile", { not: "text" }]) await expect(storage.attach(write(id, name)), id).rejects.toThrow(/is not an id Tomrade gives a project/);
     }
