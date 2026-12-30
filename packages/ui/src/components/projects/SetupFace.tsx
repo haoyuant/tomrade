@@ -160,6 +160,8 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
       }
       // The folder and the repository may have changed since they were asked about; what is new shows, and waits for a yes.
       const now = await check.again();
+      // Left while it was asked: nothing is made yet, so nothing will be.
+      if (left.current) return;
       if (!now.ready || (plan === "beside" && now.branch !== "free")) return;
       const repos = plan === "beside" ? [] : await make(plan === "two" ? [name, filesRepoNameFor(name)] : [name]);
       if (!repos) return;

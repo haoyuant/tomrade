@@ -812,10 +812,11 @@ describe("ctx.storage", () => {
       const { ctx, project, kept } = await talking();
       const day = 86_400_000;
       const [old, young] = [Date.now() - 31 * day, Date.now() - day].map((at) => path.join(kept, String(at)));
-      for (const at of [old!, young!]) fs.mkdirSync(at, { recursive: true });
+      const other = path.join(kept, "2023");
+      for (const at of [old!, young!, other]) fs.mkdirSync(at, { recursive: true });
       ctx.db.close(project.id);
       ctx.db.open(project.id);
-      expect([old!, young!].map((at) => fs.existsSync(at))).toEqual([false, true]);
+      expect([old!, young!, other].map((at) => fs.existsSync(at))).toEqual([false, true, true]);
     });
 
     it("tells of a plugin that is switched off, whose rows it cannot carry over", async () => {
@@ -846,6 +847,159 @@ describe("ctx.storage", () => {
       expect(fs.existsSync(path.join(cacheDir, "aside", project.id))).toBe(false);
       expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
     });
+
+    it("does not take a half-made cache for the good one when it cannot be deleted", async () => {
+      const { ctx, storage, project, lines, cacheDir } = await talking();
+      const live = path.join(cacheDir, "projects", project.id);
+      const real = fs.rmSync;
+      const held = vi.spyOn(fs, "rmSync").mockImplementation((at, opts) => {
+        if (at !== live) return real(at, opts);
+        // As Windows leaves it when something holds the database.
+        for (const name of fs.readdirSync(live)) if (name !== "project.db") real(path.join(live, name), { recursive: true });
+        throw new Error("EBUSY");
+      });
+      const oplog = vi.spyOn(ctx.oplog, "importForeign").mockImplementation(() => {
+        throw new Error("no room");
+      });
+      await expect(storage.rebuild(project.id)).rejects.toThrow("no room");
+      oplog.mockRestore();
+      expect(() => ctx.db.open(project.id)).toThrow("EBUSY");
+      // Nor may another rebuild put the good one away.
+      await expect(storage.rebuild(project.id)).rejects.toThrow("EBUSY");
+      held.mockRestore();
+      ctx.db.open(project.id);
+      expect(lines()).toEqual([{ body: "only here" }]);
+    });
+
+    it("reads the folder, not an old cache left behind, when the one in use is gone", async () => {
+      const { ctx, storage, items, board, project, dir, cacheDir } = await talking();
+      const real = fs.renameSync;
+      const held = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (String(to).startsWith(path.join(cacheDir, "kept"))) throw new Error("EBUSY");
+        real(from, to);
+      });
+      await storage.rebuild(project.id);
+      held.mockRestore();
+      items.create({ title: "Newer", projectId: project.id, boardId: board.id, by: "human" });
+      await storage.publish(project.id);
+      ctx.db.close(project.id);
+      fs.rmSync(path.join(cacheDir, "projects", project.id), { recursive: true });
+      ctx.db.open(project.id);
+      expect(items.list({ projectId: project.id })).toEqual([]);
+      await storage.reconcile(project.id).catch(() => {});
+      expect(read(dir, "state/items.jsonl")).toMatch(/Newer/);
+      await storage.rebuild(project.id);
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Newer");
+    });
+
+    it("finishes though the catalog cannot be written, and keeps logging new edits", async () => {
+      const { ctx, hub, storage, items, board, project, dir, off } = await talking();
+      off();
+      const log = path.join(dir, ARTIFACT_DIR, "log");
+      const files = (fs.readdirSync(log, { recursive: true }) as string[]).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(log, f));
+      for (const f of files) fs.writeFileSync(f, `${fs.readFileSync(f, "utf8").trim().split("\n").pop()}\n`);
+      const heard = vi.fn();
+      ctx.on("storage/imported", heard);
+      const real = hub.catalog.patchProject.bind(hub.catalog);
+      const full = vi.spyOn(hub.catalog, "patchProject").mockImplementation((id, patch) => {
+        real(id, patch);
+        throw new Error("ENOSPC");
+      });
+      const { unkept } = await storage.rebuild(project.id);
+      full.mockRestore();
+      expect(unkept?.plugins).toEqual(["talk"]);
+      expect(heard).toHaveBeenCalledWith(project.id);
+      items.create({ title: "Logged", projectId: project.id, boardId: board.id, by: "human" });
+      expect(files.some((f) => /Logged/.test(fs.readFileSync(f, "utf8")))).toBe(true);
+    });
+
+    it("puts the count of logged edits right on the next start when a rebuild was cut short before the catalog heard", async () => {
+      const { ctx, hub, items, board, project } = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache") });
+      const start = async () => {
+        const fiber = await ctx.plugin(Storage, QUIET);
+        await settle();
+        await ctx.storage.ready;
+        return fiber;
+      };
+      const first = await start();
+      await ctx.storage.publish(project.id);
+      await first.dispose();
+      hub.catalog.patchProject(project.id, { lastLoggedSeq: 999 });
+      await start();
+      items.create({ title: "Logged", projectId: project.id, boardId: board.id, by: "human" });
+      expect(readLogs(hub.catalog.project(project.id)!.dir!).flatMap((l) => l.ops).some((op) => JSON.stringify(op).includes("Logged"))).toBe(true);
+    });
+
+    it("cures a cache that cannot be opened at all, keeps it, and says edits may be in it", async () => {
+      const { ctx, storage, items, project, cacheDir } = await talking();
+      const file = path.join(cacheDir, "projects", project.id, "project.db");
+      ctx.db.close(project.id);
+      for (const side of ["-wal", "-shm"]) fs.rmSync(file + side, { force: true });
+      fs.writeFileSync(file, "garbage ".repeat(1000));
+      expect(() => ctx.db.open(project.id)).toThrow(/not a database/);
+      expect(await storage.statusFor(project.id)).toMatchObject({ state: "error", detail: expect.stringMatching(/not a database/) });
+      const { unkept, state } = await storage.rebuild(project.id);
+      expect(unkept).toMatchObject({ plugins: ["talk"], unread: true });
+      expect(fs.readFileSync(path.join(unkept!.at!, "project.db"), "utf8")).toMatch(/^garbage/);
+      expect(state).toBe("synced");
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Kept");
+    });
+
+    it("does not give up a cache that only cannot be opened just now", async () => {
+      const { ctx, storage, project, lines, kept } = await talking();
+      ctx.db.close(project.id);
+      const barred = vi.spyOn(ctx.db, "open").mockImplementation(() => {
+        throw Object.assign(new Error("unable to open database file"), { code: "SQLITE_CANTOPEN" });
+      });
+      await expect(storage.rebuild(project.id)).rejects.toThrow("unable to open");
+      barred.mockRestore();
+      expect(fs.existsSync(kept)).toBe(false);
+      ctx.db.open(project.id);
+      expect(lines()).toEqual([{ body: "only here" }]);
+    });
+
+    it("leaves the cache in use when a project's old one is held while it is removed", async () => {
+      const { ctx, storage, items, board, project, cacheDir } = await talking();
+      const [move, drop] = [fs.renameSync, fs.rmSync];
+      const old = path.join(cacheDir, "aside", project.id);
+      const stuck = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (String(to).startsWith(path.join(cacheDir, "kept"))) throw new Error("EBUSY");
+        move(from, to);
+      });
+      await storage.rebuild(project.id);
+      stuck.mockRestore();
+      items.create({ title: "Newer", projectId: project.id, boardId: board.id, by: "human" });
+      const held = vi.spyOn(fs, "rmSync").mockImplementation((at, opts) => {
+        if (at === path.join(old, "project.db")) throw new Error("EBUSY");
+        drop(at, opts);
+      });
+      expect(() => ctx.db.remove(project.id)).toThrow("EBUSY");
+      held.mockRestore();
+      ctx.db.open(project.id);
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Newer");
+    });
+  });
+
+  it("refuses a folder whose project id leads out of the cache, and one that differs from a project here in case only", async () => {
+    const cacheDir = path.join(tmp("app"), "cache");
+    const { ctx, storage, db, project } = await machine({ cacheDir });
+    const victim = path.join(path.dirname(cacheDir), "victim");
+    fs.mkdirSync(victim);
+    fs.writeFileSync(path.join(victim, "thesis.txt"), "mine");
+    const from = (id: string) => {
+      const state = exportState(db, project.id);
+      state.manifest.project = { ...state.manifest.project, id };
+      const dir = tmp("theirs");
+      writeArtifact(dir, state);
+      return dir;
+    };
+    for (const id of ["../../victim", "..", ".", "", "a/b", "a\\b", victim]) await expect(storage.attach(from(id))).rejects.toThrow(/does not accept/);
+    for (const id of ["../../victim", ".."]) {
+      expect(() => ctx.db.open(id)).toThrow(/not a project's id/);
+      ctx.db.remove(id);
+    }
+    expect(fs.readFileSync(path.join(victim, "thesis.txt"), "utf8")).toBe("mine");
+    await expect(storage.attach(from(project.id.toUpperCase()))).rejects.toThrow(/already on this machine/);
   });
 
   it("names what a first push would take along from the folder, and leaves out what is Tomrade's or ignored", async () => {

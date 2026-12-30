@@ -49,10 +49,17 @@ export interface AsideCache {
 
 /** How long a cache whose data could not all be carried over stays on disk. */
 export const KEPT_DAYS = 30;
-/** Lies beside a cache made in another's place until it holds; found on opening, the one set aside is the good one. */
-const UNFINISHED = "unfinished";
+/** Written into a cache set aside once the one in its place holds; without it, the one set aside is the good one. */
+const SUPERSEDED = "superseded";
+/** A project's id names folders here and may come from someone else's manifest, so nothing that leads elsewhere is one. */
+const PROJECT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+export const isProjectId = (id: unknown): id is string => typeof id === "string" && PROJECT_ID.test(id);
 /** On Windows a scanner or indexer may hold a file for a moment. */
 const PATIENT = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const;
+/** Deletes a cache's folder, the database before the mark beside it: cut short or refused, what is left is not taken for another. */
+const discard = (folder: string): void => {
+  for (const name of ["project.db", "project.db-wal", "project.db-shm", ""]) fs.rmSync(path.join(folder, name), PATIENT);
+};
 
 /**
  * A pool, not a connection. Each project has its own SQLite file, which is a
@@ -71,6 +78,8 @@ export class Db extends Service implements DbReader {
   private failed = new Set<string>();
   /** Projects whose cache is aside just now; one found aside otherwise was left by a crash. */
   private aside = new Set<string>();
+  /** Why a cache could not be opened when it was last tried. */
+  private shut = new Map<string, string>();
   private readonly home: Context;
 
   constructor(
@@ -101,7 +110,7 @@ export class Db extends Service implements DbReader {
 
   /** The cache file a project would live in, whether or not it is open. */
   pathFor(projectId: string): string {
-    return this.inMemory ? ":memory:" : path.join(this.config.dir, "projects", projectId, "project.db");
+    return this.inMemory ? ":memory:" : path.join(this.folder("projects", projectId), "project.db");
   }
 
   has(projectId: string): boolean {
@@ -114,7 +123,7 @@ export class Db extends Service implements DbReader {
 
   for(projectId: string): ProjectDb {
     const db = this.pool.get(projectId);
-    if (!db) throw new ProjectNotOpenError(projectId);
+    if (!db) throw new ProjectNotOpenError(projectId, this.shut.get(projectId));
     return db;
   }
 
@@ -125,16 +134,24 @@ export class Db extends Service implements DbReader {
   open(projectId: string): ProjectDb {
     const existing = this.pool.get(projectId);
     if (existing) return existing;
-    const file = this.pathFor(projectId);
-    if (file !== ":memory:") {
-      if (!this.aside.has(projectId)) this.recover(projectId);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
+    let db: ProjectDb | undefined;
+    try {
+      const file = this.pathFor(projectId);
+      if (file !== ":memory:") {
+        if (!this.aside.has(projectId)) this.recover(projectId);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+      }
+      db = new ProjectDb(projectId, file);
+      db.exec(CORE_TABLES_SQL);
+      migrateCore(db.handle);
+      db.exec(CORE_INDEXES_SQL);
+      ensureMigrationsTable(db);
+    } catch (error) {
+      db?.close();
+      this.shut.set(projectId, error instanceof Error ? error.message : String(error));
+      throw error;
     }
-    const db = new ProjectDb(projectId, file);
-    db.exec(CORE_TABLES_SQL);
-    migrateCore(db.handle);
-    db.exec(CORE_INDEXES_SQL);
-    ensureMigrationsTable(db);
+    this.shut.delete(projectId);
     this.pool.set(projectId, db);
     for (const reg of this.registry.values()) {
       if (reg.scope === "project") this.apply(db, reg);
@@ -154,12 +171,14 @@ export class Db extends Service implements DbReader {
   /** Close and delete the cache. The project's folder, where the truth is, is not touched here. */
   remove(projectId: string): void {
     this.close(projectId);
-    if (!this.inMemory) for (const kind of ["projects", "aside", "kept"] as const) fs.rmSync(this.folder(kind, projectId), PATIENT);
+    this.shut.delete(projectId);
+    // An id that names no folder of ours has none to delete. The one in use goes last: until then nothing old can take its place.
+    if (!this.inMemory && isProjectId(projectId)) for (const kind of ["aside", "kept", "projects"] as const) discard(this.folder(kind, projectId));
   }
 
   /**
    * Take a project's cache out of use so another can be opened in its place, without losing it before that one holds:
-   * a crash in between brings this one back on the next open.
+   * a crash in between brings this one back on the next open. One that cannot be opened may be set aside as well.
    */
   setAside(projectId: string): AsideCache {
     const old = this.pool.get(projectId);
@@ -185,16 +204,21 @@ export class Db extends Service implements DbReader {
     const live = this.folder("projects", projectId);
     const aside = this.folder("aside", projectId);
     try {
-      // One a finished rebuild could not clear away; what it held was carried over or told then.
-      if (fs.existsSync(aside)) this.retire(projectId);
+      if (fs.existsSync(aside)) {
+        if (!fs.existsSync(path.join(aside, SUPERSEDED))) throw new Error(`the cache at ${aside} has yet to be brought back`);
+        // One a finished rebuild could not clear away; what it held was carried over or told then.
+        this.retire(projectId);
+      }
       this.close(projectId);
       fs.mkdirSync(path.dirname(aside), { recursive: true });
       fs.renameSync(live, aside);
-      fs.mkdirSync(live, { recursive: true });
-      fs.writeFileSync(path.join(live, UNFINISHED), "");
     } catch (error) {
       this.aside.delete(projectId);
-      this.open(projectId);
+      try {
+        this.open(projectId);
+      } catch {
+        // It could not be opened before either; what stopped the rebuild is what to say.
+      }
       throw error;
     }
     return {
@@ -206,14 +230,14 @@ export class Db extends Service implements DbReader {
       commit: () => {
         // On disk before the other may go.
         this.for(projectId).pragma("wal_checkpoint(TRUNCATE)");
-        fs.rmSync(path.join(live, UNFINISHED));
+        fs.writeFileSync(path.join(aside, SUPERSEDED), "");
         this.aside.delete(projectId);
       },
       finish: (keep) => {
         try {
           const kept = this.retire(projectId);
           if (keep) return kept;
-          fs.rmSync(kept, PATIENT);
+          discard(kept);
         } catch (error) {
           this.home.logger.warn(`the old cache of ${projectId} could not be cleared away: ${error instanceof Error ? error.message : String(error)}`);
           if (keep) return aside;
@@ -227,14 +251,16 @@ export class Db extends Service implements DbReader {
   private recover(projectId: string): void {
     const live = this.folder("projects", projectId);
     const aside = this.folder("aside", projectId);
-    if (fs.existsSync(aside) && (!fs.existsSync(path.join(live, "project.db")) || fs.existsSync(path.join(live, UNFINISHED)))) {
-      fs.rmSync(live, PATIENT);
+    const superseded = fs.existsSync(path.join(aside, SUPERSEDED));
+    if (!superseded && fs.existsSync(aside)) {
+      discard(live);
       fs.renameSync(aside, live);
     }
     try {
+      if (superseded) this.retire(projectId);
       const kept = this.folder("kept", projectId);
       if (!fs.existsSync(kept)) return;
-      for (const at of fs.readdirSync(kept)) if (Number(at) < Date.now() - KEPT_DAYS * 86_400_000) fs.rmSync(path.join(kept, at), PATIENT);
+      for (const at of fs.readdirSync(kept)) if (/^\d{13}$/.test(at) && Number(at) < Date.now() - KEPT_DAYS * 86_400_000) discard(path.join(kept, at));
     } catch {
       // the next opening tries again
     }
@@ -249,6 +275,7 @@ export class Db extends Service implements DbReader {
   }
 
   private folder(kind: "projects" | "aside" | "kept", projectId: string): string {
+    if (!isProjectId(projectId)) throw new Error(`${JSON.stringify(projectId)} is not a project's id`);
     return path.join(this.config.dir, kind, projectId);
   }
 

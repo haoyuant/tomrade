@@ -257,7 +257,8 @@ const run = async () => {
   await $(`document.querySelector('.setup-others input').click(); true`);
   await until(`!document.querySelector('.setup-submit').disabled`);
   await press(`document.querySelector('.setup-submit')`);
-  await sleep(60);
+  // Before the repository is made, closing calls it off.
+  for (let i = 0; i < 400 && ![...repos.keys()].some((r) => r.startsWith("dock")); i++) await sleep(10);
   await escape();
   await escape();
   await go(quiet);
@@ -326,9 +327,23 @@ const run = async () => {
   await press(`[...document.querySelectorAll('.dlg-foot .btn-secondary, .dlg-foot .btn-primary')].pop()`);
   check("making a project asks where it syncs to", await until(`!!document.querySelector('.setup-places')`), await text(".dlg-body"));
   await shot("settings-09-new-project");
+  // Left while the folder is still being asked about: nothing may be made after that.
+  const asked = ctx.storage.setupCheck;
+  let askedLate = 0;
+  ctx.storage.setupCheck = async (...args) => {
+    askedLate++;
+    await sleep(1500);
+    return asked.apply(ctx.storage, args);
+  };
+  await until(`document.querySelector('.setup-submit')?.disabled === false`);
+  await press(`document.querySelector('.setup-submit')`);
+  await sleep(300);
   await press(`document.querySelector('.setup-leave')`);
   const lantern = ctx.projects.list().find((p) => p.name === "Lantern");
   check("Later opens the project, with the count to remind of it", !!lantern && (await until(`location.hash.includes('${lantern?.id}')`)) && (await until(`(${badge}) === '2'`)), await $(`location.hash`));
+  await sleep(2500);
+  delete ctx.storage.setupCheck;
+  check("Later, pressed while the folder is being asked about, makes nothing", askedLate > 0 && ![...repos.keys()].some((r) => /lantern/i.test(r)), { askedLate, repos: [...repos.keys()] });
 
   // ── in Chinese, dark, narrow ────────────────────────────────────────────
   ctx.settings.set({ ...ctx.settings.get(), language: "zh", theme: "dark" });

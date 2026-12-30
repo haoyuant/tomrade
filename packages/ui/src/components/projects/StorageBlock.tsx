@@ -103,7 +103,7 @@ export function StorageBlock({ projectId, choosing }: { projectId: string; choos
     setConfirmRebuild(false);
     rebuild.mutate(undefined, {
       onSuccess: ({ unkept }) =>
-        toast({ body: unkept ? t("storageBlock.rebuiltUnkept", { what: unkept.plugins.map(labelOf).join(", "), at: unkept.at ?? "" }) : t("storageBlock.rebuiltToast") }),
+        toast({ body: unkept ? t("storageBlock.rebuiltUnkept", { what: [...(unkept.unread ? [t("storageBlock.unreadEdits")] : []), ...unkept.plugins.map(labelOf)].join(", "), at: unkept.at ?? "" }) : t("storageBlock.rebuiltToast") }),
       onError: (error) => toast({ body: message(error) })
     });
   };

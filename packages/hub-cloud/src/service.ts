@@ -284,7 +284,9 @@ export class CloudHub extends Service implements CloudHubReader {
     this.ready = session.then(async () => {
       await this.ctx.storage.ready;
       for (const project of this.ctx.hub.catalog.projects()) {
-        if (!project.dir) await this.ctx.storage.materialize(project.id);
+        if (project.dir) continue;
+        // One project that cannot be written must not keep the others from the Hub.
+        await this.ctx.storage.materialize(project.id).catch((e) => this.home.logger.warn(`hub: ${project.id} has no folder yet: ${errorMessage(e)}`));
       }
       await this.ctx.storage.writeHub();
       this.schedule();

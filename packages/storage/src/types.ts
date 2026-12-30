@@ -32,8 +32,8 @@ export type GitOrigin = "dedicated" | "shared" | "none";
 export type LocalOnly = "data" | "files";
 
 export interface RebuildResult extends StorageStatus {
-  /** Plugins whose data was only in the old cache and could not be put into the new one, and where that cache stays. */
-  unkept?: { plugins: string[]; at: string | null };
+  /** Plugins whose data was only in the old cache and could not be put into the new one, and where that cache stays. `unread`: it could not be opened, so edits the folder lacked are only in there too. */
+  unkept?: { plugins: string[]; at: string | null; unread?: true };
 }
 
 /** What a person should know before a remote is set up for them. */

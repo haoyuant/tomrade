@@ -50,6 +50,7 @@ export const storageBlock = {
     rebuildYes: "Rebuild",
     rebuiltToast: "Cache rebuilt from the folder",
     rebuiltUnkept: "Rebuilt, but not everything could be carried over: {{what}}. The old cache is kept for 30 days at {{at}}",
+    unreadEdits: "edits the folder did not have yet (the old cache could not be opened)",
     cancel: "Cancel",
     divergedWarning:
       "Both this machine and the folder changed. Sync now merges them: fields changed on one side are kept, a field changed on both takes the later write and leaves a note in the history. Nothing is dropped silently.",
@@ -126,6 +127,7 @@ export const storageBlock = {
     rebuildYes: "重建",
     rebuiltToast: "已从文件夹重建缓存",
     rebuiltUnkept: "已重建，但有内容没能带过来：{{what}}。旧缓存保留 30 天，位置：{{at}}",
+    unreadEdits: "还没写入文件夹的编辑（旧缓存打不开）",
     cancel: "取消",
     divergedWarning: "此设备与文件夹都发生了变化。点「立即同步」把两边合并：不同字段各自保留，同一字段两边都改过的按时间取后者并在历史里留下说明，不会静默丢弃任何一方。",
     hintWithDetail: "{{hint}}{{detail}}。",

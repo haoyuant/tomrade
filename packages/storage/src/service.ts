@@ -242,7 +242,7 @@ export class Storage extends Service implements StorageReader {
   [Service.init]() {
     this.restorer = new Restorer({
       manifest: () => this.hubManifest(),
-      known: (id) => this.entry(id) !== null || this.tombstones.has(id),
+      known: (id) => this.onThisMachine(id) || this.tombstones.has(id),
       provider: (id) => this.registry.get(id) ?? null,
       git: this.runGit,
       projectsDir: () => (this.hub.dir ? path.join(this.hub.dir, "projects") : null),
@@ -339,6 +339,7 @@ export class Storage extends Service implements StorageReader {
       });
     });
 
+    for (const entry of this.hub.catalog.projects()) this.holdLogged(entry);
     this.ready = this.untilStarted().then(() => (this.closing ? undefined : this.reconcileAll("boot")));
     // Destinations register just after this service; let them arrive before anything is judged missing.
     let restoreBoot: ReturnType<typeof setTimeout> | null = null;
@@ -923,6 +924,21 @@ export class Storage extends Service implements StorageReader {
     this.schedule(projectId);
   }
 
+  /** A rebuild cut short before the catalog heard of it leaves a count past the new log's end, and new edits up to it would be skipped. */
+  private holdLogged(entry: CatalogProject): void {
+    if (!entry.lastLoggedSeq || !(this.ctx.db as Db).has(entry.id)) return;
+    try {
+      const last = this.lastSeq(entry.id);
+      if (entry.lastLoggedSeq > last) this.hub.catalog.patchProject(entry.id, { lastLoggedSeq: last });
+    } catch (error) {
+      this.warn(entry.id, error);
+    }
+  }
+
+  private lastSeq(projectId: string): number {
+    return (this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null }).m ?? 0;
+  }
+
   /** Every oplog row of ours the folder's log does not have yet, appended now. */
   private appendTail(projectId: string): void {
     const entry = this.entry(projectId);
@@ -1478,8 +1494,7 @@ export class Storage extends Service implements StorageReader {
       return !state.plugins?.[ns]?.[table];
     });
     // The folder's own log now holds every row of ours up to here.
-    const last = this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
-    patch.lastLoggedSeq = last.m ?? 0;
+    patch.lastLoggedSeq = this.lastSeq(projectId);
     this.hub.catalog.patchProject(projectId, patch);
     this.home.emit("storage/imported", projectId);
     this.home.emit("projects/changed", projectId);
@@ -1912,13 +1927,18 @@ export class Storage extends Service implements StorageReader {
 
   // ── bringing projects in ─────────────────────────────────────────────────────
 
+  /** Whether the project, or one whose cache would lie in the same folder on a disk that ignores case, is here. */
+  private onThisMachine(projectId: string): boolean {
+    return this.hub.catalog.projects().some((p) => p.id.toLowerCase() === projectId.toLowerCase());
+  }
+
   /** Open a folder holding a project this machine does not know; `read` is the folder's state when the caller already has it. */
   async attach(rawDir: string, read?: ProjectState): Promise<string> {
     const dir = path.resolve(rawDir);
     const state = read ?? readArtifact(dir);
     if (!state) throw new Error(`${dir} holds no Tomrade project`);
     const projectId = projectIdOf(state);
-    if (this.entry(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
+    if (this.onThisMachine(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
     // A repository somebody else put there is theirs until they say otherwise, whatever the folder says of itself.
     const git = await this.detectOrigin(dir, (await this.git(dir).ownership().catch(() => null))?.project === projectId);
     const pool = this.ctx.db as Db;
@@ -1965,7 +1985,7 @@ export class Storage extends Service implements StorageReader {
       const read = await fetchProject(this.runGit, target, staging);
       const { state } = read;
       const projectId = projectIdOf(state);
-      if (this.entry(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
+      if (this.onThisMachine(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
       const name = cleanRemote(target.url).replace(/\.git$/, "").split(/[/:]/).filter(Boolean).pop() ?? "project";
       const dir = this.folderFor(name);
       fs.renameSync(staging, dir);
@@ -1983,16 +2003,19 @@ export class Storage extends Service implements StorageReader {
    * `snapshotMaxMs` — so writes it lacks are published first, and a folder that
    * cannot take them refuses the rebuild rather than lose them. A cache that
    * lost rows without an op for it is what the rebuild is for: nothing is
-   * published then, and only the window's undo goes.
+   * published then, and only the window's undo goes. One that cannot be opened
+   * has nothing to publish from either; it is kept, and said to be.
    */
   async rebuild(projectId: string): Promise<RebuildResult> {
     const entry = this.mustEntry(projectId);
     if (!entry.dir || !hasArtifact(entry.dir)) throw new Error("The project's folder holds no snapshot to rebuild from");
     const dir = entry.dir;
     return this.inTurn(projectId, async () => {
+      const pool = this.ctx.db as Db;
+      const readable = this.opens(projectId);
       const folder = this.readFolder(dir, this.verifies(projectId));
       // Our rows past the snapshot's checkpoint for this device are what it does not reflect yet.
-      if (this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0)) {
+      if (readable && this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0)) {
         let why: string | null = null;
         try {
           if (!(await this.writeOut(projectId, "rebuild"))) why = folder.problem?.detail ?? "the folder could not be written";
@@ -2006,10 +2029,9 @@ export class Storage extends Service implements StorageReader {
       const state = readArtifact(dir, { verify: this.verifies(projectId) });
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
-      const pool = this.ctx.db as Db;
-      const staying = this.staying(projectId, state);
-      this.unwatch(projectId);
+      const staying = readable ? this.staying(projectId, state) : { plugins: {}, lost: this.exportable().map((e) => e.namespace).filter((n) => !state.manifest.exports?.includes(n)) };
       const old = pool.setAside(projectId);
+      this.unwatch(projectId);
       const unkept = new Set(staying.lost);
       try {
         const db = pool.open(projectId);
@@ -2039,16 +2061,38 @@ export class Storage extends Service implements StorageReader {
         }
         throw error;
       }
-      const last = this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null };
-      this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: last.m ?? 0, unimported: this.unimportedOf(state) });
-      const at = old.finish(unkept.size > 0);
+      try {
+        this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state) });
+      } catch (error) {
+        // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
+        this.warn(projectId, error);
+      }
+      const partly = unkept.size > 0 || !readable;
+      const at = old.finish(partly);
       this.watch(projectId);
       this.home.emit("storage/imported", projectId);
       this.home.emit("projects/changed", projectId);
       this.notify(projectId);
       const status = await this.statusFor(projectId);
-      return unkept.size ? { ...status, unkept: { plugins: [...unkept].sort(), at } } : status;
+      return partly ? { ...status, unkept: { plugins: [...unkept].sort(), at, ...(readable ? {} : { unread: true as const }) } } : status;
     });
+  }
+
+  /**
+   * Whether the project's cache is open; one that could not be before is tried once more. False when the file itself is
+   * broken. Anything else in the way (no access, no room) may pass, so it is thrown rather than the cache given up.
+   */
+  private opens(projectId: string): boolean {
+    const pool = this.ctx.db as Db;
+    if (pool.has(projectId)) return true;
+    try {
+      pool.open(projectId);
+      return true;
+    } catch (error) {
+      if (!/^SQLITE_(NOTADB|CORRUPT)/.test(String((error as { code?: unknown }).code))) throw error;
+      this.warn(projectId, error);
+      return false;
+    }
   }
 
   /**

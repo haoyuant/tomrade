@@ -31,7 +31,7 @@ export function usePushCheck(projectId: string, opts: { enabled: boolean; busy: 
   });
   /** What was agreed to, and for where: a tick covers neither what turns up later nor another destination. */
   const [agreed, setAgreed] = useState<string | null>(null);
-  const keyOf = (others: string[]) => [opts.to ?? "", ...others].join("\n");
+  const keyOf = (others: string[]) => JSON.stringify([opts.to ?? "", ...others]);
   const others = (opts.data && checked.data?.others) || [];
   const readyWith = (names: string[]) => !opts.data || !names.length || agreed === keyOf(names);
   const heldPrivate = opts.data && !!checked.data?.heldPrivate;
