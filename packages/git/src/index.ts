@@ -432,9 +432,12 @@ export class GitFolder {
     return r.code === 0 ? r.stdout.trim() : null;
   }
 
-  /** `ok`: an unreachable remote is an answer, not a failure. With `onStderr`, git reports its progress there. */
+  /**
+   * `ok`: an unreachable remote is an answer, not a failure. With `onStderr`, git reports its progress there. A clone of
+   * one branch keeps the tip of that one alone, so where another's goes is said here; what comes from an address has none.
+   */
   async fetch(branch: string, name = "origin", onStderr?: (text: string) => void): Promise<boolean> {
-    const r = await this.git(["fetch", onStderr ? "--progress" : "-q", "--", name, branch], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    const r = await this.git(["fetch", onStderr ? "--progress" : "-q", "--", name, /[:/\\]/.test(name) ? branch : `+refs/heads/${branch}:refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
     return r.code === 0;
   }
 
@@ -459,14 +462,16 @@ export class GitFolder {
 
   /**
    * A refusal (non-fast-forward, a hook, no access) or a lost connection is reported with git's words, never forced;
-   * `stale` marks the refusal that only says the remote moved since we last fetched. Given `base`, the
-   * branch there must be at it (null: not be there at all), and HEAD follow it. With `onStderr`, git reports its
-   * progress there.
+   * `stale` marks the refusal that only says the remote moved since we last fetched. With `onto`, the
+   * commit that was judged goes, whatever HEAD is by now, and only where the branch there is still at `base` (null: not
+   * there at all) and `head` follows it. With `onStderr`, git reports its progress there.
    */
-  async push(branch: string, base?: string | null, onStderr?: (text: string) => void): Promise<PushResult> {
+  async push(branch: string, onto?: { head: string; base: string | null }, onStderr?: (text: string) => void): Promise<PushResult> {
     // A lease alone would let a push take back what it does not follow.
-    if (base && !(await this.follows(base))) return { ok: false, reach: "denied", stale: true };
-    const r = await this.git(["push", onStderr ? "--progress" : "-q", ...(base === undefined ? [] : [`--force-with-lease=refs/heads/${branch}:${base ?? ""}`]), "origin", `HEAD:refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    if (onto?.base && !(await this.follows(onto.base, onto.head))) return { ok: false, reach: "denied", stale: true };
+    const lease = onto ? [`--force-with-lease=refs/heads/${branch}:${onto.base ?? ""}`] : [];
+    const r = await this.git(["push", onStderr ? "--progress" : "-q", ...lease, "origin", `${onto?.head ?? "HEAD"}:refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    if (r.code === 0 && onto) await this.git(["update-ref", `refs/remotes/origin/${branch}`, onto.head], { cwd: this.dir, ok: true });
     if (r.code === 0) return { ok: true };
     const detail = pushWords(r.stderr ?? "");
     if (r.timedOut) return { ok: false, reach: "offline", detail };
@@ -474,36 +479,39 @@ export class GitFolder {
   }
 
   /**
-   * The files under `dir` a push would take to a remote whose tip is `base` (null: it has nothing yet), in every version
+   * The files under `dir` a push of `head` would take to a remote whose tip is `base` (null: it has nothing yet), in every version
    * no commit there has: also what a later commit took out again. `now` where the last commit still has that version.
    */
-  async unsent(dir: string, base: string | null, counts: (file: string) => boolean): Promise<{ file: string; now: boolean }[]> {
+  async unsent(dir: string, head: string, base: string | null, counts: (file: string) => boolean): Promise<{ file: string; now: boolean }[]> {
     const versions = async (...range: string[]) => {
       const { stdout } = await this.git(["rev-list", "--objects", "--full-history", ...range, "--", dir], { cwd: this.dir, maxBuffer: 512 * 1024 * 1024 });
       return stdout.split("\n").flatMap((line) => (line.endsWith(".jsonl") ? [{ id: line.slice(0, line.indexOf(" ")), file: line.slice(line.indexOf(" ") + 1) }] : []));
     };
-    const ours = (await versions("HEAD", ...(base ? ["--not", base] : []))).filter((v) => v.id !== EMPTY_BLOB && counts(v.file));
+    const ours = (await versions(head, ...(base ? ["--not", base] : []))).filter((v) => v.id !== EMPTY_BLOB && counts(v.file));
     if (!ours.length) return [];
     // The range leaves out only what the remote's last commits have, not its whole past.
     const theirs = new Set(base ? (await versions(base)).map((v) => v.id) : []);
-    const now = new Set((await this.paths(["ls-tree", "-r", "-z", "HEAD", "--", dir])).map((line) => line.split(/\s/)[2]));
+    const now = new Set((await this.paths(["ls-tree", "-r", "-z", head, "--", dir])).map((line) => line.split(/\s/)[2]));
     return ours.filter((v) => !theirs.has(v.id)).map((v) => ({ file: v.file, now: now.has(v.id) }));
   }
 
-  /** Whether HEAD has all of `commit`, so that what follows it here takes nothing back. */
-  async follows(commit: string): Promise<boolean> {
-    return (await this.git(["merge-base", "--is-ancestor", commit, "HEAD"], { cwd: this.dir, ok: true })).code === 0;
+  async head(): Promise<string> {
+    return (await this.git(["rev-parse", "--verify", "HEAD"], { cwd: this.dir })).stdout.trim();
   }
 
-  /** One commit on `base` (null: on nothing) in place of all those after it, with the same files. False, and nothing done, where one of them does not begin with `prefix`: it is somebody's own. */
-  async squash(message: string, prefix: string, base: string | null): Promise<boolean> {
-    const { stdout: subjects } = await this.git(["log", "--format=%s", base ? `${base}..HEAD` : "HEAD"], { cwd: this.dir });
-    if (!subjects.replace(/\n$/, "").split("\n").every((subject) => subject.startsWith(prefix))) return false;
+  /** Whether `head` has all of `commit`, so that putting it there takes nothing back. */
+  async follows(commit: string, head: string): Promise<boolean> {
+    return (await this.git(["merge-base", "--is-ancestor", commit, head], { cwd: this.dir, ok: true })).code === 0;
+  }
+
+  /** One commit on `base` (null: on nothing) in place of all those after it up to `head`, with the same files. Null, and nothing done, where one of them does not begin with `prefix`: it is somebody's own. */
+  async squash(message: string, prefix: string, head: string, base: string | null): Promise<string | null> {
+    const { stdout: subjects } = await this.git(["log", "--format=%s", base ? `${base}..${head}` : head], { cwd: this.dir });
+    if (!subjects.replace(/\n$/, "").split("\n").every((subject) => subject.startsWith(prefix))) return null;
     await this.ensureIdentity();
-    const head = (await this.git(["rev-parse", "HEAD"], { cwd: this.dir })).stdout.trim();
     const one = (await this.git(["commit-tree", `${head}^{tree}`, ...(base ? ["-p", base] : []), "-m", message], { cwd: this.dir })).stdout.trim();
     await this.git(["update-ref", "-m", message, "HEAD", one, head], { cwd: this.dir });
-    return true;
+    return one;
   }
 
   async mergeBase(branch: string, name = "origin"): Promise<string | null> {

@@ -573,11 +573,11 @@ export function parseArtifact(raw: ArtifactFiles, where: string, opts: { verify?
   const pluginsPrefix = path.join(ARTIFACT_DIR, PLUGINS_DIR) + path.sep;
   for (const rel of [...files.keys()].sort()) {
     if (!rel.startsWith(pluginsPrefix) || !rel.endsWith(".jsonl")) continue;
-    const ns = path.basename(path.dirname(rel));
-    const table = path.basename(rel, ".jsonl");
+    const [ns, file, ...deeper] = rel.slice(pluginsPrefix.length).split(path.sep);
+    const table = path.basename(file ?? "", ".jsonl");
     const body = files.get(rel)!;
     covered.set(rel, body);
-    if (isName(ns) && isName(table)) (plugins[ns] ??= {})[table] = parseRows(body);
+    if (isName(ns) && isName(table) && !deeper.length) (plugins[ns] ??= {})[table] = parseRows(body);
     else skipped.push(rel);
   }
   // The legacy manifest wrote the digest over the whole serialisation; only v2 can be checked.

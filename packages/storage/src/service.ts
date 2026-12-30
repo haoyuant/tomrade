@@ -755,17 +755,24 @@ export class Storage extends Service implements StorageReader {
   private refuseOff(projectId: string, there: ProjectState | null = null): void {
     const db = this.db(projectId);
     const list = (sql: string) => (db.prepare(sql).all() as { name: string }[]).map((r) => r.name);
-    const off = union(Object.keys(this.hub.catalog.declared()), list("SELECT namespace AS name FROM plugin_migrations")).filter((ns) => !this.loaded(ns));
+    const seen = union(Object.keys(this.hub.catalog.declared()), list("SELECT namespace AS name FROM plugin_migrations"));
+    const off = seen.filter((ns) => !this.loaded(ns));
     if (!off.length) return;
     const tables = list("SELECT name FROM sqlite_master WHERE type = 'table'");
     const shared = [this.lastShared(projectId, this.mustEntry(projectId).dir), there];
+    const named = (ns: string, table: string) => table.startsWith(`plugin_${ns}_`);
     const holds = (ns: string) => {
       const declared = this.declared(ns);
-      const own = tables.filter((table) => (declared ? [...declared.ticked, ...declared.always].includes(table) : table.startsWith(`plugin_${ns}_`)));
+      const own = tables.filter((table) => (declared ? [...declared.ticked, ...declared.always].includes(table) : named(ns, table) && !seen.some((other) => other.startsWith(`${ns}_`) && named(other, table))));
       return own.some((table) => db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get()) || shared.some((state) => Object.values(state?.plugins?.[ns] ?? {}).some((rows) => rows.length));
     };
     const what = off.find(holds);
     if (what) throw new Error(STORAGE_WORDS(localeOf(this.home))("pluginOff", { what }));
+  }
+
+  /** What was asked about a folder says nothing of the one the project moved to meanwhile. */
+  private refuseMoved(projectId: string, dir: string): void {
+    if (this.mustEntry(projectId).dir !== dir) throw new Error(STORAGE_WORDS(localeOf(this.home))("folderChanged"));
   }
 
   private loaded(namespace: string): boolean {
@@ -951,9 +958,12 @@ export class Storage extends Service implements StorageReader {
     const { dir } = entry;
     if (!dir) throw new HubUnconfiguredError();
     if ((await this.git(dir).origin(true)) !== "dedicated") throw new SharedCheckoutError(dir);
-    this.refuseOff(projectId);
-    await this.git(dir).mark(projectId, await this.urlOf(entry.remote));
-    this.hub.catalog.patchProject(projectId, { git: "dedicated", ...this.settledAt(this.mustEntry(projectId), "dedicated", true) });
+    await this.inTurn(projectId, async () => {
+      this.refuseMoved(projectId, dir);
+      this.refuseOff(projectId);
+      await this.git(dir).mark(projectId, await this.urlOf(this.mustEntry(projectId).remote));
+      this.hub.catalog.patchProject(projectId, { git: "dedicated", ...this.settledAt(this.mustEntry(projectId), "dedicated", true) });
+    });
     this.pushFailed.delete(projectId);
     this.scheduleHubWrite();
     await this.publish(projectId, "claim");
@@ -1413,7 +1423,7 @@ export class Storage extends Service implements StorageReader {
     const probe = await this.askRemote(entry.dir!, remote.branch, "act", recorder);
     if (probe === "offline") return false; // the commit waits
     if (probe === "absent" && (await g.tip(remote.branch))) {
-      // The repository there was taken away and made again: who can read it is asked before what the last one had goes to it.
+      // The repository there was taken away and made again, empty: who can read it is asked before what the last one had goes to it.
       if (!(await this.checkVisibility(projectId, true))) return false;
       await g.forgetTips();
       this.schedule(projectId);
@@ -1434,7 +1444,7 @@ export class Storage extends Service implements StorageReader {
     const clear = probe === "exists" && !base ? "stale" : await this.clearToPush(projectId, g, base, summary);
     if (clear === "no" || (clear === "stale" && again)) return false;
     recorder?.step("pushing");
-    const pushed = clear === "yes" ? await g.push(remote.branch, base, recorder?.stderr) : null;
+    const pushed = clear === "stale" ? null : await g.push(remote.branch, { ...clear, base }, recorder?.stderr);
     if (!pushed || (!pushed.ok && pushed.stale && !again)) {
       this.remoteAsks.delete(`${entry.dir}\0${remote.branch}`);
       return this.pushDedicated(projectId, this.mustEntry(projectId), summary, true);
@@ -1448,10 +1458,10 @@ export class Storage extends Service implements StorageReader {
   }
 
   /**
-   * What stands against a push to a remote whose tip is `base`: `past`, versions of what no longer travels that it never
+   * What stands against a push of `head` to a remote whose tip is `base`: `past`, versions of what no longer travels that it never
    * had; `unsaid`, a plugin of this machine that has yet to say whether a public one may have what it lacks.
    */
-  private async against(projectId: string, g: GitFolder, base: string | null): Promise<{ past: boolean; unsaid: string | null }> {
+  private async against(projectId: string, g: GitFolder, head: string, base: string | null): Promise<{ past: boolean; unsaid: string | null }> {
     const entry = this.mustEntry(projectId);
     const travels = this.allowedExports(entry.exports, entry.visibility);
     const partsOf = (file: string) => [path.posix.basename(path.posix.dirname(file)), path.posix.basename(file, ".jsonl")] as const;
@@ -1461,27 +1471,29 @@ export class Storage extends Service implements StorageReader {
       const declared = this.declared(ns);
       return declared ? declared.always.includes(table) || travels.includes(ns) : entry.ticks[ns]?.on !== false;
     };
-    const files = await g.unsent(`${ARTIFACT_DIR}/plugins`, base, (file) => !goes(file) || unsaid(partsOf(file)[0]));
+    const files = await g.unsent(`${ARTIFACT_DIR}/plugins`, head, base, (file) => !goes(file) || unsaid(partsOf(file)[0]));
     return { past: files.some((f) => !f.now && !goes(f.file)), unsaid: files.map((f) => partsOf(f.file)[0]).find(unsaid) ?? null };
   }
 
-  /** Whether HEAD may be pushed to a remote whose tip is `base`. What was committed before it was unticked, and never pushed, goes out of Tomrade's own commits here. */
-  private async clearToPush(projectId: string, g: GitFolder, base: string | null, summary: string): Promise<"yes" | "no" | "stale"> {
+  /** The commit that may be pushed to a remote whose tip is `base`, if any. What was committed before it was unticked, and never pushed, goes out of Tomrade's own commits here. */
+  private async clearToPush(projectId: string, g: GitFolder, base: string | null, summary: string): Promise<{ head: string } | "no" | "stale"> {
+    let head: string | null = await g.head();
     // Fetched since the merge: one commit on that tip would take back what it brought.
-    if (base && !(await g.follows(base))) return "stale";
-    const { past, unsaid } = await this.against(projectId, g, base);
-    const words = STORAGE_WORDS(localeOf(this.home));
-    const detail = unsaid ? words("pluginUnsaid", { what: unsaid }) : past && !(await g.squash(summary, COMMIT_PREFIX, base)) ? words("unpushedHistory") : null;
-    if (detail) {
+    if (base && !(await g.follows(base, head))) return "stale";
+    const { past, unsaid } = await this.against(projectId, g, head, base);
+    if (past && !unsaid) head = await g.squash(summary, COMMIT_PREFIX, head, base);
+    if (unsaid || !head) {
+      const words = STORAGE_WORDS(localeOf(this.home));
+      const detail = unsaid ? words("pluginUnsaid", { what: unsaid }) : words("unpushedHistory");
       this.pushFailed.set(projectId, { state: "error", detail });
       this.notify(projectId);
       return "no";
     }
     // Unticked since this was committed: the publish that follows it pushes.
     const listed = this.listed(this.mustEntry(projectId));
-    const manifest = JSON.parse((await g.show("HEAD", `${ARTIFACT_DIR}/${MANIFEST}`)) ?? "{}") as ProjectManifest;
+    const manifest = JSON.parse((await g.show(head, `${ARTIFACT_DIR}/${MANIFEST}`)) ?? "{}") as ProjectManifest;
     if (!listOf(manifest).every((ns) => listed.includes(ns))) return "no";
-    return (await this.sameOrigin(projectId)) ? "yes" : "no";
+    return (await this.sameOrigin(projectId)) ? { head } : "no";
   }
 
   /** Whether origin still is the remote the push was judged for: a person's git may have pointed it elsewhere meanwhile. */
@@ -1517,12 +1529,17 @@ export class Storage extends Service implements StorageReader {
     if (counts?.behind) return false; // the next launch merges first
     this.pushFailed.delete(projectId);
     const base = await g.tip(remote.branch);
+    let head = await g.head();
     if (!base) {
       // Whether the remote has something is not known here, so its own commits are not made one either.
-      const { past, unsaid } = await this.against(projectId, g, null);
+      const { past, unsaid } = await this.against(projectId, g, head, null);
       if (past || unsaid || !(await this.sameOrigin(projectId))) return false;
-    } else if ((await this.clearToPush(projectId, g, base, summary)) !== "yes") return false;
-    return this.pushLanded(projectId, entry.dir!, remote.branch, await g.push(remote.branch, base));
+    } else {
+      const clear = await this.clearToPush(projectId, g, base, summary);
+      if (typeof clear === "string") return false;
+      head = clear.head;
+    }
+    return this.pushLanded(projectId, entry.dir!, remote.branch, await g.push(remote.branch, { head, base }));
   }
 
   private async remoteOf(entry: CatalogProject): Promise<{ url: string; branch: string } | null> {
@@ -2170,9 +2187,12 @@ export class Storage extends Service implements StorageReader {
     const g = this.git(dir);
     const found = await this.detectOrigin(dir, true);
     if (found === "none") {
-      await g.init(target.branch);
-      await g.mark(projectId, null);
-      this.hub.catalog.patchProject(projectId, { git: "dedicated" });
+      await this.inTurn(projectId, async () => {
+        this.refuseMoved(projectId, dir);
+        await g.init(target.branch);
+        await g.mark(projectId, null);
+        this.hub.catalog.patchProject(projectId, { git: "dedicated" });
+      });
     } else {
       const { origin, project } = await g.ownership();
       const own = await this.ownBy(entry, dir);
@@ -2191,6 +2211,7 @@ export class Storage extends Service implements StorageReader {
     const visibility = await this.askVisibility(projectId, remote);
     // In its turn: a push under way goes where it was judged for, and the next one knows who can read this remote.
     await this.inTurn(projectId, async () => {
+      this.refuseMoved(projectId, dir);
       this.refuseOff(projectId);
       await g.setRemote(target.url);
       await this.forgetAsks(dir, g);
@@ -2352,6 +2373,8 @@ export class Storage extends Service implements StorageReader {
       // What does not travel from here is nowhere else: it outlives the cache, less the rows the folder gave.
       const { exports: travels } = this.mustEntry(projectId);
       const published = this.loadPublished(projectId)?.plugins ?? {};
+      // It may have gone off while the above was written; from here to the end nothing waits.
+      this.refuseOff(projectId);
       this.unwatch(projectId);
       const pool = this.ctx.db as Db;
       const registrations = pool.registrations("project");

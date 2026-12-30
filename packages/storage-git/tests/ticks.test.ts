@@ -549,6 +549,24 @@ describe("a rebuild", () => {
     expect(a.said()).toEqual(["a1", "a2"]);
   });
 
+  it("does not lose what a plugin kept here when that goes off while the folder is written", async () => {
+    const a = await owner();
+    await a.tick("notes");
+    a.say("a2");
+    a.ticket("Something to write");
+    const storage = a.storage as unknown as { writeOut(...args: unknown[]): Promise<boolean> };
+    const write = storage.writeOut.bind(a.storage);
+    storage.writeOut = async (...args) => {
+      const wrote = await write(...args);
+      await a.unload(talkPlugin);
+      return wrote;
+    };
+    await expect(a.storage.rebuild(a.id)).rejects.toThrow(/talk/);
+    storage.writeOut = write;
+    await a.load(talkPlugin);
+    expect(a.said()).toEqual(["a1", "a2"]);
+  });
+
   it("goes on watching the folder when it waits, and does not wait for a plugin with nothing here", async () => {
     const bag = await boot("owner");
     const b = bag.on(bag.project.id);
@@ -940,6 +958,51 @@ describe("commits never pushed", () => {
     expect((await a.tick("notes", "talk")).exports).toEqual(["notes"]);
   });
 
+  it("go on to a branch the project was not cloned from, and what others put there comes in", async () => {
+    const a = await owner();
+    const [first, next] = [bareRemote(), bareRemote()];
+    await bind(a, first);
+    const b = await mate(first);
+    await b.storage.bind(b.id, "git", { remote: next, branch: "trunk" });
+    const c = await boot("third");
+    const there = c.on(await c.ctx.storage.attachRemote("git", { remote: next, branch: "trunk" }));
+    b.ticket("Made after the first push");
+    await b.sync();
+    expect(git(["show", `trunk:${ARTIFACT_DIR}/state/items.jsonl`], next)).toContain("Made after the first push");
+    await there.sync();
+    there.ticket("From the third");
+    await there.sync();
+    await b.sync();
+    expect(b.items.list({ projectId: b.id }).map((i) => i.title)).toContain("From the third");
+    b.ticket("Made just before quitting");
+    await b.storage.flushAll();
+    expect(git(["show", `trunk:${ARTIFACT_DIR}/state/items.jsonl`], next)).toContain("Made just before quitting");
+  }, spawnBudget(20_000));
+
+  it("are those that were judged, whatever is committed or undone in the folder meanwhile", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const storage = a.storage as unknown as { sameOrigin(...args: unknown[]): Promise<boolean> };
+    const same = storage.sameOrigin.bind(a.storage);
+    const meanwhile = async (act: () => void) => {
+      storage.sameOrigin = async (...args) => (act(), same(...args));
+      a.ticket("Another");
+      await a.storage.publish(a.id);
+      storage.sameOrigin = same;
+    };
+    await meanwhile(() => {
+      fs.writeFileSync(path.join(a.dir(), "mine.md"), "unjudged");
+      git(["add", "mine.md"], a.dir());
+      git(["commit", "-q", "-m", "My own"], a.dir());
+    });
+    expect(git(["log", "--format=%s"], remote)).not.toContain("My own");
+    await a.sync();
+    const tip = git(["rev-parse", "main"], remote);
+    await meanwhile(() => git(["reset", "-q", "--soft", "HEAD~2"], a.dir()));
+    expect(git(["merge-base", "--is-ancestor", tip, "main"], remote)).toBe("");
+  }, spawnBudget(20_000));
+
   describe("where the remote was taken away and made again, for anyone to read", () => {
     async function remade() {
       const a = await owner();
@@ -1004,17 +1067,50 @@ it("a list that is no list is taken for an empty one", async () => {
   expect(Array.isArray(manifestOf(a.dir()).exports)).toBe(true);
 });
 
+it.each(["bind", "claim"] as const)("a %s that waited while the project moved to somebody's code changes nothing there", async (what) => {
+  const a = await owner();
+  const from = a.dir();
+  const code = checkout();
+  if (what === "claim") git(["init", "-b", "main", "."], from);
+  host.visibility = "private";
+  const storage = a.storage as unknown as { inTurn(...args: unknown[]): Promise<unknown> };
+  const inTurn = storage.inTurn.bind(a.storage);
+  storage.inTurn = async (...args) => {
+    storage.inTurn = inTurn;
+    await a.storage.setFolder(a.id, code);
+    return inTurn(...args);
+  };
+  await expect(what === "bind" ? a.storage.bind(a.id, "hosted", { remote: bareRemote(), branch: "main" }) : a.storage.claim(a.id)).rejects.toThrow(/moved/);
+  expect(a.storage.entry(a.id)).toMatchObject({ dir: code, git: "shared", remote: null });
+});
+
+it("a plugin that is off is not taken to have the data of one whose name begins like its own", async () => {
+  const a = await owner();
+  const longer = table("talk_more", "plugin_talk_more_lines", false);
+  await a.load(longer);
+  a.ctx.db.for(a.id).prepare("INSERT INTO plugin_talk_more_lines (id, project_id, body) VALUES ('m1', ?, 'm1')").run(a.id);
+  a.ctx.db.for(a.id).prepare("DELETE FROM plugin_talk_lines").run();
+  await a.storage.publish(a.id);
+  await a.unload(talkPlugin);
+  delete (a.ctx.hub.catalog as unknown as { data: { declared: Record<string, unknown> } }).data.declared.talk;
+  const next = tmp("next");
+  await a.storage.setFolder(a.id, next);
+  expect(a.dir()).toBe(next);
+});
+
 it("a folder's files with names no plugin has are left out, and do not stop it syncing", async () => {
   const a = await owner();
-  const stray = path.join(a.dir(), ARTIFACT_DIR, "plugins", "no-name", "rows.jsonl");
   const state = readArtifact(a.dir())!;
-  fs.mkdirSync(path.dirname(stray));
-  fs.writeFileSync(stray, "{}\n");
-  state.plugins["no-name"] = { rows: [{}] };
+  for (const ns of ["no-name", path.join("deep", "notes")]) {
+    fs.mkdirSync(path.join(a.dir(), ARTIFACT_DIR, "plugins", ns), { recursive: true });
+    fs.writeFileSync(path.join(a.dir(), ARTIFACT_DIR, "plugins", ns, "plugin_notes_pages.jsonl"), "{}\n");
+    state.plugins[ns] = { plugin_notes_pages: [{}] };
+  }
   state.manifest.snapshot!.digest = digestState(state);
   fs.writeFileSync(path.join(a.dir(), ARTIFACT_DIR, "project.json"), JSON.stringify(state.manifest));
   await a.storage.refresh(a.id);
   expect(a.storage.loadPublished(a.id)).not.toBeNull();
+  expect(a.noted()).toEqual(["p1"]);
   a.ticket("Goes on");
   await a.storage.publish(a.id);
   expect((await a.storage.statusFor(a.id)).state).toBe("synced");
