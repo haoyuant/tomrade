@@ -45,6 +45,9 @@ const consumedBy = (message: SDKMessage): string[] | null => {
   return stamped.user_message_uuids ?? (stamped.user_message_uuid ? [stamped.user_message_uuid] : null);
 };
 
+/** The CLI ran this turn for itself, on what became of a background task: it answers no message. */
+const ownTurn = (message: SDKMessage): boolean => message.type === "result" && message.origin?.kind === "task-notification" && !consumedBy(message)?.length;
+
 export class ClaudeRuntime implements Runtime {
   token: string;
   cwd: string;
@@ -120,6 +123,9 @@ export class ClaudeRuntime implements Runtime {
       const consumed = new Set<string>();
       const promptId = randomUUID();
       let started = false;
+      // The CLI answers the prompt; until then a turn may be its own, which it runs first when a resumed session left a background task behind.
+      let taken = false;
+      let own = false;
       // A steer cut the CLI's turn short, which can then end as an error: that is not the run's end.
       let cutting = false;
       let over = false;
@@ -164,6 +170,12 @@ export class ClaudeRuntime implements Runtime {
       turn.onAbort(() => {
         calm();
         // A plain interrupt leaves queued messages to run afterwards; ending the process drops them (the session resumes next turn).
+        if (own) {
+          // Closing alone gives the CLI two seconds more, in which it would take up the prompt; the SDK's types leave `cancelQueued` out.
+          interruptTimer ??= setTimeout(() => this.close(), 3000).unref();
+          void (this.query as { interrupt(opts: { cancelQueued: boolean }): Promise<unknown> } | undefined)?.interrupt({ cancelQueued: true }).catch(() => {}).then(() => this.close());
+          return;
+        }
         if (waiting().length) { this.close(); return; }
         // A protocol interrupt is scoped to this turn. Kill only on timeout.
         void this.query?.interrupt().catch(() => this.close());
@@ -171,7 +183,9 @@ export class ClaudeRuntime implements Runtime {
       });
       this.onFailure = (error) => finish(turn.failed(String(error), { error }));
       this.onMessage = (message) => {
-        if (!started && message.type !== "result" && (consumedBy(message)?.includes(promptId) || message.type === "stream_event" || message.type === "assistant")) {
+        if (consumedBy(message)?.includes(promptId)) { taken = true; own = false; }
+        else if (!taken && !started && message.type === "system" && message.subtype === "task_notification") own = true;
+        if (!started && message.type !== "result" && (taken || (!own && (message.type === "stream_event" || message.type === "assistant")))) {
           started = true;
           io.steerTo?.(forward);
         }
@@ -253,6 +267,8 @@ export class ClaudeRuntime implements Runtime {
           // an older CLI does not say what it read: nothing is waited for
           for (const uuid of answered ?? steers.keys()) consumed.add(uuid);
           place([...unplaced].filter((uuid) => consumed.has(uuid)));
+          // the prompt is still to come: ending here would leave the agent answering it unheard
+          if (!taken && !turn.cancelled && (ownTurn(message) || answered?.length)) { own = false; return; }
           // the steer runs as the CLI's next turn, still part of this one
           if ((!message.is_error || cutting) && !turn.cancelled && waiting().length) { cutting = false; return; }
           over = true;
