@@ -3,7 +3,7 @@
 import type {} from "cordis";
 import type { Context } from "cordis";
 import { z } from "zod";
-import type {} from "@tomradex/github";
+import { GitHubError } from "@tomradex/github";
 import type {} from "@tomradex/storage";
 import { createRemoteProvider } from "@tomradex/storage-git";
 
@@ -58,6 +58,20 @@ export const storageGithub = {
             const existing = await api.exists(c.owner, c.repo);
             if (existing) return;
             await api.create(c.owner, c.repo);
+          },
+
+          exists: async (c) => !!(await ctx.github.token()) && (await api.exists(c.owner, c.repo)) !== null,
+
+          async create(c) {
+            if (await api.exists(c.owner, c.repo)) return false;
+            try {
+              await api.create(c.owner, c.repo);
+              return true;
+            } catch (error) {
+              // Made by someone else since the question above.
+              if (error instanceof GitHubError && error.status === 422 && (await api.exists(c.owner, c.repo))) return false;
+              throw error;
+            }
           },
 
           visibility: (c) => api.visibility(c.owner, c.repo),

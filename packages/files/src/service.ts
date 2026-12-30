@@ -1125,6 +1125,7 @@ export class Files extends Service implements FilesReader {
       }
       throw error;
     }
+    await this.ctx.storage.setLocalOnly(projectId, "files", false);
     // The row travels in the project's folder; write it now rather than at the next backlog change.
     void this.ctx.storage.publish(projectId, "files").catch((error) => this.warn(projectId, error));
     return this.sync(projectId);

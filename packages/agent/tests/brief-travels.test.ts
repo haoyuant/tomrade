@@ -703,7 +703,26 @@ describe("no brief is lost", () => {
     await a.storage.rebuild(a.id);
     expect(a.brief()).toBe("Shop: not written yet.");
   });
+
+  it("by rebuilding the cache, when only the conversations are ticked by hand", async () => {
+    const a = await owner();
+    await a.tick("brief", "agent");
+    a.store.setBrief(a.id, "Shop: not written yet either.");
+    await a.storage.rebuild(a.id);
+    expect(a.brief()).toBe("Shop: not written yet either.");
+    expect(await a.ticked()).toEqual(["agent", "brief"]);
+  });
 });
+
+it("a folder's history is only worth a word for the brief once that was unticked", async () => {
+  const a = await owner();
+  await a.storage.publish(a.id);
+  await bind(a, bareRemote());
+  await a.storage.unbind(a.id);
+  expect((await a.storage.setupCheck(a.id)).heldPrivate).toBe(false);
+  await a.tick();
+  expect((await a.storage.setupCheck(a.id)).heldPrivate).toBe(true);
+}, spawnBudget(20_000));
 
 it("a manifest an earlier Tomrade goes on listing the brief in is not written again for that", async () => {
   const a = await owner();

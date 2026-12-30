@@ -171,6 +171,36 @@ describe("the GitHub provider", () => {
     expect(await api.exists("me", "gone")).toBeNull();
   });
 
+  it("tells whether a repository is already there, and never says so without an account", async () => {
+    const routes = { "GET /repos/me/taken": { body: { full_name: "me/taken", private: true } } };
+    const { storage } = await machine("ghp_test");
+    stubGitHub(routes);
+    expect(await storage.exists("github", { owner: "me", repo: "taken", branch: "main" })).toBe(true);
+    expect(await storage.exists("github", { owner: "me", repo: "free", branch: "main" })).toBe(false);
+    const signedOut = await machine();
+    const calls = stubGitHub(routes);
+    expect(await signedOut.storage.exists("github", { owner: "me", repo: "taken", branch: "main" })).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("makes a repository that is not there, and leaves alone one that is, also when it appeared in between", async () => {
+    const routes: Record<string, { status?: number; body?: unknown }> = {
+      "GET /user": { body: { login: "me" } },
+      "GET /repos/me/taken": { body: { full_name: "me/taken", private: true } },
+      "POST /user/repos": { body: { full_name: "me/free", private: true } }
+    };
+    const { storage } = await machine("ghp_test");
+    const calls = stubGitHub(routes);
+    const at = (repo: string) => ({ owner: "me", repo, branch: "main" });
+    expect(await storage.create("github", at("taken"))).toBe(false);
+    expect(JSON.stringify(calls)).not.toContain("POST");
+    expect(await storage.create("github", at("free"))).toBe(true);
+    expect(JSON.stringify(calls)).toContain("POST");
+    routes["POST /user/repos"] = { status: 422, body: { message: "name already exists on this account" } };
+    // Refused for a name this account cannot see: said as it is, never taken for made.
+    await expect(storage.create("github", at("hidden"))).rejects.toThrow();
+  });
+
   it("tells who can read a repository, with access to it and without", async () => {
     // The token reaches only me/*; anyone may read a public repository.
     const repos: Record<string, boolean> = { "me/secret": true, "me/open": false, "acme/elsewhere": false, "acme/hidden": true };

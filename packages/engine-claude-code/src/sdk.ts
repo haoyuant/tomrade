@@ -45,6 +45,22 @@ const consumedBy = (message: SDKMessage): string[] | null => {
   return stamped.user_message_uuids ?? (stamped.user_message_uuid ? [stamped.user_message_uuid] : null);
 };
 
+/** The CLI ran this turn for itself, on what became of a background task: it answers no message. */
+const ownTurn = (message: SDKMessage): boolean => message.type === "result" && message.origin?.kind === "task-notification" && !consumedBy(message)?.length;
+
+/** Background work that lasts as long as the session, done or not: it keeps no process alive. */
+const LASTING_TASKS = new Set(["in_process_teammate"]);
+
+/** How long after its last background task the CLI may take to begin its turn about it. */
+const OWN_TURN_MS = 30_000;
+/** How long a tool waits for a run to hear its turn, well within the time the CLI gives a hook: past that it would run the tool. */
+const HEARD_MS = 5 * 60_000;
+const HOOK_SECONDS = 15 * 60;
+
+/** The CLI's turn begins: no other message comes between turns with work of its own to show. */
+const opensTurn = (message: SDKMessage): boolean =>
+  (message.type === "system" && message.subtype === "init") || ((message.type === "stream_event" || message.type === "assistant") && !message.parent_tool_use_id);
+
 export class ClaudeRuntime implements Runtime {
   token: string;
   cwd: string;
@@ -65,7 +81,23 @@ export class ClaudeRuntime implements Runtime {
   private activeIO?: TurnIO;
   /** The mode the session works under, as last set or reported. */
   private mode?: ClaudeCodeOptions["codePermissionMode"];
+  /** The mode the session was last asked to work under; undefined is the user's own settings. */
+  private askedMode?: ClaudeCodeOptions["codePermissionMode"];
+  private openedMode?: ClaudeCodeOptions["codePermissionMode"];
   private asks = new OpenAsks();
+  /** The background tasks alive in this process. */
+  private tasks = new Set<string>();
+  /** Runs once the last task is over, until the CLI's own turn about it begins. */
+  private due?: NodeJS.Timeout;
+  /** What the CLI said of tasks that ended while no turn was on. */
+  private outcomes: string[] = [];
+  /** A turn the CLI began by itself between two of ours, kept until a turn listens. */
+  private unheard: SDKMessage[] | null = null;
+  private onHeard: (() => void)[] = [];
+  private goesOn?: TurnIO["goesOn"];
+  rested?: () => void;
+  /** Whether this CLI names the messages a turn answers; unknown until it has answered one. */
+  private stamps?: boolean;
   private stderr = "";
   private keepStderr = (data: string) => { this.stderr = (this.stderr + data).slice(-STDERR_CAP); };
   private kit;
@@ -76,9 +108,29 @@ export class ClaudeRuntime implements Runtime {
     this.kit = KIT_WORDS(engineLocale(ctx));
   }
 
+  get working(): boolean { return this.alive && (this.tasks.size > 0 || !!this.due || !!this.unheard); }
+  get strayed(): boolean { return this.askedMode !== this.openedMode; }
+
+  follow(mode: string): void {
+    const next = mode === "local" ? undefined : ClaudeCodeOptions.shape.codePermissionMode.safeParse(mode).data;
+    if (this.busy || !this.alive || !this.query || next === this.askedMode) return;
+    // a running session cannot reread the user's own settings
+    if (!next) return this.close();
+    this.mode = this.askedMode = next;
+    void this.query.setPermissionMode(next).catch(() => this.close());
+  }
+
+  /** Whoever waited for a turn to listen goes on: one does, or the process ends. */
+  private heard(): void {
+    this.unheard = null;
+    for (const done of this.onHeard.splice(0)) done();
+  }
+
   close(): void {
     if (!this.alive) return;
     this.alive = false;
+    clearTimeout(this.due);
+    this.heard();
     this.queue.close();
     this.query?.close();
     this.onFailure?.(new Error(this.kit("runtimeClosed", { name: "Claude" })));
@@ -86,12 +138,13 @@ export class ClaudeRuntime implements Runtime {
 
   async turn(input: TurnInput, io: TurnIO, warm: boolean): Promise<TurnResult> {
     this.activeIO = io;
+    this.goesOn = io.goesOn;
     const options = ClaudeCodeOptions.parse(input.options ?? {});
     if (input.permissionMode) options.codePermissionMode = input.permissionMode === "local" ? undefined : ClaudeCodeOptions.shape.codePermissionMode.parse(input.permissionMode);
     const start = performance.now();
     const metrics: TurnMetrics = { transport: "sdk", runtime: warm ? "warm" : "cold", compactions: 0, toolCalls: 0 };
     let interruptTimer: NodeJS.Timeout | undefined;
-    return runTurn(io, {
+    const result = await runTurn(io, {
       ctx: this.ctx, token: this.token, input, metrics,
       result: (stop, error, details) => ({ stop, ...(error ? { error } : {}), ...(details ? { details } : {}), resume: this.session, metrics }),
       resume: () => this.session,
@@ -120,6 +173,10 @@ export class ClaudeRuntime implements Runtime {
       const consumed = new Set<string>();
       const promptId = randomUUID();
       let started = false;
+      // The CLI is known to answer the prompt; until then a turn may be its own, which it runs first when a resumed session left a background task behind.
+      let taken = !!input.onward;
+      let noticed = false;
+      let withdrawn = false;
       // A steer cut the CLI's turn short, which can then end as an error: that is not the run's end.
       let cutting = false;
       let over = false;
@@ -132,7 +189,7 @@ export class ClaudeRuntime implements Runtime {
         const next = mode === "local" ? undefined : ClaudeCodeOptions.shape.codePermissionMode.safeParse(mode).data;
         if (!next || !this.query || over || !this.alive) return false;
         await this.query.setPermissionMode(next);
-        this.mode = next;
+        this.mode = this.askedMode = next;
         this.asks.settle();
         return true;
       });
@@ -164,14 +221,24 @@ export class ClaudeRuntime implements Runtime {
       turn.onAbort(() => {
         calm();
         // A plain interrupt leaves queued messages to run afterwards; ending the process drops them (the session resumes next turn).
-        if (waiting().length) { this.close(); return; }
+        if (waiting().length || (!taken && this.stamps !== false)) {
+          // Closing alone gives the CLI two seconds more, in which it would take them up; the SDK's types leave `cancelQueued` out.
+          withdrawn = true;
+          interruptTimer ??= setTimeout(() => this.close(), 3000).unref();
+          void (this.query as { interrupt(opts: { cancelQueued: boolean }): Promise<unknown> } | undefined)?.interrupt({ cancelQueued: true }).catch(() => {}).then(() => this.close());
+          return;
+        }
         // A protocol interrupt is scoped to this turn. Kill only on timeout.
         void this.query?.interrupt().catch(() => this.close());
         interruptTimer ??= setTimeout(() => this.close(), 3000).unref();
       });
       this.onFailure = (error) => finish(turn.failed(String(error), { error }));
       this.onMessage = (message) => {
-        if (!started && message.type !== "result" && (consumedBy(message)?.includes(promptId) || message.type === "stream_event" || message.type === "assistant")) {
+        if (consumedBy(message)?.length || ownTurn(message)) this.stamps = true;
+        else if (message.type === "result") this.stamps ??= false;
+        if (consumedBy(message)?.includes(promptId)) taken = true;
+        else if (message.type === "system" && message.subtype === "task_notification") noticed = true;
+        if (!started && message.type !== "result" && (taken || (!this.stamps && !noticed && (message.type === "stream_event" || message.type === "assistant")))) {
           started = true;
           io.steerTo?.(forward);
         }
@@ -251,11 +318,15 @@ export class ClaudeRuntime implements Runtime {
           io.progress(usage);
           const answered = consumedBy(message);
           // an older CLI does not say what it read: nothing is waited for
-          for (const uuid of answered ?? steers.keys()) consumed.add(uuid);
+          for (const uuid of answered ?? (ownTurn(message) ? [] : steers.keys())) consumed.add(uuid);
           place([...unplaced].filter((uuid) => consumed.has(uuid)));
+          // the prompt is still to come: ending here would leave the agent answering it unheard
+          if (!taken && !turn.cancelled && (ownTurn(message) || answered?.length)) { limit = null; return; }
           // the steer runs as the CLI's next turn, still part of this one
           if ((!message.is_error || cutting) && !turn.cancelled && waiting().length) { cutting = false; return; }
           over = true;
+          // the CLI's next turn can be right behind, before this one is cleaned up: it is not this one's
+          this.onMessage = undefined;
           calm();
           const budget = message.subtype === "error_max_turns" || message.subtype === "error_max_budget_usd";
           const error = message.subtype === "success" ? (message.is_error ? message.result || undefined : undefined) : message.errors.join("\n");
@@ -266,6 +337,8 @@ export class ClaudeRuntime implements Runtime {
             ...(io.resume && message.is_error && message.num_turns === 0 && lostConversation(error) ? { lostSession: true } : {}),
             ...(message.is_error && !turn.cancelled ? { details: turn.details({ result: message }) } : {}),
             ...(limited ? { limit: { until: limited.until ?? resetTime(limited.text ?? error) } } : {}) });
+          // at once: the next message must not find a process about to close
+          if (withdrawn) this.close();
         }
       };
       if (!this.query) {
@@ -298,7 +371,15 @@ export class ClaudeRuntime implements Runtime {
           // as well; retain the wildcard for tools registered after startup.
           allowedTools: ["mcp__tomrade__*", ...this.ctx.tools.served("run").map((tool) => `mcp__tomrade__${tool.name}`), ...options.allowTools],
           hooks: {
-            PreToolUse: [{ hooks: [async (hookInput) => {
+            PreToolUse: [{ timeout: HOOK_SECONDS, hooks: [async (hookInput) => {
+              // Tomrade's tools and the person's permission belong to a run: a tool waits for the one that is to hear it,
+              // past an earlier turn's run when its own turn is kept behind that.
+              while (this.unheard) {
+                const late = setTimeout(() => this.close(), HEARD_MS).unref();
+                await new Promise<void>((resolve) => { this.onHeard.push(resolve); });
+                clearTimeout(late);
+                if (!this.alive) return { continue: false, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "The conversation was stopped" } };
+              }
               const tool = (hookInput as { tool_name?: string }).tool_name ?? "";
               // Native tools follow codePermissionMode and the user's rules.
               if (!tool.startsWith("mcp__tomrade__")) return { continue: true };
@@ -322,12 +403,24 @@ export class ClaudeRuntime implements Runtime {
           maxBudgetUsd: options.maxBudgetUsd
         };
         this.query = query({ prompt: this.queue, options: sdkOptions });
-        this.mode = options.codePermissionMode;
+        this.mode = this.askedMode = this.openedMode = options.codePermissionMode;
         this.fresh = !io.resume;
         this.indexDigest = input.filesIndex?.digest ?? null;
         void this.consume();
       }
       metrics.readyMs ??= warm ? 0 : undefined;
+      if (input.onward && this.askedMode !== options.codePermissionMode) {
+        // The mode was changed since: the session cannot reread the user's own settings, so it ends rather than go on under the old one.
+        if (!options.codePermissionMode) { this.close(); return done; }
+        await this.query.setPermissionMode(options.codePermissionMode);
+        this.mode = this.askedMode = options.codePermissionMode;
+      }
+      const missed = this.unheard ?? [];
+      this.outcomes = [];
+      this.heard();
+      // one after this turn's result begins the CLI's next turn, and is kept again
+      for (const message of missed) this.pass(message);
+      if (input.onward) return done;
       const stale = !!input.filesIndex && !!this.indexDigest && input.filesIndex.digest !== this.indexDigest;
       const prompt = turnPrompt(input, io, { staleIndex: stale });
       // the first message of a session started without resume carries the thread's conversation so far
@@ -338,19 +431,61 @@ export class ClaudeRuntime implements Runtime {
         : lead;
       // with a uuid of its own, so the CLI says on each result which messages that turn answered
       this.queue.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: this.session ?? "", uuid: promptId });
-      const result = await done;
-      // The SDK's maxBudgetUsd is query-wide. Reopen budgeted sessions on the
-      // next turn to preserve Tomrade's existing per-run budget exactly.
-      if (options.maxBudgetUsd || result.stop === "error" || result.stop === "budget") this.close();
-      return result;
+      return done;
     });
+    return this.settle(result, options);
+  }
+
+  private settle(result: TurnResult, options: ClaudeCodeOptions): TurnResult {
+    // The SDK's maxBudgetUsd is query-wide. Reopen budgeted sessions on the
+    // next turn to preserve Tomrade's existing per-run budget exactly.
+    // A stop means the work, so what the agent left in the background ends too.
+    if (options.maxBudgetUsd || result.stop === "error" || result.stop === "budget" || (result.stop === "cancelled" && this.working)) this.close();
+    return result;
+  }
+
+  /** What is known of the process whether or not a turn is on. */
+  private track(message: SDKMessage): void {
+    if (message.type !== "system" || message.subtype !== "background_tasks_changed") return;
+    const before = this.tasks.size;
+    this.tasks = new Set(message.tasks.filter((task) => !task.ambient && !LASTING_TASKS.has(task.task_type)).map((task) => task.task_id));
+    if (!before || this.tasks.size) return;
+    clearTimeout(this.due);
+    this.due = setTimeout(() => this.settled(), OWN_TURN_MS).unref();
+  }
+
+  private settled(): void {
+    clearTimeout(this.due);
+    this.due = undefined;
+    if (!this.working) this.rested?.();
+  }
+
+  private pass(message: SDKMessage): void {
+    // kept ones go first, also while a turn that is to hear them gets ready
+    if (this.unheard) this.unheard.push(message);
+    else if (this.onMessage) this.onMessage(message);
+    else if (!this.alive) return;
+    else if (opensTurn(message)) this.onOwn(message);
+    else if (message.type === "system" && message.subtype === "task_notification" && !message.ambient && !message.skip_transcript) this.outcomes.push(message.summary);
+  }
+
+  /** The CLI took up what became of a background task with no turn of ours on: its words are kept until a run hears them. */
+  private onOwn(first: SDKMessage): void {
+    const kept = this.unheard = [first];
+    const what = this.outcomes.splice(0).join("; ") || null;
+    this.settled();
+    const still = () => this.unheard === kept;
+    void Promise.resolve(this.goesOn?.({ what, still }) ?? false).catch(() => false).then((goes) => { if (!goes && still()) this.close(); });
   }
 
   private async consume(): Promise<void> {
     try {
-      for await (const message of this.query!) this.onMessage?.(message);
+      for await (const message of this.query!) {
+        this.track(message);
+        this.pass(message);
+      }
       this.onFailure?.(new Error(this.kit("inputEnded", { name: "Claude" })));
     } catch (error) { this.onFailure?.(error); }
-    finally { this.alive = false; this.queue.close(); }
+    finally { this.alive = false; clearTimeout(this.due); this.heard(); this.queue.close(); this.rested?.(); }
   }
 }

@@ -18,7 +18,7 @@ export function useUpdateProject() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (args: { id: string; patch: ProjectPatch }) => invoke("projects.update", args.id, args.patch),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.projects })
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.projects })
   });
 }
 

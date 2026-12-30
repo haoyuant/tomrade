@@ -171,13 +171,12 @@ export const files = {
     sideTheirs: "theirs",
     sideBoth: "both",
     unavailable: "Files are not available here.",
-    stateLabel: "State",
     hintWithDetail: "{{hint}} {{detail}}.",
 
     stateLocalLabel: "This machine",
     stateLocalHint: "Every save is a version, kept beside the project's folder. Choose where to share them in Sharing.",
     stateLocalPlainHint: "The files are kept in the project's folder as they are.",
-    stateSyncedLabel: "In step",
+    stateSyncedLabel: "Synced",
     stateSyncedHint: "Shared files are in step with the remote; local-only files stay here.",
     stateAheadLabel: "Not pushed yet",
     stateAheadHint: "Saves here are waiting to reach the remote.",
@@ -203,9 +202,7 @@ export const files = {
     stateUnavailableLabel: "Unavailable",
     stateUnavailableHint: "Files need the project's folder first.",
 
-    blockLabel: "Files",
     folderNote: "Every save is a version. Files travel with the project only through the remote below.",
-    sharingLabel: "Sharing",
     whereShared: "Where the files are shared",
     noneOption: "Nowhere yet",
     backendDescFallback: "A remote every machine on the project clones beside its folder, and keeps in step with.",
@@ -391,7 +388,6 @@ export const files = {
     sideTheirs: "远端的",
     sideBoth: "两边",
     unavailable: "这里无法使用文件。",
-    stateLabel: "状态",
     hintWithDetail: "{{hint}} {{detail}}。",
 
     stateLocalLabel: "仅本机",
@@ -423,9 +419,7 @@ export const files = {
     stateUnavailableLabel: "不可用",
     stateUnavailableHint: "需要先为项目选择文件夹。",
 
-    blockLabel: "文件",
     folderNote: "每次保存都是一个版本。文件只通过下面的远端随项目流转。",
-    sharingLabel: "共享",
     whereShared: "文件共享到哪里",
     noneOption: "暂无",
     backendDescFallback: "项目上的每台机器都会把它克隆到项目文件夹旁边并保持同步。",

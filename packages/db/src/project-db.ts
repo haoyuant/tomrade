@@ -19,7 +19,13 @@ export class ProjectDb {
     public readonly path: string
   ) {
     this.handle = new Database(path);
-    if (path !== ":memory:") this.handle.pragma("journal_mode = WAL");
+    try {
+      if (path !== ":memory:") this.handle.pragma("journal_mode = WAL");
+    } catch (error) {
+      // Left open, the file could not be moved or deleted on Windows.
+      this.handle.close();
+      throw error;
+    }
   }
 
   get isOpen(): boolean {
@@ -72,8 +78,11 @@ export class ProjectPathError extends Error {
 }
 
 export class ProjectNotOpenError extends Error {
-  constructor(public readonly projectId: string) {
-    super(`Project ${projectId} is not open on this machine`);
+  constructor(
+    public readonly projectId: string,
+    why?: string
+  ) {
+    super(`Project ${projectId} is not open on this machine${why ? `: ${why}` : ""}`);
     this.name = "ProjectNotOpenError";
   }
 }

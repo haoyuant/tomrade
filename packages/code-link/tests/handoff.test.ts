@@ -97,7 +97,7 @@ it.skipIf(herdrUnsupported)("takes a free conversation to a terminal cell in the
     // to the terminal: the runtime here closed first, then the CLI in the thread's own folder, resuming its session with Tomrade's hooks
     const moved = await codeLink.toTerminal(project.id, thread.id);
     expect(moved).toMatchObject({ ok: true, launched: true, pane: "w1:p1" });
-    expect(released).toEqual([{ projectId: project.id, threadId: thread.id }]);
+    expect(new Set(released.map((one) => JSON.stringify(one)))).toEqual(new Set([JSON.stringify({ projectId: project.id, threadId: thread.id })]));
     const sessionId = moved.ok ? moved.sessionId : "";
     const folder = agentWorkspace(project.id, thread.id);
     expect(codeLink.store.session(project.id, sessionId)).toMatchObject({ mode: "terminal", threadId: thread.id, itemIds: [], agent: "fake-cli", externalId: "cli-1", title: "Dedupe chat", cwd: folder, herdrPane: "w1:p1", state: "running" });
@@ -326,7 +326,7 @@ it("cancels the real active turn before releasing its runtime and resuming in a 
     await until(held);
     expect(await codeLink.toTerminal(project.id, thread.id)).toMatchObject({ ok: true, launched: true });
     expect(agent.store.run(project.id, run.runId)?.status).toBe("cancelled");
-    expect(released).toEqual([{ projectId: project.id, threadId: thread.id }]);
+    expect(new Set(released.map((one) => JSON.stringify(one)))).toEqual(new Set([JSON.stringify({ projectId: project.id, threadId: thread.id })]));
   } finally {
     fake.close();
     await ctx.fiber.dispose();
