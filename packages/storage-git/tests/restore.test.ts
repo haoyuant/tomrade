@@ -80,6 +80,23 @@ describe("restoring the projects the Hub names", () => {
     expect(staged(b.hubDir)).toEqual([]);
   });
 
+  it("the first-run project makes way without the folder another project is in", async () => {
+    const a = await machine("a");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const b = await machine("b", { autoRestore: true });
+    const real = b.projects.create({ name: "Real" });
+    await settle();
+    await b.storage.publish(real.id);
+    // As earlier builds left it: two projects on one folder.
+    const { dir } = b.hub.catalog.project(real.id)!;
+    b.hub.catalog.patchProject(b.project.id, { dir });
+    names(b.hubDir, record(a.project.id, { name: a.project.name, remote: viaGit(remote) }));
+    await b.storage.restoreMissing();
+    expect(b.projects.list().map((p) => p.id).sort()).toEqual([a.project.id, real.id].sort());
+    expect(String(readArtifact(dir!)!.manifest.project.id)).toBe(real.id);
+  });
+
   it("the untouched sample project makes way too, but a used one stays, still out of the catalog", async () => {
     const a = await machine("a");
     const remote = bareRemote();

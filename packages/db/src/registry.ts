@@ -21,8 +21,9 @@ export interface PluginTableSpec {
    * so they travel whether or not the user ticked the namespace, even inside
    * a code checkout, and the namespace is not offered as a choice.
    * `private` is for rows meant only for the people the project is shared
-   * with — conversations, say: their namespace never travels to a remote
-   * known to be public. Not for `always` tables.
+   * with — conversations, say: their namespace starts unticked in a new
+   * project, and never travels to a remote known to be public. Not for
+   * `always` tables.
    */
   export: { order: string; appendOnly?: boolean; always?: boolean; private?: boolean } | false;
   /**

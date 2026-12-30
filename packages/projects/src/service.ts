@@ -27,10 +27,10 @@ declare module "@tomradex/ipc" {
   interface Channels {
     "projects.list": () => Project[];
     "projects.get": (id: string) => Project | null;
-    /** `dir`: the folder the project's `.tomrade/` goes in; default `<Hub>/projects/<slug>`. */
+    /** `dir`: the folder the project's `.tomrade/` goes in; one of its own under `<Hub>/projects` by default. Another project's is refused. */
     "projects.create": (input: CreateProjectInput, opts?: { dir?: string }) => Project;
     "projects.update": (id: string, patch: ProjectPatch) => Project | null;
-    /** Forgets the project on this machine and drops its cache; `deleteFolder` also removes the folder. */
+    /** Forgets the project on this machine and drops its cache; `deleteFolder` also removes the folder, unless another project is in it. */
     "projects.remove": (id: string, opts?: { deleteFolder?: boolean }) => void;
   }
   interface Broadcasts {
@@ -187,6 +187,11 @@ export class Projects extends Service implements ProjectsReader {
    * its log rows are dropped.
    */
   create(input: CreateProjectInput, opts: { dir?: string; seed?: (project: Project) => void } = {}): Project {
+    const dir = opts.dir ? path.resolve(opts.dir) : null;
+    if (dir) {
+      this.hub.refuseTaken(dir);
+      fs.mkdirSync(dir, { recursive: true });
+    }
     const id = randomUUID();
     const now = Date.now();
     const keyPrefix = input.keyPrefix?.toUpperCase() || keyPrefixFor(input.name);
@@ -202,8 +207,6 @@ export class Projects extends Service implements ProjectsReader {
       );
       seedProject(db, id, now, input.locale);
     });
-    const dir = opts.dir ? path.resolve(opts.dir) : null;
-    if (dir) fs.mkdirSync(dir, { recursive: true });
     this.hub.catalog.upsertProject({ id, name: input.name, keyPrefix, createdAt: now, dir });
     const project: Project = { id, name: input.name, description: input.description ?? null, keyPrefix, archived: false, createdAt: now, updatedAt: now };
     if (opts.seed) {
@@ -241,12 +244,12 @@ export class Projects extends Service implements ProjectsReader {
     return next;
   }
 
-  /** Forget the project on this machine and delete its cache. Its folder, where the truth is, stays unless asked. */
+  /** Forget the project on this machine and delete its cache. Its folder, where the truth is, stays unless asked, and while another project is in it. */
   remove(id: string, opts: { deleteFolder?: boolean } = {}): void {
     const dir = this.hub.catalog.project(id)?.dir;
     this.home.emit("projects/removed", id);
     this.db.remove(id);
-    if (opts.deleteFolder && dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+    if (opts.deleteFolder && dir && fs.existsSync(dir) && !this.hub.othersIn(dir, id).length) fs.rmSync(dir, { recursive: true, force: true });
     this.hub.catalog.removeProject(id);
     this.notify();
   }

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type {} from "@tomradex/hub";
 import type { RestoreSummary } from "@tomradex/storage";
 import { invoke } from "../api";
@@ -8,6 +8,10 @@ import { keys } from "./keys";
 
 /** This machine: its id and its Hub folder. */
 export const useHubInfo = () => useQuery({ queryKey: keys.hub, queryFn: () => invoke("hub.info") });
+
+/** Where a new project of that name would go; asked again each time, since any project made or moved changes it. */
+export const useNewProjectFolder = (name: string, enabled: boolean) =>
+  useQuery({ queryKey: keys.newProjectFolder(name), queryFn: () => invoke("hub.folderFor", name), enabled, staleTime: 0, gcTime: 0, placeholderData: keepPreviousData });
 
 /** First run, or a move: name the Hub folder. Every project without a folder gets one under it. */
 export function useConfigureHub() {

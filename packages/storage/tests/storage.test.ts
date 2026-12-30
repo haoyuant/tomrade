@@ -12,10 +12,10 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { Service, type Context } from "cordis";
 import { z } from "zod";
 import { ProjectDb } from "@tomradex/db";
+import { FolderTakenError } from "@tomradex/hub";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
 import {
   ARTIFACT_DIR,
-  ForeignProjectError,
   Storage,
   TornArtifactError,
   appendLog,
@@ -622,9 +622,61 @@ describe("ctx.storage", () => {
   it("never opens one project over another's folder", async () => {
     const a = await machine();
     const b = await machine();
-    await expect(b.storage.setFolder(b.project.id, a.dir)).rejects.toThrow(ForeignProjectError);
+    await expect(b.storage.setFolder(b.project.id, a.dir)).rejects.toThrow(FolderTakenError);
     const other = await a.storage.attach(b.dir).catch((e: Error) => e);
     expect(other).toBe(b.project.id);
+  });
+
+  it("gives projects named in Chinese a folder each, written and with files of their own", async () => {
+    const { projects, storage, hub } = await machine();
+    const made = [projects.create({ name: "记账" }), projects.create({ name: "读书笔记" }), projects.create({ name: "记账" })];
+    await settle();
+    for (const p of made) expect((await storage.publish(p.id)).state).toBe("synced");
+    const dirs = made.map((p) => hub.catalog.project(p.id)!.dir!);
+    expect(dirs.map((d) => path.basename(d))).toEqual(["记账", "读书笔记", "记账-2"]);
+    expect(dirs.map((d) => String(readArtifact(d)!.manifest.project.id))).toEqual(made.map((p) => p.id));
+  });
+
+  it("refuses to make or move a project into another's folder, and leaves nothing half made", async () => {
+    const { projects, storage, hub, project, dir, hubDir } = await machine();
+    expect(() => projects.create({ name: "记账" }, { dir })).toThrow(FolderTakenError);
+    expect(projects.list().map((p) => p.id)).toEqual([project.id]);
+    const other = projects.create({ name: "记账" });
+    await settle();
+    await expect(storage.setFolder(other.id, dir)).rejects.toThrow(FolderTakenError);
+    expect(path.basename(hub.catalog.project(other.id)!.dir!)).toBe("记账");
+    const chosen = path.join(hubDir, "chosen");
+    expect(hub.catalog.project(projects.create({ name: "Chosen" }, { dir: chosen }).id)!.dir).toBe(chosen);
+  });
+
+  it("lets one of two projects take a folder both ask for at once", async () => {
+    const { projects, storage, hub, hubDir } = await machine();
+    const [a, b] = [projects.create({ name: "A" }), projects.create({ name: "B" })];
+    await settle();
+    const both = path.join(hubDir, "both");
+    const moved = await Promise.allSettled([storage.setFolder(a.id, both), storage.setFolder(b.id, both)]);
+    expect(moved.map((m) => m.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(moved.find((m) => m.status === "rejected")).toMatchObject({ reason: expect.any(FolderTakenError) });
+    expect(hub.catalog.projects().filter((p) => p.dir === both)).toHaveLength(1);
+  });
+
+  it("lets a project choose its own folder again when the manifest there is damaged", async () => {
+    const { storage, project, dir } = await machine();
+    fs.writeFileSync(path.join(dir, ARTIFACT_DIR, "project.json"), "<<<<<<< ours\n");
+    expect((await storage.setFolder(project.id, dir)).alsoIn).toEqual([]);
+  });
+
+  it("keeps a folder asked to be deleted while another project is in it", async () => {
+    const { projects, storage, hub, project, dir } = await machine();
+    const astray = projects.create({ name: "Astray" });
+    await settle();
+    // As earlier builds left it: two projects on one folder.
+    hub.catalog.patchProject(astray.id, { dir });
+    expect((await storage.info(astray.id)).alsoIn).toEqual([project.name]);
+    projects.remove(astray.id, { deleteFolder: true });
+    expect(projects.get(astray.id)).toBeNull();
+    expect(String(readArtifact(dir)!.manifest.project.id)).toBe(project.id);
+    expect((await storage.info(project.id)).alsoIn).toEqual([]);
   });
 
   it("leaves a folder that lost the project alone, since another project may have it now", async () => {

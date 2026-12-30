@@ -510,10 +510,11 @@ function DeleteFace({
   const facts = useFacts(project.id);
   const [typed, setTyped] = useState("");
   /** Off by default: forgetting a project on this machine is reversible; deleting its folder is not. */
-  const [deleteFolder, setDeleteFolder] = useState(false);
+  const [folderTicked, setFolderTicked] = useState(false);
   const matches = confirmationMatches(typed, project.name);
   const info = useStorageInfo(project.id);
   const published = !!info.data?.remote;
+  const deleteFolder = folderTicked && !info.data?.alsoIn.length;
   const lost = consequences(project, facts, last, published, deleteFolder, t);
 
   const destroy = () => {
@@ -554,9 +555,10 @@ function DeleteFace({
           </ul>
         </div>
 
-        {info.data?.dir && (
+        {!!info.data?.alsoIn.length && <p className="meta-txt dense">{t("projectSettingsDialog.folderShared", { names: info.data.alsoIn.filter(Boolean).join(", ") || t("projectSettingsDialog.folderSharedUnnamed") })}</p>}
+        {info.data?.dir && !info.data.alsoIn.length && (
           <label className="cfg-row del-folder" style={{ cursor: "pointer" }}>
-            <input type="checkbox" checked={deleteFolder} onChange={(e) => setDeleteFolder(e.target.checked)} />
+            <input type="checkbox" checked={folderTicked} onChange={(e) => setFolderTicked(e.target.checked)} />
             <span className="cfg-name">{t("projectSettingsDialog.alsoDeleteFolder")}</span>
             <span className="meta-txt num" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 260 }} title={info.data.dir}>
               {info.data.dir}

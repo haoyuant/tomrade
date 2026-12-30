@@ -74,6 +74,8 @@ export interface StorageInfo {
   /** Who can read the dedicated repository's remote, as its provider last said; null without a remote or before it was asked. */
   visibility: RemoteVisibility | null;
   logWindowDays: number;
+  /** Other projects in this folder, by name: it cannot be deleted with this one. */
+  alsoIn: string[];
 }
 
 /**

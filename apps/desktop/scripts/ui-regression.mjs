@@ -1574,9 +1574,12 @@ const run = async () => {
   const exportsBefore = ctx.hub.catalog.project(project.id)?.exports ?? [];
   check("plugin data that can travel is listed", (await $(`document.querySelectorAll('.stg-export').length`)) > 0);
   check("conversation history is one of them", (await $(`[...document.querySelectorAll('.stg-export .cfg-name')].some(n => n.textContent === 'Conversation history')`)) === true);
-  check("in a folder of its own it travels by default", exportsBefore.includes("agent") && (await $(`document.querySelector('.stg-export[data-namespace="agent"] input')?.checked`)) === true);
+  check("it stays behind by default, and the other plugins' data travels", exportsBefore.includes("schedules") && !exportsBefore.includes("agent") && (await $(`document.querySelector('.stg-export[data-namespace="agent"] input')?.checked`)) === false);
   await shot("28-project-storage");
 
+  await press(`document.querySelector('.stg-export[data-namespace="agent"] input')`);
+  await sleep(1500);
+  check("ticking it makes it travel", (ctx.hub.catalog.project(project.id)?.exports ?? []).includes("agent"));
   await press(`document.querySelector('.stg-export[data-namespace="agent"] input')`);
   await sleep(1500);
   check("unticking stops it travelling", !(ctx.hub.catalog.project(project.id)?.exports ?? []).includes("agent"));

@@ -2,8 +2,8 @@
  * Conversations are for the people a project is shared with. Against a real
  * bare repository: a remote known to be public never gets a `private`
  * namespace — unticked when it is found public, kept off it if ticked again or
- * brought back by a teammate — while a private or unknown one gets it as
- * before, and this machine's own rows are never lost along the way.
+ * brought back by a teammate — while a private or unknown one gets it once
+ * ticked, and this machine's own rows are never lost along the way.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -83,6 +83,26 @@ async function machine(label: string, storage: Record<string, unknown> = {}) {
 const pushed = (remote: string, ref = "main") => git(["ls-tree", "-r", "--name-only", ref, `${ARTIFACT_DIR}/plugins/`], remote).split("\n").filter(Boolean);
 const TALK = `${ARTIFACT_DIR}/plugins/talk/plugin_talk_lines.jsonl`;
 const NOTES = `${ARTIFACT_DIR}/plugins/notes/plugin_notes_pages.jsonl`;
+
+describe("a new project's folder", () => {
+  it("carries its plugins' data, and conversations only once they are ticked", async () => {
+    answer.value = "private";
+    const a = await machine("default");
+    const made = a.ctx.projects.create({ name: "Made here" });
+    await a.storage.publish(made.id);
+    const info = await a.storage.info(made.id);
+    expect(info.exportable.map((e) => e.namespace)).toEqual(["notes", "talk"]);
+    expect(info.exports).toEqual(["notes"]);
+    a.ctx.db.for(made.id).prepare("INSERT INTO plugin_talk_lines (id, project_id, body) VALUES ('t2', ?, 'between us')").run(made.id);
+    a.ctx.db.for(made.id).prepare("INSERT INTO plugin_notes_pages (id, project_id, body) VALUES ('p2', ?, 'a page')").run(made.id);
+    const remote = bareRemote();
+    await a.storage.bind(made.id, "hosted", { remote, branch: "main" });
+    expect(pushed(remote)).toEqual([NOTES]);
+    await a.storage.setExports(made.id, ["notes", "talk"]);
+    await a.storage.sync(made.id);
+    expect(pushed(remote)).toEqual([NOTES, TALK]);
+  });
+});
 
 describe("a remote anyone can read", () => {
   it("never gets conversations: unticked when it is found public, and not a choice while it is", async () => {

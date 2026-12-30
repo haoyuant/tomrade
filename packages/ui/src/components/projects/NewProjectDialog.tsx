@@ -5,7 +5,7 @@ import { Icon } from "~/components/icons";
 import { Dialog, DialogBody, DialogFoot, DialogHead } from "~/components/ui/dialog";
 import { Eyebrow } from "~/components/ui/atoms";
 import { useI18n } from "~/lib/i18n";
-import { useCreateProject, useHubInfo } from "~/lib/queries";
+import { useCreateProject, useHubInfo, useNewProjectFolder } from "~/lib/queries";
 import { pickDirectory } from "~/lib/shell";
 import { errorSpec, useToast } from "~/lib/toast";
 import { isCommitKey } from "~/lib/keys";
@@ -14,20 +14,6 @@ import { SetupFace } from "./SetupFace";
 
 /** Prefix preview mirrors keyPrefixFor() in the domain: first three letters, uppercased. */
 const previewPrefix = (name: string) => name.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3) || "ISS";
-
-/** Mirrors the storage layer's slug: lowercase, runs of anything else become one dash. */
-const slugOf = (name: string) =>
-  name
-    .normalize("NFKD")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48) || "project";
-
-const joinPath = (base: string, ...parts: string[]) => {
-  const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
-  return [base.replace(/[\\/]+$/, ""), ...parts].join(sep);
-};
 
 export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t, tx, locale } = useI18n();
@@ -39,7 +25,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
   const [description, setDescription] = useState("");
   /** Blank means "derive it from the name" — and it is fixed from here on. */
   const [prefix, setPrefix] = useState("");
-  /** Null while the folder follows the name; once chosen or typed, it is the user's. */
+  /** Null while the folder follows the name, which the backend then places; once chosen or typed, it is the user's. */
   const [dirEdit, setDirEdit] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState(false);
@@ -50,8 +36,8 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
   openNow.current = open;
 
   const key = prefix || previewPrefix(name);
-  const suggested = hub.data?.dir ? joinPath(hub.data.dir, "projects", slugOf(name || "project")) : "";
-  const dir = dirEdit ?? suggested;
+  const suggested = useNewProjectFolder(name.trim(), open);
+  const dir = dirEdit ?? suggested.data ?? "";
 
   useEffect(() => {
     if (!open) setDirEdit(null);
@@ -68,7 +54,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
     const trimmed = name.trim();
     if (!trimmed) return setError(true);
     create.mutate(
-      { input: { name: trimmed, description: description.trim() || null, keyPrefix: prefix || undefined, locale }, dir: dir.trim() || undefined },
+      { input: { name: trimmed, description: description.trim() || null, keyPrefix: prefix || undefined, locale }, dir: dirEdit?.trim() || undefined },
       {
         onSuccess: (project) => {
           reportAction("project.list", "create");

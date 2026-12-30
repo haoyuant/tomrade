@@ -1,8 +1,8 @@
 /**
  * Conversation history and public repositories, against the real shell, a
  * stand-in for api.github.com, and local bare repositories git reaches in
- * place of github.com: the screen that connects a remote says conversations
- * travel and lets them be unticked there; a repository GitHub calls public
+ * place of github.com: conversations stay behind until they are ticked, which
+ * the screen that connects a remote offers; a repository GitHub calls public
  * gets them unticked on its own, says why, and never receives them; a private
  * one gets them when they are ticked.
  *
@@ -92,7 +92,7 @@ const run = async () => {
   await ctx.storage.ready;
   const exportsOf = (id) => ctx.hub.catalog.project(id)?.exports ?? [];
   for (const p of [open, closed]) await ctx.storage.materialize(p.id);
-  check("conversation history travels by default in a folder of Tomrade's own", exportsOf(open.id).includes("agent") && exportsOf(closed.id).includes("agent"), exportsOf(open.id));
+  check("conversation history stays behind by default, and the other plugins' data travels", [open, closed].every((p) => exportsOf(p.id).includes("schedules") && !exportsOf(p.id).includes("agent")), exportsOf(open.id));
 
   const win = new BrowserWindow({ width: 1400, height: 900, show: !!process.env.TOMRADE_SHOW, webPreferences: { preload: path.join(__dirname, "../preload.cjs"), contextIsolation: true } });
   win.webContents.on("console-message", (event) => {
@@ -147,8 +147,10 @@ const run = async () => {
   // ── a public repository ─────────────────────────────────────────────────
   await openStorage("Open talk");
   await connectTo("open-backlog");
-  check("connecting a remote says conversation history goes with it", (await text()).includes("Include “Conversation history”") && (await text()).includes("anyone who can read the repository can read it"), (await text()).slice(0, 600));
-  check("ticked, as it travels today", (await $(`${include}?.checked`)) === true);
+  check("connecting a remote offers conversation history, and says who could read it", (await text()).includes("Include “Conversation history”") && (await text()).includes("anyone who can read the repository can read it"), (await text()).slice(0, 600));
+  check("unticked, as it stays behind today", (await $(`${include}?.checked`)) === false);
+  await press(include);
+  check("ticking it there makes it travel", (await until(`${include}?.checked === true`)) && exportsOf(open.id).includes("agent"), exportsOf(open.id));
   await shot("public-01-connect");
   await press(`document.querySelector('.stg-publish')`);
   check("the repository is published", await until(`!!document.querySelector('.stg-remote')`, 20_000), (await text()).slice(0, 400));
@@ -163,13 +165,12 @@ const run = async () => {
   // ── a private repository ────────────────────────────────────────────────
   await openStorage("Closed talk");
   await connectTo("closed-backlog");
-  await press(include);
-  check("unticking it on the connect screen keeps it off before anything is pushed", await until(`${include}?.checked === false`) && !exportsOf(closed.id).includes("agent"), exportsOf(closed.id));
+  check("left unticked on the connect screen, it is off before anything is pushed", (await until(`${include}?.checked === false`)) && !exportsOf(closed.id).includes("agent"), exportsOf(closed.id));
   await press(`document.querySelector('.stg-publish')`);
   check("the private repository is published without it", (await until(`!!document.querySelector('.stg-remote')`, 20_000)) && tree("closed-backlog").includes(".tomrade/project.json") && !carriesTalk("closed-backlog"), tree("closed-backlog"));
   check("a private repository raises no public notice", !(await $(`!!document.querySelector('.stg-public')`)));
   await press(travelsBox);
-  check("ticked again, the app says who can read it", await until(`(document.querySelector('.stg-private-note')?.textContent ?? '').includes("travels with the project: anyone who can read the repository can read it")`), (await text()).slice(0, 800));
+  check("ticked, the app says who can read it", await until(`(document.querySelector('.stg-private-note')?.textContent ?? '').includes("travels with the project: anyone who can read the repository can read it")`), (await text()).slice(0, 800));
   await ctx.storage.sync(closed.id);
   check("and the private repository gets it", carriesTalk("closed-backlog"), tree("closed-backlog"));
   await shot("public-03-private");

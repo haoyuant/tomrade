@@ -447,7 +447,7 @@ function RemoteSection({
                   />
                 ))}
                 {provider.connection && <p className="meta-txt dense">{t("storageBlock.travelWithProjectNote")}</p>}
-                {/* Said before anything is pushed: conversations go too, unless unticked here. */}
+                {/* Said before anything is pushed: conversations go only when ticked here. */}
                 {privates.map((entry) => (
                   <div key={entry.namespace} className="stack-1 stg-include" data-namespace={entry.namespace}>
                     <label className="cfg-row" style={{ cursor: busy ? "default" : "pointer" }}>

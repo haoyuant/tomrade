@@ -1745,6 +1745,9 @@ importers:
       '@tomradex/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@tomradex/domain':
+        specifier: workspace:*
+        version: link:../domain
       '@tomradex/ipc':
         specifier: workspace:*
         version: link:../ipc

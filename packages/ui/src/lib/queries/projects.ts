@@ -5,7 +5,7 @@ import { keys } from "./keys";
 
 export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => invoke("projects.list") });
 
-/** `dir` is where the project's folder goes; blank lets the Hub place it under `projects/<slug>`. */
+/** `dir` is where the project's folder goes; blank lets the Hub place it. */
 export function useCreateProject() {
   const qc = useQueryClient();
   return useMutation({
