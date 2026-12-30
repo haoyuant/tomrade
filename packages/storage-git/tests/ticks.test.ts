@@ -55,8 +55,8 @@ const table = (ns: string, name: string, closed: boolean) => ({
 const talkPlugin = table("talk", "plugin_talk_lines", true);
 const notesPlugin = table("notes", "plugin_notes_pages", false);
 
-/** A host whose repositories anyone can read, or not. */
-const host = { visibility: "public" as RemoteVisibility };
+/** A host whose repositories anyone can read, or not; null where it does not answer. */
+const host = { visibility: "public" as RemoteVisibility | null, asked: 0 };
 const hosted = {
   name: "hosted",
   inject: ["storage"],
@@ -68,7 +68,11 @@ const hosted = {
         configSchema: z.object({ remote: z.string(), branch: z.string().default("main") }),
         defaults: { remote: "", branch: "main" },
         toRemote: (c) => ({ url: c.remote, branch: c.branch }),
-        visibility: async () => host.visibility
+        visibility: async () => {
+          host.asked++;
+          if (!host.visibility) throw new Error("no answer");
+          return host.visibility;
+        }
       })
     );
   }
@@ -1004,16 +1008,30 @@ describe("commits never pushed", () => {
   }, spawnBudget(20_000));
 
   describe("where the remote was taken away and made again, for anyone to read", () => {
-    async function remade() {
+    /** `holds`: empty, with a first commit of its own, or with a copy of the project from before. */
+    async function remade(holds: "nothing" | "a readme" | "an older copy" = "nothing") {
       const a = await owner();
       host.visibility = "private";
       const remote = bareRemote();
       await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+      const older = git(["rev-parse", "main"], remote);
+      a.ticket("Sent before");
+      await a.sync();
       expect(pushed(remote)).toEqual(["notes", "talk"]);
-      fs.rmSync(remote, { recursive: true, force: true });
+      const copy = `${remote}.before`;
+      fs.renameSync(remote, copy);
       fs.mkdirSync(remote);
       git(["init", "--bare", "-b", "main", "."], remote);
+      if (holds === "a readme") {
+        const work = checkout();
+        fs.writeFileSync(path.join(work, "README.md"), "made again");
+        git(["add", "-A"], work);
+        git(["commit", "-q", "-m", "Initial commit"], work);
+        git(["push", "-q", remote, "main"], work);
+      }
+      if (holds === "an older copy") git(["push", "-q", remote, `${older}:refs/heads/main`], copy);
       host.visibility = "public";
+      a.say("a2", "said since");
       a.ticket("Made since");
       return { a, remote };
     }
@@ -1024,34 +1042,120 @@ describe("commits never pushed", () => {
       expect(everPushed(remote)).toBe("");
     });
 
-    it("go there without what is private", async () => {
+    it("stay here when Tomrade quits and somebody's git has forgotten that remote", async () => {
       const { a, remote } = await remade();
+      git(["fetch", "-q", "--prune", "origin"], a.dir());
+      await a.storage.flushAll();
+      expect(everPushed(remote)).toBe("");
+    });
+
+    it.each(["nothing", "a readme"] as const)("go there without what is private when it holds %s", async (holds) => {
+      const { a, remote } = await remade(holds);
       await a.storage.publish(a.id);
       expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
       await a.storage.publish(a.id);
       expect(pushed(remote)).toEqual(["notes"]);
+      expect(git(["show", `main:${ARTIFACT_DIR}/state/items.jsonl`], remote)).toContain("Made since");
       expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
       expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+    }, spawnBudget(20_000));
+
+    it("add nothing private to an older copy of the project", async () => {
+      const { a, remote } = await remade("an older copy");
+      await a.storage.publish(a.id);
+      await a.storage.publish(a.id);
+      expect(pushed(remote)).toEqual(["notes"]);
+      expect(everPushed(remote)).not.toContain("said since");
+    }, spawnBudget(20_000));
+
+    it.each([
+      ["a look at the status", (a: Awaited<ReturnType<typeof owner>>) => a.storage.statusFor(a.id)],
+      ["somebody's own git", (a: Awaited<ReturnType<typeof owner>>) => git(["fetch", "-q", "origin"], a.dir())]
+    ] as const)("nor is that missed when %s fetched it first", async (_, fetch) => {
+      const { a, remote } = await remade("a readme");
+      await fetch(a);
+      await a.storage.publish(a.id);
+      await a.storage.publish(a.id);
+      expect(pushed(remote)).toEqual(["notes"]);
+      expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
+    }, spawnBudget(20_000));
+
+    it("wait until it is known who can read it, a quit too, and the status says so", async () => {
+      const { a, remote } = await remade("a readme");
+      host.visibility = null;
+      const tip = git(["rev-parse", "main"], remote);
+      await a.storage.publish(a.id);
+      expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringContaining("Who can read it") });
+      await a.storage.publish(a.id);
+      await a.storage.flushAll();
+      expect(git(["rev-parse", "main"], remote)).toBe(tip);
+      host.visibility = "public";
+      await a.sync();
+      expect(pushed(remote)).toEqual(["notes"]);
+      expect(everPushed(remote)).not.toContain("talk_lines.jsonl");
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+    }, spawnBudget(20_000));
+  });
+
+  describe("when Tomrade quits long after it was told who can read the remote", () => {
+    async function dayOld() {
+      const a = await owner();
+      host.visibility = "private";
+      const remote = bareRemote();
+      await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+      a.ctx.hub.catalog.patchProject(a.id, { visibilityAt: Date.now() - 86_400_000 });
+      host.visibility = "public";
+      return { a, remote };
+    }
+
+    it("stay here if something private is among them", async () => {
+      const { a, remote } = await dayOld();
+      a.say("a2", "said since");
+      await a.storage.flushAll();
+      expect(everPushed(remote)).not.toContain("said since");
+    });
+
+    it("go if nothing private is", async () => {
+      const { a, remote } = await dayOld();
+      a.ticket("Made since");
+      await a.storage.flushAll();
+      expect(git(["show", `main:${ARTIFACT_DIR}/state/items.jsonl`], remote)).toContain("Made since");
     });
   });
 
-  it("are not pushed when it is unticked while the push is about to start", async () => {
+  it("are judged by the latest answer on who can read the remote, not by a late one to an earlier question", async () => {
     const a = await owner();
+    host.visibility = "private";
     const remote = bareRemote();
-    await bind(a, remote);
-    a.say("a2", "said just now");
-    const storage = a.storage as unknown as { askRemote(...args: unknown[]): Promise<unknown> };
-    const ask = storage.askRemote.bind(a.storage);
-    let unticked: Promise<unknown> | null = null;
-    storage.askRemote = (...args) => {
-      unticked ??= a.tick("notes");
-      return ask(...args);
-    };
-    await a.storage.publish(a.id);
-    await unticked;
-    expect(pushed(remote)).toEqual(["notes"]);
-    expect(everPushed(remote)).not.toContain("said just now");
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    const provider = (a.storage as unknown as { get(id: string): { visibility(): Promise<RemoteVisibility> } }).get("hosted");
+    const ask = provider.visibility;
+    let answer = (_: RemoteVisibility) => {};
+    provider.visibility = () => new Promise((resolve) => (answer = resolve));
+    const syncing = a.sync();
+    provider.visibility = ask;
+    host.visibility = "public";
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    answer("private");
+    await syncing;
+    expect(a.storage.entry(a.id)!.visibility).toBe("public");
+    expect((await a.tick("notes", "talk")).exports).toEqual(["notes"]);
   });
+
+  it("are not held up by what others push in the ordinary way", async () => {
+    const a = await owner();
+    host.visibility = "private";
+    const remote = bareRemote();
+    await a.storage.bind(a.id, "hosted", { remote, branch: "main" });
+    const b = await mate(remote);
+    host.asked = 0;
+    b.ticket("From the mate");
+    await b.sync();
+    a.ticket("From here");
+    await a.storage.publish(a.id);
+    expect(git(["show", `main:${ARTIFACT_DIR}/state/items.jsonl`], remote)).toContain("From here");
+    expect(host.asked).toBe(0);
+  }, spawnBudget(20_000));
 });
 
 it("a list that is no list is taken for an empty one", async () => {

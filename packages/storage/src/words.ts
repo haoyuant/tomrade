@@ -26,6 +26,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "Commits here that were never pushed still hold plugin data that no longer travels, and some of them are not Tomrade's, so Tomrade does not rewrite them and pushes nothing. Take .tomrade/plugins out of those commits, or move the project to a new folder, then choose Sync now.",
     pluginUnsaid:
       "The plugin “{{what}}” is off and has not told this version of Tomrade whether its data is private. The remote is public, so Tomrade pushes nothing. Turn the plugin on once, then choose Sync now.",
+    remoteReplaced:
+      "The repository at the remote's address is not the one Tomrade last saw there: it was made again, or its history was rewritten. Who can read it now is not known yet, so Tomrade pushes nothing. Check the connection and the account, then choose Sync now.",
     folderChanged: "The project moved to another folder meanwhile, so nothing was changed. Try again.",
     pluginOff: "The plugin “{{what}}” is off, and this project has data of it. Tomrade could lose that data or share it where it should not go if the project changed its folder or remote, or were rebuilt, meanwhile. Turn the plugin on (install it again if it is gone), then try again."
   },
@@ -53,6 +55,7 @@ export const STORAGE_WORDS = defineWords("storage", {
     unpushedHistory:
       "这里有一些从未推送过的提交，里面还有已经不再同步的插件数据，而且其中一些提交不是 Tomrade 做的，所以 Tomrade 不会改写它们，也不推送。请把 .tomrade/plugins 从这些提交里去掉，或把项目换到一个新文件夹，然后点“立即同步”。",
     pluginUnsaid: "插件“{{what}}”没有启用，还没有告诉这个版本的 Tomrade 它的数据是否私密。远端是公开的，所以 Tomrade 不推送。请启用一次这个插件，然后点“立即同步”。",
+    remoteReplaced: "远端地址上的仓库已经不是 Tomrade 上次看到的那个：可能被重新建过，或者历史被改写了。现在还不知道谁能看到它，所以 Tomrade 不推送。请检查网络和账号，然后点“立即同步”。",
     folderChanged: "项目在这期间换到了另一个文件夹，所以没有做任何改动。请再试一次。",
     pluginOff: "插件“{{what}}”没有启用，而这个项目里有它的内容。这时更换文件夹或远端、确认仓库或重建，可能会丢掉这些内容，或把它们同步到不该去的地方。请先启用这个插件（已经卸载的话请重新安装），再试一次。"
   }
