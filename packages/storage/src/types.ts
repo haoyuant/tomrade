@@ -38,7 +38,7 @@ export interface RebuildResult extends StorageStatus {
 
 /** What a person should know before a remote is set up for them. */
 export interface SetupCheck {
-  /** Names beside Tomrade's own that a push of the project's folder would send, from the folder or from its git history. */
+  /** What a push of the project's folder would send, from the folder or from its git history, beside what Tomrade can answer for: other names, and the data of plugins that are not loaded. */
   others: string[];
   /** The folder's git history holds data meant for the project's people only, ticked now or not: a push sends history too. */
   heldPrivate: boolean;

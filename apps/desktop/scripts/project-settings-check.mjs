@@ -345,6 +345,25 @@ const run = async () => {
   delete ctx.storage.setupCheck;
   check("Later, pressed while the folder is being asked about, makes nothing", askedLate > 0 && ![...repos.keys()].some((r) => /lantern/i.test(r)), { askedLate, repos: [...repos.keys()] });
 
+  // Closed a step later, while the repository's name is looked up: still nothing.
+  const looked = ctx.storage.exists;
+  let lookedUp = 0;
+  ctx.storage.exists = async (...args) => {
+    lookedUp++;
+    await sleep(1500);
+    return looked.apply(ctx.storage, args);
+  };
+  await openSettings("storage");
+  await press(`document.querySelector('.places-set-up')`);
+  await until(`document.querySelector('.setup-submit')?.disabled === false`);
+  await press(`document.querySelector('.setup-submit')`);
+  for (let i = 0; i < 50 && !lookedUp; i++) await sleep(100);
+  await escape();
+  const closed = await until(`!document.querySelector('.setup-places')`);
+  await sleep(2500);
+  delete ctx.storage.exists;
+  check("closed while the repository's name is looked up, it makes nothing", closed && lookedUp > 0 && ![...repos.keys()].some((r) => /lantern/i.test(r)) && !ctx.hub.catalog.project(lantern.id)?.remote, { closed, lookedUp, repos: [...repos.keys()] });
+
   // ── in Chinese, dark, narrow ────────────────────────────────────────────
   ctx.settings.set({ ...ctx.settings.get(), language: "zh", theme: "dark" });
   win.webContents.reload();

@@ -80,6 +80,27 @@ describe("restoring the projects the Hub names", () => {
     expect(staged(b.hubDir)).toEqual([]);
   });
 
+  it("passes over a record whose id is none, so no folder goes and the others come back", async () => {
+    const a = await machine("a");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const b = await machine("b", { autoRestore: true });
+    const victim = path.join(b.hubDir, "victim");
+    fs.mkdirSync(victim);
+    fs.writeFileSync(path.join(victim, "mine"), "");
+    const out = "x/../../victim";
+    // On Windows, and wherever `.restoring-x` lies already, the first step leads somewhere.
+    fs.mkdirSync(path.join(b.hubDir, "projects", ".restoring-x"));
+    names(b.hubDir, record(out, { remote: viaGit(bareRemote()) }), record(a.project.id, { name: a.project.name, remote: viaGit(remote) }));
+    const file = path.join(b.hubDir, "hub.json");
+    const written = JSON.parse(fs.readFileSync(file, "utf8")) as { projects: unknown[] };
+    fs.writeFileSync(file, JSON.stringify({ ...written, projects: [...written.projects, { id: 5 }, null, {}] }));
+    expect(await b.storage.restoreMissing()).toEqual([a.project.id]);
+    expect(b.storage.restores().entries).toEqual([]);
+    expect((await b.storage.hubInfo()).attachable).toEqual([]);
+    expect(fs.existsSync(path.join(victim, "mine"))).toBe(true);
+  });
+
   it("the first-run project makes way without the folder another project is in", async () => {
     const a = await machine("a");
     const remote = bareRemote();

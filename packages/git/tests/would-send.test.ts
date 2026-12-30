@@ -67,6 +67,43 @@ it("names files of the first commit, of a merge itself and of a replaced commit,
   expect(await folder.everHeld([".env"])).toBe(true);
 });
 
+it("names a file that is gone though the person's git shows signatures in the log", async () => {
+  const { git, commit, folder, dir } = repo();
+  const key = path.join(root, `key-${n}`);
+  execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key]);
+  fs.writeFileSync(`${key}.allowed`, `t@example.invalid ${fs.readFileSync(`${key}.pub`, "utf8")}`);
+  for (const [name, value] of [["gpg.format", "ssh"], ["user.signingKey", key], ["gpg.ssh.allowedSignersFile", `${key}.allowed`], ["commit.gpgSign", "true"], ["log.showSignature", "true"]]) git("config", name!, value!);
+  commit("in", { base: "", ".env": "SECRET=1" });
+  commit("out", { ".env": null });
+  expect(execFileSync("git", ["log", "-1", "--format="], { cwd: dir, encoding: "utf8" })).toMatch(/signature/);
+  expect(await folder.wouldSend(["base"])).toEqual([".env"]);
+  expect(await folder.everHeld(["never"])).toBe(false);
+});
+
+it("takes nothing in MERGE_HEAD for an option", async () => {
+  const { git, commit, folder, dir } = repo();
+  commit("base", { base: "" });
+  const head = git("rev-parse", "HEAD");
+  const victim = path.join(root, "victim");
+  fs.writeFileSync(victim, "mine");
+  for (const line of [`--output=${victim}`, "^HEAD", "--max-count=0", "main"]) {
+    fs.writeFileSync(path.join(dir, ".git", "MERGE_HEAD"), `${head}\n${line}\n`);
+    await expect(folder.wouldSend([])).rejects.toThrow(/other than commits/);
+    await expect(folder.everHeld(["base"])).rejects.toThrow(/other than commits/);
+  }
+  expect(fs.readFileSync(victim, "utf8")).toBe("mine");
+});
+
+it("names what the history held under a folder, those known aside", async () => {
+  const { commit, folder, dir } = repo();
+  fs.mkdirSync(path.join(dir, "plugins", "talk"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "plugins", "files"));
+  commit("in", { "plugins/talk/a": "", "plugins/files/b": "", base: "" });
+  commit("out", { "plugins/talk/a": null });
+  expect(await folder.everUnder("plugins", ["files"])).toEqual(["talk"]);
+  expect(await folder.everUnder("plugins", ["files", "talk"])).toEqual([]);
+});
+
 it("commits the rest while a repository without a commit lies in the folder, at any depth", async () => {
   const { dir, git, folder } = repo();
   fs.writeFileSync(path.join(dir, "mine"), "");

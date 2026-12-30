@@ -792,6 +792,17 @@ describe("ctx.storage", () => {
       });
     }
 
+    it("it left, is still known after a rebuild: what somebody deleted there stays deleted", async () => {
+      const a = await used(tmp("cache"));
+      const next = tmp("next");
+      await a.storage.setFolder(a.id, next);
+      await a.storage.rebuild(a.id);
+      await teammate(a.dir, (b, id) => b.items.delete(id, a.gone.id, "human"));
+      await a.storage.setFolder(a.id, a.dir);
+      expect(a.titles()).toEqual(["Kept"]);
+      expect(a.written(a.dir)).toEqual(["Kept"]);
+    });
+
     it("copied from it and never its folder before, takes nothing back", async () => {
       const a = await used(tmp("cache"));
       const copy = tmp("copy");
@@ -1214,6 +1225,37 @@ describe("ctx.storage", () => {
       expect(fs.existsSync(path.join(unkept!.at!, "project.db"))).toBe(true);
     });
 
+    it("keeps in the folder what a switched off plugin has there, though stopped right after the new cache holds", async () => {
+      const { ctx, hub, storage, project, dir, off } = await talking();
+      await storage.setExports(project.id, ["talk"]);
+      off();
+      const real = hub.catalog.patchProject.bind(hub.catalog);
+      // As the catalog is left by a stop there: nothing said once the old cache is out of use.
+      const stopped = vi.spyOn(hub.catalog, "patchProject").mockImplementation((id, patch) => ("lastPublishedDigest" in patch ? null : real(id, patch)));
+      await storage.rebuild(project.id);
+      stopped.mockRestore();
+      expect(hub.catalog.project(project.id)?.unimported).toEqual(["talk"]);
+      ctx.db.migrate("talk", talk(plain), { tables });
+      await storage.publish(project.id);
+      expect(read(dir, "plugins/talk/plugin_talk_lines.jsonl")).toMatch(/only here/);
+      expect(ctx.db.for(project.id).prepare("SELECT body FROM plugin_talk_lines").all()).toEqual([{ body: "only here" }]);
+    });
+
+    it("says nothing is left to take in when it goes back to the old cache", async () => {
+      const { ctx, hub, storage, project, off } = await talking();
+      await storage.setExports(project.id, ["talk"]);
+      off();
+      const real = fs.writeFileSync;
+      const held = vi.spyOn(fs, "writeFileSync").mockImplementation((file, ...rest) => {
+        if (String(file).endsWith("superseded")) throw new Error("no room");
+        real(file, ...rest);
+      });
+      await expect(storage.rebuild(project.id)).rejects.toThrow("no room");
+      held.mockRestore();
+      expect(hub.catalog.project(project.id)?.unimported).toEqual([]);
+      expect(ctx.db.has(project.id)).toBe(true);
+    });
+
     it("goes back to the old cache when the folder cannot be brought in, also after a crash", async () => {
       const { ctx, storage, items, project, lines, cacheDir } = await talking();
       const oplog = vi.spyOn(ctx.oplog, "importForeign").mockImplementation(() => {
@@ -1364,6 +1406,14 @@ describe("ctx.storage", () => {
       held.mockRestore();
       ctx.db.open(project.id);
       expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Newer");
+      // Nor when it is stopped further on, the old one's database and mark already gone.
+      fs.rmSync(path.join(old, "project.db"), { force: true });
+      fs.rmSync(path.join(old, "superseded"), { force: true });
+      fs.mkdirSync(path.join(old, "published"), { recursive: true });
+      ctx.db.close(project.id);
+      ctx.db.open(project.id);
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toContain("Newer");
+      expect(fs.existsSync(old)).toBe(false);
     });
   });
 
@@ -1409,6 +1459,30 @@ describe("ctx.storage", () => {
     fs.appendFileSync(path.join(dir, ".gitignore"), "node_modules/\nsecrets/\nkeep\n!keep\n");
     expect((await storage.setupCheck(project.id)).others).toEqual([".env", "husk", "keep", "secrets", "taxes.txt", "worktree"]);
     expect(fs.existsSync(path.join(dir, ".git"))).toBe(false);
+  });
+
+  it("names the data of a plugin that is not loaded among what a first push would take along", async () => {
+    const { ctx, storage, db, project, dir } = await machine();
+    const off = ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
+      tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+    });
+    db.prepare("INSERT INTO plugin_talk_lines (id, project_id, body) VALUES ('t1', ?, 'private')").run(project.id);
+    await storage.setExports(project.id, ["talk"]);
+    expect((await storage.setupCheck(project.id)).others).toEqual([]);
+    off();
+    expect((await storage.setupCheck(project.id)).others).toEqual([".tomrade/plugins/talk"]);
+    // Gone from the folder, but not from the history that would be pushed.
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir });
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "in");
+    fs.rmSync(path.join(dir, ARTIFACT_DIR, "plugins"), { recursive: true });
+    git("commit", "-qam", "out");
+    execFileSync("git", ["config", "tomrade.project", project.id], { cwd: dir });
+    execFileSync("git", ["config", "tomrade.folder", fs.realpathSync(dir)], { cwd: dir });
+    ctx.hub.catalog.patchProject(project.id, { git: "dedicated" });
+    vi.spyOn(storage, "loadPublished").mockReturnValue(null);
+    expect((await storage.setupCheck(project.id)).others).toEqual([".tomrade/plugins/talk"]);
   });
 
   it("writes this machine's unpublished edits to the folder before rebuilding, so none is lost", async () => {

@@ -62,7 +62,9 @@ export function readHubManifest(dir: string): HubManifest | null {
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<HubManifest> | null;
     if (!raw || typeof raw !== "object" || [raw.projects, raw.repos, raw.removed].some((list) => list !== undefined && !Array.isArray(list))) throw new Error("not a Hub manifest");
-    return sortManifest({ v: 1, projects: raw.projects ?? [], repos: raw.repos ?? [], removed: raw.removed ?? [] });
+    // One record without a name to go by must not keep the others from being read.
+    const named = <T>(list: T[] | undefined, key: keyof T) => (list ?? []).filter((each) => typeof each?.[key] === "string");
+    return sortManifest({ v: 1, projects: named(raw.projects, "id"), repos: named(raw.repos, "remote"), removed: named(raw.removed, "id") });
   } catch (error) {
     throw new HubManifestUnreadableError(file, errorMessage(error));
   }

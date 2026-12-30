@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Context, Service } from "cordis";
 import { z } from "zod";
-import type { Db, ProjectDb } from "@tomradex/db";
+import { isProjectId, type Db, type ProjectDb } from "@tomradex/db";
 import type { CatalogProject, Hub, RemoteRef } from "@tomradex/hub";
 import type {} from "@tomradex/settings";
 import type {} from "@tomradex/alerts";
@@ -72,6 +72,7 @@ const COMMIT_PREFIX = "tomrade: ";
 
 /** Of how many folders a project left the last state there is kept. */
 const LEFT_KEPT = 5;
+const LEFT_DIR = "left";
 
 // "synced" with writes still waiting reads as ahead.
 const STATE_WORD: Record<SyncState, Extract<Parameters<ReturnType<typeof STORAGE_WORDS>>[0], `state${string}`>> = {
@@ -661,9 +662,14 @@ export class Storage extends Service implements StorageReader {
     // In somebody's own repository nothing but Tomrade's subtree is committed, and pushing is theirs.
     if (!dir || entry.git === "shared") return { others: [], heldPrivate: false, branch: beside };
     const g = this.git(dir);
-    const others = await g.wouldSend(OWN_NAMES);
-    const privates = this.exportable().filter((e) => e.private).map((e) => path.join(ARTIFACT_DIR, "plugins", e.namespace));
-    const heldPrivate = (await g.origin(true)) === "dedicated" && (await g.everHeld(privates));
+    const own = (await g.origin(true)) === "dedicated";
+    const plugins = path.join(ARTIFACT_DIR, "plugins");
+    const known = (this.ctx.db as Db).registrations("project").map((r) => r.namespace);
+    // Of a plugin that is not loaded nobody here can say what its data is, so it is named like anything else that goes along.
+    const unknown = new Set([...Object.keys(this.unregistered(projectId, new Set(known))), ...(own ? await g.everUnder(plugins, known) : [])]);
+    const others = [...(await g.wouldSend(OWN_NAMES)), ...[...unknown].sort().map((ns) => `${plugins.split(path.sep).join("/")}/${ns}`)];
+    const privates = this.exportable().filter((e) => e.private).map((e) => path.join(plugins, e.namespace));
+    const heldPrivate = own && (await g.everHeld(privates));
     return { others, heldPrivate, branch: beside };
   }
 
@@ -1093,7 +1099,7 @@ export class Storage extends Service implements StorageReader {
 
   private leftDir(projectId: string, dir: string): string | null {
     const published = this.publishedDir(projectId);
-    return published && path.join(path.dirname(published), "left", createHash("sha256").update(fs.realpathSync.native(dir)).digest("hex").slice(0, 16));
+    return published && path.join(path.dirname(published), LEFT_DIR, createHash("sha256").update(fs.realpathSync.native(dir)).digest("hex").slice(0, 16));
   }
 
   /** The folder is left as it is; what it last had in common with this machine is kept, for when it is chosen again. */
@@ -2144,6 +2150,10 @@ export class Storage extends Service implements StorageReader {
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
       const staying = readable ? this.staying(projectId, state) : { plugins: {}, lost: this.exportable().map((e) => e.namespace).filter((n) => !state.manifest.exports?.includes(n)) };
+      const was = this.mustEntry(projectId).unimported;
+      const unloaded = this.unimportedOf(state);
+      const missing = unloaded.filter((ns) => !was.includes(ns));
+      if (unloaded.length && this.hub.catalog.corrupt) throw new Error(`Tomrade's list of projects could not be read whole and is not being written, so it cannot note that the data of ${unloaded.join(", ")} is still to be read; settle that first, or switch those plugins on`);
       const old = pool.setAside(projectId);
       this.unwatch(projectId);
       const unkept = new Set(staying.lost);
@@ -2164,8 +2174,18 @@ export class Storage extends Service implements StorageReader {
         // Every machine's log, this one's included: history comes back without snapshots, as evidence.
         for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
         this.savePublished(projectId, state);
+        // What the folders it left last held in common with it, for when one is chosen again.
+        const left = old.dir && path.join(old.dir, LEFT_DIR);
+        if (left && fs.existsSync(left)) fs.cpSync(left, path.join(path.dirname(this.publishedDir(projectId)!), LEFT_DIR), { recursive: true });
+        // Before the new cache counts: were it said only after, a stop in between would publish an unloaded plugin's empty tables over the folder's.
+        if (missing.length) this.hub.catalog.patchProject(projectId, { unimported: [...was, ...missing].sort() });
         old.commit();
       } catch (error) {
+        try {
+          if (missing.length) this.hub.catalog.patchProject(projectId, { unimported: was });
+        } catch (failed) {
+          this.warn(projectId, failed); // taken in once more than needed, then
+        }
         try {
           old.restore();
           this.watch(projectId);
@@ -2580,9 +2600,10 @@ export class Storage extends Service implements StorageReader {
     return merged;
   }
 
+  /** What the Hub names. An id there is another machine's writing and comes to name folders here, so what is none is passed over. */
   hubManifest(): HubManifest | null {
-    if (this.hubBackend) return this.hubBackend.read();
-    return this.hub.dir ? this.readHub(this.hub.dir).manifest : null;
+    const manifest = this.hubBackend ? this.hubBackend.read() : this.hub.dir ? this.readHub(this.hub.dir).manifest : null;
+    return manifest && { ...manifest, projects: manifest.projects.filter((p) => isProjectId(p?.id)) };
   }
 
   async hubInfo(): Promise<{ dir: string | null; remote: RemoteRef | null; status: StorageStatus; manifest: HubManifest | null; attachable: string[] }> {

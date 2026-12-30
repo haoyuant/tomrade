@@ -39,6 +39,8 @@ export const HUB_ID = "hub";
 
 /** A cache taken out of use while another is made in its place. */
 export interface AsideCache {
+  /** The folder it is in until `finish`; null for one in memory. */
+  dir: string | null;
   /** Put it back, and drop what was made meanwhile. Not after `commit`. */
   restore(): void;
   /** The new one holds: from here on nothing brings this one back. */
@@ -187,6 +189,7 @@ export class Db extends Service implements DbReader {
       this.pool.delete(projectId);
       this.home.emit("db/closed", projectId);
       return {
+        dir: null,
         restore: () => {
           this.close(projectId);
           this.aside.delete(projectId);
@@ -222,6 +225,7 @@ export class Db extends Service implements DbReader {
       throw error;
     }
     return {
+      dir: aside,
       restore: () => {
         this.close(projectId);
         this.aside.delete(projectId);
@@ -253,8 +257,10 @@ export class Db extends Service implements DbReader {
     const aside = this.folder("aside", projectId);
     const superseded = fs.existsSync(path.join(aside, SUPERSEDED));
     if (!superseded && fs.existsSync(aside)) {
-      discard(live);
-      fs.renameSync(aside, live);
+      if (fs.existsSync(path.join(aside, "project.db"))) {
+        discard(live);
+        fs.renameSync(aside, live);
+      } else discard(aside); // what a removal cut short left of an old one, its mark gone too
     }
     try {
       if (superseded) this.retire(projectId);

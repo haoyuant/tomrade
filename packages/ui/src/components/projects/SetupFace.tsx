@@ -136,8 +136,12 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
       configs.push(config);
     }
     const fresh = configs.filter((config) => !made.has(madeKey(config)));
+    let begun = false;
     for (const ask of ["storage.exists", "storage.create"] as const) {
       for (const config of fresh) {
+        // Left before this run made anything: then it makes nothing.
+        if (left.current && !begun) return null;
+        if (ask === "storage.create") begun = true;
         const there = await invoke(ask, HOST, config);
         if (there === (ask === "storage.exists")) {
           setTaken(full(config));
@@ -146,7 +150,8 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
         if (ask === "storage.create") made.add(madeKey(config));
       }
     }
-    return configs;
+    // All made by an earlier try, so leaving still stops this one.
+    return left.current && !begun ? null : configs;
   };
 
   const run = async () => {

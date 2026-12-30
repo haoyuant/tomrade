@@ -198,8 +198,8 @@ export const sameFolder = (a: string, b: string): boolean => {
   }
 };
 
-/** `git log` as a push would send it: no replacements, and no setting of the person's that leaves files out. */
-const WHOLE_LOG = ["--no-replace-objects", "-c", "log.showRoot=true", "-c", "log.diffMerges=separate", "log"];
+/** `git log` as a push would send it: no replacements, and no setting of the person's that leaves files out or puts a signature's words among them. */
+const WHOLE_LOG = ["--no-replace-objects", "-c", "log.showSignature=false", "-c", "log.showRoot=true", "-c", "log.diffMerges=separate", "log"];
 
 /**
  * Whether the folder of a worktree Tomrade made is still one to git, whatever branch it is on: without a usable `.git`,
@@ -486,7 +486,10 @@ export class GitFolder {
     if (!(await this.merging())) return ["HEAD"];
     // A line a side; `MERGE_HEAD` as a name means only the first.
     const at = (await this.git(["rev-parse", "--git-path", "MERGE_HEAD"], { cwd: this.dir })).stdout.replace(/\r?\n$/, "");
-    return ["HEAD", ...fs.readFileSync(path.resolve(this.dir, at), "utf8").split(/\s+/).filter(Boolean)];
+    const sides = fs.readFileSync(path.resolve(this.dir, at), "utf8").split(/\s+/).filter(Boolean);
+    // The file may be anyone's writing, and git would take a line that is no commit for an option.
+    if (!sides.every((side) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(side))) throw new Error(`${at} names something other than commits`);
+    return ["HEAD", ...sides];
   }
 
   /** Whether any commit a push from here would send ever touched one of these paths, on a merged side too. */
@@ -495,6 +498,15 @@ export class GitFolder {
     if (!rels.length || !tips.length) return false;
     const r = await this.git([...WHOLE_LOG, "-1", "--full-history", "--format=%H", ...tips, "--", ...rels.map((rel) => rel.split(path.sep).join("/"))], { cwd: this.dir });
     return r.stdout.trim() !== "";
+  }
+
+  /** Names directly under a folder that a push from here would send from its history, those in `known` aside. */
+  async everUnder(rel: string, known: string[]): Promise<string[]> {
+    const tips = await this.tips();
+    if (!tips.length) return [];
+    const under = `${rel.split(path.sep).join("/")}/`;
+    const r = await this.git([...WHOLE_LOG, "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, "--", `:(top,literal)${under}`, ...known.map((name) => `:(top,exclude,literal)${under}${name}`)], { cwd: this.dir });
+    return [...new Set(r.stdout.split("\0").filter((p) => p.startsWith(under)).map((p) => p.slice(under.length).split("/")[0]!))].sort();
   }
 
   /**
