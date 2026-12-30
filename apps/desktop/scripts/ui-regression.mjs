@@ -249,16 +249,18 @@ const run = async () => {
   const part = async (name, body) => {
     const from = results.length;
     const settings = ctx.settings.get();
+    let left = () => ({ ...ctx.settings.get(), language: settings.language });
     try {
       await body();
       if (results.length === from) throw new Error("nothing was checked");
     } catch (err) {
       console.log(`BROKE OFF in ${name}: ${err?.stack ?? err}`);
       check(`${name}: runs to its end`, false);
-      ctx.settings.set(settings);
+      left = () => settings;
     }
     if (results.slice(from).every((r) => r.pass)) return;
     try {
+      ctx.settings.set(left());
       await startOver();
     } catch (err) {
       console.log(`BROKE OFF after ${name}: ${err?.stack ?? err}`);
@@ -1122,7 +1124,7 @@ const run = async () => {
     await sleep(600);
     check("project settings list the project's repositories", (await $(`document.querySelectorAll('#psRepos .repo-row').length`)) === 1);
     check("a repository is named by its remote", (await $(`document.querySelector('#psRepos .repo-remote')?.textContent`)) === sampleRepo.remote);
-    check("and by the workstreams that stand for it", (await $(`[...document.querySelectorAll('#psRepos .repo-workstreams .chip-opt.sel')].map((c) => c.textContent).join()`)).includes("UI"));
+    check("and by the workstreams that stand for it", (await $(`[...document.querySelectorAll('#psRepos .repo-workstreams .chip-opt.sel')].map((c) => c.textContent).join()`)).includes(repos.boards.list(project.id).find((b) => b.id === uiId).name));
     check("with no checkout on this machine, it says so", (await $(`document.querySelector('#psRepos .repo-checkout')?.textContent ?? ''`)).includes("Not set on this machine"));
     check("and waits for an explicit folder before offering clone", (await $(`!!document.querySelector('#psRepos .repo-clone')`)) === false);
     await shot("15-project-repositories");
