@@ -353,9 +353,23 @@ export class GitFolder {
     await this.forgetTips(name);
   }
 
+  /** Where Tomrade last saw the remote branch, kept apart from git's own note of it: a fetch by hand moves or prunes that one. */
+  async seen(branch: string): Promise<string | null> {
+    const kept = await this.git(["rev-parse", "-q", "--verify", `${SEEN}${branch}`], { cwd: this.dir, ok: true });
+    if (kept.code === 0) return kept.stdout.trim();
+    const tip = await this.tip(branch);
+    if (tip) await this.noteSeen(branch, tip);
+    return tip;
+  }
+
+  /** Not written, the older one stands: what follows that is still told from what does not. */
+  async noteSeen(branch: string, commit: string): Promise<void> {
+    await this.git(["update-ref", `${SEEN}${branch}`, commit], { cwd: this.dir, ok: true });
+  }
+
   /** Drop what was last seen of the remote's branches. */
   async forgetTips(name = "origin"): Promise<void> {
-    const seen = await this.git(["for-each-ref", "--format=%(refname)", `refs/remotes/${name}/`], { cwd: this.dir });
+    const seen = await this.git(["for-each-ref", "--format=%(refname)", `refs/remotes/${name}/`, ...(name === "origin" ? [SEEN] : [])], { cwd: this.dir });
     for (const ref of seen.stdout.split("\n").filter(Boolean)) await this.git(["update-ref", "--no-deref", "-d", ref], { cwd: this.dir });
   }
 
@@ -490,7 +504,10 @@ export class GitFolder {
     if (onto?.base && !(await this.follows(onto.base, onto.head))) return { ok: false, reach: "denied", stale: true };
     const lease = onto ? [`--force-with-lease=refs/heads/${branch}:${onto.base ?? ""}`] : [];
     const r = await this.git(["push", onStderr ? "--progress" : "-q", ...lease, "origin", `${onto?.head ?? "HEAD"}:refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
-    if (r.code === 0 && onto) await this.git(["update-ref", `refs/remotes/origin/${branch}`, onto.head], { cwd: this.dir, ok: true });
+    if (r.code === 0 && onto) {
+      await this.git(["update-ref", `refs/remotes/origin/${branch}`, onto.head], { cwd: this.dir, ok: true });
+      await this.noteSeen(branch, onto.head);
+    }
     if (r.code === 0) return { ok: true };
     const detail = pushWords(r.stderr ?? "");
     if (r.timedOut) return { ok: false, reach: "offline", detail };
@@ -731,6 +748,8 @@ const lastWords = (stderr: string): string | undefined => stderr.replace(/\/\/[^
 const OFFLINE = /could not resolve|failed to connect|couldn't connect|connection (refused|timed out|reset|closed)|network is unreachable|timed out|no route to host|ssl|tls|proxy|unable to look up/i;
 
 const reachOf = (detail: string | undefined): "offline" | "denied" => (detail && OFFLINE.test(detail) ? "offline" : "denied");
+
+const SEEN = "refs/tomrade/origin/";
 
 /** The content of an empty file, the same for every one of them. */
 const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
