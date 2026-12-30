@@ -97,6 +97,25 @@ describe("restoring the projects the Hub names", () => {
     expect(String(readArtifact(dir!)!.manifest.project.id)).toBe(real.id);
   });
 
+  it("makes and deletes no folder for a record whose id leads elsewhere, says so, and brings back the rest", async () => {
+    const a = await machine("a");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const b = await machine("b", { autoRestore: true });
+    const victim = path.join(b.hubDir, "victim", "file");
+    fs.mkdirSync(path.dirname(victim));
+    fs.writeFileSync(victim, "theirs");
+    const bad = ["x/../../victim", "..", "", "/victim", "x\\..\\..\\victim"];
+    names(b.hubDir, ...bad.map((id) => record(id, { remote: viaGit(remote) })), record(a.project.id, { name: a.project.name, remote: viaGit(remote) }));
+    expect(await b.storage.restoreMissing()).toEqual([a.project.id]);
+    const { entries } = b.storage.restores();
+    expect(entries.map((e) => e.projectId).sort()).toEqual([...bad].sort());
+    for (const e of entries) expect(e).toMatchObject({ state: "failed", detail: expect.stringContaining("is not an id Tomrade gives a project") });
+    expect(fs.readdirSync(path.dirname(victim))).toEqual(["file"]);
+    expect(staged(b.hubDir)).toEqual([]);
+    expect(b.storage.removeFromHub(bad[0]).entries.map((e) => e.projectId)).not.toContain(bad[0]);
+  });
+
   it("the untouched sample project makes way too, but a used one stays, still out of the catalog", async () => {
     const a = await machine("a");
     const remote = bareRemote();

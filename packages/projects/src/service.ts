@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Context, Service } from "cordis";
 import { z } from "zod";
-import { seedProject, type Db, type ProjectDb } from "@tomradex/db";
+import { ProjectPathError, seedProject, type Db, type ProjectDb } from "@tomradex/db";
 import type { Hub } from "@tomradex/hub";
 import { keyPrefixFor, type CreateProjectInput, type Project, type ProjectPatch } from "@tomradex/domain";
 import type {} from "@tomradex/ipc";
@@ -82,7 +82,16 @@ export class Projects extends Service implements ProjectsReader {
 
   [Service.init]() {
     this.adoptLegacy();
-    for (const entry of this.hub.catalog.projects()) this.db.open(entry.id);
+    for (const entry of this.hub.catalog.projects()) {
+      try {
+        this.db.open(entry.id);
+      } catch (error) {
+        if (!(error instanceof ProjectPathError)) throw error;
+        // Registered before ids were checked. Its folder stays, and so does whatever is where the id points.
+        this.home.logger.warn(`projects: took ${JSON.stringify(entry.name)} off the list: ${error.message}`);
+        this.hub.catalog.removeProject(entry.id);
+      }
+    }
     if (!this.hub.catalog.projects().length && this.config.firstRun !== "none") this.ensureDefault();
 
     this.home.inject(["ipc"], (ctx) => {
