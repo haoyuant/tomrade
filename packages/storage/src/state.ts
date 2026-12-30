@@ -569,6 +569,7 @@ export function parseArtifact(raw: ArtifactFiles, where: string, opts: { verify?
     tables[spec.name] = parseRows(body ?? "", spec.columns);
   }
   const plugins: ProjectState["plugins"] = {};
+  const skipped: string[] = [];
   const pluginsPrefix = path.join(ARTIFACT_DIR, PLUGINS_DIR) + path.sep;
   for (const rel of [...files.keys()].sort()) {
     if (!rel.startsWith(pluginsPrefix) || !rel.endsWith(".jsonl")) continue;
@@ -577,9 +578,15 @@ export function parseArtifact(raw: ArtifactFiles, where: string, opts: { verify?
     const body = files.get(rel)!;
     covered.set(rel, body);
     if (isName(ns) && isName(table)) (plugins[ns] ??= {})[table] = parseRows(body);
+    else skipped.push(rel);
   }
   // The legacy manifest wrote the digest over the whole serialisation; only v2 can be checked.
   if (opts.verify !== false && manifest.v === 2 && manifest.snapshot && digestFiles(covered) !== manifest.snapshot.digest) throw new TornArtifactError(where);
+  if (skipped.length && manifest.snapshot) {
+    // The digest of what was taken: a copy of this state does not hold the rest.
+    for (const rel of skipped) covered.delete(rel);
+    manifest.snapshot.digest = digestFiles(covered);
+  }
   return { manifest, tables, plugins };
 }
 

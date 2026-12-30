@@ -64,3 +64,24 @@ it("squashes only its own commits, one without words not being such", async () =
   expect(await folder.squash("t: one", "t: ", null)).toBe(true);
   expect(git("log", "--format=%s")).toBe("t: one");
 });
+
+it("pushes only onto what it was told is there, and never over what it does not follow", async () => {
+  const { git, put, folder } = repo();
+  const remote = path.join(root, "bare");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git("remote", "add", "origin", remote);
+  const there = () => execFileSync("git", ["for-each-ref", "--format=%(objectname)"], { cwd: remote, encoding: "utf8" }).trim();
+  put("a.jsonl", "1\n", "t: a");
+  const first = git("rev-parse", "HEAD");
+  expect(await folder.push("main", first)).toMatchObject({ ok: false, stale: true });
+  expect(await folder.push("main", null)).toEqual({ ok: true });
+  put("a.jsonl", "2\n", "t: a again");
+  expect(await folder.push("main", null)).toMatchObject({ ok: false, stale: true });
+  expect(there()).toBe(first);
+  expect(await folder.push("main", first)).toEqual({ ok: true });
+  const second = git("rev-parse", "HEAD");
+  git("reset", "-q", "--hard", first);
+  put("b.jsonl", "1\n", "t: b");
+  expect(await folder.push("main", second)).toMatchObject({ ok: false, stale: true });
+  expect(there()).toBe(second);
+});

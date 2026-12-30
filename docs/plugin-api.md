@@ -1902,6 +1902,9 @@ file beside the settings that holds only the short-lived one.
 | `ctx.storage.restore(projectId)` / `locate(projectId, dir)` | Retry one now; open the folder holding a project that has no remote |
 | `ctx.storage.removeFromHub(projectId)` | Take a project this machine lacks out of the catalog for every machine; deletes nothing |
 
+While a plugin that has data in the project is off, `setFolder`, `bind`, `rebuild` and the claiming of a repository
+are refused; syncing goes on.
+
 Restore states: `queued`, `restoring` (step `contacting` / `downloading` /
 `opening`), `offline` and `unpublished` (retried with backoff),
 `needs-connection` (retried when the provider's account connects),

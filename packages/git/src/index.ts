@@ -84,7 +84,7 @@ export const GIT_ENV = {
 };
 
 export interface Git {
-  (args: string[], opts?: { cwd?: string; ok?: boolean; stdin?: string; onStderr?: (text: string) => void; timeout?: number }): Promise<{ stdout: string; stderr?: string; code: number; timedOut?: boolean }>;
+  (args: string[], opts?: { cwd?: string; ok?: boolean; stdin?: string; onStderr?: (text: string) => void; timeout?: number; maxBuffer?: number }): Promise<{ stdout: string; stderr?: string; code: number; timedOut?: boolean }>;
 }
 
 /**
@@ -120,7 +120,7 @@ export function gitRunner(binary: string, defaultCwd?: string, credentials?: () 
     const argv = [...credentialArgs(credentials?.() ?? []), ...args];
     for (let attempt = 0; ; attempt++) {
       try {
-        const { stdout, stderr } = await execGit(binary, argv, { cwd, maxBuffer: 16 * 1024 * 1024, stdin: opts.stdin, onStderr: opts.onStderr, timeout: opts.timeout });
+        const { stdout, stderr } = await execGit(binary, argv, { cwd, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, stdin: opts.stdin, onStderr: opts.onStderr, timeout: opts.timeout });
         return { stdout, stderr, code: 0 };
       } catch (error) {
         const e = error as { code?: number | string | null; signal?: string | null; killed?: boolean; stderr?: string | Buffer; stdout?: string | Buffer };
@@ -459,11 +459,14 @@ export class GitFolder {
 
   /**
    * A refusal (non-fast-forward, a hook, no access) or a lost connection is reported with git's words, never forced;
-   * `stale` marks the refusal that only says the remote moved since we last fetched. With `onStderr`, git reports its
+   * `stale` marks the refusal that only says the remote moved since we last fetched. Given `base`, the
+   * branch there must be at it (null: not be there at all), and HEAD follow it. With `onStderr`, git reports its
    * progress there.
    */
-  async push(branch: string, name = "origin", onStderr?: (text: string) => void): Promise<PushResult> {
-    const r = await this.git(["push", onStderr ? "--progress" : "-q", name, `HEAD:refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+  async push(branch: string, base?: string | null, onStderr?: (text: string) => void): Promise<PushResult> {
+    // A lease alone would let a push take back what it does not follow.
+    if (base && !(await this.follows(base))) return { ok: false, reach: "denied", stale: true };
+    const r = await this.git(["push", onStderr ? "--progress" : "-q", ...(base === undefined ? [] : [`--force-with-lease=refs/heads/${branch}:${base ?? ""}`]), "origin", `HEAD:refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
     if (r.code === 0) return { ok: true };
     const detail = pushWords(r.stderr ?? "");
     if (r.timedOut) return { ok: false, reach: "offline", detail };
@@ -476,7 +479,7 @@ export class GitFolder {
    */
   async unsent(dir: string, base: string | null, counts: (file: string) => boolean): Promise<{ file: string; now: boolean }[]> {
     const versions = async (...range: string[]) => {
-      const { stdout } = await this.git(["rev-list", "--objects", "--full-history", ...range, "--", dir], { cwd: this.dir });
+      const { stdout } = await this.git(["rev-list", "--objects", "--full-history", ...range, "--", dir], { cwd: this.dir, maxBuffer: 512 * 1024 * 1024 });
       return stdout.split("\n").flatMap((line) => (line.endsWith(".jsonl") ? [{ id: line.slice(0, line.indexOf(" ")), file: line.slice(line.indexOf(" ") + 1) }] : []));
     };
     const ours = (await versions("HEAD", ...(base ? ["--not", base] : []))).filter((v) => v.id !== EMPTY_BLOB && counts(v.file));
@@ -648,7 +651,7 @@ const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 const BROKE_OFF = /hung up unexpectedly|early EOF|RPC failed|unexpected disconnect/i;
 
 /** The remote has commits we have not fetched: a fetch and a merge, then the push goes. */
-const STALE = /\[rejected\].*\((?:fetch first|non-fast-forward)\)/;
+const STALE = /\[rejected\].*\((?:fetch first|non-fast-forward|stale info)\)/;
 
 const PROGRESS = /^(?:remote: )?(?:Enumerating|Counting|Compressing|Writing|Resolving|Delta compression|Total \d)/i;
 
