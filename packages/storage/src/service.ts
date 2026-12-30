@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Context, Service } from "cordis";
 import { z } from "zod";
-import { isProjectId, type Db, type ProjectDb } from "@tomradex/db";
+import type { Db, ProjectDb } from "@tomradex/db";
 import type { CatalogProject, Hub, RemoteRef } from "@tomradex/hub";
 import type {} from "@tomradex/settings";
 import type {} from "@tomradex/alerts";
@@ -14,7 +14,7 @@ import type {} from "@tomradex/projects";
 import type {} from "@tomradex/write";
 import type {} from "./channels.js";
 import { GitFolder, GitMissingError, SyncRecorder, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type PushResult, type SyncTrace } from "@tomradex/git";
-import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, readHubManifest, sameHubProject, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
+import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, parseHubManifest, readHubManifest, sameHubProject, usableProjects, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
 import { CORE_RULES, commonState, evidenceAttention, mergeStates, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeState, type Renumbered, type TableRule } from "./merge.js";
 import { Restorer, fetchProject, type Adoption, type RestoreEntry, type RestoreSummary } from "./restore.js";
@@ -2149,7 +2149,7 @@ export class Storage extends Service implements StorageReader {
       const state = readArtifact(dir, { verify: this.verifies(projectId) });
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
-      const staying = readable ? this.staying(projectId, state) : { plugins: {}, lost: this.exportable().map((e) => e.namespace).filter((n) => !state.manifest.exports?.includes(n)) };
+      const staying = this.staying(projectId, state);
       const was = this.mustEntry(projectId).unimported;
       const unloaded = this.unimportedOf(state);
       const missing = unloaded.filter((ns) => !was.includes(ns));
@@ -2163,7 +2163,10 @@ export class Storage extends Service implements StorageReader {
         importState(db, state, { registrations });
         for (const [namespace, tables] of Object.entries(staying.plugins)) {
           try {
-            importPlugins(db, { [namespace]: tables }, registrations);
+            const there = Object.fromEntries(Object.entries(state.plugins?.[namespace] ?? {}).filter(([table]) => table in tables));
+            importPlugins(db, { [namespace]: tables }, registrations, Object.keys(there).length ? [namespace] : []);
+            // Of a row both have, the folder's is the one to go by.
+            importPlugins(db, { [namespace]: there }, registrations, [namespace]);
             // A column the new tables lack is left out by the import.
             if (Object.entries(tables).some(([table, rows]) => rows[0] && Object.keys(rows[0]).some((c) => !columnsOf(db, table).includes(c)))) unkept.add(namespace);
           } catch (error) {
@@ -2196,7 +2199,7 @@ export class Storage extends Service implements StorageReader {
         throw error;
       }
       try {
-        this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state) });
+        this.hub.catalog.patchProject(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), exports: this.allowedExports([...new Set([...this.mustEntry(projectId).exports, ...(state.manifest.exports ?? [])])], entry.visibility) });
       } catch (error) {
         // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
         this.warn(projectId, error);
@@ -2230,18 +2233,26 @@ export class Storage extends Service implements StorageReader {
   }
 
   /**
-   * Plugin data only this cache holds, for a rebuild to put back: what could travel and does not. Each table is read on
-   * its own, since the cache may be damaged; `lost` names the plugins with rows that cannot be read, or that are switched
-   * off, so nothing here knows their tables.
+   * Plugin data only this cache holds, for a rebuild to put back: what could travel and does not, also where another
+   * machine has begun to let it travel and that was not taken in here yet. Each table is read on its own, since the cache
+   * may be damaged; `lost` names the plugins with rows that cannot be read, or that are switched off, so nothing here
+   * knows their tables. All of them when the cache is not open.
    */
   private staying(projectId: string, state: ProjectState): { plugins: Record<string, Record<string, Record<string, unknown>[]>>; lost: string[] } {
-    const db = this.db(projectId);
-    const registrations = (this.ctx.db as Db).registrations("project");
+    const pool = this.ctx.db as Db;
+    const registrations = pool.registrations("project");
     const plugins: Record<string, Record<string, Record<string, unknown>[]>> = {};
+    const listed = state.manifest.exports ?? [];
+    const ticked = this.mustEntry(projectId).exports;
+    const news = (ns: string) => listed.includes(ns) && !ticked.includes(ns);
+    const exports = this.exportable().map((e) => e.namespace).filter((n) => !listed.includes(n) || news(n));
+    if (!pool.has(projectId)) return { plugins, lost: exports };
+    const db = this.db(projectId);
     const lost = new Set<string>();
-    const exports = this.exportable().map((e) => e.namespace).filter((n) => !state.manifest.exports?.includes(n));
+    const always = (ns: string, table: string) => registrations.some((r) => r.namespace === ns && r.tables[table]?.export && r.tables[table].export.always);
     for (const part of stateParts(db, projectId, { registrations, exports })) {
-      if (!part.namespace || !exports.includes(part.namespace) || state.plugins?.[part.namespace]?.[part.table]) continue;
+      if (!part.namespace || !exports.includes(part.namespace)) continue;
+      if (state.plugins?.[part.namespace]?.[part.table] && (always(part.namespace, part.table) || !news(part.namespace))) continue;
       try {
         (plugins[part.namespace] ??= {})[part.table] = readPart(db, projectId, part).map((r) => r.row);
       } catch {
@@ -2253,7 +2264,7 @@ export class Storage extends Service implements StorageReader {
       const namespaces = (db.prepare("SELECT namespace FROM plugin_migrations").all() as { namespace: string }[]).map((r) => r.namespace).sort((x, y) => y.length - x.length);
       for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin\\_%' ESCAPE '\\'").all() as { name: string }[]) {
         const owner = namespaces.find((n) => name.startsWith(`plugin_${n}_`));
-        if (!owner || known.has(owner) || lost.has(owner) || state.plugins?.[owner]?.[name]) continue;
+        if (!owner || known.has(owner) || lost.has(owner) || (state.plugins?.[owner]?.[name] && !news(owner))) continue;
         try {
           if (db.prepare(`SELECT 1 FROM "${name}" LIMIT 1`).get()) lost.add(owner);
         } catch {
@@ -2600,10 +2611,10 @@ export class Storage extends Service implements StorageReader {
     return merged;
   }
 
-  /** What the Hub names. An id there is another machine's writing and comes to name folders here, so what is none is passed over. */
+  /** What the Hub names, as far as this machine can act on it. */
   hubManifest(): HubManifest | null {
     const manifest = this.hubBackend ? this.hubBackend.read() : this.hub.dir ? this.readHub(this.hub.dir).manifest : null;
-    return manifest && { ...manifest, projects: manifest.projects.filter((p) => isProjectId(p?.id)) };
+    return manifest && { ...manifest, projects: usableProjects(manifest.projects) };
   }
 
   async hubInfo(): Promise<{ dir: string | null; remote: RemoteRef | null; status: StorageStatus; manifest: HubManifest | null; attachable: string[] }> {
@@ -2720,12 +2731,11 @@ export class Storage extends Service implements StorageReader {
     const oursText = await g.show("HEAD", HUB_MANIFEST);
     await this.runGit(["merge", "-q", "--no-commit", "--allow-unrelated-histories", `origin/${branch}`], { cwd: dir, ok: true });
     const conflicted = (await this.runGit(["diff", "--name-only", "--diff-filter=U"], { cwd: dir, ok: true })).stdout.split("\n").filter(Boolean);
-    const ours = oursText ? (JSON.parse(oursText) as HubManifest) : null;
+    const ours = () => (oursText ? parseHubManifest(oursText) : emptyHub());
     for (const file of conflicted) {
       const full = path.join(dir, file);
       if (file === HUB_MANIFEST) {
-        const theirs = theirManifestText ? (JSON.parse(theirManifestText) as HubManifest) : emptyHub();
-        writeHubManifest(dir, mergeHubManifests(ours ?? emptyHub(), theirs));
+        writeHubManifest(dir, mergeHubManifests(ours(), theirManifestText ? parseHubManifest(theirManifestText) : emptyHub()));
       } else if (file === "settings.json") {
         await this.runGit(["checkout", "--ours", "--", file], { cwd: dir, ok: true });
       } else {

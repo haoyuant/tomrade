@@ -1148,6 +1148,40 @@ describe("ctx.storage", () => {
       expect(fs.readdirSync(kept)).toEqual([]);
     });
 
+    /** Another machine lets its conversations travel, and its files are here before anything read them. */
+    const arrive = (dir: string, projectId: string, rows: [string, string][]) => {
+      const state = readArtifact(dir)!;
+      const theirs = { ...state, plugins: { ...state.plugins, talk: { plugin_talk_lines: rows.map(([id, body]) => ({ id, project_id: projectId, body })) } } } as typeof state;
+      // What this machine wrote last is in it, so a rebuild finds nothing of its own to write out first.
+      writeArtifact(dir, { ...theirs, manifest: { ...state.manifest, exports: ["talk"], snapshot: { ...state.manifest.snapshot!, digest: digestState(theirs) } } });
+    };
+
+    it("keeps this machine's conversations when another's have just arrived, and theirs stay in the folder", async () => {
+      const { storage, project, dir, lines } = await talking();
+      arrive(dir, project.id, [["t2", "theirs"]]);
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+      expect(lines()).toHaveLength(2);
+      expect(lines()).toEqual(expect.arrayContaining([{ body: "only here" }, { body: "theirs" }]));
+      await storage.publish(project.id);
+      expect(readArtifact(dir)!.plugins!.talk!.plugin_talk_lines!.map((r) => r.id)).toContain("t2");
+    });
+
+    it("goes by the folder for a conversation both have", async () => {
+      const { storage, project, dir, lines } = await talking();
+      arrive(dir, project.id, [["t1", "as they have it"]]);
+      await storage.rebuild(project.id);
+      expect(lines()).toEqual([{ body: "as they have it" }]);
+    });
+
+    it("keeps the old cache when this machine's conversations cannot be read and another's have just arrived", async () => {
+      const { ctx, storage, project, dir } = await talking();
+      arrive(dir, project.id, [["t2", "theirs"]]);
+      damage(ctx, project.id, "plugin_talk_lines");
+      const { unkept } = await storage.rebuild(project.id);
+      expect(unkept?.plugins).toEqual(["talk"]);
+      expect(unkept?.at && fs.existsSync(path.join(unkept.at, "project.db"))).toBe(true);
+    });
+
     it("cures a project whose own row is gone", async () => {
       const { ctx, storage, items, project, lines } = await talking();
       ctx.db.for(project.id).pragma("foreign_keys = OFF");

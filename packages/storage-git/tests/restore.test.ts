@@ -101,6 +101,20 @@ describe("restoring the projects the Hub names", () => {
     expect(fs.existsSync(path.join(victim, "mine"))).toBe(true);
   });
 
+  it("a record that is only half there does not keep the others from coming back", async () => {
+    const a = await machine("a");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const b = await machine("b", { autoRestore: true });
+    names(b.hubDir, record(a.project.id, { name: a.project.name, remote: viaGit(remote) }));
+    const file = path.join(b.hubDir, "hub.json");
+    const written = JSON.parse(fs.readFileSync(file, "utf8")) as { projects: unknown[] };
+    const halves = [{ id: "no-config", remote: { provider: "git" } }, { id: "no-remote", name: 5, remote: "x" }];
+    fs.writeFileSync(file, JSON.stringify({ ...written, projects: [...halves, ...written.projects] }));
+    expect(await b.storage.restoreMissing()).toEqual([a.project.id]);
+    expect(b.storage.restores().entries.map((e) => e.projectId)).toEqual(expect.arrayContaining(["no-remote"]));
+  });
+
   it("the first-run project makes way without the folder another project is in", async () => {
     const a = await machine("a");
     const remote = bareRemote();

@@ -718,9 +718,9 @@ function replaceChanged(
   return true;
 }
 
-/** Replace the tables of the plugins registered here with the given rows; the rest are not this machine's to read. */
-export function importPlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[]): void {
-  db.transaction(() => writePlugins(db, plugins, registrations));
+/** Replace the tables of the plugins registered here with the given rows, or join them to what is there (`additive`, as for `importState`); the rest are not this machine's to read. */
+export function importPlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], additive: string[] = []): void {
+  db.transaction(() => writePlugins(db, plugins, registrations, additive));
 }
 
 function writePlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], additive: string[] = []): void {
