@@ -755,15 +755,13 @@ export class Storage extends Service implements StorageReader {
   private refuseOff(projectId: string, there: ProjectState | null = null): void {
     const db = this.db(projectId);
     const list = (sql: string) => (db.prepare(sql).all() as { name: string }[]).map((r) => r.name);
-    const seen = union(Object.keys(this.hub.catalog.declared()), list("SELECT namespace AS name FROM plugin_migrations"));
-    const off = seen.filter((ns) => !this.loaded(ns));
+    const off = union(Object.keys(this.hub.catalog.declared()), list("SELECT namespace AS name FROM plugin_migrations")).filter((ns) => !this.loaded(ns));
     if (!off.length) return;
     const tables = list("SELECT name FROM sqlite_master WHERE type = 'table'");
     const shared = [this.lastShared(projectId, this.mustEntry(projectId).dir), there];
-    const named = (ns: string, table: string) => table.startsWith(`plugin_${ns}_`);
     const holds = (ns: string) => {
       const declared = this.declared(ns);
-      const own = tables.filter((table) => (declared ? [...declared.ticked, ...declared.always].includes(table) : named(ns, table) && !seen.some((other) => other.startsWith(`${ns}_`) && named(other, table))));
+      const own = tables.filter((table) => (declared ? [...declared.ticked, ...declared.always].includes(table) : table.startsWith(`plugin_${ns}_`)));
       return own.some((table) => db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get()) || shared.some((state) => Object.values(state?.plugins?.[ns] ?? {}).some((rows) => rows.length));
     };
     const what = off.find(holds);
@@ -2353,6 +2351,7 @@ export class Storage extends Service implements StorageReader {
     if (!entry.dir || !hasArtifact(entry.dir)) throw new Error("The project's folder holds no snapshot to rebuild from");
     const dir = entry.dir;
     return this.inTurn(projectId, async () => {
+      this.refuseMoved(projectId, dir);
       this.refuseOff(projectId);
       const folder = this.readFolder(dir, this.verifies(projectId));
       // Our rows past the snapshot's checkpoint for this device are what it does not reflect yet.

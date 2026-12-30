@@ -435,9 +435,10 @@ export class GitFolder {
   /**
    * `ok`: an unreachable remote is an answer, not a failure. With `onStderr`, git reports its progress there. A clone of
    * one branch keeps the tip of that one alone, so where another's goes is said here; what comes from an address has none.
+   * Said so, git would bring the tags along, and one that clashes with a tag here fails the whole fetch.
    */
   async fetch(branch: string, name = "origin", onStderr?: (text: string) => void): Promise<boolean> {
-    const r = await this.git(["fetch", onStderr ? "--progress" : "-q", "--", name, /[:/\\]/.test(name) ? branch : `+refs/heads/${branch}:refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    const r = await this.git(["fetch", onStderr ? "--progress" : "-q", "--no-tags", "--", name, /[:/\\]/.test(name) ? branch : `+refs/heads/${branch}:refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
     return r.code === 0;
   }
 

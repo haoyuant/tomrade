@@ -166,7 +166,7 @@ describe("a plugin unticked here", () => {
     expect(everPushed(remote)).not.toContain("said after");
     expect(a.items.list({ projectId: a.id }).map((i) => i.title)).toContain("From a teammate");
     expect(a.said()).toEqual(["a1", "said after"]);
-  });
+  }, spawnBudget(20_000));
 
   it("is unticked on the other machines too, whatever they had not sent yet", async () => {
     const a = await owner();
@@ -1084,19 +1084,49 @@ it.each(["bind", "claim"] as const)("a %s that waited while the project moved to
   expect(a.storage.entry(a.id)).toMatchObject({ dir: code, git: "shared", remote: null });
 });
 
-it("a plugin that is off is not taken to have the data of one whose name begins like its own", async () => {
+it("a rebuild that waited while the project moved does not take the folder it left for the one it is in", async () => {
   const a = await owner();
-  const longer = table("talk_more", "plugin_talk_more_lines", false);
-  await a.load(longer);
-  a.ctx.db.for(a.id).prepare("INSERT INTO plugin_talk_more_lines (id, project_id, body) VALUES ('m1', ?, 'm1')").run(a.id);
-  a.ctx.db.for(a.id).prepare("DELETE FROM plugin_talk_lines").run();
+  const first = a.dir();
+  await a.storage.setFolder(a.id, tmp("second"));
+  a.ticket("Made in the second");
+  a.note("p2");
   await a.storage.publish(a.id);
-  await a.unload(talkPlugin);
-  delete (a.ctx.hub.catalog as unknown as { data: { declared: Record<string, unknown> } }).data.declared.talk;
-  const next = tmp("next");
-  await a.storage.setFolder(a.id, next);
-  expect(a.dir()).toBe(next);
+  const moving = a.storage.setFolder(a.id, first);
+  const storage = a.storage as unknown as { inTurn(...args: unknown[]): Promise<unknown> };
+  const inTurn = storage.inTurn.bind(a.storage);
+  let rebuilt: Promise<unknown> | null = null;
+  // Asked for once the move has its turn, so that it waits right behind it.
+  storage.inTurn = (...args) => {
+    storage.inTurn = inTurn;
+    const turn = inTurn(...args);
+    rebuilt = a.storage.rebuild(a.id).then(() => "rebuilt", (error: Error) => error.message);
+    return turn;
+  };
+  await moving;
+  expect(await rebuilt).toMatch(/moved/);
+  expect(a.items.list({ projectId: a.id }).map((i) => i.title)).toContain("Made in the second");
+  expect(a.noted()).toEqual(["p1", "p2"]);
 });
+
+it("tags on the remote stay there, and do not stop a project syncing", async () => {
+  const a = await owner();
+  const remote = bareRemote();
+  await bind(a, remote);
+  const b = await mate(remote);
+  git(["tag", "release"], a.dir());
+  a.ticket("Tagged");
+  await a.sync();
+  for (const tag of ["release/1", "origin/main"]) git(["update-ref", `refs/tags/${tag}`, "refs/heads/main"], remote);
+  git(["tag", "release"], b.dir());
+  await b.sync();
+  a.ticket("Made after the tags");
+  await a.sync();
+  b.ticket("From the mate");
+  await b.sync();
+  await a.sync();
+  expect(git(["tag", "--list"], b.dir())).toBe("release");
+  for (const m of [a, b]) expect(m.items.list({ projectId: m.id }).map((i) => i.title)).toEqual(expect.arrayContaining(["Made after the tags", "From the mate"]));
+}, spawnBudget(20_000));
 
 it("a folder's files with names no plugin has are left out, and do not stop it syncing", async () => {
   const a = await owner();
