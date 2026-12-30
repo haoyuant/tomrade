@@ -19,7 +19,7 @@ import { defineTool, requireProjectId, type RunHandle, type LedgerEntry } from "
 import { loadPlaybookDir, missingPlaybookCapabilities, resolvePlaybook, type PlaybookVariants } from "./playbooks.js";
 import { installPlaybook, PlaybookImportError, readSkills, uninstallLatest, validateSkill, type SkillPreview } from "./playbook-import.js";
 import { composeSkill, DRAFT_SYSTEM, draftPrompt, draftSchema, renameSkill } from "./playbook-draft.js";
-import { AgentStore, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, type PendingRecord } from "./store.js";
+import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, type PendingRecord } from "./store.js";
 import { AgentMediaStore, type MediaRef, type MediaUpload, type MediaContent } from "./media.js";
 import { RULES_MAX_CHARS, afterInterruption, backgroundOpener, generalOpener, generalPrompt, rulesInstructions, BRIEF_MAX_CHARS } from "./prompt.js";
 import { COMPACT_SYSTEM, briefTooLong, parseBrief, withSection } from "./brief.js";
@@ -470,6 +470,8 @@ export class Agent extends Service implements AgentReader {
 
   [Service.init]() {
     this.ctx.db.migrate("agent", MIGRATIONS, { tables: TABLES });
+    // After the conversations' tables: its first step takes the brief over from one of them.
+    this.ctx.db.migrate("brief", BRIEF_MIGRATIONS, { tables: BRIEF_TABLES });
     this.store = new AgentStore(this.ctx.db, (id) => this.answering(id), () => this.ctx.get("hub")?.deviceId ?? null, this.config.appVersion ?? null);
     for (const playbook of loadPlaybookDir(fileURLToPath(new URL("../playbooks", import.meta.url)))) this.playbook(playbook);
     // A run left "running" by a killed process has no controller; settle it in

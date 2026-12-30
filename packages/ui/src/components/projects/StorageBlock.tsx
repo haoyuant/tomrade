@@ -44,7 +44,7 @@ function stateOf(t: (key: MessageKey) => string): Record<SyncState, { label: str
 }
 
 /** Plugin namespaces the user would recognise by another name. */
-const NAMESPACE_LABEL: Partial<Record<string, MessageKey>> = { agent: "storageBlock.exportAgent", code_link: "storageBlock.exportCodeLink" };
+const NAMESPACE_LABEL: Partial<Record<string, MessageKey>> = { agent: "storageBlock.exportAgent", brief: "storageBlock.exportBrief", code_link: "storageBlock.exportCodeLink" };
 /** A namespace nobody named yet still reads as words, not an identifier. */
 const humanize = (namespace: string) => namespace.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 const useNamespaceLabel = () => {

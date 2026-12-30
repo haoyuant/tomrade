@@ -1759,6 +1759,7 @@ export const fr: PartialMessages = {
     travelsNote: "Les données de plugin de cette liste sont écrites dans le dossier et fusionnées avec le projet ; les données non cochées restent uniquement dans le cache de cette machine.",
     travelsNoteShared: "Dans un dépôt de code, rien n’est partagé par défaut — une longue conversation peut peser des mégaoctets que vos coéquipiers devraient cloner.",
     exportAgent: "Historique des conversations",
+    exportBrief: "Présentation du projet",
     travelsPrivateNote: "« {{what}} » accompagne le projet : toute personne pouvant lire le dépôt peut le lire. Tomrade ne le pousse jamais vers un dépôt public.",
     travelsPublicNote: "Ce dépôt est public, donc « {{what}} » reste sur cette machine. Tout ce qui a été poussé auparavant reste dans l’historique du dépôt.",
     includePrivate: "Inclure « {{what}} »",

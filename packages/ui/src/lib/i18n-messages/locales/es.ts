@@ -1759,6 +1759,7 @@ export const es: PartialMessages = {
     travelsNote: "Los datos de plugins de esta lista se escriben en la carpeta y se fusionan con el proyecto; los datos sin marcar se quedan solo en la caché de esta máquina.",
     travelsNoteShared: "Dentro de un repositorio de código no viaja nada por defecto: una conversación larga puede ocupar megabytes que tus compañeros clonarían.",
     exportAgent: "Historial de conversaciones",
+    exportBrief: "Resumen del proyecto",
     travelsPrivateNote: "“{{what}}” viaja con el proyecto: cualquiera que pueda leer el repositorio puede leerlo. Tomrade nunca lo sube a un repositorio público.",
     travelsPublicNote: "Este repositorio es público, así que “{{what}}” se queda en esta máquina. Lo que se subió antes sigue en el historial del repositorio.",
     includePrivate: "Incluir “{{what}}”",

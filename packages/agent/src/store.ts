@@ -291,10 +291,31 @@ export const TABLES = {
   plugin_agent_ledger: { project: { via: "run_id", table: "plugin_agent_runs" }, export: { order: "run_id, seq", appendOnly: true, private: true } },
   plugin_agent_cards: { project: { via: "thread_id", table: "plugin_agent_threads" }, export: false },
   plugin_agent_pending: { project: { via: "thread_id", table: "plugin_agent_threads" }, export: false },
-  plugin_agent_briefs: { project: "project_id", export: { order: "project_id" } },
+  // where the brief was until it got a namespace of its own, `brief`
+  plugin_agent_briefs: { project: "project_id", export: false },
   // this machine's clock continues a parked thread; another machine would continue it twice
   plugin_agent_inputs: { project: { via: "thread_id", table: "plugin_agent_threads" }, export: false },
   plugin_agent_parked: { project: { via: "thread_id", table: "plugin_agent_threads" }, export: false }
+} as const;
+
+/** The brief describes the project, not a conversation, so whether it travels is a choice of its own. */
+export const BRIEF_MIGRATIONS = [
+  {
+    version: 1,
+    up: `
+CREATE TABLE plugin_brief_texts (
+  project_id    TEXT PRIMARY KEY,
+  body          TEXT NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  previous_body TEXT
+);
+INSERT INTO plugin_brief_texts (project_id, body, updated_at, previous_body) SELECT project_id, body, updated_at, previous_body FROM plugin_agent_briefs;
+`
+  }
+];
+
+export const BRIEF_TABLES = {
+  plugin_brief_texts: { project: "project_id", export: { order: "project_id", private: true, byDefault: true } }
 } as const;
 
 /** Threads live in their project's file, so every read and write names the project first. */
@@ -781,7 +802,7 @@ export class AgentStore {
   }
 
   briefView(projectId: string): { body: string; updatedAt: number; previous: string | null } | null {
-    const row = this.db(projectId).prepare("SELECT body, updated_at, previous_body FROM plugin_agent_briefs WHERE project_id = ?").get(projectId) as { body: string; updated_at: number; previous_body: string | null } | undefined;
+    const row = this.db(projectId).prepare("SELECT body, updated_at, previous_body FROM plugin_brief_texts WHERE project_id = ?").get(projectId) as { body: string; updated_at: number; previous_body: string | null } | undefined;
     return row ? { body: row.body, updatedAt: row.updated_at, previous: row.previous_body } : null;
   }
 
@@ -789,7 +810,7 @@ export class AgentStore {
   setBrief(projectId: string, body: string): void {
     this.db(projectId)
       .prepare(
-        "INSERT INTO plugin_agent_briefs (project_id, body, updated_at, previous_body) VALUES (?, ?, ?, NULL) ON CONFLICT(project_id) DO UPDATE SET previous_body = CASE WHEN plugin_agent_briefs.body = excluded.body THEN plugin_agent_briefs.previous_body ELSE plugin_agent_briefs.body END, body = excluded.body, updated_at = excluded.updated_at"
+        "INSERT INTO plugin_brief_texts (project_id, body, updated_at, previous_body) VALUES (?, ?, ?, NULL) ON CONFLICT(project_id) DO UPDATE SET previous_body = CASE WHEN plugin_brief_texts.body = excluded.body THEN plugin_brief_texts.previous_body ELSE plugin_brief_texts.body END, body = excluded.body, updated_at = excluded.updated_at"
       )
       .run(projectId, body, Date.now());
   }
@@ -798,7 +819,7 @@ export class AgentStore {
   restoreBrief(projectId: string): boolean {
     const view = this.briefView(projectId);
     if (!view || view.previous === null) return false;
-    this.db(projectId).prepare("UPDATE plugin_agent_briefs SET body = ?, previous_body = ?, updated_at = ? WHERE project_id = ?").run(view.previous, view.body, Date.now(), projectId);
+    this.db(projectId).prepare("UPDATE plugin_brief_texts SET body = ?, previous_body = ?, updated_at = ? WHERE project_id = ?").run(view.previous, view.body, Date.now(), projectId);
     return true;
   }
 

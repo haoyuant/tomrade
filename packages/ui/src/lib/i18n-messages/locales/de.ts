@@ -1759,6 +1759,7 @@ export const de: PartialMessages = {
     travelsNote: "Plugin-Daten in dieser Liste werden in den Ordner geschrieben und mit dem Projekt zusammengeführt; nicht angehakte Daten bleiben nur im Cache dieses Rechners.",
     travelsNoteShared: "In einem Code-Repository reist standardmäßig nichts mit — eine lange Unterhaltung kann Megabytes umfassen, die dein Team mitklonen würde.",
     exportAgent: "Unterhaltungsverlauf",
+    exportBrief: "Projektbeschreibung",
     travelsPrivateNote: "„{{what}}“ reist mit dem Projekt: Wer das Repository lesen kann, kann es lesen. Tomrade pusht es nie in ein öffentliches Repository.",
     travelsPublicNote: "Dieses Repository ist öffentlich, daher bleibt „{{what}}“ auf diesem Rechner. Alles, was vorher gepusht wurde, steht weiterhin im Verlauf des Repositorys.",
     includePrivate: "„{{what}}“ einschließen",

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CORE_SCHEMA_VERSION, seedDefaultViews, type PluginRegistration, type Queryable } from "@tomradex/db";
-import { isName, ticksFor, type Ticks } from "./ticks.js";
+import { isName, listOf, recordedIn, ticksFor, type Ticks } from "./ticks.js";
 import { NewerSchemaError } from "./types.js";
 import { isProjectId, refusedId, writeFileAtomic } from "@tomradex/contracts";
 
@@ -128,6 +128,36 @@ export const projectInManifest = (text: string): string | null => {
   }
 };
 
+/**
+ * Plugin tables that got a namespace of their own. A Tomrade from before knows only where they were (`ns`, `table`): what it
+ * wrote there is taken in as if it stood in the new place, and a copy is written there while both namespaces travel.
+ */
+export const MOVED = [{ ns: "agent", table: "plugin_agent_briefs", to: "brief", as: "plugin_brief_texts", key: "project_id", later: "updated_at", columns: ["project_id", "body", "updated_at", "previous_body"] }] as const;
+
+/** The namespace that has to travel too for this table to go: the one its rows moved to. */
+export const movedTo = (ns: string, table: string): string | undefined => MOVED.find((m) => m.ns === ns && m.table === table)?.to;
+
+/**
+ * A state as this Tomrade means it, whichever wrote it: what an earlier one left where a table was stands in the table's
+ * new place, the later of two copies of a row. For taking in only; what the folder holds is told by the state as read.
+ */
+export function broughtForward(state: ProjectState): ProjectState {
+  let { manifest, plugins } = state;
+  for (const { ns, table, to, as, key, later, columns } of MOVED) {
+    const old = plugins?.[ns]?.[table];
+    const now = plugins?.[to]?.[as];
+    const listed = listOf(manifest);
+    if (!(now || (old && listed.includes(ns))) || recordedIn(manifest)?.[to]?.on === false) continue;
+    // A Tomrade that does not know the namespace leaves it off its list, but its file is there: nobody unticked it.
+    if (!listed.includes(to)) manifest = { ...manifest, exports: [...listed, to].sort() };
+    if (!old) continue;
+    const rows = new Map((now ?? []).map((row) => [row[key], row]));
+    for (const row of old) if (!rows.has(row[key]) || Number(row[later]) > Number(rows.get(row[key])![later])) rows.set(row[key], { ...Object.fromEntries(columns.map((c) => [c, null])), ...row });
+    plugins = { ...plugins, [to]: { ...plugins[to], [as]: [...rows.values()] } };
+  }
+  return { ...state, manifest, plugins };
+}
+
 /** Rows in declared column order, so `JSON.stringify` is canonical. */
 function pick(row: Record<string, unknown>, columns: readonly string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -167,6 +197,8 @@ export interface ExportOptions {
 export interface StatePart {
   file: string;
   table: string;
+  /** The table its rows are read from, where that is another. */
+  from?: string;
   /** Set for a plugin's table. */
   namespace?: string;
   /** Every table a write to which can change this file's rows. */
@@ -222,6 +254,10 @@ export function stateParts(db: Queryable, projectId: string, opts: ExportOptions
       });
     }
   }
+  for (const { ns, table, to, as } of MOVED) {
+    const now = parts.find((p) => p.namespace === to && p.table === as);
+    if (now && exports.includes(ns)) parts.push({ ...now, file: path.join(ARTIFACT_DIR, PLUGINS_DIR, ns, `${table}.jsonl`), namespace: ns, table, from: as });
+  }
   return parts;
 }
 
@@ -234,9 +270,10 @@ export interface PartRow {
 /** A part's rows in file order; with `only`, just the rows of those rowids, in no order. */
 export function readPart(db: Queryable, projectId: string, part: StatePart, only?: number[]): PartRow[] {
   const id = part.rowid ? "rowid AS tomrade_rowid, " : "";
+  const table = part.from ?? part.table;
   const sql = only
-    ? `SELECT ${id}${part.columns.join(", ")} FROM ${part.table} WHERE rowid IN (SELECT value FROM json_each(@only))`
-    : `SELECT ${id}${part.columns.join(", ")} FROM ${part.table}${part.scope ? ` WHERE ${part.scope}` : ""} ORDER BY ${part.order}`;
+    ? `SELECT ${id}${part.columns.join(", ")} FROM ${table} WHERE rowid IN (SELECT value FROM json_each(@only))`
+    : `SELECT ${id}${part.columns.join(", ")} FROM ${table}${part.scope ? ` WHERE ${part.scope}` : ""} ORDER BY ${part.order}`;
   const params = only ? { only: JSON.stringify(only) } : part.scope ? { projectId } : null;
   const rows = (params ? db.prepare(sql).all(params) : db.prepare(sql).all()) as Record<string, unknown>[];
   return rows.map((r) => ({ rowid: part.rowid ? (r.tomrade_rowid as number) : null, row: pick(r, part.columns) }));

@@ -1,0 +1,344 @@
+/**
+ * The brief describes the project and conversations are somebody's own, so each travels, or stays, by a tick of its
+ * own; a Tomrade from before the two were parted still finds the brief where it knows it, and loses none.
+ */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import type { Context } from "cordis";
+import { z } from "zod";
+import { disposeFresh, fresh, settle, spawnBudget } from "@tomradex/testkit";
+import { ARTIFACT_DIR, Storage, digestState, readArtifact, writeArtifact, type RemoteVisibility } from "@tomradex/storage";
+import storageGit, { createRemoteProvider } from "@tomradex/storage-git";
+import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, MIGRATIONS, TABLES } from "../src/store.js";
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-brief-travels-"));
+afterAll(async () => {
+  await disposeFresh();
+  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+});
+let n = 0;
+const tmp = (name: string) => {
+  const dir = path.join(root, `${name}-${n++}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+};
+const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
+const bareRemote = () => {
+  const dir = tmp("remote");
+  git(["init", "--bare", "-b", "main", "."], dir);
+  return dir;
+};
+
+/** The conversations' and the brief's tables, as the agent plugin declares them now. */
+const now = {
+  name: "agent-now",
+  inject: ["db"],
+  apply(ctx: Context) {
+    ctx.db.migrate("agent", MIGRATIONS, { tables: TABLES });
+    ctx.db.migrate("brief", BRIEF_MIGRATIONS, { tables: BRIEF_TABLES });
+  }
+};
+/** As it declared them while the brief was one of the conversations' tables. */
+const before = {
+  name: "agent-before",
+  inject: ["db"],
+  apply(ctx: Context) {
+    ctx.db.migrate("agent", MIGRATIONS, { tables: { ...TABLES, plugin_agent_briefs: { project: "project_id", export: { order: "project_id" } } } });
+  }
+};
+
+const host = { visibility: "public" as RemoteVisibility };
+const hosted = {
+  name: "hosted",
+  inject: ["storage"],
+  apply(ctx: Context) {
+    ctx.storage.register(
+      createRemoteProvider({
+        id: "hosted",
+        title: "A hosted repository",
+        configSchema: z.object({ remote: z.string(), branch: z.string().default("main") }),
+        defaults: { remote: "", branch: "main" },
+        toRemote: (c) => ({ url: c.remote, branch: c.branch }),
+        visibility: async () => host.visibility
+      })
+    );
+  }
+};
+const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0, visibilityMs: 0 };
+
+async function boot(device: string, first = now) {
+  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, plugins: [[Storage, QUIET], storageGit, hosted] });
+  let loaded = (await bag.ctx.plugin(first)) as unknown as { dispose(): Promise<void> };
+  await settle();
+  await bag.ctx.storage.ready;
+  const on = (id: string) => {
+    const { storage } = bag.ctx;
+    const store = new AgentStore(bag.ctx.db);
+    const db = () => bag.ctx.db.for(id);
+    return {
+      ...bag,
+      id,
+      storage,
+      store,
+      dir: () => storage.entry(id)!.dir!,
+      say: (title: string) => void db().prepare("INSERT INTO plugin_agent_threads (id, project_id, title, engine, created_at, updated_at) VALUES (?, ?, ?, 'claude-code', 1, 1)").run(title, id, title),
+      said: () => (db().prepare("SELECT title FROM plugin_agent_threads ORDER BY id").all() as { title: string }[]).map((r) => r.title),
+      brief: () => store.brief(id),
+      oldBrief: (body: string, at = Date.now()) => void db().prepare("INSERT OR REPLACE INTO plugin_agent_briefs (project_id, body, updated_at) VALUES (?, ?, ?)").run(id, body, at),
+      ticked: async () => (await storage.info(id)).exports,
+      tick: (...namespaces: string[]) => storage.setExports(id, namespaces),
+      sync: () => storage.sync(id),
+      /** The next version of Tomrade starts here. */
+      upgrade: async () => {
+        await loaded.dispose();
+        await settle();
+        loaded = (await bag.ctx.plugin(now)) as unknown as { dispose(): Promise<void> };
+        await settle();
+      }
+    };
+  };
+  return { ...bag, on };
+}
+type Machine = ReturnType<Awaited<ReturnType<typeof boot>>["on"]>;
+
+/** A machine with a project made now, a conversation and a brief in it. */
+async function owner(device = "owner") {
+  const bag = await boot(device);
+  const m = bag.on(bag.ctx.projects.create({ name: "Shop" }).id);
+  await m.storage.publish(m.id);
+  m.say("a secret plan");
+  m.store.setBrief(m.id, "Shop: sells tea.");
+  return m;
+}
+/** One whose project was there before the brief had a tick of its own. */
+async function earlier(chats: boolean) {
+  const bag = await boot("earlier", before);
+  const m = bag.on(bag.ctx.projects.create({ name: "Shop" }).id);
+  await m.storage.publish(m.id);
+  m.say("a secret plan");
+  m.oldBrief("Shop: sells tea.");
+  if (chats) await m.tick("agent");
+  await m.storage.publish(m.id);
+  return m;
+}
+const bind = (m: Machine, remote: string, provider = "git") => m.storage.bind(m.id, provider, { remote, branch: "main" });
+async function mate(remote: string) {
+  const bag = await boot("mate");
+  return bag.on(await bag.ctx.storage.attachRemote("git", { remote, branch: "main" }));
+}
+
+const BRIEF = "brief/plugin_brief_texts.jsonl";
+const OLD = "agent/plugin_agent_briefs.jsonl";
+const plugins = `${ARTIFACT_DIR}/plugins/`;
+const pushed = (remote: string) => git(["ls-tree", "-r", "--name-only", "main", plugins], remote).split("\n").filter(Boolean).map((f) => f.slice(plugins.length));
+const everPushed = (remote: string) => git(["log", "-p", "--all"], remote);
+const inFolder = (dir: string) => (fs.existsSync(path.join(dir, plugins)) ? (fs.readdirSync(path.join(dir, plugins), { recursive: true }) as string[]).filter((f) => f.endsWith(".jsonl")).sort() : []);
+const rowsAt = (dir: string, file: string) => fs.readFileSync(path.join(dir, plugins, file), "utf8").split("\n").filter(Boolean).map((l) => (JSON.parse(l) as { body: string }).body);
+
+/** What a Tomrade from before the change leaves in a folder: no ticks, the brief written only where it knows it. */
+function byAnEarlierTomrade(dir: string, change: (state: NonNullable<ReturnType<typeof readArtifact>>) => void) {
+  const state = readArtifact(dir)!;
+  delete state.manifest.ticks;
+  change(state);
+  state.manifest.snapshot = { ...state.manifest.snapshot!, at: Date.now(), digest: digestState(state) };
+  writeArtifact(dir, state);
+}
+
+describe("the brief of a new project", () => {
+  it("travels without any conversation, and is there on another machine", async () => {
+    const a = await owner();
+    expect(await a.ticked()).toEqual(["brief"]);
+    const remote = bareRemote();
+    await bind(a, remote);
+    expect(pushed(remote)).toEqual([BRIEF]);
+    expect(everPushed(remote)).not.toContain("a secret plan");
+    const b = await mate(remote);
+    expect(b.brief()).toBe("Shop: sells tea.");
+    expect(await b.ticked()).toEqual(["brief"]);
+    b.say("the mate's own talk");
+    b.store.setBrief(b.id, "Shop: sells tea and cups.");
+    await b.sync();
+    await a.sync();
+    expect(a.brief()).toBe("Shop: sells tea and cups.");
+    expect(everPushed(remote)).not.toMatch(/a secret plan|own talk/);
+  }, spawnBudget(20_000));
+
+  it("stays here while the conversations travel, in no file of theirs either", async () => {
+    const a = await owner();
+    await a.tick("agent");
+    const remote = bareRemote();
+    await bind(a, remote);
+    expect(await a.ticked()).toEqual(["agent"]);
+    expect(everPushed(remote)).toContain("a secret plan");
+    expect(everPushed(remote)).not.toContain("sells tea");
+    expect(a.brief()).toBe("Shop: sells tea.");
+  }, spawnBudget(20_000));
+
+  it("does not go to a public repository, nor on to one that turns public", async () => {
+    host.visibility = "public";
+    const a = await owner();
+    const open = bareRemote();
+    await bind(a, open, "hosted");
+    expect(everPushed(open)).not.toContain("sells tea");
+    expect((await a.tick("brief")).exports).toEqual([]);
+
+    host.visibility = "private";
+    const b = await owner("other");
+    const remote = bareRemote();
+    await bind(b, remote, "hosted");
+    expect(pushed(remote)).toEqual([BRIEF]);
+    host.visibility = "public";
+    b.store.setBrief(b.id, "Shop: written since.");
+    await b.sync();
+    expect(pushed(remote)).toEqual([]);
+    expect(everPushed(remote)).not.toContain("written since");
+    expect(b.brief()).toBe("Shop: written since.");
+  }, spawnBudget(20_000));
+});
+
+describe("a project from before", () => {
+  it("whose conversations travelled goes on carrying its brief", async () => {
+    const a = await earlier(true);
+    expect(inFolder(a.dir())).toContain(OLD);
+    expect(inFolder(a.dir())).not.toContain(BRIEF);
+    await a.upgrade();
+    expect(a.brief()).toBe("Shop: sells tea.");
+    expect(await a.ticked()).toEqual(["agent", "brief"]);
+    await a.storage.publish(a.id);
+    expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: sells tea."]);
+    expect(rowsAt(a.dir(), OLD)).toEqual(["Shop: sells tea."]);
+    a.store.setBrief(a.id, "Shop: sells cups.");
+    await a.storage.publish(a.id);
+    expect(rowsAt(a.dir(), OLD)).toEqual(["Shop: sells cups."]);
+    // Without the brief the conversations go alone, and the other way round.
+    await a.tick("agent");
+    expect(inFolder(a.dir()).filter((f) => f === OLD || f === BRIEF)).toEqual([]);
+    await a.tick("brief");
+    expect(inFolder(a.dir())).toEqual([BRIEF]);
+  });
+
+  it("has its brief taken out of the folder when it is unticked right after the upgrade", async () => {
+    const a = await earlier(true);
+    await a.upgrade();
+    await a.tick("agent");
+    expect(inFolder(a.dir()).filter((f) => f === OLD || f === BRIEF)).toEqual([]);
+    expect(a.brief()).toBe("Shop: sells tea.");
+  });
+
+  it("whose conversations stayed here keeps its brief here too, until somebody ticks it", async () => {
+    const a = await earlier(false);
+    await a.upgrade();
+    expect(a.brief()).toBe("Shop: sells tea.");
+    expect(await a.ticked()).toEqual([]);
+    const remote = bareRemote();
+    await bind(a, remote);
+    a.store.setBrief(a.id, "Shop: sells cups.");
+    await a.sync();
+    expect(everPushed(remote)).not.toContain("sells");
+    // Nor is it taken along by the conversations, on any machine.
+    await a.tick("agent");
+    await a.sync();
+    expect(everPushed(remote)).not.toContain("sells");
+    const b = await mate(remote);
+    expect(await b.ticked()).toEqual([]);
+    await a.tick("agent", "brief");
+    await b.sync();
+    expect(b.brief()).toBe("Shop: sells cups.");
+  }, spawnBudget(20_000));
+
+  it("opened from what an earlier Tomrade pushed brings its brief, and its conversations wait to be ticked", async () => {
+    const a = await earlier(true);
+    const remote = bareRemote();
+    await bind(a, remote);
+    expect(pushed(remote)).not.toContain(BRIEF);
+    const b = await mate(remote);
+    expect(b.brief()).toBe("Shop: sells tea.");
+    expect(await b.ticked()).toEqual(["brief"]);
+    expect((await b.storage.info(b.id)).awaiting).toEqual(["agent"]);
+  }, spawnBudget(20_000));
+
+  it("does not lose a brief changed just before the upgrade to the copy already published", async () => {
+    const a = await earlier(true);
+    a.oldBrief("Shop: changed last.", Date.now() + 1_000);
+    await a.upgrade();
+    await a.storage.refresh(a.id);
+    expect(a.brief()).toBe("Shop: changed last.");
+    await a.storage.publish(a.id);
+    expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: changed last."]);
+  });
+});
+
+describe("an earlier Tomrade on the same project", () => {
+  it("has its change of the brief taken in, and does not untick what it does not know", async () => {
+    const a = await owner();
+    await a.tick("agent", "brief");
+    expect(rowsAt(a.dir(), OLD)).toEqual(["Shop: sells tea."]);
+    byAnEarlierTomrade(a.dir(), (state) => {
+      state.manifest.exports = ["agent"];
+      const [row] = state.plugins.agent!.plugin_agent_briefs!;
+      state.plugins.agent!.plugin_agent_briefs = [{ ...row, body: "Shop: from the earlier one.", updated_at: Date.now() + 1_000 }];
+    });
+    await a.storage.refresh(a.id);
+    expect(a.brief()).toBe("Shop: from the earlier one.");
+    expect(await a.ticked()).toEqual(["agent", "brief"]);
+    await a.storage.publish(a.id);
+    expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: from the earlier one."]);
+  });
+
+  it("does not bring back a brief that was unticked; its own copy is left alone until it knows better", async () => {
+    const a = await owner();
+    await a.tick("agent", "brief");
+    const row = readArtifact(a.dir())!.plugins.brief!.plugin_brief_texts![0]!;
+    await a.tick("agent");
+    byAnEarlierTomrade(a.dir(), (state) => {
+      state.plugins.agent!.plugin_agent_briefs = [{ ...row, body: "Shop: written by the earlier one." }];
+    });
+    await a.storage.refresh(a.id);
+    expect(a.brief()).toBe("Shop: sells tea.");
+    expect(await a.ticked()).toEqual(["agent"]);
+    // Taken out, it would be written there again, by turns and for ever.
+    const manifest = path.join(a.dir(), ARTIFACT_DIR, "project.json");
+    const left = fs.readFileSync(manifest, "utf8");
+    a.store.setBrief(a.id, "Shop: not for them.");
+    await a.storage.publish(a.id);
+    expect(rowsAt(a.dir(), OLD)).toEqual(["Shop: written by the earlier one."]);
+    expect(inFolder(a.dir())).not.toContain(BRIEF);
+    expect(fs.readFileSync(manifest, "utf8")).toBe(left);
+    // Once that machine runs this version it writes both, and hears that the brief was unticked.
+    byAnEarlierTomrade(a.dir(), (state) => {
+      state.manifest.exports = ["agent", "brief"];
+      state.plugins.brief = { plugin_brief_texts: state.plugins.agent!.plugin_agent_briefs! };
+    });
+    await a.storage.refresh(a.id);
+    await a.storage.publish(a.id);
+    expect(await a.ticked()).toEqual(["agent"]);
+    expect(inFolder(a.dir()).filter((f) => f === OLD || f === BRIEF)).toEqual([]);
+    expect(a.brief()).toBe("Shop: not for them.");
+  });
+
+  it("the project's brief stands over one kept here, which is not sent out", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    // Its conversations go, which a copy for earlier Tomrades goes along with.
+    await b.tick("agent");
+    await b.sync();
+    await a.sync();
+    a.store.setBrief(a.id, "Shop: the team's.");
+    // The later of the two, all the same.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    b.store.setBrief(b.id, "the mate's private notes");
+    b.items.create({ title: "Not sent yet", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
+    await a.tick("brief");
+    await a.sync();
+    await b.sync();
+    await a.sync();
+    expect(b.brief()).toBe("Shop: the team's.");
+    expect(a.brief()).toBe("Shop: the team's.");
+    expect(everPushed(remote)).not.toContain("private notes");
+  }, spawnBudget(20_000));
+});
