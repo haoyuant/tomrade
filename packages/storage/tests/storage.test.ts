@@ -627,6 +627,30 @@ describe("ctx.storage", () => {
     expect(other).toBe(b.project.id);
   });
 
+  it("reads no project whose id could name a folder elsewhere, and touches nothing there", async () => {
+    const top = tmp("ids");
+    const { storage, hub, project, db, dir } = await machine({ cacheDir: path.join(top, "cache") });
+    const victim = path.join(top, "victim", "file");
+    fs.mkdirSync(path.dirname(victim));
+    fs.writeFileSync(victim, "theirs");
+    const state = exportState(db, project.id);
+    const write = (id: string, name: unknown) => {
+      const folder = tmp("hostile");
+      writeArtifact(folder, { ...state, manifest: { ...state.manifest, project: { ...state.manifest.project, id, name: name as string } } });
+      return folder;
+    };
+    for (const id of ["../../victim", "..\\..\\victim", "..", "", "a/b", "/victim", path.join(top, "victim"), "C:\\victim", "a\u0000b", project.id.toUpperCase(), "a".repeat(129), "hub", "constructor", "nul", "com1"]) {
+      // With a name that does not import either: what a failed import takes back must not be somebody's folder.
+      for (const name of ["Hostile", { not: "text" }]) await expect(storage.attach(write(id, name)), id).rejects.toThrow(/is not an id Tomrade gives a project/);
+    }
+    expect(fs.readdirSync(path.dirname(victim))).toEqual(["file"]);
+    expect(fs.readdirSync(path.join(top, "cache", "projects"))).toEqual([project.id]);
+    expect(hub.catalog.projects().map((p) => p.id)).toEqual([project.id]);
+    expect(String(readArtifact(dir)!.manifest.project.id)).toBe(project.id);
+    // The id the first versions gave.
+    expect(await storage.attach(write("default", "First"))).toBe("default");
+  });
+
   it("gives projects named in Chinese a folder each, written and with files of their own", async () => {
     const { projects, storage, hub } = await machine();
     const made = [projects.create({ name: "记账" }), projects.create({ name: "读书笔记" }), projects.create({ name: "记账" })];
@@ -647,6 +671,80 @@ describe("ctx.storage", () => {
     expect(path.basename(hub.catalog.project(other.id)!.dir!)).toBe("记账");
     const chosen = path.join(hubDir, "chosen");
     expect(hub.catalog.project(projects.create({ name: "Chosen" }, { dir: chosen }).id)!.dir).toBe(chosen);
+  });
+
+  it("opens no project from a folder that another has, or that is in or around another's, and leaves nothing behind", async () => {
+    const { storage, hub, project, ctx } = await machine();
+    const from = await machine();
+    from.items.create({ title: "Kept", projectId: from.project.id, boardId: from.board.id, by: "human" });
+    const state = exportState(from.db, from.project.id);
+    const place = tmp("place");
+    const at = (...names: string[]) => path.join(place, ...names);
+    for (const [has, opened, says] of [
+      [at("same"), at("same"), /already belongs/],
+      [at("outer"), at("outer", "deep"), /inside the folder/],
+      [at("around", "deep"), at("around"), /holds the folder/]
+    ] as const) {
+      fs.mkdirSync(has, { recursive: true });
+      hub.catalog.patchProject(project.id, { dir: has });
+      writeArtifact(opened, state);
+      const manifest = read(opened, "project.json");
+      const refused = await storage.attach(opened).catch((e: Error) => e);
+      expect(refused).toBeInstanceOf(FolderTakenError);
+      expect((refused as Error).message).toMatch(says);
+      expect((refused as Error).message).toContain(project.name);
+      expect(hub.catalog.projects().map((p) => p.id)).toEqual([project.id]);
+      expect(ctx.db.has(from.project.id)).toBe(false);
+      expect(read(opened, "project.json")).toBe(manifest);
+    }
+    // Beside it, the same project opens.
+    writeArtifact(at("free"), state);
+    expect(await storage.attach(at("free"))).toBe(from.project.id);
+  });
+
+  it("opens one of two copies of a project asked for at once", async () => {
+    const { storage, hub } = await machine();
+    const from = await machine();
+    const copies = [tmp("copy"), tmp("copy")];
+    for (const copy of copies) writeArtifact(copy, exportState(from.db, from.project.id));
+    const opened = await Promise.allSettled(copies.map((copy) => storage.attach(copy)));
+    expect(opened.map((o) => o.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(hub.catalog.project(from.project.id)!.dir).toBe(copies[opened.findIndex((o) => o.status === "fulfilled")]);
+  });
+
+  it("keeps the folder of all projects when a project an earlier build let have it is deleted", async () => {
+    const { projects, storage, hub, project, hubDir } = await machine();
+    const all = projects.create({ name: "All" });
+    await settle();
+    hub.catalog.patchProject(all.id, { dir: hubDir });
+    projects.remove(project.id);
+    expect((await storage.info(all.id)).alsoIn).toEqual([hub.projectsDir]);
+    projects.remove(all.id, { deleteFolder: true });
+    expect(fs.existsSync(hub.projectsDir)).toBe(true);
+  });
+
+  it("moves no project into another's folder or around it, and leaves two that lie so already as they are", async () => {
+    const { projects, storage, hub, items, board, project, dir } = await machine();
+    const other = projects.create({ name: "Other" });
+    await settle();
+    const before = hub.catalog.project(other.id)!.dir!;
+    const inside = path.join(dir, "inside");
+    await expect(storage.setFolder(other.id, inside)).rejects.toThrow(FolderTakenError);
+    await expect(storage.setFolder(other.id, hub.projectsDir)).rejects.toThrow(FolderTakenError);
+    expect(() => projects.create({ name: "Third" }, { dir: inside })).toThrow(FolderTakenError);
+    expect(fs.existsSync(inside)).toBe(false);
+    expect(hub.catalog.project(other.id)!.dir).toBe(before);
+
+    // As earlier builds left it.
+    fs.renameSync(before, inside);
+    hub.catalog.patchProject(other.id, { dir: inside });
+    items.create({ title: "Outer goes on", projectId: project.id, boardId: board.id, by: "human" });
+    for (const [id, own] of [[project.id, dir], [other.id, inside]] as const) {
+      expect((await storage.setFolder(id, own)).dir).toBe(own);
+      expect((await storage.publish(id)).state).toBe("synced");
+      await storage.rebuild(id);
+    }
+    expect(items.list({ projectId: project.id }).map((i) => i.title)).toEqual(["Outer goes on"]);
   });
 
   it("lets one of two projects take a folder both ask for at once", async () => {

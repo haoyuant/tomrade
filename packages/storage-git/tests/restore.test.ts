@@ -97,6 +97,79 @@ describe("restoring the projects the Hub names", () => {
     expect(String(readArtifact(dir!)!.manifest.project.id)).toBe(real.id);
   });
 
+  it("makes and deletes no folder for a record whose id leads elsewhere, says so, and brings back the rest", async () => {
+    const a = await machine("a");
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const b = await machine("b", { autoRestore: true });
+    const victim = path.join(b.hubDir, "victim", "file");
+    fs.mkdirSync(path.dirname(victim));
+    fs.writeFileSync(victim, "theirs");
+    const bad = ["x/../../victim", "..", "", "/victim", "x\\..\\..\\victim"];
+    names(b.hubDir, ...bad.map((id) => record(id, { remote: viaGit(remote) })), record(a.project.id, { name: a.project.name, remote: viaGit(remote) }));
+    expect(await b.storage.restoreMissing()).toEqual([a.project.id]);
+    const { entries } = b.storage.restores();
+    expect(entries.map((e) => e.projectId).sort()).toEqual([...bad].sort());
+    for (const e of entries) expect(e).toMatchObject({ state: "failed", detail: expect.stringContaining("is not an id Tomrade gives a project") });
+    expect(fs.readdirSync(path.dirname(victim))).toEqual(["file"]);
+    expect(staged(b.hubDir)).toEqual([]);
+    expect(b.storage.removeFromHub(bad[0]).entries.map((e) => e.projectId)).not.toContain(bad[0]);
+  });
+
+  it("opens no remote whose project's id leads elsewhere, and leaves no clone", async () => {
+    const b = await machine("b");
+    const victim = path.join(b.hubDir, "victim");
+    fs.mkdirSync(victim);
+    const remote = bareRemote();
+    const work = path.join(root, `hostile-${n++}`);
+    git(["clone", "-q", remote, work], root);
+    const state = readArtifact(b.dir)!;
+    writeArtifact(work, { ...state, manifest: { ...state.manifest, project: { ...state.manifest.project, id: "../../victim" } } });
+    git(["add", "-A"], work);
+    git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "hostile"], work);
+    git(["push", "-q", "origin", "HEAD:main"], work);
+    const before = fs.readdirSync(path.join(b.hubDir, "projects"));
+    await expect(b.storage.attachRemote("git", { remote, branch: "main" })).rejects.toThrow(/is not an id Tomrade gives a project/);
+    expect(fs.readdirSync(path.join(b.hubDir, "projects"))).toEqual(before);
+    expect(fs.readdirSync(victim)).toEqual([]);
+    expect(b.hub.catalog.projects().map((p) => p.id)).toEqual([b.project.id]);
+  });
+
+  it("reads the Hub's other records past one whose id is no text", async () => {
+    const b = await machine("b");
+    fs.writeFileSync(path.join(b.hubDir, "hub.json"), JSON.stringify({ v: 1, projects: [record("one"), { ...record("x"), id: 5 }, null, record("two")], repos: [], removed: [{ id: null, at: 1 }, { id: "gone", at: 1 }] }));
+    const manifest = readHubManifest(b.hubDir)!;
+    expect(manifest.projects.map((p) => p.id)).toEqual(["one", "two"]);
+    expect(manifest.removed.map((r) => r.id)).toEqual(["gone"]);
+  });
+
+  it("opens no copy another project shares the folder of, says which, and goes on once that one has moved", async () => {
+    const a = await machine("a");
+    a.items.create({ title: "Kept", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    await a.storage.publish(a.project.id);
+    const b = await machine("b", { autoRestore: true });
+    const real = b.projects.create({ name: "Real" });
+    await settle();
+    const own = b.hub.catalog.project(real.id)!.dir!;
+    // As earlier builds left it: the folder holds one project and is registered for another.
+    const shared = path.join(b.hub.projectsDir, "shared");
+    fs.cpSync(a.dir, shared, { recursive: true });
+    b.hub.catalog.patchProject(real.id, { dir: shared });
+    names(b.hubDir, record(a.project.id, { name: a.project.name }));
+    expect(await b.storage.restoreMissing()).toEqual([]);
+    const [entry] = b.storage.restores().entries;
+    expect(entry).toMatchObject({ projectId: a.project.id, state: "failed" });
+    expect(entry.detail).toContain("“Real”");
+    expect(entry.detail).toContain(shared);
+    await expect(b.storage.locate(a.project.id, shared)).rejects.toThrow(/“Real”.*Give that project another folder/);
+    expect(b.hub.catalog.project(a.project.id)).toBeNull();
+    expect(b.ctx.db.has(a.project.id)).toBe(false);
+
+    await b.storage.setFolder(real.id, own);
+    expect(await b.storage.locate(a.project.id, shared)).toBe(a.project.id);
+    expect(b.items.list({ projectId: a.project.id }).map((i) => i.title)).toEqual(["Kept"]);
+  });
+
   it("the untouched sample project makes way too, but a used one stays, still out of the catalog", async () => {
     const a = await machine("a");
     const remote = bareRemote();
