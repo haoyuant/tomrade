@@ -12,13 +12,18 @@ export interface Runtime {
   alive: boolean;
   busy: boolean;
   session?: string;
+  /** Work its agent left going between turns (a command in the background): it is not idle, however long ago it last answered. */
+  working?: boolean;
+  /** Set by the pool; the runtime calls it when `working` turns false. */
+  rested?: () => void;
   close(): void;
   turn(input: TurnInput, io: TurnIO, warm: boolean): Promise<TurnResult>;
 }
 
 /**
  * Warm runtimes per thread. `limit` bounds the idle ones: a turn is never refused for a slot,
- * and once turns finish the least recently used idle runtimes past it are closed.
+ * and once turns finish the least recently used idle runtimes past it are closed. One whose agent left work
+ * going is not idle until that work is over.
  * Session history belongs to the provider on disk.
  */
 export class RuntimePool<T extends Runtime> {
@@ -28,11 +33,17 @@ export class RuntimePool<T extends Runtime> {
   async run(key: string, fingerprint: string, create: () => T, input: TurnInput, io: TurnIO): Promise<TurnResult> {
     let entry = this.entries.get(key);
     if (entry?.runtime.busy) throw new Error("A turn is already active on this runtime");
-    if (entry && (!entry.runtime.alive || entry.fingerprint !== fingerprint || entry.runtime.session !== io.resume)) {
+    // Only the process already going on by itself can be listened to: neither changed settings nor a lost one make a new one.
+    if (input.onward) { if (!entry?.runtime.alive) throw new Error("The agent's process ended before it could go on"); }
+    else if (entry && (!entry.runtime.alive || entry.fingerprint !== fingerprint || entry.runtime.session !== io.resume)) {
       this.evict(key); entry = undefined;
     }
     const warm = !!entry;
-    entry ??= { runtime: create(), fingerprint };
+    if (!entry) {
+      const made = { runtime: create(), fingerprint };
+      made.runtime.rested = () => { if (this.entries.get(key) === made && !made.runtime.busy) { this.rest(key); this.trim(); } };
+      entry = made;
+    }
     clearTimeout(entry.timer);
     this.entries.delete(key);
     this.entries.set(key, entry);
@@ -41,14 +52,21 @@ export class RuntimePool<T extends Runtime> {
     finally {
       entry.runtime.busy = false;
       if (!entry.runtime.alive) this.evict(key);
-      else entry.timer = setTimeout(() => this.evict(key), this.idleMs).unref();
+      else this.rest(key);
       this.trim();
     }
   }
 
+  private rest(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    entry.timer = entry.runtime.working ? undefined : setTimeout(() => this.evict(key), this.idleMs).unref();
+  }
+
   /** Close the least recently used idle runtimes past `limit`. */
   private trim(): void {
-    const idle = [...this.entries].filter(([, e]) => !e.runtime.busy);
+    const idle = [...this.entries].filter(([, e]) => !e.runtime.busy && !e.runtime.working);
     for (const [key] of idle.slice(0, Math.max(0, idle.length - this.limit))) this.evict(key);
   }
 

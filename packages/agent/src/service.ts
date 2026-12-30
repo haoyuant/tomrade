@@ -1406,7 +1406,9 @@ export class Agent extends Service implements AgentReader {
 
   archiveThread(projectId: string, threadId: string): boolean {
     if (this.activeByThread.has(threadId)) throw new Error("a run is in progress on this thread");
-    if (!this.store.thread(projectId, threadId)) return false;
+    const thread = this.store.thread(projectId, threadId);
+    if (!thread) return false;
+    this.dropRuntime(thread);
     this.whileInterrupted(projectId, threadId, () => this.store.setArchived(projectId, threadId, true));
     return true;
   }
@@ -1535,7 +1537,9 @@ export class Agent extends Service implements AgentReader {
 
   deleteThread(projectId: string, threadId: string): boolean {
     if (this.activeByThread.has(threadId)) throw new Error("a run is in progress on this thread");
-    if (!this.store.thread(projectId, threadId)) return false;
+    const thread = this.store.thread(projectId, threadId);
+    if (!thread) return false;
+    this.dropRuntime(thread);
     this.store.deleteThread(projectId, threadId);
     this.media().removeThread(projectId, threadId);
     this.ctx.emit("agent/thread-deleted", projectId, threadId);
@@ -1625,6 +1629,7 @@ export class Agent extends Service implements AgentReader {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
     }
+    this.dropRuntime(thread);
     const w = this.words();
     const title = thread.title ? w("backgroundTitle", { title: thread.title }) : w("backgroundTitleBare");
     const child = this.newThread(projectId, thread.engine, thread.boardId, { itemId: thread.itemId, branch: thread.branch, title, surface: thread.surface, options: thread.options, parentId: threadId });
@@ -1679,6 +1684,8 @@ export class Agent extends Service implements AgentReader {
       this.broadcast(threadId, { type: "pending", pending: null });
       this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("cancelledWaiting") }, null);
     }
+    const before = this.store.thread(projectId, threadId);
+    if (before && this.answering(before.engine) !== engineId) this.dropRuntime(before);
     // Overrides belong to the engine they were picked for.
     this.store.touchThread(projectId, threadId, { engine: engineId, permissionMode: null, options: null });
     this.store.setSwitchDeclined(projectId, threadId, null);
@@ -1841,16 +1848,55 @@ export class Agent extends Service implements AgentReader {
     this.clearPark(projectId, threadId);
 
     if (tries !== undefined) this.limitTries.set(run.id, tries);
-    const rc = this.makeRunCtx(run, thread, engine);
-    this.activeByThread.set(threadId, rc);
-    this.activeById.set(run.id, rc);
-    LIVE_RUNS.add(run.id);
-    this.broadcast(threadId, { type: "run", run });
-    this.ctx.emit("agent/run-started", run, thread);
+    const rc = this.begin(run, thread, engine);
     // a new run is the interruption's answer: the conversation goes on
     if (wasInterrupted) this.ctx.emit("agent/interrupted-changed", projectId, threadId);
-    void this.drive(rc, input, recovering);
+    void this.drive(rc, input, { recovering });
     return { runId: run.id };
+  }
+
+  private begin(run: RunView, thread: ThreadSummary, engine: Engine): RunCtx {
+    const rc = this.makeRunCtx(run, thread, engine);
+    this.activeByThread.set(thread.id, rc);
+    this.activeById.set(run.id, rc);
+    LIVE_RUNS.add(run.id);
+    this.broadcast(thread.id, { type: "run", run });
+    this.ctx.emit("agent/run-started", run, thread);
+    return rc;
+  }
+
+  /** The thread's agent went on by itself after its turn (`TurnIO.goesOn`): a run of its own hears it, unless a turn does already. */
+  private async goOn(projectId: string, threadId: string, engine: Engine, about: { what: string | null; still(): boolean }): Promise<boolean> {
+    // The turn before is still being settled, or the person's next one is on its way to the engine.
+    while (this.activeByThread.has(threadId) && about.still()) await new Promise((resolve) => setTimeout(resolve, 25));
+    if (!about.still()) return true;
+    const thread = this.ctx.db.has(projectId) ? this.store.thread(projectId, threadId) : null;
+    if (!thread || !this.mayGoOn(thread, engine)) return false;
+    const { msg, run } = this.store.transaction(projectId, () => {
+      const run = this.store.beginRun(projectId, threadId, engine.id);
+      const what = about.what?.trim();
+      const text = what ? this.words()("wentOnWhat", { title: engine.title, what: what.length > 300 ? `${what.slice(0, 299)}…` : what }) : this.words()("wentOn", { title: engine.title });
+      return { run, msg: this.store.appendMessage(projectId, threadId, "system", { type: "note", text }, run.id) };
+    });
+    this.broadcast(threadId, { type: "message", message: msg });
+    void this.drive(this.begin(run, thread, engine), { kind: "text", text: "" }, { onward: true });
+    return true;
+  }
+
+  /** What `send` refuses, and what rests until the person's word: work they stopped, or a ticket they locked. */
+  private mayGoOn(thread: ThreadSummary, engine: Engine): boolean {
+    const { projectId, id } = thread;
+    const item = thread.itemId ? this.itemOf(projectId, thread.itemId) : null;
+    return !thread.archived && this.engines.get(this.answering(thread.engine)) === engine
+      && !this.store.runningElsewhere(projectId, id) && this.store.mayWake(projectId, id)
+      && !item?.humanLocked && (!!thread.execution || item?.status !== "done")
+      && !(thread.execution && this.generalTakeovers.has(`${projectId}:${thread.itemId}`))
+      && !this.ctx.bail("agent/before-send", thread);
+  }
+
+  /** The conversation is over, or goes on elsewhere: what its agent left going in the background ends with it. */
+  private dropRuntime(thread: ThreadSummary): void {
+    this.engines.get(this.answering(thread.engine))?.release?.({ projectId: thread.projectId, threadId: thread.id });
   }
 
   /** The stored files a message names, each one the thread's agent takes. */
@@ -2199,6 +2245,7 @@ export class Agent extends Service implements AgentReader {
       run: handle,
       signal: abort.signal,
       resume: this.resumeOf(thread, engine),
+      goesOn: (about) => this.goOn(thread.projectId, thread.id, engine, about),
       recap: () => conversationRecap(this.store.messages(thread.projectId, thread.id)),
       steersMedia: () => { rc.steersMedia = true; },
       takeSteers: () => takeSteerInputs().map((s) => s.text),
@@ -2244,10 +2291,11 @@ export class Agent extends Service implements AgentReader {
     });
   }
 
-  private async drive(rc: RunCtx, input: UserInput, recovering: boolean): Promise<void> {
+  private async drive(rc: RunCtx, input: UserInput, { recovering = false, onward = false }: { recovering?: boolean; onward?: boolean } = {}): Promise<void> {
     let result: TurnResult | null = null;
     try {
-      const routed = await this.routePending(rc, input);
+      // an agent going on by itself answers no question that waits for the person
+      const routed = onward ? "engine" : await this.routePending(rc, input);
       if (routed === "suspended") {
         result = { stop: "asked" };
         return;
@@ -2289,6 +2337,7 @@ export class Agent extends Service implements AgentReader {
         permissionMode: selectedMode,
         ticket: this.ticketOf(rc.thread),
         ...(recovering ? afterInterruption(input, messages) : { input, messages }),
+        ...(onward ? { onward } : {}),
         ...(rules ? { rules } : {}),
         cards: this.store.cards(rc.projectId, rc.threadId),
         brief: this.store.brief(rc.projectId),
