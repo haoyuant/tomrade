@@ -1363,20 +1363,31 @@ export class Im extends Service {
   }
 
   /**
-   * Whether a turn shows in this IM conversation. Its own turns always do. A
-   * direct chat also shows turns started on the desktop unless the route says
+   * Whether a turn shows in this IM conversation. Its own turns always do, and
+   * what the agent goes on with by itself after them. A direct chat also shows turns started on the desktop unless the route says
    * not to; a group shows them only when the desktop shared that turn.
    */
   private visible(b: Binding, runId: string | null): boolean {
-    if (runId && (this.store.get("SELECT 1 FROM plugin_im_runs WHERE binding_id = ? AND run_id = ?", b.id, runId)
-      || this.store.get("SELECT 1 FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ?", b.id, runId))) return true;
+    if (runId && this.owns(b, runId)) return true;
     if (this.isGroup(b)) return false;
     return this.settings.routes.find(r => r.id === b.route_id)?.desktopTurns !== false;
+  }
+
+  /** A run the agent began by itself is this conversation's only when every run it goes on from is: a group never hears of desktop work. */
+  private owns(b: Binding, runId: string): boolean {
+    if (this.store.get("SELECT 1 FROM plugin_im_runs WHERE binding_id = ? AND run_id = ?", b.id, runId)
+      || this.store.get("SELECT 1 FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ?", b.id, runId)) return true;
+    const from = this.home.agent.store.onwardFrom(b.project_id, runId);
+    if (!from?.length || !from.every(id => this.owns(b, id))) return false;
+    this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
+    return true;
   }
 
   /** The first sight of a turn after the desktop chose to share its next one with this group. */
   private claimShared(b: Binding, runId: string) {
     if (!b.share_next || this.store.get("SELECT 1 FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ?", b.id, runId)) return;
+    // The desktop shares what it sends next, not what the agent goes on with meanwhile.
+    if (this.home.agent.store.onwardFrom(b.project_id, runId)) return;
     this.store.db.transaction(() => {
       this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
       this.store.run("UPDATE plugin_im_bindings SET share_next = 0 WHERE id = ?", b.id);

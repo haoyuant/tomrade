@@ -25,6 +25,9 @@ const result = (text, uuid) => {
     permission_denials: [], ...(uuid ? stamp(uuid) : { origin: { kind: 'task-notification', producer: 'session-task' } }) });
 };
 const over = () => { system('task_notification', { task_id: 'b1', status: 'completed', output_file: '', summary: 'Background command "make test" completed (exit code 0)' }); tasks(); };
+// TASK_<id>_<ms> begins one of several, OVER_<id> ends one within the turn, and the turn about what ended follows at once.
+const live = new Set();
+const end = (...ids) => { for (const id of ids) { live.delete(id); system('task_notification', { task_id: id, status: 'completed', output_file: '', summary: id + ' is over' }); } tasks(...[...live].map((id) => [id])); };
 async function own(tool) {
   init();
   if (tool) {
@@ -42,10 +45,15 @@ async function run(m) {
   const later = /IN_(\d+)/.exec(prompt);
   if (prompt.includes('WATCHER')) tasks(['w1', { ambient: true }]);
   if (later || prompt.includes('SERVER')) tasks(['b1']);
+  for (const [, id] of prompt.matchAll(/TASK_([a-z]+)/g)) { live.add(id); tasks(...[...live].map((x) => [x])); }
+  const timed = [...prompt.matchAll(/TASK_([a-z]+)_(\d+)/g)];
+  for (const [, id] of prompt.matchAll(/OVER_([a-z]+)/g)) end(id);
   said('waiting', m.uuid);
   if (prompt.includes('AT_ONCE')) { tasks(['b1']); over(); }
   result('waiting', m.uuid);
   if (prompt.includes('AT_ONCE')) await own(false);
+  if (prompt.includes('THEN_OWN')) await own(false);
+  for (const [, id, ms] of timed) setTimeout(() => { end(id); turns = turns.then(() => own(false)); }, Number(ms));
   if (later) setTimeout(() => {
     over();
     turns = turns.then(async () => {

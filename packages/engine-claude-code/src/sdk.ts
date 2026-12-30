@@ -85,8 +85,11 @@ export class ClaudeRuntime implements Runtime {
   private askedMode?: ClaudeCodeOptions["codePermissionMode"];
   private openedMode?: ClaudeCodeOptions["codePermissionMode"];
   private asks = new OpenAsks();
-  /** The background tasks alive in this process. */
-  private tasks = new Set<string>();
+  /** The background tasks alive in this process, each with the run that began it; null when none was on. */
+  private tasks = new Map<string, string | null>();
+  /** The same for the tasks that ended since the CLI last began a turn by itself. */
+  private ended = new Map<string, string | null>();
+  private spokeAt = 0;
   /** Runs once the last task is over, until the CLI's own turn about it begins. */
   private due?: NodeJS.Timeout;
   /** What the CLI said of tasks that ended while no turn was on. */
@@ -139,6 +142,8 @@ export class ClaudeRuntime implements Runtime {
   async turn(input: TurnInput, io: TurnIO, warm: boolean): Promise<TurnResult> {
     this.activeIO = io;
     this.goesOn = io.goesOn;
+    // Read within a turn or stopped there: the CLI would have begun its turn about them by now.
+    if (Date.now() - this.spokeAt > OWN_TURN_MS) this.ended.clear();
     const options = ClaudeCodeOptions.parse(input.options ?? {});
     if (input.permissionMode) options.codePermissionMode = input.permissionMode === "local" ? undefined : ClaudeCodeOptions.shape.codePermissionMode.parse(input.permissionMode);
     const start = performance.now();
@@ -447,9 +452,11 @@ export class ClaudeRuntime implements Runtime {
   /** What is known of the process whether or not a turn is on. */
   private track(message: SDKMessage): void {
     if (message.type !== "system" || message.subtype !== "background_tasks_changed") return;
-    const before = this.tasks.size;
-    this.tasks = new Set(message.tasks.filter((task) => !task.ambient && !LASTING_TASKS.has(task.task_type)).map((task) => task.task_id));
-    if (!before || this.tasks.size) return;
+    const before = this.tasks;
+    this.tasks = new Map(message.tasks.filter((task) => !task.ambient && !LASTING_TASKS.has(task.task_type))
+      .map(({ task_id: id }) => [id, before.has(id) ? before.get(id)! : this.activeIO?.run.id ?? null]));
+    for (const [id, run] of before) if (!this.tasks.has(id)) this.ended.set(id, run);
+    if (!before.size || this.tasks.size) return;
     clearTimeout(this.due);
     this.due = setTimeout(() => this.settled(), OWN_TURN_MS).unref();
   }
@@ -473,14 +480,18 @@ export class ClaudeRuntime implements Runtime {
   private onOwn(first: SDKMessage): void {
     const kept = this.unheard = [first];
     const what = this.outcomes.splice(0).join("; ") || null;
+    const runs = [...new Set(this.ended.values())];
+    this.ended.clear();
+    const from = runs.filter((run) => run !== null);
     this.settled();
     const still = () => this.unheard === kept;
-    void Promise.resolve(this.goesOn?.({ what, still }) ?? false).catch(() => false).then((goes) => { if (!goes && still()) this.close(); });
+    void Promise.resolve(this.goesOn?.({ what, still, ...(from.length && from.length === runs.length ? { from } : {}) }) ?? false).catch(() => false).then((goes) => { if (!goes && still()) this.close(); });
   }
 
   private async consume(): Promise<void> {
     try {
       for await (const message of this.query!) {
+        this.spokeAt = Date.now();
         this.track(message);
         this.pass(message);
       }

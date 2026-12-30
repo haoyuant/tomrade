@@ -59,9 +59,12 @@ async function boot(opts: { topics?: boolean; open?: () => Promise<{ topicId: st
   const log: ({ kind: "deliver"; d: ImDelivery } | { kind: "open"; address: ImAddress; title: string } | { kind: "update"; address: ImAddress; title: string; closed: boolean })[] = [];
   const ios = new Map<string, AdapterIO>();
   const turns: string[] = [];
+  let last!: Parameters<Engine["turn"]>[1];
   const turn: Engine["turn"] = async (input, io) => {
     const text = input.input.kind === "text" ? input.input.text : "";
     turns.push(text);
+    last = io;
+    if (input.onward) { io.emit({ type: "text", text: "built" }); return { stop: "end" }; }
     if (text.startsWith("Brief")) { await io.tools.execute("ask_user", { question: "Which page first?", freeText: true }); return { stop: "end" }; }
     io.emit({ type: "text", text: `re:${text.split("\n").at(-1)}` });
     return { stop: "end" };
@@ -97,7 +100,7 @@ async function boot(opts: { topics?: boolean; open?: () => Promise<{ topicId: st
   /** The group says something first, so the bot knows the conversation. */
   await receive(say("hi", "hello"));
   await said(/^re:hello$/, null);
-  return { ...world, log, delivered, turns, code, item, receive, said, move };
+  return { ...world, last: () => last, log, delivered, turns, code, item, receive, said, move };
 }
 
 describe("ticket topics in an IM group", () => {
@@ -127,6 +130,19 @@ describe("ticket topics in an IM group", () => {
     w.move("doing");
     await expect.poll(() => w.log.filter(l => l.kind === "update").at(-1)).toMatchObject({ closed: false, title: `${w.item.key} · Doing · Fix the login page` });
     expect(w.log.filter(l => l.kind === "open")).toHaveLength(1);
+  });
+
+  it("shows what the agent goes on with by itself in the topic it was asked in, not in the group", async () => {
+    const w = await boot();
+    w.move("doing");
+    await w.said(/^This thread follows /, "topic-1");
+    await w.receive(say("t1", "build it", { ...ROOM, topicId: "topic-1" }));
+    await w.said(/^re:build it$/, "topic-1");
+    await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
+    expect(await w.last().goesOn!({ what: null, still: () => true, from: [w.last().run.id] })).toBe(true);
+    await w.said(/^built$/, "topic-1");
+    await new Promise(r => setTimeout(r, 150));
+    expect(w.delivered().filter(d => d.content.text === "built").map(d => d.address.topicId)).toEqual(["topic-1"]);
   });
 
   it("tells a closed topic once, and still delivers replies after it", async () => {

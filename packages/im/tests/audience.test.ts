@@ -21,9 +21,18 @@ const group = (id: string, text: string): ImInbound => ({ kind: "message", event
 const press = (id: string, token: string, conversationId: string): ImInbound => ({ kind: "action", eventId: id, token,
   actor: { id: "owner", isBot: false }, address: { tenantId: "team", conversationId } });
 
+/** What the agent says in the turns it begins by itself, and each conversation's latest turn. */
+let own: string[] = [];
+const ios = new Map<string, Parameters<Engine["turn"]>[1]>();
+afterEach(() => { own = []; ios.clear(); });
+
 /** "ask" turns wait on a permission request; others echo. */
 const turn: Engine["turn"] = async (input, io) => {
-  const text = input.input.kind === "text" ? input.input.text : "";
+  const text = input.onward ? own.shift()! : input.input.kind === "text" ? input.input.text : "";
+  ios.set(io.run.threadId, io);
+  if (text === "fail") return { stop: "error", error: "The upload was refused" };
+  if (text === "wait") await new Promise((resolve) => io.signal.addEventListener("abort", resolve));
+  if (io.signal.aborted) return { stop: "cancelled" };
   if (text === "ask") {
     const answer = await io.requestPermission!("Run the deploy?", ["Allow", "Deny"]);
     io.emit({ type: "text", text: `permission:${answer}` });
@@ -388,5 +397,94 @@ describe("the person's quiet hours", () => {
     // Their next message is answered all the same.
     await w.receive(dm("d2", "still there?"));
     await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:still there?");
+  });
+});
+
+describe("what the agent goes on with by itself after background work", () => {
+  type World = Awaited<ReturnType<typeof boot>>;
+  const lastRun = (w: World, threadId: string) => w.ctx.agent.store.runs(w.project.id, threadId).reduce((a, b) => (b.startedAt >= a.startedAt ? b : a)).id;
+  const goOn = async (w: World, threadId: string, text: string, from?: string[]) => {
+    own.push(text);
+    expect(await ios.get(threadId)!.goesOn!({ what: null, still: () => true, from })).toBe(true);
+    const id = w.ctx.agent.activeRuns().find(r => r.thread.id === threadId)?.run.id ?? lastRun(w, threadId);
+    return id;
+  };
+  const idle = async (w: World) => { await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0); await new Promise(r => setTimeout(r, 150)); };
+  const fromRoom = async (w: World) => {
+    await w.receive(group("g1", "build it"));
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:build it");
+    await idle(w);
+    const threadId = w.binding("room").thread_id;
+    return { threadId, run: lastRun(w, threadId) };
+  };
+
+  it("shows in the group it was asked in, each time, with its question, failure and stop", async () => {
+    const w = await boot();
+    const { threadId, run } = await fromRoom(w);
+    const second = await goOn(w, threadId, "built", [run]);
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:built");
+    await idle(w);
+    await goOn(w, threadId, "ask", [second]);
+    await expect.poll(() => w.delivered.find(d => d.address.conversationId === "room" && d.content.actions?.length), { timeout: 5000 }).toBeDefined();
+    const asked = w.delivered.find(d => d.address.conversationId === "room" && d.content.actions?.length)!;
+    await w.receive(press("p1", asked.content.actions![0].token, "room"));
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("permission:Allow");
+    await idle(w);
+    const before = w.to("room").length;
+    await goOn(w, threadId, "fail", [second]);
+    await expect.poll(() => w.to("room").slice(before).join("\n"), { timeout: 5000 }).toContain("The upload was refused");
+    await idle(w);
+    const stopped = await goOn(w, threadId, "wait", [second]);
+    w.ctx.agent.cancel(stopped);
+    await expect.poll(() => w.to("room").slice(before).join("\n"), { timeout: 5000 }).toMatch(/stopped/i);
+  });
+
+  it("stays out of the group when any of it is desktop work, or nobody knows whose it is", async () => {
+    const w = await boot();
+    const { threadId, run } = await fromRoom(w);
+    await w.desktop(threadId, "private");
+    const desk = lastRun(w, threadId);
+    // the group wrote last, and still hears nothing of what the desktop left running
+    await w.receive(group("g2", "and now?"));
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:and now?");
+    await idle(w);
+    for (const [text, from] of [["secret one", [desk]], ["secret two", [run, desk]], ["secret three", undefined]] as const) { await goOn(w, threadId, text, from && [...from]); await idle(w); }
+    expect(w.to("room").filter(text => text.includes("secret"))).toEqual([]);
+    // the desktop wrote last, and the group still hears of its own
+    await w.desktop(threadId, "private again");
+    await goOn(w, threadId, "built", [run]);
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:built");
+  });
+
+  it("follows a turn the desktop shared, and leaves the next share to the desktop", async () => {
+    const w = await boot();
+    const { threadId } = await fromRoom(w);
+    const room = w.binding("room");
+    await w.desktop(threadId, "private");
+    const desk = lastRun(w, threadId);
+    w.ctx.im.shareNext(room.id, true);
+    await goOn(w, threadId, "secret", [desk]);
+    await idle(w);
+    expect(w.to("room")).not.toContain("re:secret");
+    expect(w.ctx.im.threadBindings(w.project.id, threadId)[0].shareNext).toBe(true);
+    await w.desktop(threadId, "for everyone");
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:for everyone");
+    await goOn(w, threadId, "shared result", [lastRun(w, threadId)]);
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("re:shared result");
+  });
+
+  it("shows in a direct chat without desktop turns only when it was asked there", async () => {
+    const w = await boot({}, { desktopTurns: false });
+    await w.receive(dm("d1", "build it"));
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:build it");
+    await idle(w);
+    const threadId = w.binding("dm-owner").thread_id;
+    const run = lastRun(w, threadId);
+    await w.desktop(threadId, "from my desk");
+    await goOn(w, threadId, "desk result", [lastRun(w, threadId)]);
+    await idle(w);
+    await goOn(w, threadId, "built", [run]);
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:built");
+    expect(w.to("dm-owner")).not.toContain("re:desk result");
   });
 });

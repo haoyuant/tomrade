@@ -132,9 +132,11 @@ export interface TurnIO {
    * For an engine whose agent goes on by itself once a turn is over (a command it left in the background finished):
    * opens a run for it, whose turn comes with `onward`. Meant to be called after this turn ended. `what` is the
    * agent's word on what set it going; `still` turns false once a turn listens to it, whoever began that turn.
+   * `from` names the runs (`run.id`) that left the work behind, every one of them; leave it out when one is not known:
+   * a chat that shows only some of the conversation's runs then does not show this one.
    * Resolves false when nothing may run in the conversation now: the engine then stops the agent.
    */
-  goesOn?(about: { what: string | null; still(): boolean }): Promise<boolean>;
+  goesOn?(about: { what: string | null; still(): boolean; from?: string[] }): Promise<boolean>;
   /**
    * For an engine that keeps its own session: the conversation so far, to lead the first prompt of a
    * session it starts without `resume` (empty when there is nothing before this message).
