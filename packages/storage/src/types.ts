@@ -45,6 +45,8 @@ export interface StorageInfo {
   autoCommit: boolean;
   /** Plugin namespaces whose tables travel in the folder, and every namespace that could. */
   exports: string[];
+  /** Those the folder carries because someone else ticked them, and nothing of this machine's goes with: a person here has not. */
+  awaiting: string[];
   /** `private`: declared for the people the project is shared with only, so it never travels to a public remote. */
   exportable: { namespace: string; tables: string[]; private: boolean }[];
   /** The folder is a repository that nothing says is the project's own: the person can say so, and it is then committed and pushed whole. */
