@@ -335,8 +335,8 @@ export class AgentStore {
   }
 
   /** The work here was ended or taken elsewhere without a run that says so; the thread rests until its next run. */
-  recordHold(projectId: string, threadId: string): void {
-    this.recordInput(projectId, `hold:${randomUUID()}`, threadId, "", "", { kind: "hold" });
+  recordHold(projectId: string, threadId: string, terminal: boolean): void {
+    this.recordInput(projectId, `hold:${randomUUID()}`, threadId, "", "", { kind: "hold", ...(terminal ? { terminal: "true" } : {}) });
   }
 
   /**
@@ -355,12 +355,21 @@ export class AgentStore {
     this.recordInput(projectId, `onward:${runId}`, threadId, "", runId, { kind: "onward" });
   }
 
-  /** For a run the agent began by itself, every run of its thread up to then that something else began; null for any other run. */
-  runsBeforeOnward(projectId: string, runId: string): string[] | null {
+  /**
+   * For a run the agent began by itself, everything it may be about: the runs of its thread before it, but for those that
+   * only went on from others (its own, a wake-up it set, a limit that lifted), what was said into a running one (by the
+   * id it was steered with), and each stay in a terminal, of which nothing more is known. Null for any other run.
+   */
+  beforeOnward(projectId: string, runId: string): string[] | null {
     const db = this.db(projectId);
-    if (!db.prepare("SELECT 1 FROM plugin_agent_inputs WHERE request_id = ?").get(`onward:${runId}`)) return null;
-    return db.prepare(`SELECT r.id FROM plugin_agent_runs r JOIN plugin_agent_runs own ON own.id = ? AND r.thread_id = own.thread_id AND r.started_at <= own.started_at
-      WHERE NOT EXISTS (SELECT 1 FROM plugin_agent_inputs WHERE request_id = 'onward:' || r.id)`).pluck().all(runId) as string[];
+    const own = db.prepare("SELECT i.rowid AS seq, i.thread_id AS threadId, r.started_at AS at, r.rowid AS run FROM plugin_agent_inputs i JOIN plugin_agent_runs r ON r.id = i.run_id WHERE i.request_id = ?")
+      .get(`onward:${runId}`) as { seq: number; threadId: string; at: number; run: number } | undefined;
+    if (!own) return null;
+    // by order of writing too: the clock may have been set back
+    return db.prepare(`SELECT id FROM plugin_agent_runs WHERE thread_id = @threadId AND id != @runId AND (started_at <= @at OR rowid < @run)
+        AND id NOT IN (SELECT run_id FROM plugin_agent_inputs WHERE thread_id = @threadId AND json_extract(source_json, '$.kind') IN ('onward', 'wakeup', 'limit'))
+      UNION SELECT COALESCE(json_extract(source_json, '$.steer'), request_id) FROM plugin_agent_inputs WHERE thread_id = @threadId AND (created_at <= @at OR rowid < @seq)
+        AND (request_id LIKE 'steer:%' OR json_extract(source_json, '$.terminal') IS NOT NULL)`).pluck().all({ ...own, runId }) as string[];
   }
 
   /** How many runs the thread's agent began by itself since anything else began one or the person last wrote. */
@@ -371,9 +380,9 @@ export class AgentStore {
     return row.n;
   }
 
-  /** A word the person sent into a running turn: no run of its own and nothing to retry, only the time counts. */
-  recordPersonInput(projectId: string, threadId: string, runId: string): void {
-    this.recordInput(projectId, `person:${randomUUID()}`, threadId, "", runId, { kind: "person" });
+  /** A word sent into a running turn, by the person or relayed: no run of its own and nothing to retry. */
+  recordSteer(projectId: string, threadId: string, runId: string, kind: "person" | "relay", steer: string): void {
+    this.recordInput(projectId, `steer:${randomUUID()}`, threadId, "", runId, { kind, steer });
   }
 
   /** Whether the person wrote what started the run, or into it while it went; a permission pressed is no word of theirs. */

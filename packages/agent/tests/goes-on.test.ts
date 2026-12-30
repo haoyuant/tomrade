@@ -57,7 +57,7 @@ it("opens a run that says what set the agent going, and leaves a question to the
   } finally { await t.done(); }
 });
 
-it("knows the runs before one of its own that something else began", async () => {
+it("knows what came before one of its own: runs something else began, words said into them, and stays in a terminal", async () => {
   const t = await setup();
   try {
     const first = await t.send();
@@ -68,8 +68,28 @@ it("knows the runs before one of its own that something else began", async () =>
     expect(await t.goesOn()).toBe(true);
     await t.idle();
     const { store } = t.ctx.agent;
-    const runs = store.runs(t.project.id, t.thread.id).map((run) => store.runsBeforeOnward(t.project.id, run.id));
-    expect(runs).toEqual([null, [first], [first], null, [first, second]]);
+    const before = () => store.runs(t.project.id, t.thread.id).map((run) => store.beforeOnward(t.project.id, run.id)?.toSorted() ?? null);
+    const both = [first, second].sort();
+    expect(before()).toEqual([null, [first], [first], null, both]);
+
+    for (const kind of ["wakeup", "limit"]) { t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "Go on" }, { requestId: kind, source: { kind } }); await t.idle(); }
+    t.ctx.agent.cancelWaiting(t.project.id, t.thread.id);
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(before().at(-1)).toEqual(both);
+
+    store.recordSteer(t.project.id, t.thread.id, second, "relay", "said");
+    t.ctx.agent.hold(t.project.id, t.thread.id, { terminal: true });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await t.send("Back again");
+    await t.idle();
+    // the clock was set back since
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try { expect(await t.goesOn()).toBe(true); } finally { now.mockRestore(); }
+    await t.idle();
+    const last = store.beforeOnward(t.project.id, store.runs(t.project.id, t.thread.id)[0]!.id)!;
+    expect(last).toHaveLength(5);
+    expect(last).toEqual(expect.arrayContaining([...both, "said", expect.stringMatching(/^hold:/)]));
   } finally { await t.done(); }
 });
 
@@ -184,7 +204,7 @@ it("rests after twenty runs of its own in a row, saying so, until someone writes
     expect(await t.goesOn()).toBe(false);
     expect(t.said().at(-1)).toEqual(["system", expect.stringContaining("went on by itself 20 times in a row")]);
     // a word into a run of its own counts as much as one that begins a run
-    t.ctx.agent.store.recordPersonInput(t.project.id, t.thread.id, t.ctx.agent.store.runs(t.project.id, t.thread.id)[0]!.id);
+    t.ctx.agent.store.recordSteer(t.project.id, t.thread.id, t.ctx.agent.store.runs(t.project.id, t.thread.id)[0]!.id, "person", "steer");
     expect(await t.goesOn()).toBe(true);
     await t.idle();
   } finally { await t.done(); }

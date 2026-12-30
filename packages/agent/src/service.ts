@@ -1937,7 +1937,7 @@ export class Agent extends Service implements AgentReader {
       // an agent that queues them itself takes it once its turn is under way (steerTo)
       rc.held.push(steer);
     }
-    if (from === "person") this.store.recordPersonInput(projectId, threadId, rc.run.id);
+    this.store.recordSteer(projectId, threadId, rc.run.id, from, steerId);
     return true;
   }
 
@@ -1958,10 +1958,13 @@ export class Agent extends Service implements AgentReader {
     return true;
   }
 
-  /** The work here was ended or taken elsewhere: no wake-up starts it again before another run does, and what its agent left in the background ends. */
-  hold(projectId: string, threadId: string): void {
+  /**
+   * The work here was ended or taken elsewhere: no wake-up starts it again before another run does, and what its agent
+   * left in the background ends. `terminal`: it goes on in a terminal, where what is said makes no run here.
+   */
+  hold(projectId: string, threadId: string, { terminal = false } = {}): void {
     if (!this.ctx.db.has(projectId)) return;
-    this.store.recordHold(projectId, threadId);
+    this.store.recordHold(projectId, threadId, terminal);
     // a turn that is on ends its own by its stop
     const thread = this.activeByThread.has(threadId) ? null : this.store.thread(projectId, threadId);
     if (thread) this.dropRuntime(thread, { working: true });
@@ -2690,7 +2693,7 @@ export class Agent extends Service implements AgentReader {
     if (park.resume && this.settingsOf().resumeAfterLimit !== false) {
       this.resuming.set(threadId, park.attempt);
       try {
-        this.send(projectId, threadId, { kind: "text", text: this.words()("continueAfterLimit") });
+        this.send(projectId, threadId, { kind: "text", text: this.words()("continueAfterLimit") }, { requestId: `limit:${randomUUID()}`, source: { kind: "limit" } });
         return;
       } catch (err) {
         this.resuming.delete(threadId);

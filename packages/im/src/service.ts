@@ -252,6 +252,8 @@ export class Im extends Service {
   private readonly hinted = new Set<string>();
   /** What each running thread last said it was doing, for `/status`. */
   private readonly activity = new Map<string, string>();
+  /** Per chat, the run its agent began by itself that was last found not to be the chat's. */
+  private readonly apart = new Map<string, string>();
   /** Per running thread: when its turn last showed anything, whether it showed anything at all, and whether the chat was told it went quiet. */
   private readonly quiet = new Map<string, { runId: string; engine: string; at: number; heard: boolean; told: boolean }>();
   /** What the turn ahead was doing when a queued message was first acknowledged, so its receipt does not change with every tool call. */
@@ -1262,6 +1264,7 @@ export class Im extends Service {
         if (steer !== null && running) {
           const engine = this.home.agent.engineOf(running.thread.engine);
           if (engine?.steering && await this.home.agent.steer(b.project_id, b.thread_id, `im:${row.id}`, steer)) {
+            this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, `im:${row.id}`);
             this.react(b, event.messageId, "received");
             if (!this.capsOf(b)?.reactions) this.enqueue(b, `steered:${row.id}`, { text: this.w("steered") }, reply);
             this.accept(row); return;
@@ -1343,8 +1346,10 @@ export class Im extends Service {
         this.replace(b, `queued:${row.id}`, { text: this.w("runningNow") });
       }
       if (input.kind === "answer") this.store.run("UPDATE plugin_im_actions SET consumed = 1 WHERE binding_id = ? AND question_id = ?", b.id, input.questionId);
-      this.store.run("UPDATE plugin_im_inbox SET state = 'accepted', run_id = ? WHERE id = ?", runId, row.id);
-      this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
+      // An offer turned down begins no run: the one it names may be the desktop's.
+      const began = this.home.agent.store.run(b.project_id, runId)?.status === "running" || this.visible(b, runId);
+      this.store.run("UPDATE plugin_im_inbox SET state = 'accepted', run_id = ? WHERE id = ?", began ? runId : null, row.id);
+      if (began) this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
     } catch (e) {
       if (this.stopped) return;
       // No silent retries of rejected input or stale decisions.
@@ -1376,14 +1381,20 @@ export class Im extends Service {
 
   /**
    * A run the agent began by itself may be about anything done in its thread, and nothing says what: it is this
-   * conversation's only while every turn before it was, so a group never hears of work the desktop kept to itself.
+   * conversation's only while all that was said there before it was, so a group never hears of work the desktop kept to itself.
    */
   private owns(b: Binding, runId: string): boolean {
     if (this.store.get("SELECT 1 FROM plugin_im_runs WHERE binding_id = ? AND run_id = ?", b.id, runId)
       || this.store.get("SELECT 1 FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ?", b.id, runId)) return true;
-    const before = this.home.agent.store.runsBeforeOnward(b.project_id, runId);
-    if (!before?.length || this.store.get(`SELECT 1 FROM json_each(?) WHERE value NOT IN (SELECT run_id FROM plugin_im_runs WHERE binding_id = ?)
-      AND value NOT IN (SELECT run_id FROM plugin_im_inbox WHERE binding_id = ? AND run_id IS NOT NULL) LIMIT 1`, JSON.stringify(before), b.id, b.id)) return false;
+    // asked again for every piece of text
+    if (this.apart.get(b.id) === runId) return false;
+    const before = this.home.agent.store.beforeOnward(b.project_id, runId);
+    if (!before) return false;
+    if (!before.length || this.store.get(`SELECT 1 FROM json_each(?) WHERE value NOT IN (SELECT run_id FROM plugin_im_runs WHERE binding_id = ?)
+      AND value NOT IN (SELECT run_id FROM plugin_im_inbox WHERE binding_id = ? AND run_id IS NOT NULL) LIMIT 1`, JSON.stringify(before), b.id, b.id)) {
+      this.apart.set(b.id, runId);
+      return false;
+    }
     this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
     return true;
   }
@@ -1392,7 +1403,7 @@ export class Im extends Service {
   private claimShared(b: Binding, runId: string) {
     if (!b.share_next || this.store.get("SELECT 1 FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ?", b.id, runId)) return;
     // The desktop shares what it sends next, not what the agent goes on with meanwhile.
-    if (this.home.agent.store.runsBeforeOnward(b.project_id, runId)) return;
+    if (this.home.agent.store.beforeOnward(b.project_id, runId)) return;
     this.store.db.transaction(() => {
       this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
       this.store.run("UPDATE plugin_im_bindings SET share_next = 0 WHERE id = ?", b.id);
@@ -2526,7 +2537,10 @@ export class Im extends Service {
   private pending(b: Binding, pending: PendingView | null) {
     const runId = this.home.agent.store.runs(b.project_id, b.thread_id).at(-1)?.id ?? null;
     const previous = this.store.all<Action>("SELECT * FROM plugin_im_actions WHERE binding_id = ? AND retired = 0 AND question_id NOT LIKE 'cmd:%' AND question_id NOT LIKE 'remind:%'", b.id);
-    for (const a of previous) if (a.question_id !== pending?.question.id || a.thread_id !== b.thread_id || a.run_id !== runId || a.expires_at < Date.now()) {
+    for (const a of previous) if (a.question_id === pending?.question.id && a.thread_id === b.thread_id && a.expires_at >= Date.now()) {
+      // it waits through the runs that come meanwhile, on the same card
+      if (a.run_id !== runId) this.store.run("UPDATE plugin_im_actions SET run_id = ? WHERE token = ?", runId, a.token);
+    } else {
       this.store.run("UPDATE plugin_im_actions SET consumed = 1, retired = 1 WHERE token = ?", a.token);
       const id = `question:${b.id}:${a.question_id}`;
       const row = this.store.get<Outbox>("SELECT * FROM plugin_im_outbox WHERE id = ?", id);
