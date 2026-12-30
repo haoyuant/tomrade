@@ -6,7 +6,9 @@ import { Context, Service } from "cordis";
 import { z } from "zod";
 import type {} from "@tomradex/ipc";
 import { Catalog, RemoteRef, type CatalogDamage } from "./catalog.js";
-import { type HubReader, readJsonOr, writeJsonAtomic } from "@tomradex/contracts";
+import { FolderTakenError, folderName, isSameFolder, isWithin, projectIn } from "./folders.js";
+import { HUB_WORDS } from "./words.js";
+import { type HubReader, localeOf, readJsonOr, writeJsonAtomic } from "@tomradex/contracts";
 
 declare module "cordis" {
   interface Context {
@@ -38,6 +40,8 @@ declare module "@tomradex/ipc" {
     "hub.configure": (dir: string) => HubInfo;
     /** The person has read why `catalog.json` failed to read: what was salvaged is written over it. */
     "hub.overwriteCatalog": () => HubInfo;
+    /** Where a new project of that name goes unless the person says otherwise; null until the Hub is configured. */
+    "hub.folderFor": (name: string) => string | null;
   }
   interface Broadcasts {
     "hub.changed": () => void;
@@ -105,6 +109,7 @@ export class Hub extends Service implements HubReader {
       ctx.ipc.handle("hub.info", () => ctx.hub.info());
       ctx.ipc.handle("hub.configure", (dir) => ctx.hub.configure(dir));
       ctx.ipc.handle("hub.overwriteCatalog", () => ctx.hub.overwriteCatalog());
+      ctx.ipc.handle("hub.folderFor", (name) => ctx.hub.folderFor(name));
     });
   }
 
@@ -130,6 +135,38 @@ export class Hub extends Service implements HubReader {
 
   info(): HubInfo {
     return { deviceId: this.deviceId, dir: this.dir, projectsDir: this.projectsDir, defaultDir: this.defaultDir, configured: this.configured, cloudEnabled: this.cloudEnabled, catalogProblem: this.catalog.corrupt };
+  }
+
+  /** A fresh folder under the Hub for a project, named after it: neither there yet nor another project's. */
+  folderFor(name: string): string | null {
+    if (!this.dir) return null;
+    const base = path.join(this.projectsDir, folderName(name));
+    const taken = (dir: string) => fs.existsSync(dir) || this.catalog.projects().some((p) => p.dir && isSameFolder(p.dir, dir));
+    let candidate = base;
+    for (let n = 2; taken(candidate); n++) candidate = `${base}-${n}`;
+    return candidate;
+  }
+
+  /** Throws when a folder about to be a project's is another's: by what is written in it, else by what this machine knows. */
+  refuseTaken(dir: string, projectId?: string): void {
+    const written = projectIn(dir);
+    if (written?.id !== undefined && written.id === projectId) return;
+    const here = this.catalog.projects().filter((p) => p.dir && isSameFolder(p.dir, dir));
+    const other = here.find((p) => p.id !== projectId);
+    // A manifest that does not read says nothing of whose it is: in the project's own folder it is its own, damaged.
+    const owner = written?.id !== undefined ? written : (other ?? (here.length ? null : written));
+    if (!owner) return;
+    const w = HUB_WORDS(localeOf(this.home));
+    throw new FolderTakenError(owner.name ? w("folderTaken", { name: owner.name }) : w("folderTakenUnnamed"));
+  }
+
+  /** The other projects whose folder would go with this one's, by name. */
+  othersIn(dir: string, projectId: string): string[] {
+    const known = this.catalog.projects();
+    const others = known.filter((p) => p.id !== projectId && p.dir && isWithin(p.dir, dir));
+    const written = projectIn(dir);
+    const unknown = written?.id !== undefined && written.id !== projectId && !others.some((p) => p.id === written.id) ? [written.name ?? ""] : [];
+    return [...others.map((p) => p.name), ...unknown];
   }
 
   overwriteCatalog(): HubInfo {

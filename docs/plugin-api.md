@@ -1783,7 +1783,8 @@ declared** in `tables` — the registry refuses a namespace that does not say:
   live) — it travels regardless, even inside a code checkout, and the
   namespace is not offered as a choice. Add `private: true` for rows meant
   only for the people the project is shared with, such as conversations: the
-  namespace is unticked, and kept off, while the project's remote is known to
+  namespace starts unticked in a new project, where the others start ticked,
+  and is kept off while the project's remote is known to
   be public (a provider's `visibility` says so), and this machine's rows are
   never replaced by what such a remote holds.
 - `scope: "hub"` (on the call) for tables that belong to no project: they live in

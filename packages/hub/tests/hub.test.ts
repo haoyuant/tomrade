@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { Context } from "cordis";
 import { afterAll, describe, expect, it } from "vitest";
-import { Catalog, Hub } from "@tomradex/hub";
+import { Catalog, FolderTakenError, Hub, folderName } from "@tomradex/hub";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-hub-"));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -108,5 +108,102 @@ describe("the hub", () => {
     expect(ctx.hub.deviceId).toBe("test-device");
     ctx.hub.catalog.upsertProject({ id: "x", name: "X" });
     expect(ctx.hub.catalog.project("x")?.name).toBe("X");
+  });
+});
+
+describe("project folders", () => {
+  it("names a folder after the project in any script, and never one a system refuses", () => {
+    expect(folderName("Tomrade Desktop")).toBe("tomrade-desktop");
+    expect(folderName("记账")).toBe("记账");
+    expect(folderName(" 读书笔记：v2 / テスト ")).toBe("读书笔记-v2-テスト");
+    expect(folderName("Ｃａｆé")).toBe("café");
+    expect(folderName("!?…")).toBe("project");
+    expect(folderName("..")).toBe("project");
+    expect(folderName("CON")).toBe("project-con");
+    expect(folderName("com1")).toBe("project-com1");
+    expect(folderName("a".repeat(47) + " b")).toBe("a".repeat(47));
+    expect(folderName("❤️")).toBe("project");
+    expect(folderName("⚙️ Tools 1️⃣")).toBe("tools-1");
+    expect(folderName("\u0301\u3164")).toBe("project");
+    expect(folderName("हिन्दी")).toBe("हिन्दी");
+    // Cut by letter, never through one that takes two code units.
+    expect(folderName("𠮷".repeat(60))).toBe("𠮷".repeat(48));
+  });
+
+  const boot = async (name: string) => {
+    const ctx = new Context();
+    await ctx.plugin(Hub, files(name));
+    return ctx.hub;
+  };
+  const write = (folder: string, manifest: string) => {
+    fs.mkdirSync(path.join(folder, ".tomrade"), { recursive: true });
+    fs.writeFileSync(path.join(folder, ".tomrade", "project.json"), manifest);
+  };
+
+  it("offers a folder nobody has, on disk or in the catalog", async () => {
+    const hub = await boot("offers");
+    expect(hub.folderFor("记账")).toBeNull();
+    hub.configure(path.join(dir, "offers", "Hub"));
+    const base = path.join(hub.projectsDir, "记账");
+    expect(hub.folderFor("记账")).toBe(base);
+    fs.mkdirSync(base, { recursive: true });
+    // Its disk is away, its project is not.
+    hub.catalog.upsertProject({ id: "away", name: "Away", dir: `${base}-2` });
+    expect(hub.folderFor("记账")).toBe(`${base}-3`);
+  });
+
+  it("refuses a folder that is another project's, registered or written there", async () => {
+    const hub = await boot("refuses");
+    const at = (name: string) => path.join(dir, "refuses", name);
+    fs.mkdirSync(at("known"), { recursive: true });
+    fs.symlinkSync(at("known"), at("link"), "junction");
+    hub.catalog.upsertProject({ id: "p1", name: "记账", dir: at("known") });
+    expect(() => hub.refuseTaken(at("known"))).toThrow(FolderTakenError);
+    expect(() => hub.refuseTaken(at("link"), "p2")).toThrow(/记账/);
+    expect(() => hub.refuseTaken(at("known"), "p1")).not.toThrow();
+    expect(() => hub.refuseTaken(at("free"), "p2")).not.toThrow();
+
+    write(at("written"), JSON.stringify({ project: { id: "p9", name: "Elsewhere" } }));
+    expect(() => hub.refuseTaken(at("written"), "p1")).toThrow(/Elsewhere/);
+    expect(() => hub.refuseTaken(at("written"), "p9")).not.toThrow();
+    // Two projects registered in one folder: the one written there may choose it again, the other may not.
+    hub.catalog.upsertProject({ id: "p9", name: "Elsewhere", dir: at("written") });
+    hub.catalog.upsertProject({ id: "p2", name: "Astray", dir: at("written") });
+    expect(() => hub.refuseTaken(at("written"), "p9")).not.toThrow();
+    expect(() => hub.refuseTaken(at("written"), "p2")).toThrow(/Elsewhere/);
+    write(at("broken"), "{ not json");
+    expect(() => hub.refuseTaken(at("broken"))).toThrow(/another project/);
+    expect(() => hub.refuseTaken(at("broken"), "p1")).toThrow(/another project/);
+    // Damaged in the project's own folder, it is still the project's own.
+    hub.catalog.upsertProject({ id: "p5", name: "Own", dir: at("broken") });
+    expect(() => hub.refuseTaken(at("broken"), "p5")).not.toThrow();
+    expect(hub.othersIn(at("broken"), "p5")).toEqual([]);
+    hub.catalog.upsertProject({ id: "p6", name: "Beside", dir: at("broken") });
+    expect(() => hub.refuseTaken(at("broken"), "p5")).toThrow(/Beside/);
+  });
+
+  it("reads a manifest anyone may have written without being held up or flooded by it", async () => {
+    const hub = await boot("hostile");
+    const at = (name: string) => path.join(dir, "hostile", name);
+    write(at("long"), JSON.stringify({ project: { id: "x", name: `a\u202E\n${"b".repeat(5000)}` } }));
+    expect(hub.othersIn(at("long"), "p1")).toEqual([`a ${"b".repeat(78)}`]);
+    write(at("huge"), " ".repeat(1024 * 1024) + "{}");
+    expect(() => hub.refuseTaken(at("huge"))).toThrow(/another project/);
+    fs.mkdirSync(at("loop"), { recursive: true });
+    fs.symlinkSync(path.join(at("loop"), ".tomrade"), path.join(at("loop"), ".tomrade"), "junction");
+    expect(hub.othersIn(at("loop"), "p1")).toEqual([]);
+    fs.mkdirSync(path.join(at("folder"), ".tomrade", "project.json"), { recursive: true });
+    expect(() => hub.refuseTaken(at("folder"))).toThrow(/another project/);
+  });
+
+  it("tells which other projects are in a folder or below it", async () => {
+    const hub = await boot("others");
+    const at = (name: string) => path.join(dir, "others", name);
+    write(at("a"), JSON.stringify({ project: { id: "gone", name: "Forgotten" } }));
+    hub.catalog.upsertProject({ id: "p1", name: "One", dir: at("a"), createdAt: 1 });
+    hub.catalog.upsertProject({ id: "p2", name: "Two", dir: path.join(at("a"), "inside"), createdAt: 2 });
+    hub.catalog.upsertProject({ id: "p3", name: "Three", dir: at("a-b"), createdAt: 3 });
+    expect(hub.othersIn(at("a"), "p1")).toEqual(["Two", "Forgotten"]);
+    expect(hub.othersIn(at("a-b"), "p3")).toEqual([]);
   });
 });

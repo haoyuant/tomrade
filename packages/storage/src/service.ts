@@ -665,12 +665,9 @@ export class Storage extends Service implements StorageReader {
 
   /** A fresh folder under the Hub for a project, named after it, never colliding. */
   private folderFor(name: string): string {
-    const hubDir = this.hub.dir;
-    if (!hubDir) throw new HubUnconfiguredError();
-    const base = path.join(hubDir, "projects", slugOf(name));
-    let candidate = base;
-    for (let n = 2; fs.existsSync(candidate); n++) candidate = `${base}-${n}`;
-    return candidate;
+    const dir = this.hub.folderFor(name);
+    if (!dir) throw new HubUnconfiguredError();
+    return dir;
   }
 
   /** Give a project without a folder one, and write it. No-op until the Hub is configured. */
@@ -684,10 +681,10 @@ export class Storage extends Service implements StorageReader {
     this.watch(projectId);
   }
 
-  /** Namespaces that travel by default: all of them in a folder of Tomrade's own, none inside someone's code checkout. */
+  /** Namespaces that travel by default: in a folder of Tomrade's own all but the `private` ones, which a person ticks; none inside someone's code checkout. */
   private defaultExports(origin: GitOrigin): string[] {
     if (origin === "shared") return [];
-    return this.exportable().map((e) => e.namespace);
+    return this.exportable().filter((e) => !e.private).map((e) => e.namespace);
   }
 
   /** What the user can choose to carry. Tables declared `always` travel regardless, so they are not a choice. */
@@ -857,7 +854,8 @@ export class Storage extends Service implements StorageReader {
       exportable: this.exportable(),
       claimable: await this.claimable(entry),
       visibility: entry.git === "dedicated" && entry.remote ? entry.visibility : null,
-      logWindowDays: DEFAULT_LOG_WINDOW_DAYS
+      logWindowDays: DEFAULT_LOG_WINDOW_DAYS,
+      alsoIn: entry.dir ? this.hub.othersIn(entry.dir, projectId) : []
     };
   }
 
@@ -1821,6 +1819,7 @@ export class Storage extends Service implements StorageReader {
   async setFolder(projectId: string, rawDir: string): Promise<StorageInfo> {
     const entry = this.mustEntry(projectId);
     const dir = path.resolve(rawDir);
+    this.hub.refuseTaken(dir, projectId);
     const own = async () => {
       try {
         return (await this.ownBy(entry, dir)) !== null;
@@ -1846,21 +1845,23 @@ export class Storage extends Service implements StorageReader {
     // A folder without the project is claimed afresh: nothing published there yet.
     const placed: Partial<CatalogProject> = { dir, git, ...(git === "shared" ? { exports: [], keptExports: entry.exports.length ? entry.exports : entry.git === "shared" ? entry.keptExports : null } : this.backInOwn(entry)), ...(hasArtifact(dir) ? {} : { lastPublishedDigest: null }) };
     await this.inTurn(projectId, async () => {
+      // Again, in one step with the claim below: another project may have taken it meanwhile.
+      this.hub.refuseTaken(dir, projectId);
       if (!again) this.keepLeft(projectId, this.mustEntry(projectId));
-      if (again || !hasArtifact(dir)) this.hub.catalog.patchProject(projectId, placed);
-      else {
-        this.takeIn(projectId, dir, placed);
-        // It is the project's folder again, and what it holds is kept in step from here on.
-        const kept = this.leftDir(projectId, dir);
-        if (kept) await bestEffort(fs.promises.rm(kept, { recursive: true, force: true }), this.home.logger, `clearing what ${projectId} left in ${dir}`);
-      }
+      const taking = !again && hasArtifact(dir);
+      if (taking) this.takeIn(projectId, dir, placed);
+      else this.hub.catalog.patchProject(projectId, placed);
+      // Below the root of a repository it can never be claimed: its remote would only fall behind.
+      if (git === "shared" && (again || found === "shared")) this.forgetRemote(projectId);
+      if (!taking) return;
+      // It is the project's folder again, and what it holds is kept in step from here on.
+      const kept = this.leftDir(projectId, dir);
+      if (kept) await bestEffort(fs.promises.rm(kept, { recursive: true, force: true }), this.home.logger, `clearing what ${projectId} left in ${dir}`);
     });
     this.unwatch(projectId);
     this.pushFailed.delete(projectId);
     // Left, or taken back by the person: coming here again asks them again.
     if (entry.dir && fs.existsSync(entry.dir) && (git === "shared" || !again)) await bestEffort(this.git(entry.dir).unmark(projectId), this.home.logger, `unmarking the repository of ${projectId}`);
-    // Below the root of a repository it can never be claimed: its remote would only fall behind.
-    if (git === "shared" && (again || found === "shared")) this.forgetRemote(projectId);
     this.scheduleHubWrite();
     if (hasArtifact(dir)) await this.refresh(projectId);
     await this.publish(projectId, "move");
@@ -2200,7 +2201,7 @@ export class Storage extends Service implements StorageReader {
     const projects = this.ctx.get("projects");
     if (!projects) return;
     projects.remove(entry.id);
-    if (!entry.dir) return;
+    if (!entry.dir || this.hub.othersIn(entry.dir, entry.id).length) return;
     fs.rmSync(path.join(entry.dir, ARTIFACT_DIR), { recursive: true, force: true });
     try {
       fs.rmdirSync(entry.dir);
