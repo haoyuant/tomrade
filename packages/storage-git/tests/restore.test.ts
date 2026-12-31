@@ -11,7 +11,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
-import { ARTIFACT_DIR, ForeignProjectError, Storage, digestState, readArtifact, readHubManifest, writeArtifact, writeHubManifest, type HubProject } from "@tomradex/storage";
+import { ARTIFACT_DIR, ForeignProjectError, Storage, artifactFilesOf, digestFiles, digestState, readArtifact, readHubManifest, writeArtifact, writeHubManifest, type HubProject } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 import { Onboarding } from "@tomradex/onboarding";
 import { Contributions } from "@tomradex/contributions";
@@ -464,6 +464,15 @@ describe("what reaches the backup", () => {
   const bindingOf = (bag: Awaited<ReturnType<typeof machine>>, projectId: string) =>
     (bag.dbFor(projectId).prepare("SELECT backend FROM plugin_files_remotes").all() as { backend: string }[]).map((r) => r.backend);
 
+  /** The table as an early version wrote it out where there was no binding: an empty file. */
+  async function writtenEmpty(bag: Awaited<ReturnType<typeof machine>>, id: string): Promise<void> {
+    bag.dbFor(id).prepare("INSERT OR REPLACE INTO plugin_files_remotes (project_id, backend) VALUES (?, 'gone')").run(id);
+    await bag.storage.publish(id);
+    bag.dbFor(id).exec("DELETE FROM plugin_files_remotes");
+    await bag.storage.publish(id);
+    expect(readArtifact(bag.hub.catalog.project(id)!.dir!)!.plugins.files).toEqual({ plugin_files_remotes: [] });
+  }
+
   /** What every backup made before the fix looks like: the digest counts plugins/files/, git never received it. */
   function pushedShort(remote: string): void {
     const work = path.join(root, `short-work-${n++}`);
@@ -482,6 +491,7 @@ describe("what reaches the backup", () => {
     a.items.create({ title: "Kept", projectId: a.project.id, boardId: a.board.id, by: "human" });
     const remote = bareRemote();
     await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    await writtenEmpty(a, a.project.id);
     pushedShort(remote);
     const head = git(["rev-parse", "main"], remote);
 
@@ -821,6 +831,7 @@ describe("what reaches the backup", () => {
     const { a, b, id, item } = await heldBack(`held-only-${empties}-${by}`);
     b.hub.catalog.patchProject(id, { withheld: [] });
     if (!empties) b.dbFor(id).prepare("INSERT INTO plugin_files_remotes (project_id, backend) VALUES (?, 'gitlab')").run(id);
+    else await writtenEmpty(b, id);
     await publishedEarly(b, id);
     const dir = a.hub.catalog.project(id)!.dir!;
     pulled(dir);
@@ -874,6 +885,7 @@ describe("what reaches the backup", () => {
     const { a, b, id, item, entryOfB, pushed } = await heldBack("held-empty-here");
     // It came before there was a binding, so its empty table was once the project's.
     b.hub.catalog.patchProject(id, { withheld: [] });
+    b.dbFor(id).prepare("UPDATE tomrade_known SET state = 'empty' WHERE key = 'files/plugin_files_remotes'").run();
     a.items.update(id, item.id, { title: "Edited" }, "human");
     await publishedEarly(a, id);
     await b.storage.sync(id);
@@ -1012,13 +1024,29 @@ describe("what reaches the backup", () => {
     }
   }, 40_000);
 
-  it("reads its folder again after a restart where the binding beside git was committed and the merge then failed", async () => {
-    const { a, b, id, item } = await heldBack("held-restart");
+  it.each([
+    ["this version's rows", false],
+    ["rows of an earlier version, short of a column", true]
+  ])("reads its folder again after a restart where the binding beside git was committed and the merge then failed: %s", async (_, old) => {
+    const { a, b, id, item } = await heldBack(`held-restart-${old}`);
     const dir = a.hub.catalog.project(id)!.dir!;
     // The manifest here is of a machine with another binding, which its commit lacks.
     b.hub.catalog.patchProject(id, { withheld: [] });
     b.dbFor(id).prepare("INSERT INTO plugin_files_remotes (project_id, backend) VALUES (?, 'gitlab')").run(id);
     await publishedEarly(b, id);
+    if (old) {
+      const at = b.hub.catalog.project(id)!.dir!;
+      const items = path.join(at, ARTIFACT_DIR, "state", "items.jsonl");
+      const rows = fs.readFileSync(items, "utf8").trim().split("\n").map((line) => ({ ...(JSON.parse(line) as Record<string, unknown>), evidence_json: undefined }));
+      fs.writeFileSync(items, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+      const manifest = path.join(at, ARTIFACT_DIR, "project.json");
+      const written = JSON.parse(fs.readFileSync(manifest, "utf8")) as { snapshot: { digest: string } };
+      const files = [...artifactFilesOf(at)].filter(([rel]) => rel.endsWith(".jsonl"));
+      written.snapshot.digest = digestFiles(new Map(files));
+      fs.writeFileSync(manifest, `${JSON.stringify(written, null, 2)}\n`);
+      git(["commit", "-q", "-am", "as an earlier version wrote it"], at);
+      git(["push", "-q", "origin", "HEAD:refs/heads/main"], at);
+    }
     pulled(dir);
     b.items.update(id, item.id, { title: "Edited" }, "human");
     fs.writeFileSync(path.join(b.hub.catalog.project(id)!.dir!, "local.txt"), "theirs");

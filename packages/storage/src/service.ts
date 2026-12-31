@@ -60,6 +60,7 @@ import {
 } from "./state.js";
 import { keptRows } from "./kept.js";
 import { LocalDigests } from "./digests.js";
+import { hasRows, knownAfter, knownOf, noteKnown, rowsOf, watchKnown, type Known } from "./known.js";
 import { agreed, decided, laterTicks, listOf, listedOnly, recordedIn, type Ticks } from "./ticks.js";
 import {
   ForeignProjectError,
@@ -313,9 +314,14 @@ export class Storage extends Service implements StorageReader {
     this.home.on("db/registered", (namespace, scope) => {
       if (scope !== "project") return;
       this.noteDeclared();
+      for (const id of (this.ctx.db as Db).openIds()) this.watchKnown(id);
       for (const entry of this.hub.catalog.projects()) if (entry.unimported.includes(namespace) || entry.awaiting.includes(namespace)) this.takeInLate(entry.id);
     });
-    this.home.on("db/opened", (projectId) => this.takeInLate(projectId));
+    for (const id of (this.ctx.db as Db).openIds()) this.watchKnown(id);
+    this.home.on("db/opened", (projectId) => {
+      this.watchKnown(projectId);
+      this.takeInLate(projectId);
+    });
     // A destination switched on late may be the one a waiting project needs.
     this.home.on("storage/registered", (providerId) => this.requeue((e) => e.state === "needs-provider" && e.provider?.id === providerId));
 
@@ -1317,18 +1323,47 @@ export class Storage extends Service implements StorageReader {
       awaiting: entry.awaiting,
       ticks: entry.ticks,
       repo: entry.git === "dedicated" ? "dedicated" : undefined,
-      // One with rows is known, wherever they are from: it goes out like any other.
-      withhold: entry.withheld.filter((key) => !this.hasRows(projectId, key)),
+      withhold: this.unknown(projectId, union(entry.withheld, this.alwaysTravel())),
       carry: this.carried(projectId, entry, registrations)
     };
   }
 
-  /** Whether a table (`<namespace>/<table>`) has rows here; null where there is no such table, or it cannot be read. */
-  private hasRows(projectId: string, key: string): boolean | null {
-    try {
-      return !!this.db(projectId).prepare(`SELECT 1 FROM "${key.split("/")[1]!.replaceAll('"', '""')}" LIMIT 1`).get();
-    } catch {
-      return null;
+  /** The plugin tables that travel whatever is ticked, `<namespace>/<table>`: by what the plugins here declare, never by names a snapshot brings. */
+  private alwaysTravel(): string[] {
+    return Object.entries(this.hub.catalog.declared()).flatMap(([ns, said]) => said.always.map((table) => `${ns}/${table}`));
+  }
+
+  /** Those of these tables that are empty here for no known reason. One with rows goes out like any other, wherever they are from. */
+  private unknown(projectId: string, keys: string[]): string[] {
+    const db = this.db(projectId);
+    const known = knownOf(db);
+    return keys.filter((key) => !["removed", "empty"].includes(known.get(key) ?? "unknown") && !hasRows(db, key));
+  }
+
+  /** From here on, what becomes of the tables that always travel is noted in this project's cache. */
+  private watchKnown(projectId: string): void {
+    const db = this.db(projectId);
+    const entry = this.rebuilding === projectId ? undefined : this.entry(projectId);
+    // Read only for a table not noted yet.
+    let published: ProjectState | null | undefined;
+    // What a cache from before there were notes tells of them: this is what it last had in common with the others.
+    watchKnown(db, this.alwaysTravel(), (key) => {
+      if (!entry || entry.withheld.includes(key)) return "unknown";
+      const last = (published ??= this.loadPublished(projectId)) && rowsOf(published, key);
+      if (!last) return "unknown";
+      if (!last.length) return "empty";
+      const here = hasRows(db, key);
+      return here ? "rows" : here === false && !entry.unimported.includes(key.split("/")[0]!) ? "removed" : "unknown";
+    });
+  }
+
+  /** Notes what a snapshot just taken in says of the tables that always travel; `was` is what was known before, for an import moves rows too. */
+  private noteTaken(projectId: string, was: Map<string, Known>, state: ProjectState, only?: string[]): void {
+    const db = this.db(projectId);
+    const loaded = new Set((this.ctx.db as Db).registrations("project").map((r) => r.namespace));
+    for (const key of this.alwaysTravel()) {
+      const ns = key.split("/")[0]!;
+      if (!only || only.includes(ns)) noteKnown(db, key, knownAfter(was.get(key), rowsOf(state, key), !!hasRows(db, key), loaded.has(ns)));
     }
   }
 
@@ -1430,6 +1465,7 @@ export class Storage extends Service implements StorageReader {
     if (!ready.length && !joins.length) return;
     const off = (ns: string) => entry.ticks[ns]?.on === false;
     try {
+      const was = knownOf(this.db(projectId));
       this.takePublished(projectId, union(ready, joins), (ns, table) => {
         if (this.declared(ns)?.always.includes(table)) return "replace";
         if (off(ns) || this.laterHere(projectId, entry, ns, table)) return null;
@@ -1438,6 +1474,8 @@ export class Storage extends Service implements StorageReader {
         const emptied = MOVED.some((m) => m.to === ns && !hasMoved(this.loadPublished(projectId), m));
         return entry.awaiting.includes(ns) && !emptied ? "add" : "fill";
       });
+      const published = this.loadPublished(projectId);
+      if (published) this.noteTaken(projectId, was, published, ready);
     } catch (error) {
       this.warn(projectId, error);
       return;
@@ -1628,6 +1666,7 @@ export class Storage extends Service implements StorageReader {
         writeArtifact(dir, state, { mcpUrl: this.mcpUrl(projectId), files });
         compactLog(dir, this.hub.deviceId, (state.manifest.logWindowDays ?? DEFAULT_LOG_WINDOW_DAYS) * DAY, now);
         this.savePublished(projectId, state, files);
+        for (const key of this.alwaysTravel()) if (rowsOf(state, key)?.length) noteKnown(this.db(projectId), key, "rows");
         // Written out, a table is known here, and to be emptied like any other.
         this.hub.catalog.patchProject(projectId, { lastPublishedDigest: digest, lastSyncAt: now, withheld: this.stillWithheld(entry, state) });
       } else {
@@ -1650,7 +1689,11 @@ export class Storage extends Service implements StorageReader {
         throw this.inWords(error);
       }
       this.gitFailed.delete(projectId);
-      if (delivered) this.markSynced(projectId, upTo);
+      if (delivered) {
+        this.markSynced(projectId, upTo);
+        // From now on, whoever sends a snapshot without the table has seen the removal.
+        for (const [key, known] of knownOf(this.db(projectId))) if (known === "removed" && rowsOf(state, key)?.length === 0) noteKnown(this.db(projectId), key, "empty");
+      }
     } finally {
       this.publishing.delete(projectId);
       this.quiet(projectId);
@@ -2104,9 +2147,8 @@ export class Storage extends Service implements StorageReader {
    * Replace the cache with `state`. `base` is what the folder holds — the state
    * itself after a plain import, the folder's older snapshot after a merge — and
    * becomes what the next refresh compares the folder against. `placed` is recorded with it, in the same write.
-   * `emptied` names tables known to be empty here, though the folder lacks them.
    */
-  private importInto(projectId: string, entry: CatalogProject, state: ProjectState, base: ProjectState, placed: Partial<CatalogProject> & Settled, emptied: string[] = []): void {
+  private importInto(projectId: string, entry: CatalogProject, state: ProjectState, base: ProjectState, placed: Partial<CatalogProject> & Settled): void {
     const registrations = (this.ctx.db as Db).registrations("project");
     // What a public remote must not get, or was unticked, is not taken from it either, whatever its manifest lists: this machine's copy stands.
     const kept = (ns: string, table: string) => (placed.ticks[ns]?.on !== false && this.allowedExports([ns], entry.visibility).length > 0) || !this.declared(ns) || this.declared(ns)!.always.includes(table);
@@ -2118,7 +2160,9 @@ export class Storage extends Service implements StorageReader {
     const additive = base === state ? Object.keys(taken.plugins).filter((ns) => !entry.exports.includes(ns) && !always(ns)) : [];
     // Both or neither: a log that cannot be taken in must not leave the folder's rows here.
     this.db(projectId).transaction(() => {
+      const was = knownOf(this.db(projectId));
       importState(this.db(projectId), taken, { registrations, additive });
+      this.noteTaken(projectId, was, base);
       if (entry.dir) this.importForeignLogs(projectId, entry.dir);
     });
     if (entry.dir) this.logsSeen.set(entry.dir, this.logStamp(entry.dir));
@@ -2126,7 +2170,7 @@ export class Storage extends Service implements StorageReader {
     const digest = base.manifest.snapshot?.digest ?? digestState(base);
     const patch: Partial<CatalogProject> = { lastPublishedDigest: digest, lastSyncAt: Date.now(), name: String(state.manifest.project.name ?? entry.name), keyPrefix: String(state.manifest.project.key_prefix ?? entry.keyPrefix) };
     patch.unimported = this.unimportedOf(state);
-    patch.withheld = union(this.stillWithheld(entry, state), this.lackedBy(projectId, base).filter((key) => !emptied.includes(key)));
+    patch.withheld = union(this.stillWithheld(entry, state), this.lackedBy(projectId, base));
     // The folder's own log now holds every row of ours up to here.
     patch.lastLoggedSeq = this.lastSeq(projectId);
     this.nowTravels(projectId, { ...patch, ...placed }, taken.plugins);
@@ -2136,24 +2180,14 @@ export class Storage extends Service implements StorageReader {
     this.home.get("ipc")?.send("projects.changed");
   }
 
-  /** The tables that always travel, are not in a snapshot just taken in, and are empty here: it says nothing of them, so nobody knows that they are empty. */
+  /** The tables a snapshot just taken in says nothing of, and that nothing is known of here either. */
   private lackedBy(projectId: string, state: ProjectState): string[] {
-    const always = Object.entries(this.hub.catalog.declared()).flatMap(([ns, said]) => said.always.filter((table) => !state.plugins?.[ns]?.[table]).map((table) => `${ns}/${table}`));
-    return union(state.missing ?? [], always).filter((key) => !this.hasRows(projectId, key));
-  }
-
-  /** The tables one of these states had rows of and this machine, which knew them, has none of by now. */
-  private emptiedSince(projectId: string, entry: CatalogProject, states: (ProjectState | null)[]): string[] {
-    const had = states.flatMap((state) => Object.entries(state?.plugins ?? {}).flatMap(([ns, byTable]) => Object.keys(byTable).filter((table) => byTable[table]!.length).map((table) => `${ns}/${table}`)));
-    return had.filter((key) => !entry.withheld.includes(key) && this.hasRows(projectId, key) === false);
+    return this.unknown(projectId, union(state.missing ?? [], this.alwaysTravel().filter((key) => !rowsOf(state, key))));
   }
 
   /** A withheld table the snapshot carries is known here once that is taken in; the others go on being withheld. */
   private stillWithheld(entry: CatalogProject, state: ProjectState): string[] {
-    return entry.withheld.filter((key) => {
-      const [ns, table] = key.split("/");
-      return !state.plugins?.[ns]?.[table];
-    });
+    return entry.withheld.filter((key) => !rowsOf(state, key));
   }
 
   /**
@@ -2200,7 +2234,11 @@ export class Storage extends Service implements StorageReader {
               refreshSupportFiles(entry.dir, { mcpUrl: this.mcpUrl(projectId) });
               // With a manifest that counts it: without that rule, nothing would show any more why the two differ.
               const whole = taken ? this.readFolder(entry.dir).state : null;
-              if (whole?.plugins.files?.plugin_files_remotes) writeArtifact(entry.dir, whole, { mcpUrl: this.mcpUrl(projectId) });
+              if (whole?.manifest.snapshot && whole.plugins.files?.plugin_files_remotes) {
+                // Of the rows as they are written now: an earlier version's lack columns that came later.
+                whole.manifest.snapshot.digest = digestState(whole);
+                writeArtifact(entry.dir, whole, { mcpUrl: this.mcpUrl(projectId) });
+              }
             }
             if (counts.ahead === 0 && taken && (await g.commit(`${COMMIT_PREFIX}catch-up`))) counts.ahead = 1;
             if (counts.ahead > 0) {
@@ -2373,10 +2411,9 @@ export class Storage extends Service implements StorageReader {
     const { base: common, ...sides } = withSameLabels({ base: base ? this.toMergeState(moving(both(base))) : null, ours: this.toMergeState(ours), theirs: this.toMergeState(moving(theirs)) });
     const result = mergeStates({ base: whole ? common : commonState(common, sides.ours, sides.theirs, rules), ...sides, logs: { ours: ourOps, theirs: theirOps }, rules });
     const merged = this.fromMergeState(result.merged, ours, theirs);
-    const emptied = this.emptiedSince(projectId, entry, [last, this.loadPublished(projectId)]);
     // Recording the merge as the base would make the folder's older snapshot
     // read, on the next refresh, as theirs having deleted every row we added.
-    this.importInto(projectId, entry, merged, asRead, placed, emptied);
+    this.importInto(projectId, entry, merged, asRead, placed);
     this.noteConflicts(projectId, result.conflicts, result.renumbered);
     this.noteAttention(projectId, result.attention);
     return merged;
@@ -2800,6 +2837,7 @@ export class Storage extends Service implements StorageReader {
     const db = pool.open(projectId);
     try {
       importState(db, broughtForward(state), { registrations: pool.registrations("project") });
+      this.noteTaken(projectId, new Map(), state);
     } catch (error) {
       pool.remove(projectId);
       throw error;
@@ -2900,6 +2938,7 @@ export class Storage extends Service implements StorageReader {
       const unloaded = this.unimportedOf(state);
       const missing = unloaded.filter((ns) => !was.includes(ns));
       if (unloaded.length && this.hub.catalog.corrupt) throw new Error(`Tomrade's list of projects could not be read whole and is not being written, so it cannot note that the data of ${unloaded.join(", ")} is still to be read; settle that first, or switch those plugins on`);
+      const known = readable ? knownOf(this.db(projectId)) : new Map<string, Known>();
       const old = pool.setAside(projectId);
       this.unwatch(projectId);
       const unkept = new Set(staying.lost);
@@ -2931,6 +2970,7 @@ export class Storage extends Service implements StorageReader {
             importPlugins(db, { [namespace]: folder }, registrations, () => "replace");
           }
         }
+        this.noteTaken(projectId, known, state);
         // Every machine's log, this one's included: history comes back without snapshots, as evidence.
         for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
         this.savePublished(projectId, state);

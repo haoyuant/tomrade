@@ -1,0 +1,206 @@
+/** What a machine knows of a table that always travels: an empty one goes out only where it was taken away, and that then stands. */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Context } from "cordis";
+import { afterAll, describe, expect, it } from "vitest";
+import { disposeFresh, fresh, settle, spawnBudget } from "@tomradex/testkit";
+import { ARTIFACT_DIR, Storage, readArtifact, writeHubManifest } from "@tomradex/storage";
+import storageGit from "@tomradex/storage-git";
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-known-"));
+afterAll(async () => {
+  await disposeFresh();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
+const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0, autoRestore: false };
+const BINDING = `${ARTIFACT_DIR}/plugins/files/plugin_files_remotes.jsonl`;
+const KEY = "files/plugin_files_remotes";
+/** A table like the Files plugin's. */
+const files = {
+  name: "files",
+  inject: ["db"],
+  apply(ctx: Context) {
+    ctx.db.migrate("files", [{ version: 1, up: "CREATE TABLE plugin_files_remotes (project_id TEXT PRIMARY KEY, backend TEXT NOT NULL)" }], {
+      tables: { plugin_files_remotes: { project: "project_id", export: { order: "project_id", always: true } } }
+    });
+  }
+};
+
+let n = 0;
+async function machine(name: string, loaded = true) {
+  const hubDir = path.join(root, `${name}-${n++}`);
+  fs.mkdirSync(hubDir, { recursive: true });
+  const bag = await fresh({ hubDir, cacheDir: path.join(root, `cache-${n++}`), device: name, plugins: [[Storage, QUIET], storageGit] });
+  await settle();
+  await bag.ctx.storage.ready;
+  let plugin: { dispose(): unknown } | null = null;
+  const on = async () => {
+    plugin = (await bag.ctx.plugin(files)) as unknown as { dispose(): unknown };
+    await settle();
+  };
+  const off = async () => {
+    await plugin!.dispose();
+    await settle();
+  };
+  if (loaded) await on();
+  return { ...bag, storage: bag.ctx.storage, hubDir, on, off };
+}
+type Machine = Awaited<ReturnType<typeof machine>>;
+
+async function project(backend: string | null) {
+  const a = await machine("known-a");
+  const id = a.project.id;
+  const item = a.items.create({ title: "Shared", projectId: id, boardId: a.board.id, by: "human" });
+  if (backend) set(a, backend);
+  const remote = path.join(root, `remote-${n++}.git`);
+  git(["init", "-q", "--bare", "-b", "main", remote], root);
+  await a.storage.bind(id, "git", { remote, branch: "main" });
+  const join = async (name: string, loaded = true) => {
+    const bag = await machine(name, loaded);
+    writeHubManifest(bag.hubDir, { v: 1, projects: [{ id, name: "P", keyPrefix: "PRJ", remote: { provider: "git", config: { remote, branch: "main" } }, hint: null, updatedAt: 1 }], repos: [], removed: [] });
+    expect(await bag.storage.attachAll()).toEqual([id]);
+    return bag;
+  };
+  function set(bag: Machine, value: string) {
+    bag.dbFor(id).prepare("INSERT OR REPLACE INTO plugin_files_remotes (project_id, backend) VALUES (?, ?)").run(id, value);
+  }
+  const clear = (bag: Machine) => bag.dbFor(id).exec("DELETE FROM plugin_files_remotes");
+  const rows = (bag: Machine) => (bag.dbFor(id).prepare("SELECT backend FROM plugin_files_remotes").all() as { backend: string }[]).map((r) => r.backend);
+  const edit = (bag: Machine, title: string) => bag.items.update(id, item.id, { title }, "human");
+  /** A commit of an early version's: git lacks the table its manifest counts. */
+  const early = () => {
+    const work = path.join(root, `early-${n++}`);
+    git(["clone", "-q", "--branch", "main", remote, work], root);
+    fs.writeFileSync(path.join(work, ARTIFACT_DIR, ".gitignore"), "*.tmp\nfiles/\n");
+    git(["rm", "-q", "--cached", "--ignore-unmatch", BINDING], work);
+    git(["-c", "user.name=O", "-c", "user.email=o@localhost", "commit", "-q", "--allow-empty", "-am", "as an early version pushed it"], work);
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], work);
+  };
+  const agreed = async (expected: string[], ...bags: Machine[]) => {
+    for (let round = 0; round < 2; round++) for (const bag of bags) await bag.storage.sync(id);
+    for (const bag of bags) {
+      expect(rows(bag)).toEqual(expected);
+      expect((await bag.storage.statusFor(id)).state).toBe("synced");
+    }
+  };
+  const pushed = () => git(["ls-tree", "-r", "--name-only", "main"], remote).split("\n").includes(BINDING);
+  return { a, id, remote, join, set, clear, rows, edit, early, agreed, pushed };
+}
+
+describe("a table that always travels", { timeout: spawnBudget(60_000) }, () => {
+  it("is not written out while nobody ever had rows in it", async () => {
+    const { a, id, set, clear, edit, pushed } = await project(null);
+    expect(pushed()).toBe(false);
+    // Set and taken back before anybody could see it.
+    set(a, "github");
+    clear(a);
+    edit(a, "Edited");
+    await a.storage.publish(id);
+    expect(pushed()).toBe(false);
+  });
+
+  it("is not taken for emptied by a machine whose plugin was off when its rows came", async () => {
+    const { a, id, join, set, clear, edit, early, agreed } = await project("first");
+    const b = await join("known-b");
+    clear(a);
+    await a.storage.publish(id);
+    await agreed([], a, b);
+    await b.off();
+    set(a, "github");
+    await a.storage.publish(id);
+    await b.storage.sync(id);
+    early();
+    edit(b, "Edited with the plugin off");
+    await b.storage.sync(id);
+    await b.on();
+    edit(b, "Edited with it on");
+    await b.storage.publish(id);
+    await agreed(["github"], a, b);
+  });
+
+  it("is not sent out as empty by a machine whose plugin came after the project", async () => {
+    const { a, id, join, edit, early, agreed } = await project("github");
+    early();
+    const without = await join("known-w");
+    edit(without, "Edited without it");
+    await without.storage.publish(id);
+    const late = await join("known-late", false);
+    await late.on();
+    edit(late, "Edited on the late one");
+    await late.storage.publish(id);
+    await agreed(["github"], a, without, late);
+  });
+
+  it("stays removed over two commits without it, the merge with the first of which was refused", async () => {
+    const { a, id, remote, join, clear, edit, early, agreed } = await project("github");
+    const b = await join("known-b");
+    early();
+    const without = await join("known-w");
+    edit(without, "One");
+    await without.storage.publish(id);
+    clear(a);
+    edit(a, "Edited");
+    const hook = path.join(remote, "hooks", "pre-receive");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await a.storage.sync(id).catch(() => undefined);
+    fs.rmSync(hook);
+    edit(without, "Two");
+    await without.storage.publish(id);
+    await agreed([], a, b, without);
+  });
+
+  it("stays removed where the commit without it was taken in before the removal", async () => {
+    const { a, id, join, clear, edit, early, agreed } = await project("github");
+    const b = await join("known-b");
+    early();
+    const without = await join("known-w");
+    await a.storage.refresh(id);
+    clear(a);
+    edit(without, "Edited without it");
+    await without.storage.publish(id);
+    await agreed([], a, b, without);
+  });
+
+  it("may be set again elsewhere once its removal has arrived there", async () => {
+    const { a, id, join, set, clear, early, agreed } = await project("github");
+    const b = await join("known-b");
+    clear(a);
+    await a.storage.publish(id);
+    await agreed([], a, b);
+    set(b, "gitlab");
+    await b.storage.publish(id);
+    early();
+    await agreed(["gitlab"], a, b);
+  });
+
+  it.each([
+    ["removed by an earlier Tomrade and not written out yet", true],
+    ["still there, and removed after the update", false]
+  ])("is told apart in a cache from before there were notes: %s", async (_, before) => {
+    const { a, id, join, clear, agreed } = await project("github");
+    const b = await join("known-b");
+    if (before) clear(a);
+    a.dbFor(id).exec("DROP TABLE tomrade_known");
+    (a.storage as unknown as { watchKnown(projectId: string): void }).watchKnown(id);
+    if (!before) clear(a);
+    expect(a.dbFor(id).prepare("SELECT state FROM tomrade_known WHERE key = ?").get(KEY)).toEqual({ state: "removed" });
+    await a.storage.publish(id);
+    expect(readArtifact(a.hub.catalog.project(id)!.dir!)!.plugins.files).toEqual({ plugin_files_remotes: [] });
+    // It has reached the remote: from here on it is only what a snapshot says.
+    expect(a.dbFor(id).prepare("SELECT state FROM tomrade_known WHERE key = ?").get(KEY)).toEqual({ state: "empty" });
+    await agreed([], a, b);
+  });
+
+  it("is no removal where the cache lost its table", async () => {
+    const { a, id, join, edit, agreed } = await project("github");
+    const b = await join("known-b");
+    a.dbFor(id).exec("DROP TABLE plugin_files_remotes; CREATE TABLE plugin_files_remotes (project_id TEXT PRIMARY KEY, backend TEXT NOT NULL)");
+    edit(a, "Edited");
+    await a.storage.publish(id);
+    await agreed(["github"], b);
+  });
+});
