@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Db, ProjectDb } from "@tomradex/db";
 import type { Author } from "@tomradex/domain";
 import type { Block, CardView, ParkView, PendingView, RunStatus, RunView, ThreadMessage, ThreadSummary, ThreadSurface } from "./thread.js";
@@ -331,6 +331,13 @@ export const BRIEF_TABLES = {
   // the one before the last change, whoever made it: what was taken out of a brief is not sent after it
   plugin_brief_kept: { project: "project_id", export: false }
 } as const;
+
+/**
+ * A ledger row's number, drawn at random: counted up, two machines that share the project's conversations give the same
+ * one to different rows, and a merge takes them for one. 52 bits, so an earlier Tomrade, which goes on counting from the
+ * highest, still gets numbers JavaScript holds exactly.
+ */
+const ledgerId = (): number => Number(randomBytes(8).readBigUInt64BE() >> 12n);
 
 /** Threads live in their project's file, so every read and write names the project first. */
 export class AgentStore {
@@ -726,8 +733,8 @@ export class AgentStore {
 
   appendLedger(projectId: string, runId: string, seq: number, tool: string, args: unknown, ok: boolean, summary: string, ms: number): void {
     this.db(projectId)
-      .prepare("INSERT INTO plugin_agent_ledger (run_id, seq, tool, args_json, ok, summary, ms) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(runId, seq, tool, JSON.stringify(args ?? {}).slice(0, 4000), ok ? 1 : 0, summary.slice(0, 500), ms);
+      .prepare("INSERT INTO plugin_agent_ledger (id, run_id, seq, tool, args_json, ok, summary, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(ledgerId(), runId, seq, tool, JSON.stringify(args ?? {}).slice(0, 4000), ok ? 1 : 0, summary.slice(0, 500), ms);
   }
 
   cards(projectId: string, threadId: string): CardView[] {
