@@ -4,7 +4,7 @@ import path from "node:path";
 import { Service, type Context } from "cordis";
 import { describe, expect, it, vi } from "vitest";
 import { Settings } from "@tomradex/settings";
-import { fresh, settle } from "@tomradex/testkit";
+import { REMEMBERED, fresh, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Digest } from "@tomradex/digest";
 import { Agent } from "@tomradex/agent";
@@ -1155,7 +1155,28 @@ describe("Stop now goes by the sessions the run started", () => {
   });
 });
 
+/** The start of what a model call was told: where the project's brief stands, first in every one of them. */
+const told = (user: string, lines: number) => user.split("\n").slice(0, lines).join("\n");
+const BRIEF_LINES = REMEMBERED.brief.split("\n").length;
+
 describe("planning a run", () => {
+  it("tells the model the project's brief first, whole, or that there is none", async () => {
+    const { f, llm } = await bootWithReport();
+    try {
+      const a = f.items.create({ projectId: f.project.id, boardId: f.ctx.boards.list(f.project.id)[0]!.id, title: "A", status: "todo", workType: "coding", by: "human" });
+      llm.planReply = { summary: "Do A.", suggested: [a.key], excluded: [], dependencies: [] };
+      const asked = async () => {
+        await f.ctx.nightShift.plan(f.project.id);
+        return (llm.asked.at(-1) as unknown as { user: string }).user;
+      };
+      expect(told(await asked(), 3)).toBe("PROJECT: no brief is recorded.\n\nTICKETS TO CONSIDER:");
+      f.ctx.agent.setBrief(f.project.id, REMEMBERED.brief);
+      expect(told(await asked(), BRIEF_LINES + 3)).toBe(`PROJECT (what the code already is and does):\n${REMEMBERED.brief}\n\nTICKETS TO CONSIDER:`);
+    } finally {
+      await f.ctx.fiber.dispose();
+    }
+  });
+
   it("asks the model, and shows it the project", async () => {
     const { f, llm } = await bootWithReport();
     try {
@@ -2480,6 +2501,23 @@ describe("what an agent finds along the way", () => {
   };
   const finding = { title: "Saving crashes on empty names", body: "src/save.ts throws" };
 
+  it("shows the model the project's brief first as it judges a finding, up to 3000 characters, or says there is none", async () => {
+    const t = await scene();
+    try {
+      t.llm.triageReply = { decision: "later", why: "It can wait" };
+      await t.s.report(t.f.project.id, t.a.key, finding);
+      t.f.ctx.agent.setBrief(t.f.project.id, REMEMBERED.brief);
+      await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another" });
+      t.f.ctx.agent.setBrief(t.f.project.id, "b".repeat(3001));
+      await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "A third" });
+      expect(told(t.llm.seen[0]!, 3)).toBe("PROJECT: no brief is recorded.\n\nTHIS RUN'S TICKETS:");
+      expect(told(t.llm.seen[1]!, BRIEF_LINES + 3)).toBe(`PROJECT:\n${REMEMBERED.brief}\n\nTHIS RUN'S TICKETS:`);
+      expect(told(t.llm.seen[2]!, 4)).toBe(`PROJECT:\n${"b".repeat(3000)}\n\nTHIS RUN'S TICKETS:`);
+    } finally {
+      await t.f.ctx.fiber.dispose();
+    }
+  });
+
   it("tells each agent how to report when it starts", async () => {
     const t = await scene();
     try {
@@ -2801,6 +2839,18 @@ describe("a run with a goal", () => {
     t.f.ctx.provide("inbox", { fromOutside: (item: { id: string }) => outside.has(item.id), markOutside: (item: { id: string }) => outside.add(item.id) } as never);
     return outside;
   };
+
+  it("shows the model the project's brief first as it checks the goal", async () => {
+    const t = await scene([met]);
+    try {
+      t.f.ctx.agent.setBrief(t.projectId, REMEMBERED.brief);
+      await t.land();
+      await t.ended();
+      expect(told(t.llm.goalAsked[0]!, BRIEF_LINES + 4)).toBe(`PROJECT:\n${REMEMBERED.brief}\n\nGOAL:\n${goal}`);
+    } finally {
+      await t.dispose();
+    }
+  });
 
   it("does not end on its list running out: it is checked, and ends reached with the grounds", async () => {
     const t = await scene([met]);

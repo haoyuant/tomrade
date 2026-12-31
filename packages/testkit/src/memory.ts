@@ -1,0 +1,32 @@
+/** What a project remembers, as the tests that pin its delivery write it: a list of rules, rules in prose, a brief with sections, and decisions of every standing. */
+export const REMEMBERED = {
+  rules: "- Write tickets in Chinese\n- Never touch billing\n* Keep a ticket to one outcome",
+  prose: "This team works in small steps.\n\nAsk before adding a dependency; say what it costs.",
+  brief: "Shop: a storefront for small bakeries.\n\n## Stack\nVue and Vite; run it with `pnpm dev`.\n\n## Data\nProducts come from the supplier feed, never edited here.",
+  decisions: [
+    { title: "State: signals", context: "Three screens share the cart.", decision: "Signals.", areas: ["state management"] },
+    { title: "Routing by file", context: "Deep links.", decision: "File routes.", alternatives: "A route table", consequences: "Folders name the URLs", areas: ["routing", "links"] },
+    { title: "Deploy to the edge", context: "Slow first paint.", decision: "Edge functions.", status: "proposed" },
+    { title: "State: stores", context: "Signals leak.", decision: "Stores.", areas: ["state management"], supersedes: "0001" }
+  ]
+} as const;
+
+/** How the lines that carry or announce something remembered begin. */
+const ANNOUNCES =
+  /^(Project rules\b|They can change while you work|This project has rules\b|Project brief:|No project brief\b|PROJECT\b|Decisions on record\b|No decisions are on record\b)/;
+
+/**
+ * What an outlet hands an agent, cut down to what a golden test of the memory pins: every line of `remembered`, and
+ * every line that announces it, word for word; of anything else its opening words, to show where the memory sits. A
+ * remembered line that lost a letter is no longer one, so it is cut too, and the comparison fails.
+ */
+export function memoryOutline(text: string, remembered: string = [REMEMBERED.rules, REMEMBERED.prose, REMEMBERED.brief].join("\n")): string {
+  const kept = new Set(remembered.split("\n").filter((line) => line.trim()));
+  return text
+    .split("\n")
+    .map((line) => (!line.trim() || kept.has(line) || ANNOUNCES.test(line) ? line : `· ${opening(line)}…`))
+    .join("\n");
+}
+
+/** The first words of a line, stopped before anything that differs between machines: a path, a number, a quoted name. */
+const opening = (line: string): string => line.replace(/([/\\"“`'(<\d]|\b[A-Z]:).*$/, "").trim().split(/\s+/).slice(0, 5).join(" ");

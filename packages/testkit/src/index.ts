@@ -99,3 +99,4 @@ export { FakeHerdr, herdrUnsupported, type FakeHerdrCall, type FakePane } from "
 export { FakeGh, type FakeGhReply } from "./gh.js";
 export { fakeProgram } from "./fake-program.js";
 export { useHome } from "./home.js";
+export { REMEMBERED, memoryOutline } from "./memory.js";
