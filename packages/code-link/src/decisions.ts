@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { refuseLinksOut } from "@tomradex/contracts";
 import { frontmatter } from "@tomradex/agent";
 import { slugify } from "./keys.js";
 
@@ -33,6 +34,9 @@ export const decisionsDir = (artifactDir: string): string => path.join(artifactD
 
 const FILE = /^(\d{4})-(.+)\.md$/;
 
+/** Throws when a link leads `file` out of the project's folder; one to another folder of it, `docs/adr` say, is fine. */
+const inProject = (artifactDir: string, file: string): void => refuseLinksOut(path.dirname(artifactDir), file);
+
 export function listDecisions(artifactDir: string): Decision[] {
   const dir = decisionsDir(artifactDir);
   if (!fs.existsSync(dir)) return [];
@@ -41,6 +45,7 @@ export function listDecisions(artifactDir: string): Decision[] {
     const m = FILE.exec(name);
     if (!m) continue;
     try {
+      inProject(artifactDir, path.join(dir, name));
       const { meta } = frontmatter(fs.readFileSync(path.join(dir, name), "utf8"));
       out.push({
         id: m[1]!,
@@ -60,9 +65,11 @@ export function listDecisions(artifactDir: string): Decision[] {
 /** Write the next numbered note. Returns what was written, so a tool can hand the id back. */
 export function recordDecision(artifactDir: string, input: DecisionInput, now = new Date()): Decision {
   const dir = decisionsDir(artifactDir);
+  inProject(artifactDir, dir);
   fs.mkdirSync(dir, { recursive: true });
   const existing = listDecisions(artifactDir);
-  const next = String((existing.length ? Math.max(...existing.map((d) => Number(d.id))) : 0) + 1).padStart(4, "0");
+  // Counted by name: a note that could not be read has its number all the same.
+  const next = String(Math.max(0, ...fs.readdirSync(dir).map((name) => Number(FILE.exec(name)?.[1] ?? 0))) + 1).padStart(4, "0");
   const status = input.status ?? "accepted";
   const date = now.toISOString().slice(0, 10);
   const areas = (input.areas ?? []).map((a) => a.trim()).filter(Boolean);
@@ -95,7 +102,8 @@ export function recordDecision(artifactDir: string, input: DecisionInput, now = 
     (input.consequences ?? "").trim() || "—",
     ""
   ].join("\n");
-  fs.writeFileSync(file, body);
+  // Never over what is there, nor through a link of that name.
+  fs.writeFileSync(file, body, { flag: "wx" });
   if (input.supersedes) {
     const old = existing.find((d) => d.id === input.supersedes);
     if (old) fs.writeFileSync(old.file, fs.readFileSync(old.file, "utf8").replace(/^status: .*$/m, "status: superseded"));

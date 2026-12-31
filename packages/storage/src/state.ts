@@ -4,7 +4,7 @@ import path from "node:path";
 import { CORE_SCHEMA_VERSION, seedDefaultViews, type PluginRegistration, type Queryable } from "@tomradex/db";
 import { isName, listOf, recordedIn, ticksFor, type Ticks } from "./ticks.js";
 import { NewerSchemaError } from "./types.js";
-import { isProjectId, refusedId, writeFileAtomic } from "@tomradex/contracts";
+import { LinkedPathError, isLink, isProjectId, refuseLinks, refusedId, writeFileAtomic } from "@tomradex/contracts";
 
 /** The slice of a connection the artifact needs; a project's `ProjectDb` satisfies it. */
 export interface StateDb extends Queryable {
@@ -441,6 +441,7 @@ function supportFiles(opts: { mcpUrl?: string | null }): Map<string, string> {
 
 /** Bring the support files up to date without touching the snapshot. Returns true when any changed. */
 export function refreshSupportFiles(dir: string, opts: { mcpUrl?: string | null } = {}): boolean {
+  refuseLinkedArtifact(dir);
   let changed = false;
   for (const [rel, body] of supportFiles(opts)) changed = writeIfChanged(path.join(dir, rel), body) || changed;
   return changed;
@@ -498,8 +499,8 @@ function writeIfChanged(file: string, body: Body): boolean {
   if (known.get(file)?.body === body && unchanged(file)) return false;
   let same = false;
   try {
-    const disk = fs.readFileSync(file);
-    same = typeof body === "string" ? disk.toString("utf8") === body : disk.equals(body);
+    const disk = isLink(file) ? null : fs.readFileSync(file);
+    same = !!disk && (typeof body === "string" ? disk.toString("utf8") === body : disk.equals(body));
   } catch {
     // absent
   }
@@ -510,8 +511,32 @@ function writeIfChanged(file: string, body: Body): boolean {
 
 const listFiles = (dir: string): string[] => {
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? listFiles(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const at = path.join(dir, e.name);
+    // Asked again: Windows reports a file a cloud drive has not downloaded as a link here.
+    if (e.isSymbolicLink() && isLink(at)) throw new LinkedPathError(at);
+    return e.isDirectory() ? listFiles(at) : [at];
+  });
 };
+
+/** What Tomrade alone reads and writes under `.tomrade/`. The rest, `docs/` say, is the person's too, links and all. */
+const OWN = [MANIFEST, STATE_DIR, PLUGINS_DIR, LOG_DIR];
+
+/** Throws when `.tomrade/`, or anything of Tomrade's own in it, is a link: reads, writes and clean-up would go where it leads. */
+export function refuseLinkedArtifact(dir: string): void {
+  const base = path.join(dir, ARTIFACT_DIR);
+  for (const name of OWN) refuseLinks(dir, path.join(base, name));
+  for (const sub of [STATE_DIR, PLUGINS_DIR, LOG_DIR]) listFiles(path.join(base, sub));
+}
+
+/** A name as a disk that ignores case, and some letters' other forms, has it. */
+export const folded = (rel: string): string => rel.normalize("NFC").toUpperCase().toLowerCase();
+
+/** Whether a path in a commit is one `refuseLinkedArtifact` would refuse as a link. */
+export function isOwnPath(rel: string): boolean {
+  const [top, name] = folded(rel).split("/");
+  return top === ARTIFACT_DIR && (name === undefined || OWN.includes(name));
+}
 
 /**
  * Write the snapshot: every file through a temporary name and a rename, the
@@ -519,6 +544,7 @@ const listFiles = (dir: string): string[] => {
  * not there yet. Returns true when anything on disk actually changed.
  */
 export function writeArtifact(dir: string, state: ProjectState, opts: { mcpUrl?: string | null; files?: ReadonlyMap<string, Body> } = {}): boolean {
+  refuseLinkedArtifact(dir);
   const files = artifactFiles(state, opts);
   const manifestRel = path.join(ARTIFACT_DIR, MANIFEST);
   let changed = false;
@@ -552,6 +578,7 @@ const lf = (text: string): string => text.replace(/\r\n/g, "\n");
  * unchanged folder back. Returns true when any file changed.
  */
 export function restoreLf(dir: string): boolean {
+  refuseLinkedArtifact(dir);
   const base = path.join(dir, ARTIFACT_DIR);
   const files = [path.join(base, MANIFEST), ...[STATE_DIR, PLUGINS_DIR, LOG_DIR].flatMap((sub) => listFiles(path.join(base, sub)).filter((f) => f.endsWith(".jsonl")))];
   let changed = false;
@@ -572,7 +599,8 @@ export function restoreLf(dir: string): boolean {
   return changed;
 }
 
-export const hasArtifact = (dir: string): boolean => fs.existsSync(path.join(dir, ARTIFACT_DIR, MANIFEST));
+/** A link to nowhere counts: reading the folder then says what is wrong with it. */
+export const hasArtifact = (dir: string): boolean => fs.existsSync(path.join(dir, ARTIFACT_DIR, MANIFEST)) || isLink(path.join(dir, ARTIFACT_DIR)) || isLink(path.join(dir, ARTIFACT_DIR, MANIFEST));
 
 export class TornArtifactError extends Error {
   constructor(public readonly dir: string) {
@@ -659,6 +687,7 @@ export function parseArtifact(raw: ArtifactFiles, where: string, opts: { verify?
 
 /** The artifact's files as a folder holds them. */
 export function artifactFilesOf(dir: string): ArtifactFiles {
+  refuseLinkedArtifact(dir);
   const files: ArtifactFiles = new Map();
   const manifest = path.join(dir, ARTIFACT_DIR, MANIFEST);
   if (fs.existsSync(manifest)) files.set(path.join(ARTIFACT_DIR, MANIFEST), fs.readFileSync(manifest, "utf8"));
@@ -672,6 +701,7 @@ export function artifactFilesOf(dir: string): ArtifactFiles {
 
 /** The same files' identity, size and time as the folder has them: equal stamps, equal files, without reading one. */
 export function artifactStamp(dir: string): string {
+  refuseLinkedArtifact(dir);
   const files = [path.join(dir, ARTIFACT_DIR, MANIFEST), ...[STATE_DIR, PLUGINS_DIR].flatMap((sub) => listFiles(path.join(dir, ARTIFACT_DIR, sub)).filter((f) => f.endsWith(".jsonl")))];
   return files
     .map((file) => {

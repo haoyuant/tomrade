@@ -14,6 +14,20 @@ export const STORAGE_WORDS = defineWords("storage", {
     tornTitle: "{{name}} has stopped syncing",
     tornDetail:
       "The files in .tomrade have not matched project.json for {{minutes}} min, so Tomrade neither reads nor writes this folder. A sync tool or a hand edit usually changed them without the manifest. Let the sync finish, or restore .tomrade from git in {{dir}} (git status, then git checkout -- .tomrade), then choose Sync now.",
+    linked:
+      "{{at}} is a link. It could lead out of the project's folder, so Tomrade does not follow it, and neither reads nor writes the project's data until a real file or folder is in its place. If you made the link, move what it leads to back here instead; if it came with a repository, restore .tomrade from git as it was before. Then choose Sync now.",
+    linkedRemote:
+      "{{at}} is a link in {{where}}. It could lead out of the project's folder on this computer, so Tomrade takes nothing from the remote until it is gone. Ask whoever pushed it to remove it there, then choose Sync now.",
+    overFiles:
+      "{{at}} in {{where}} would take the place of files that only this computer has, so Tomrade takes nothing from the remote for now. Move yours out of the project's folder, or ask whoever pushed it to remove it there, then choose Sync now.",
+    unreadableName:
+      "{{at}} in {{where}} has a name this computer cannot read, so Tomrade cannot tell whether it would take the place of a file here, and takes nothing from the remote for now. Ask whoever pushed it to rename it there, then choose Sync now.",
+    underWay:
+      "A git {{what}} in this folder is not finished, so Tomrade takes nothing from the remote for now. Undo it with git {{what}} --abort, then choose Sync now: Tomrade merges what others changed by itself.",
+    unresolved:
+      "A file in this folder has a git conflict that is not settled, so Tomrade takes nothing from the remote for now. Settle it and git add the file, then choose Sync now.",
+    gitTooOld:
+      "Taking in what others changed needs git 2.38 or newer, and this computer has an older one. Your own changes are kept here. Update git, then choose Sync now.",
     noRepository:
       "There is no git repository in this folder any more, so nothing is committed or pushed. Forget the remote under Remote, then set it again, or choose this folder again to go on without one.",
     providerOff:
@@ -46,6 +60,20 @@ export const STORAGE_WORDS = defineWords("storage", {
     tornTitle: "{{name}} 已停止同步",
     tornDetail:
       ".tomrade 里的文件已有 {{minutes}} 分钟和 project.json 对不上，Tomrade 暂不读取也不写入这个文件夹。通常是同步工具或手动编辑改了文件、却没有更新清单。请等同步完成，或在 {{dir}} 里用 git 恢复 .tomrade（先 git status，再 git checkout -- .tomrade），然后点“立即同步”。",
+    linked:
+      "{{at}} 是一个链接，可能指向项目文件夹以外的地方，所以 Tomrade 不会跟着它走，也不读取或写入这个项目的数据，直到这里换回真正的文件或文件夹。如果链接是你自己做的，请把它指向的内容移回这里；如果是随仓库来的，请用 git 把 .tomrade 恢复到之前的样子。然后点“立即同步”。",
+    linkedRemote:
+      "{{where}} 里的 {{at}} 是一个链接，可能指向这台电脑上项目文件夹以外的地方，所以在它去掉之前，Tomrade 不会读取远端的任何内容。请让推送它的人在远端删掉它，然后点“立即同步”。",
+    overFiles:
+      "{{where}} 里的 {{at}} 会覆盖只存在于这台电脑上的文件，所以 Tomrade 暂时不会读取远端的任何内容。请把你这边的文件移出项目文件夹，或让推送它的人在远端删掉它，然后点“立即同步”。",
+    unreadableName:
+      "{{where}} 里的 {{at}} 文件名无法在这台电脑上读取，Tomrade 不能确定它会不会覆盖这里的文件，所以暂时不会读取远端的任何内容。请让推送它的人在远端改名，然后点“立即同步”。",
+    underWay:
+      "这个文件夹里有一次 git {{what}} 还没完成，所以 Tomrade 暂时不会读取远端的任何内容。请用 git {{what}} --abort 撤销它，然后点“立即同步”：其他人的改动 Tomrade 会自己合并。",
+    unresolved:
+      "这个文件夹里有文件的 git 冲突还没解决，所以 Tomrade 暂时不会读取远端的任何内容。请解决冲突并对该文件执行 git add，然后点“立即同步”。",
+    gitTooOld:
+      "合并其他人的改动需要 git 2.38 或更新的版本，而这台电脑上的版本较旧。你自己的改动仍保存在这里。请更新 git，然后点“立即同步”。",
     noRepository:
       "这个文件夹里已经没有 git 仓库了，所以不会提交也不会推送。请在“远端”处先忘记远端，再重新设置；不需要远端的话，请重新选择这个文件夹。",
     providerOff:

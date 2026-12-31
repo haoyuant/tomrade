@@ -16,7 +16,7 @@ import { languageName, type Author, type Item, type Patch, type UndoRunResult } 
 import type { LlmService } from "@tomradex/llm";
 import type { SettingsSection } from "@tomradex/settings";
 import { defineTool, requireProjectId, type RunHandle, type LedgerEntry } from "@tomradex/tools";
-import { loadPlaybookDir, missingPlaybookCapabilities, resolvePlaybook, type PlaybookVariants } from "./playbooks.js";
+import { VERSIONS_DIR, loadPlaybookDir, missingPlaybookCapabilities, resolvePlaybook, type PlaybookVariants } from "./playbooks.js";
 import { installPlaybook, PlaybookImportError, readSkills, uninstallLatest, validateSkill, type SkillPreview } from "./playbook-import.js";
 import { composeSkill, DRAFT_SYSTEM, draftPrompt, draftSchema, renameSkill } from "./playbook-draft.js";
 import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, type PendingRecord } from "./store.js";
@@ -34,7 +34,7 @@ import { limitCause, untilLabel, type LimitCause } from "./limits.js";
 import { describeFailure, readableError, redactSecrets } from "./failure.js";
 import { conversationRecap, firstSentence, handoffRecap } from "./recap.js";
 import { ticketSpend, usageSummary, windowStart, type EngineUsage, type TicketSpend, type UsageRun, type UsageSummary } from "./usage.js";
-import { type AgentReader, bestEffort, contract, errorMessage, localeOf, quotaProblem, settleQuota, type QuotaView } from "@tomradex/contracts";
+import { type AgentReader, LinkedPathError, bestEffort, contract, errorMessage, localeOf, quotaProblem, refuseLinksOut, settleQuota, type QuotaView } from "@tomradex/contracts";
 
 /** Where a thread's engine would run, or the one reason it cannot yet. `code` is stable for the renderer to translate. */
 /** Which of these threads a plugin opened, and what to call that: thread id → label. */
@@ -935,8 +935,18 @@ export class Agent extends Service implements AgentReader {
     return resolved?.winner.body ?? null;
   }
 
-  /** Where playbooks of a scope live: the Hub's folder for this person, `.tomrade/playbooks` for a project. */
-  playbookRoot(scope: "user" | "project", projectId?: string): string {
+  /** Throws, in the person's words, when a link leads `file` under `.tomrade/` out of the project's folder. */
+  private inProject(artifactDir: string, file: string): string {
+    try {
+      refuseLinksOut(path.dirname(artifactDir), file);
+    } catch (error) {
+      throw error instanceof LinkedPathError ? new Error(this.words()("linked", { at: error.at })) : error;
+    }
+    return file;
+  }
+
+  /** Where playbooks of a scope live: the Hub's folder for this person, `.tomrade/playbooks` for a project. `ids`: the ones about to be written there. */
+  playbookRoot(scope: "user" | "project", projectId?: string, ids: string[] = []): string {
     if (scope === "user") {
       const dir = this.userPlaybooksDir();
       if (!dir) throw new Error("No folder for your playbooks on this machine");
@@ -944,7 +954,9 @@ export class Agent extends Service implements AgentReader {
     }
     const dir = projectId ? contract(this.ctx, "storage")?.artifactDirFor(projectId) : null;
     if (typeof dir !== "string") throw new Error(this.words()("importNoProject"));
-    return path.join(dir, "playbooks");
+    const root = this.inProject(dir, path.join(dir, "playbooks"));
+    for (const id of ids) this.inProject(dir, path.join(root, id, VERSIONS_DIR));
+    return root;
   }
 
   async previewPlaybookImport(source: string, fetchImpl?: Parameters<typeof readSkills>[1]): Promise<(SkillPreview & { problem?: string })[]> {
@@ -980,6 +992,7 @@ export class Agent extends Service implements AgentReader {
     const ids = chosen.map((s) => s.preview.id);
     const twice = ids.find((id, i) => ids.indexOf(id) !== i);
     if (twice) throw new PlaybookImportError("invalid", `two skills in ${input.source} are both named "${twice}"`);
+    this.playbookRoot(input.scope, input.projectId, ids);
     const importedAt = Date.now();
     const imported = chosen.map(({ files, preview }) => ({ ...installPlaybook(root, preview.id, files.files, { source: input.source.trim(), importedAt }), title: preview.title }));
     if (input.scope === "user") this.loadUserPlaybooks();
@@ -1023,6 +1036,7 @@ export class Agent extends Service implements AgentReader {
     const id = input.id?.trim() || first.id;
     const text = id === first.id ? input.text : renameSkill(input.text, id);
     validateSkill({ name: id, files: new Map([["SKILL.md", Buffer.from(text)]]) });
+    this.playbookRoot(input.scope, input.projectId, [id]);
     const saved = installPlaybook(root, id, new Map([["SKILL.md", Buffer.from(text)]]), { from: { ticket: item.key, ...(input.runId ? { runId: input.runId } : {}) }, importedAt: Date.now() });
     if (input.scope === "user") this.loadUserPlaybooks();
     else void this.refreshProjectPlaybooks(input.projectId);
@@ -1041,7 +1055,7 @@ export class Agent extends Service implements AgentReader {
 
   /** Puts back what an import replaced, newest first — the import tool's undo. */
   async revertPlaybookImport(input: Pick<PlaybookImportInput, "scope" | "projectId">, result: PlaybookImportResult): Promise<void> {
-    const root = this.playbookRoot(input.scope, input.projectId);
+    const root = this.playbookRoot(input.scope, input.projectId, result.imported.map((entry) => entry.id));
     for (const entry of [...result.imported].reverse()) uninstallLatest(root, entry.id);
     if (input.scope === "user") this.loadUserPlaybooks();
     else await this.refreshProjectPlaybooks(input.projectId!);
@@ -1068,7 +1082,7 @@ export class Agent extends Service implements AgentReader {
     let loaded: Playbook[] = [];
     try {
       const dir = storage?.artifactDirFor ? await storage.artifactDirFor(projectId) : null;
-      if (dir) loaded = loadPlaybookDir(path.join(dir, "playbooks"), (file, err) => this.ctx.logger.warn(`playbook ${file} failed to load: ${errorMessage(err)}`));
+      if (dir) loaded = loadPlaybookDir(this.inProject(dir, path.join(dir, "playbooks")), (file, err) => this.ctx.logger.warn(`playbook ${file} failed to load: ${errorMessage(err)}`), (file) => this.inProject(dir, file));
     } catch (err) {
       this.ctx.logger.warn(`project playbooks for ${projectId} failed to load: ${errorMessage(err)}`);
     }
@@ -1146,16 +1160,17 @@ export class Agent extends Service implements AgentReader {
   /** `<project folder>/.tomrade/rules.md`: text beside the project's playbooks and decisions, travelling with it. */
   rulesFile(projectId: string): string | null {
     const dir = contract(this.ctx, "storage")?.artifactDirFor(projectId);
-    return typeof dir === "string" ? path.join(dir, "rules.md") : null;
+    return typeof dir === "string" ? this.inProject(dir, path.join(dir, "rules.md")) : null;
   }
 
   /** The project's rules for every agent, as the person wrote them; null when there are none. */
   rules(projectId: string): string | null {
-    const file = this.rulesFile(projectId);
     try {
+      const file = this.rulesFile(projectId);
       const body = file ? fs.readFileSync(file, "utf8").trim() : "";
       return body || null;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.ctx.logger.warn(`rules of ${projectId} not read: ${errorMessage(error)}`);
       return null;
     }
   }
@@ -2859,7 +2874,7 @@ export class Agent extends Service implements AgentReader {
         revert: (args, result, inv) => {
           const r = result as { saved?: boolean; id?: string };
           if (!r.saved || !r.id) return;
-          uninstallLatest(this.playbookRoot(args.scope, inv.projectId), r.id);
+          uninstallLatest(this.playbookRoot(args.scope, inv.projectId, [r.id]), r.id);
           if (args.scope === "user") this.loadUserPlaybooks();
           else if (inv.projectId) void this.refreshProjectPlaybooks(inv.projectId);
         }

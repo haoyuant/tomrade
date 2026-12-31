@@ -33,7 +33,7 @@ import {
   type WriteEntry,
   type WriteOptions
 } from "./types.js";
-import { errorMessage } from "@tomradex/contracts";
+import { errorMessage, refuseLinks, writeFileAtomic } from "@tomradex/contracts";
 
 export const IDS_DIR = ".tomrade-files";
 export const IDS_FILE = `${IDS_DIR}/ids.jsonl`;
@@ -61,6 +61,8 @@ export interface GitStoreOptions {
   git: Git;
   gitBinary: string;
   dir: string;
+  /** Throws, in the person's words, when the way to a path in `dir` leads through a link. Without it, links in `dir` itself are refused. */
+  guard?(abs: string): void;
   /** Resolved on every use, so a changed credential is picked up. Null: this machine only. */
   remote: (() => Promise<GitRemoteTarget> | GitRemoteTarget) | null;
   /** Bring the remote into being before the first push. */
@@ -111,13 +113,25 @@ export interface Ledger {
  * survive a clash; the latest `at` per id wins, and a path names the id that
  * last claimed it.
  */
+/** Leaves what is there already, a link too, wherever it leads. */
+function writeOnce(file: string, body: string): void {
+  try {
+    fs.writeFileSync(file, body, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}
+
+/** The ledger is anyone's to write: a path in it may not climb out of the folder. */
+const staysInside = (rel: string): boolean => !path.isAbsolute(rel) && !rel.split(/[\\/]/).includes("..");
+
 export function parseLedger(text: string): Ledger {
   const lines: LedgerLine[] = [];
   for (const raw of text.split("\n")) {
     if (!raw.trim()) continue;
     try {
       const line = JSON.parse(raw) as Partial<LedgerLine>;
-      if (typeof line.id === "string" && (typeof line.path === "string" || line.path === null) && typeof line.at === "number") lines.push(line as LedgerLine);
+      if (typeof line.id === "string" && (line.path === null || (typeof line.path === "string" && staysInside(line.path))) && typeof line.at === "number") lines.push(line as LedgerLine);
     } catch {
       // a torn line from a sync tool; the next save rewrites nothing, later lines still count
     }
@@ -217,8 +231,13 @@ export class GitFileStore implements FileStore {
 
   constructor(private readonly opts: GitStoreOptions) {
     this.dir = opts.dir;
-    this.runner = isolated(opts.git, true);
-    this.transport = isolated(opts.git);
+    // Asked at each step: a store stays open for days, and its folder may be swapped for a link meanwhile.
+    const here = (git: Git): Git => async (args, o) => {
+      this.abs("");
+      return git(args, o);
+    };
+    this.runner = here(isolated(opts.git, true));
+    this.transport = here(isolated(opts.git));
     this.g = new GitFolder(this.runner, opts.dir);
   }
 
@@ -233,8 +252,12 @@ export class GitFileStore implements FileStore {
     return run;
   }
 
+  /** Never through a link, which could lead out of the project's folder. */
   private abs(rel: string): string {
-    return path.join(this.dir, ...rel.split("/"));
+    const abs = path.join(this.dir, ...rel.split("/"));
+    if (this.opts.guard) this.opts.guard(abs);
+    else refuseLinks(this.dir, abs);
+    return abs;
   }
 
   private quiet(ms = 1_500): void {
@@ -244,6 +267,7 @@ export class GitFileStore implements FileStore {
   // ── lifecycle ───────────────────────────────────────────────────────────────
 
   async open(): Promise<this> {
+    this.abs(IDS_FILE);
     fs.mkdirSync(this.dir, { recursive: true });
     const remote = this.opts.remote ? await this.opts.remote() : null;
     const directory = remote ? remoteDirectory(remote.directory) : null;
@@ -433,10 +457,7 @@ export class GitFileStore implements FileStore {
   }
 
   private scaffold(): void {
-    const write = (rel: string, body: string) => {
-      const file = path.join(this.dir, rel);
-      if (!fs.existsSync(file)) fs.writeFileSync(file, body, "utf8");
-    };
+    const write = (rel: string, body: string) => writeOnce(path.join(this.dir, rel), body);
     write(".gitattributes", ["# One line per file id; git keeps both sides of a clash and Tomrade takes the latest.", `${IDS_FILE} merge=union`, ""].join("\n"));
     write(".gitignore", [".DS_Store", "Thumbs.db", "*.tmp", ""].join("\n"));
     fs.mkdirSync(path.join(this.dir, IDS_DIR), { recursive: true });
@@ -598,7 +619,7 @@ export class GitFileStore implements FileStore {
       claimed.add(change.path);
     }
     if (!lines.length) return;
-    fs.appendFileSync(path.join(this.dir, IDS_FILE), lines.map((line) => JSON.stringify(line)).join("\n") + "\n", "utf8");
+    fs.appendFileSync(this.abs(IDS_FILE), lines.map((line) => JSON.stringify(line)).join("\n") + "\n", "utf8");
     await this.git(["add", "--", IDS_FILE]);
   }
 
@@ -698,7 +719,7 @@ export class GitFileStore implements FileStore {
       if (d.name.startsWith(".") || !(d.isFile() || d.isDirectory())) continue;
       const p = rel ? `${rel}/${d.name}` : d.name;
       try {
-        entries.push(this.entryOf(p, d.isDirectory(), fs.statSync(this.abs(p)), ledger, changes));
+        entries.push(this.entryOf(p, d.isDirectory(), fs.statSync(path.join(abs, d.name)), ledger, changes));
       } catch {
         // gone between readdir and stat
       }
@@ -824,7 +845,11 @@ export class GitFileStore implements FileStore {
 
   async locate(fileId: string): Promise<string | null> {
     const p = this.readLedger().byId.get(fileId)?.path ?? null;
-    return p && fs.existsSync(this.abs(p)) ? p : null;
+    try {
+      return p && fs.existsSync(this.abs(p)) ? p : null;
+    } catch {
+      return null; // behind a link now: not a file of this store
+    }
   }
 
   async history(p: string, limit = 50): Promise<FileVersion[]> {
@@ -885,11 +910,8 @@ export class GitFileStore implements FileStore {
 
   private put(rel: string, body: Buffer): void {
     const abs = this.abs(rel);
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
     this.quiet();
-    const tmp = `${abs}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, body);
-    fs.renameSync(tmp, abs);
+    writeFileAtomic(abs, body, { perProcess: true });
   }
 
   mkdir(p: string): Promise<void> {
@@ -901,8 +923,7 @@ export class GitFileStore implements FileStore {
       this.quiet();
       fs.mkdirSync(abs, { recursive: true });
       // git keeps no empty folders; a hidden marker makes this one travel.
-      const keep = path.join(abs, KEEP);
-      if (!fs.existsSync(keep)) fs.writeFileSync(keep, "", "utf8");
+      writeOnce(path.join(abs, KEEP), "");
       if (await this.commitAll(`Created folder ${rel}`)) this.afterChange([rel]);
     });
   }
@@ -945,9 +966,11 @@ export class GitFileStore implements FileStore {
     return this.locked(async () => {
       const rel = normalizeRel(p);
       if (!rel) throw new InvalidPathError(p);
-      if (!fs.existsSync(this.abs(rel))) return;
+      // A link itself can go; nothing behind one does.
+      const at = path.join(this.abs(path.posix.dirname(rel)), path.posix.basename(rel));
+      if (!fs.lstatSync(at, { throwIfNoEntry: false })) return;
       this.quiet();
-      fs.rmSync(this.abs(rel), { recursive: true, force: true });
+      fs.rmSync(at, { recursive: true, force: true });
       if (await this.commitAll(opts.message ?? `Deleted ${rel}`)) this.afterChange([rel]);
     });
   }

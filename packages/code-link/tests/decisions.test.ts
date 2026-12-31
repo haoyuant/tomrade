@@ -21,6 +21,29 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 let n = 0;
 
 describe("decision notes", () => {
+  it("are not written or read where a link leads out of the project, and are where it stays inside", () => {
+    const project = path.join(root, `linked-${n++}`);
+    const artifact = path.join(project, ".tomrade");
+    const outside = path.join(root, `outside-${n++}`);
+    for (const dir of [path.join(artifact, "docs"), path.join(project, "docs", "adr"), outside]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(outside, "0001-theirs.md"), "---\ntitle: Theirs\nstatus: accepted\n---\n");
+    const note = { title: "Mine", context: "c", decision: "d" };
+    const place = path.join(artifact, "docs", "decisions");
+    fs.symlinkSync(outside, place, "junction");
+    expect(listDecisions(artifact)).toEqual([]);
+    expect(() => recordDecision(artifact, { ...note, supersedes: "0001" })).toThrow(/decisions is a link/);
+    expect(fs.readdirSync(outside)).toEqual(["0001-theirs.md"]);
+    fs.rmSync(place);
+
+    fs.symlinkSync(path.join(project, "docs", "adr"), place, "junction");
+    expect(recordDecision(artifact, note).id).toBe("0001");
+    expect(fs.readdirSync(path.join(project, "docs", "adr"))).toEqual(["0001-mine.md"]);
+    if (process.platform === "win32") return;
+    fs.symlinkSync(path.join(outside, "made.md"), path.join(project, "docs", "adr", "0002-next.md"));
+    expect(recordDecision(artifact, { ...note, title: "Next" }).id).toBe("0003");
+    expect(fs.readdirSync(outside)).toEqual(["0001-theirs.md"]);
+  });
+
   it("are numbered, carry their areas, and can supersede one another", () => {
     const dir = path.join(root, `p-${n++}`);
     const first = recordDecision(dir, { title: "State: Riverpod", context: "Flutter app, several screens share auth and cart state", decision: "Riverpod with code generation", alternatives: "Bloc, plain ChangeNotifier", areas: ["state management"] }, new Date("2026-09-08T00:00:00Z"));
