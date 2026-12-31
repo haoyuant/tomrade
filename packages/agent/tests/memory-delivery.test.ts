@@ -1,6 +1,6 @@
 /**
  * What an agent running inside Tomrade is handed of the project's memory, word for word: the rules, the brief, and
- * where they sit. Decisions are not delivered here, which the outlines show by their absence. These texts are pinned
+ * where they sit. Decisions are on record throughout and are never told here. These texts are pinned
  * so that a rewrite of what is behind them can be held to them.
  */
 import fs from "node:fs";
@@ -10,13 +10,14 @@ import { expect, it, onTestFinished } from "vitest";
 import type { Context } from "cordis";
 import { Agent, BRIEF_MAX_CHARS, RULES_MAX_CHARS, promptParts, type TurnInput, type TurnIO } from "@tomradex/agent";
 import { Settings } from "@tomradex/settings";
-import { REMEMBERED, fresh, memoryOutline, settle } from "@tomradex/testkit";
+import { REMEMBERED, fresh, memoryOutline, mentions, settle, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const { rules, prose, brief } = REMEMBERED;
 
 async function boot() {
   const artifact = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-memory-delivery-"));
+  writeDecisions(artifact);
   const fakeStorage = { name: "fake-storage", apply(ctx: Context) { ctx.provide("storage", { artifactDirFor: () => artifact }); } };
   const f = await fresh({ plugins: [Tools, [Settings, { path: path.join(artifact, "settings.json") }], fakeStorage, Agent] });
   await settle();
@@ -27,7 +28,8 @@ async function boot() {
   const turns: { input: TurnInput; parts: ReturnType<typeof promptParts> }[] = [];
   f.ctx.agent.engine({ id: "listen", title: "Listener", author: "ai:test", capabilities: ["backlog", "code", "general"], available: async () => ({ ok: true }),
     async turn(input: TurnInput, io: TurnIO) {
-      turns.push({ input, parts: promptParts(input, io) });
+      const parts = promptParts(input, io);
+      turns.push({ input, parts });
       return { stop: "end" };
     } });
   const { agent, tools } = f.ctx;
@@ -39,6 +41,7 @@ async function boot() {
     await expect.poll(() => agent.store.run(projectId, runId)?.status).toBe("done");
     expect(turns).toHaveLength(before + 1);
     const { stable, volatile } = turns.at(-1)!.parts;
+    expect(mentions([...stable, ...volatile].join("\n"))).not.toContain("decisions");
     return { stable: stable.map((part) => memoryOutline(part)), volatile: volatile.map((part) => memoryOutline(part)) };
   };
   const tool = (name: string, args: Record<string, unknown>, inv: Record<string, unknown> = {}) => tools.execute(name, args, { by: "ai:test", projectId, ...inv } as never);
@@ -157,6 +160,7 @@ it("hands general work in the background the rules and the brief, with what the 
   await expect.poll(() => t.agent.store.run(t.projectId, runId)?.status).not.toBe("running");
   const { stable, volatile } = t.turns[0]!.parts;
   expect(volatile).toEqual([]);
+  expect(mentions(stable.join("\n"))).toEqual(["rules", "brief"]);
   expect(outlineWithoutMethod(stable)).toMatchInlineSnapshot(`
     [
       "· This conversation belongs to the…",
@@ -214,6 +218,7 @@ it("hands general work in a terminal the rules in its one file, and neither the 
 
     · Tomrade…"
   `);
+  expect(mentions(prompt)).toEqual(["rules"]);
   t.agent.setRules(t.projectId, "");
   expect((await t.agent.prepareGeneral(t.projectId, item.id, { engine: "listen", surface: "code" })).prompt).not.toContain("Project rules");
 });

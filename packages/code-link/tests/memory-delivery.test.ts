@@ -20,7 +20,7 @@ import { Mcp } from "@tomradex/mcp";
 import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { FakeHerdr, REMEMBERED, disposeFresh, fresh, herdrUnsupported, memoryOutline, settle, spawnBudget } from "@tomradex/testkit";
+import { FakeHerdr, REMEMBERED, disposeFresh, fresh, herdrUnsupported, memoryOutline, mentions, settle, spawnBudget } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const { rules, prose, brief, decisions } = REMEMBERED;
@@ -109,7 +109,7 @@ async function machine() {
     onTestFinished(() => client.close());
     return client;
   };
-  return { ...bag, agent: ctx.agent, codeLink: ctx.codeLink, projectId, checkout, turns, ticket, tool, remember, promptOf, start, connect };
+  return { ...bag, agent: ctx.agent, codeLink: ctx.codeLink, projectId, repo, checkout, turns, ticket, tool, remember, promptOf, start, connect };
 }
 
 it("tells a ticket in a terminal that no decision is on record, and nothing of rules or a brief", async () => {
@@ -215,34 +215,57 @@ it("hands a terminal rules in prose, and rules past what a connection would carr
 it("tells a ticket run in the app the decisions in its first message, and the rules and the brief beside it", async () => {
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
-  await t.start(t.ticket("Add a cart").id, { mode: "run" });
+  const item = t.ticket("Add a cart");
+  await t.start(item.id, { mode: "run" });
   await expect.poll(() => t.turns.length).toBe(1);
   const [turn] = t.turns;
   expect({ rules: turn!.rules, brief: turn!.brief }).toEqual({ rules, brief });
   const said = (turn!.input as { text: string }).text;
-  expect(said).not.toContain("Project rules");
-  expect(memoryOutline(said).split("\n").filter((line) => !line.startsWith("·") && line)).toMatchInlineSnapshot(`
-    [
-      "Decisions on record (list_decisions has the details): 0002 Routing by file [routing, links]; 0004 State: stores [state management]. Anything cross-cutting outside these: ask, then record_decision.",
-    ]
+  expect(mentions(said)).toEqual(["decisions"]);
+  expect(memoryOutline(said)).toMatchInlineSnapshot(`
+    "· Implement TOM-…
+    · Language: the person reads Tomrade…
+    · Follow the playbook first: open_playbook…
+    · Ticket:…
+    · …
+    · Repository: repo-…
+    · Read CLAUDE.md or AGENTS.md before…
+    Decisions on record (list_decisions has the details): 0002 Routing by file [routing, links]; 0004 State: stores [state management]. Anything cross-cutting outside these: ask, then record_decision.
+    · Conventions:…
+    · - this run owns exactly…
+    · - use neighboring tickets only…
+    · - before the first edit,…
+    · - if required work belongs…
+    · - every commit message names…
+    · - this repository has no…
+    · - call note_progress with one…
+    · - do not mark the…"
   `);
+  // Gone on with, its message says nothing of the memory: the rules and the brief are beside it again.
+  await expect.poll(() => t.agent.activeRuns()).toEqual([]);
+  await t.start(item.id, { mode: "run", message: "And the total." });
+  await expect.poll(() => t.turns.length).toBe(2);
+  expect(mentions((t.turns[1]!.input as { text: string }).text)).toEqual([]);
+  expect({ rules: t.turns[1]!.rules, brief: t.turns[1]!.brief }).toEqual({ rules, brief });
 }, LIMIT);
 
 it("tells a ticket another person sent here the same as one of this person's own", async () => {
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
-  const own = await t.start(t.ticket("Add a cart").id, { mode: "terminal" });
-  const sent = await t.start(t.ticket("Add a cart").id, { mode: "terminal", requestedBy: "someone@example.test" });
-  expect(memoryOutline(t.promptOf(sent.sessionId))).toBe(memoryOutline(t.promptOf(own.sessionId)));
-  await t.start(t.ticket("Add a till").id, { mode: "run", requestedBy: "someone@example.test" });
-  await expect.poll(() => t.turns.length).toBe(1);
-  expect({ rules: t.turns[0]!.rules, brief: t.turns[0]!.brief }).toEqual({ rules, brief });
+  // As the dispatch queue starts one: always in the app, and told by its source whose it is.
+  const sent = { remember: false, engine: "fake-code", source: { dispatch: "d1", device: "laptop", from: "someone@example.test" } };
+  for (const opts of [{}, sent]) await t.start(t.ticket("Add a cart").id, { mode: "run", ...opts });
+  await expect.poll(() => t.turns.length).toBe(2);
+  const [own, theirs] = t.turns.map((turn) => ({ rules: turn.rules, brief: turn.brief, said: memoryOutline((turn.input as { text: string }).text) }));
+  expect(own).toMatchObject({ rules, brief });
+  expect(theirs).toEqual(own);
 }, LIMIT);
 
 it.skipIf(herdrUnsupported)("tells a conversation taken to a terminal nothing of the memory: its session was resumed", async () => {
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
   const fake = new FakeHerdr();
+  onTestFinished(() => fake.close());
   await t.ctx.plugin(Herdr, { reconnectMs: 30, socket: fake.socket, bin: fake.bin });
   await settle();
   t.ctx.settings.set({ ...t.ctx.settings.get(), codeLink: { ...t.ctx.settings.get().codeLink, terminal: "auto" } } as never);
@@ -252,17 +275,18 @@ it.skipIf(herdrUnsupported)("tells a conversation taken to a terminal nothing of
   const moved = await t.codeLink.toTerminal(t.projectId, thread.id);
   if (!moved.ok) throw new Error(moved.message);
   expect(t.promptOf(moved.sessionId)).toBe(HANDOFF_PROMPT);
-  expect(memoryOutline(HANDOFF_PROMPT)).toMatch(/^·/);
-  fake.close();
+  expect(mentions(HANDOFF_PROMPT)).toEqual([]);
 }, LIMIT);
 
 it("hands a session of the person's own the rules first as it connects, or where to read them once they are long", async () => {
   const t = await machine();
   await t.remember({ brief: true, decisions: true });
-  const opening = async () => memoryOutline((await t.connect(t.ctx.mcp.urlFor(t.projectId)!)).getInstructions()!);
+  const instructions = async () => (await t.connect(t.ctx.mcp.urlFor(t.projectId)!)).getInstructions()!;
+  const opening = async () => memoryOutline(await instructions());
+  expect(mentions(await instructions())).toEqual([]);
   const none = await opening();
-  expect(none.split("\n").filter((line) => line && !line.startsWith("·"))).toEqual([]);
   t.agent.setRules(t.projectId, rules);
+  expect(mentions(await instructions())).toEqual(["rules"]);
   const told = await opening();
   expect(told.endsWith(`\n\n${none}`)).toBe(true);
   expect(told.slice(0, -none.length)).toMatchInlineSnapshot(`
@@ -287,7 +311,7 @@ it("hands a connection that names no project, and one of a session Tomrade start
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
   const unbound = (await t.connect(t.ctx.mcp.url!)).getInstructions()!;
-  expect(memoryOutline(unbound).split("\n").filter((line) => line && !line.startsWith("·"))).toEqual([]);
+  expect(mentions(unbound)).toEqual([]);
   const started = await t.start(t.ticket("Add a cart").id, { mode: "terminal" });
   const config = JSON.parse(fs.readFileSync(path.join(t.codeLink.sessionDir(started.sessionId), "mcp.json"), "utf8")) as { mcpServers: { tomrade: { url: string; headers: Record<string, string> } } };
   const { url, headers } = config.mcpServers.tomrade;
@@ -316,7 +340,7 @@ it("tells a session of the person's own nothing of the memory in its opening hoo
       "tracking",
     ]
   `);
-  for (const text of [heard, JSON.stringify(result)]) for (const kept of ["Never touch billing", "small bakeries", "State: stores"]) expect(text).not.toContain(kept);
+  for (const text of [heard, JSON.stringify(result)]) expect(mentions(text)).toEqual([]);
   const read = await client.callTool({ name: "get_project_rules", arguments: {} });
   expect(JSON.parse((read.content as { text: string }[])[0]!.text)).toEqual({ rules });
 }, LIMIT);
@@ -325,9 +349,14 @@ it("records decisions as numbered notes, and lists them with where each stands",
   const t = await machine();
   const dated = (value: unknown) => JSON.parse(JSON.stringify(value).replace(/\d{4}-\d\d-\d\d/g, "<day>")) as unknown;
   expect(await t.tool("list_decisions")).toEqual({ decisions: [] });
-  const written = [];
-  for (const decision of decisions) written.push((await t.tool("record_decision", { ...decision })) as { path: string });
   const dir = path.join(t.ctx.storage.artifactDirFor(t.projectId)!, "docs", "decisions");
+  const written = [];
+  const note = (name: string) => fs.readFileSync(path.join(dir, name), "utf8").replace(/\d{4}-\d\d-\d\d/g, "<day>");
+  let first = "";
+  for (const decision of decisions) {
+    written.push((await t.tool("record_decision", { ...decision })) as { path: string });
+    first ||= note("0001-state-signals.md");
+  }
   expect(written.map((w) => path.dirname(w.path))).toEqual(decisions.map(() => dir));
   expect(dated(written.map(({ path: file, ...rest }) => ({ ...rest, file: path.basename(file) })))).toMatchInlineSnapshot(`
     [
@@ -416,7 +445,6 @@ it("records decisions as numbered notes, and lists them with where each stands",
     }
   `);
   expect(await t.tool("list_decisions", { area: "deployment" })).toMatchObject({ area: "deployment", covered: false });
-  const note = (name: string) => fs.readFileSync(path.join(dir, name), "utf8").replace(/\d{4}-\d\d-\d\d/g, "<day>");
   expect(note("0002-routing-by-file.md")).toMatchInlineSnapshot(`
     "---
     title: "Routing by file"
@@ -445,16 +473,8 @@ it("records decisions as numbered notes, and lists them with where each stands",
     "
   `);
   // The one replaced changes only its status; what replaced it names it.
-  expect(note("0001-state-signals.md").split("\n").slice(0, 6)).toMatchInlineSnapshot(`
-    [
-      "---",
-      "title: "State: signals"",
-      "status: superseded",
-      "date: <day>",
-      "areas: ["state management"]",
-      "---",
-    ]
-  `);
+  expect(first).toContain("\nstatus: accepted\n");
+  expect(note("0001-state-signals.md")).toBe(first.replace("\nstatus: accepted\n", "\nstatus: superseded\n"));
   expect(note("0004-state-stores.md").split("\n").slice(0, 7)).toMatchInlineSnapshot(`
     [
       "---",
@@ -466,4 +486,33 @@ it("records decisions as numbered notes, and lists them with where each stands",
       "---",
     ]
   `);
+}, LIMIT);
+
+it("tells general work in a terminal the rules in the file its agent reads, and neither the brief nor a decision", async () => {
+  const t = await machine();
+  await t.remember({ rules, brief: true, decisions: true });
+  const item = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Prepare the workshop", workType: "general", status: "todo", by: "human" });
+  const prompt = t.promptOf((await t.start(item.id, { mode: "terminal" })).sessionId);
+  expect(mentions(prompt)).toEqual(["rules"]);
+  expect(prompt).toContain(`these decide everything else:\n${rules}\n`);
+}, LIMIT);
+
+it.skipIf(herdrUnsupported)("tells a session that claimed its ticket itself nothing of the memory when it is gone on with in its pane", async () => {
+  const t = await machine();
+  await t.remember({ rules, brief: true, decisions: true });
+  const fake = new FakeHerdr();
+  onTestFinished(() => fake.close());
+  await t.ctx.plugin(Herdr, { reconnectMs: 30, socket: fake.socket, bin: fake.bin });
+  await settle();
+  const item = t.ticket("Add a cart");
+  // As a session is once its agent claimed the ticket over MCP: no conversation of Tomrade's, and a pane of its own.
+  const pane = fake.createPane(t.checkout);
+  t.codeLink.store.ensureActiveDelivery(t.projectId, item.id);
+  const claimed = t.codeLink.store.createSession(t.projectId, { repoId: t.repo.id, branch: "tom-1/cart", itemIds: [item.id], mode: "terminal", agent: "claude-code", threadId: null, device: t.ctx.hub.deviceId });
+  t.codeLink.store.patchSession(t.projectId, claimed.id, { herdrPane: pane.pane_id });
+  fake.setStatus(pane.pane_id, "claude", "working");
+  await settle();
+  const again = await t.start(item.id, { mode: "terminal" });
+  expect(again).toMatchObject({ continued: true, sessionId: claimed.id });
+  expect(mentions(t.promptOf(again.sessionId))).toEqual([]);
 }, LIMIT);

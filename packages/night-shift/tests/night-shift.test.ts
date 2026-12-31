@@ -9,7 +9,7 @@ import { Tools } from "@tomradex/tools";
 import { Digest } from "@tomradex/digest";
 import { Agent } from "@tomradex/agent";
 import { Contributions } from "@tomradex/contributions";
-import { GoalReply, NightShifts, PlanReply, applyEdit, insertGate } from "@tomradex/night-shift";
+import { GoalReply, NightShifts, PlanReply, applyEdit, goalUser, insertGate } from "@tomradex/night-shift";
 
 interface FakeSession { id?: string; itemIds: string[]; state: string; mode: string; startedAt: number; threadId: string | null; blocked: null; ask: null; summary: string | null; lastEventAt?: number | null; herdrPane?: string | null }
 
@@ -2840,7 +2840,10 @@ describe("a run with a goal", () => {
     return outside;
   };
 
-  it("shows the model the project's brief first as it checks the goal", async () => {
+  it("shows the model the project's brief first as it checks the goal, up to 3000 characters, or says there is none", async () => {
+    const ask = (brief: string | null) => goalUser({ text: "G", rounds: 0, looks: 0, checks: [] }, [], [], [], brief);
+    expect(told(ask(null), 4)).toBe("PROJECT: no brief is recorded.\n\nGOAL:\nG");
+    expect(told(ask("b".repeat(3001)), 5)).toBe(`PROJECT:\n${"b".repeat(3000)}\n\nGOAL:\nG`);
     const t = await scene([met]);
     try {
       t.f.ctx.agent.setBrief(t.projectId, REMEMBERED.brief);
