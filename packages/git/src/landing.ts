@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { dropIgnored, holdIgnored } from "./held.js";
 import { GitError, type Git } from "./index.js";
 
 /** Something here that no commit has stands where `at` would land. */
@@ -223,15 +224,18 @@ async function refuseInTheWay(git: Git, dir: string, { head, changes }: Landing)
 
 /** Puts a landing here, a merge without its commit: the caller has more to write before it is one. */
 export async function land(git: Git, dir: string, landing: Landing): Promise<void> {
-  // Looked at again: working on what was planned may have taken a while.
   await refuseUnderWay(git, dir);
-  await refuseInTheWay(git, dir, landing);
-  if (landing.forward || !landing.head) {
-    await git(["merge", "-q", "--ff-only", landing.theirs], { cwd: dir });
-    return;
+  // Before anything lands: cut short in between, the next commit must know it too.
+  await holdIgnored(git, dir);
+  try {
+    // Looked at again: working on what was planned may have taken a while.
+    await refuseInTheWay(git, dir, landing);
+    if (landing.forward || !landing.head) return void (await git(["merge", "-q", "--ff-only", landing.theirs], { cwd: dir }));
+    const at = await gitDir(git, dir);
+    await git(["-c", "submodule.recurse=false", "read-tree", "-m", "-u", landing.head, landing.tree], { cwd: dir });
+    // Last: with only this done, the next commit would take back all of theirs.
+    fs.writeFileSync(path.join(at, "MERGE_HEAD"), `${landing.theirs}\n`);
+  } finally {
+    await dropIgnored(git, dir);
   }
-  const at = await gitDir(git, dir);
-  await git(["-c", "submodule.recurse=false", "read-tree", "-m", "-u", landing.head, landing.tree], { cwd: dir });
-  // Last: with only this done, the next commit would take back all of theirs.
-  fs.writeFileSync(path.join(at, "MERGE_HEAD"), `${landing.theirs}\n`);
 }
