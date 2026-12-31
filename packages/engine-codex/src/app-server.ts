@@ -6,6 +6,7 @@ import { engineLocale, JsonLinePeer, jsonRpc, KIT_WORDS, localCli, MODE_ALLOWS, 
 import { CODEX, CodexOptions, codexModel } from "./engine.js";
 import { lostSession } from "./account.js";
 import { codexRetry, codexStep } from "./steps.js";
+import { CodexSubagents } from "./subagents.js";
 
 type Json = Record<string, any>;
 type Counters = { inputTokens: number; outputTokens: number; cachedInputTokens: number; cacheWriteInputTokens?: number };
@@ -23,6 +24,8 @@ export class CodexRuntime implements Runtime {
   private child?: ChildProcessWithoutNullStreams;
   private peer?: JsonLinePeer;
   private notification?: (method: string, params: Json) => void;
+  /** Told of only while a turn is on: Codex begins none by itself when a subagent it left working is done. */
+  private subagents?: CodexSubagents;
   private failure?: (error: Error) => void;
   private totals?: Counters;
   private activeIO?: TurnIO;
@@ -105,6 +108,7 @@ export class CodexRuntime implements Runtime {
         if (started.size) io.activity?.(null);
         clearTimeout(interruptTimer);
         this.notification = undefined; this.failure = undefined; this.activeIO = undefined;
+        if (this.subagents?.clear()) io.tasks?.([]);
       }
     }, async (turn) => {
       let turnId: string | undefined;
@@ -222,7 +226,10 @@ export class CodexRuntime implements Runtime {
           "-c", 'mcp_servers.tomrade.default_tools_approval_mode="approve"'],
         { cwd: this.cwd, env: { ...process.env, ...input.env, TOMRADE_MCP_TOKEN: this.token }, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams);
         this.peer = new JsonLinePeer(child, { name: "Codex", dialect: jsonRpc({ empty: () => ({}) }), handlerFailure: "close", locale: this.locale })
-          .onNotification((method, params) => this.notification?.(method, params))
+          .onNotification((method, params) => {
+            if (this.activeIO && this.subagents?.read(method, params)) this.activeIO.tasks?.(this.subagents.list());
+            this.notification?.(method, params);
+          })
           .onRequest((method, params) => this.respondToRequest(method, params))
           .onClose((error) => { this.failure?.(error); this.close(); });
         await this.request("initialize", { clientInfo: { name: "tomrade", version: "0.0.0" } });
@@ -248,6 +255,7 @@ export class CodexRuntime implements Runtime {
         }
         if (!io.resume) recap = io.recap?.() ?? "";
         this.session = response.thread.id;
+        this.subagents = new CodexSubagents(response.thread.id);
         this.indexDigest = input.filesIndex?.digest ?? null;
         metrics.providerModel = response.model;
       }

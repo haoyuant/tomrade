@@ -8,6 +8,10 @@ const PARENT = "codebuddy.ai/parentToolCallId";
 const INVOKE = "invoke_subagent";
 const FROM = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):/;
 
+/** Gemini CLI's tool for one, which it names in the call's id alone, and Hermes's, named in the title. */
+const GEMINI = "invoke_agent";
+const HERMES = /^delegate_task(?::\s*(.*))?$/s;
+
 const brief = (text: unknown): string => {
   const line = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
   return line.length > 200 ? `${line.slice(0, 199)}…` : line;
@@ -19,8 +23,8 @@ interface Child { one: Subagent | null | "counted"; reported: boolean }
 
 /**
  * The subagents at work, read from a session's updates. ACP has no word for them, so only what an agent says plainly
- * counts: a call that names a `subagent_type` (OpenCode), one CodeBuddy marks as a subagent's, or Antigravity's own tool
- * for it. No other is guessed.
+ * counts: a call that names a `subagent_type` (OpenCode), one CodeBuddy marks as a subagent's, or the tool Antigravity,
+ * Cursor, Gemini CLI or Hermes has for it. No other is guessed.
  */
 export class Subagents {
   private working = new Map<string, Subagent>();
@@ -30,8 +34,8 @@ export class Subagents {
   private ended = new Set<string>();
   private children = new Map<string, Child>();
 
-  /** `session`: the conversation's own, which Antigravity's subagents report to. */
-  constructor(private session?: string) {}
+  /** `session`: the conversation's own, which Antigravity's subagents report to. `callName`: the tool a call's id names. */
+  constructor(private session?: string, private callName?: (id: string) => string | undefined) {}
 
   list(): Subagent[] {
     return [...this.working.values()].map((one) => ({ ...one }));
@@ -55,8 +59,11 @@ export class Subagents {
     }
     const type = update.rawInput?.subagent_type;
     const known = this.working.get(id);
-    if (!known && (this.ended.has(id) || (update._meta?.[SUBAGENT] !== true && update.name !== INVOKE && !(typeof type === "string" && type)))) return step;
-    const title = brief(update.rawInput?.description) || (update.name === INVOKE && brief(update.rawInput?.Role)) || known?.title || brief(update.title) || brief(type);
+    const hermes = HERMES.exec(update.title ?? "");
+    const starts = () => update._meta?.[SUBAGENT] === true || update.name === INVOKE || !!hermes || (typeof type === "string" && !!type)
+      || update.rawInput?._toolName === "task" || (update.name ?? this.callName?.(id)) === GEMINI;
+    if (!known && (this.ended.has(id) || !starts())) return step;
+    const title = brief(update.rawInput?.description) || (update.name === INVOKE && brief(update.rawInput?.Role)) || brief(hermes?.[1]) || known?.title || brief(update.title) || brief(type);
     if (known?.title === title) return step;
     this.working.set(id, known ? { ...known, title } : { id, kind: "agent", title, doing: null, startedAt: Date.now() });
     return true;

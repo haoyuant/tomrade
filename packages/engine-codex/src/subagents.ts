@@ -40,16 +40,19 @@ export class CodexSubagents {
     if (method === "turn/started") return this.began(id);
     if (method === "turn/completed" || method === "thread/closed") return this.ended(id);
     if (method === "thread/status/changed") return params.status?.type === "active" ? this.began(id) : this.ended(id);
-    const one = this.known.get(id)!;
     const doing = method === "item/started" ? brief(codexStep(item ?? {})?.label) : "";
-    if (!doing || one.doing === doing) return false;
+    if (!doing) return false;
+    const back = this.began(id);
+    const one = this.known.get(id)!;
+    if (one.doing === doing) return back;
     one.doing = doing;
-    return this.working.has(id);
+    return true;
   }
 
+  /** The turn is over. One that goes on is listed again once a later turn hears of it, by the name it had. */
   clear(): boolean {
     const had = this.working.size > 0;
-    this.known.clear(); this.working.clear();
+    this.working.clear();
     return had;
   }
 

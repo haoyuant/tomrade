@@ -50,6 +50,21 @@ it("keeps one CodeBuddy left in the background until its team says it is done, t
   expect(s.list()).toEqual([]);
 });
 
+// Read in the agents' own code (Cursor CLI 2026.10.22, Gemini CLI 0.65.0, Hermes's acp_adapter), not recorded from a real run.
+it("lists the subagents of Cursor, Gemini CLI and Hermes from the tool each has for them until the call ends", () => {
+  const s = new Subagents("main", (id) => id.split("__")[1] ? id.split("__")[0] : undefined);
+  const start = (toolCallId: string, more: Json) => s.read({ sessionUpdate: "tool_call", toolCallId, status: "in_progress", kind: "other", ...more });
+  expect(start("c", { title: "Task: Check the docs", status: "pending", rawInput: { _toolName: "task", prompt: "Read", description: "Check the docs" } })).toBe(true);
+  expect(start("invoke_agent__call_1", { title: "Generalist Agent", content: [], kind: "think" })).toBe(true);
+  expect(start("tc-1", { title: "delegate_task: Review the code", content: [] })).toBe(true);
+  expect(titles(s)).toEqual(["Check the docs", "Generalist Agent", "Review the code"]);
+  expect(start("read_file__call_2", { title: "a.txt" })).toBe(false);
+  expect(start("d", { title: "Update todos", rawInput: { _toolName: "updateTodos", todos: [] } })).toBe(false);
+  expect(start("tc-2", { title: "terminal: grep delegate_task: x" })).toBe(false);
+  for (const id of ["c", "invoke_agent__call_1", "tc-1"]) expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed" })).toBe(true);
+  expect(s.list()).toEqual([]);
+});
+
 it("takes no other call for a subagent, and drops one whose start failed", () => {
   const s = new Subagents();
   for (const call of [{ title: "task", kind: "think", rawInput: { description: "Plan it" } }, { title: "Agent", rawInput: { prompt: "x" } }, { title: "bash", rawInput: { command: "ls", description: "List" } }])

@@ -39,7 +39,11 @@ it("reads an agent's activity, also one an agent started itself", () => {
   expect(titles(s)).toEqual(["review", "docs"]);
   s.read(...item("main", { type: "subAgentActivity", id: "3", kind: "interrupted", agentThreadId: "a", agentPath: "/root/review" }));
   expect(titles(s)).toEqual(["docs"]);
+  // the turn ended without it; what it does in a later turn lists it again
   expect(s.clear()).toBe(true);
+  expect(s.list()).toEqual([]);
+  s.read(...item("b", { type: "commandExecution", id: "x", command: "sleep 8", status: "inProgress" }));
+  expect(titles(s)).toEqual(["docs"]);
 });
 
 it("hears no other thread, nor the conversation's own turns", () => {
