@@ -213,3 +213,23 @@ it("lets an agent save a template, or schedule one, only with the person's yes",
     await t.ctx.fiber.dispose();
   }
 });
+
+it("takes no template to save, nor a schedule, from a guest of a group chat", async () => {
+  const t = await boot();
+  try {
+    let outcome: unknown;
+    let asked = 0;
+    t.ctx.agent.engine({ id: "maker", title: "Maker", author: "ai:test", available: async () => ({ ok: true }), async turn(_input, io) {
+      outcome = await io.tools.execute("create_template", todo).catch((err: Error) => err.message);
+      return { stop: "end" };
+    } });
+    t.ctx.on("agent/event", (_projectId: string, event: { type: string }) => { if (event.type === "question") asked++; });
+    const thread = t.ctx.agent.newThread(t.project.id, "maker");
+    t.ctx.agent.send(t.project.id, thread.id, { kind: "text", text: "every day" }, { requestId: "guest", source: { kind: "person", guest: "true" } });
+    await expect.poll(() => outcome).toMatch(/Only someone paired/);
+    expect(asked).toBe(0);
+    expect(t.s.templates(t.project.id)).toEqual([]);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});

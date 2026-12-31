@@ -57,7 +57,7 @@ export interface Landing {
 }
 
 /** Listings of a whole repository. */
-const WHOLE = { maxBuffer: 512 * 1024 * 1024 };
+export const WHOLE = { maxBuffer: 512 * 1024 * 1024 };
 /** What a system leaves in any folder; nobody misses it. */
 export const LITTER = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
 

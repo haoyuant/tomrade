@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
 import type { Agent, Engine, EngineAvailability, EngineCapability, ThreadSummary } from "@tomradex/agent";
+import { isKnown, levelOf, modeWithin, rankOf } from "@tomradex/roles/permission";
+import type { StartDefaultsView } from "./defaults.js";
 import { rulesSection } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/hub";
@@ -27,7 +29,7 @@ import { githubHttps } from "@tomradex/github";
 import { contract, errorMessage } from "@tomradex/contracts";
 
 export type StartMode = "run" | "terminal";
-export type StartGate = "locked" | "workstream" | "checkout" | "remote" | "readiness" | "blocked" | "engine" | "mcp" | "workdir" | "pane" | "prompt";
+export type StartGate = "locked" | "workstream" | "checkout" | "remote" | "readiness" | "blocked" | "engine" | "mcp" | "workdir" | "pane" | "prompt" | "mode";
 /** Why the workdir gate found no folder, when that is known. */
 export type WorkdirCause = "no-board" | "no-board-repo" | "unknown-repo" | "no-hub" | "branch-in-use" | "folder-outside";
 
@@ -70,6 +72,27 @@ export interface StartOptions {
   claim?: boolean;
   /** Another session beside the one at work: a conversation of its own, on a branch and so in a folder of its own. */
   apart?: boolean;
+  /** Headless runs only: a conversation the ticket already has keeps its agent, mode and settings, and nothing is remembered. */
+  keep?: boolean;
+  /** Someone asked for this start just now: pressed for it, or said so. Without it, it is one that came by itself. */
+  asked?: boolean;
+  /** False for a start nobody picked the agent and mode for just then: they are not remembered. */
+  remember?: false;
+  /**
+   * Headless runs only: asked for by a guest, someone in a group chat who is not paired with this machine. As `keep`; and
+   * the agent and mode named are not taken: see `guestChoice`. `options` holds only what they changed, "" for back to
+   * the default.
+   */
+  guest?: boolean;
+}
+
+/** What a guest's start runs with. `ready`: that agent can run here now. */
+export interface GuestChoice {
+  engine?: string;
+  ready: boolean;
+  options?: Record<string, unknown>;
+  permissionMode?: string;
+  playbook?: string;
 }
 
 export type StartResult =
@@ -133,13 +156,20 @@ export interface StartHost {
   scan(projectId: string): Promise<unknown>;
   notify(projectId: string): void;
   sessionDir(sessionId: string): string;
+  /** What someone last picked for a start on this machine, or null. */
+  startDefaults(): StartDefaultsView | null;
   /** Machine-local: where each thread's worktree is, for the section and the terminal. */
   worktrees: Map<string, string>;
 }
 
 const OPEN = new Set(["backlog", "todo", "doing", "verifying"]);
 
-const sourced = (opts: StartOptions) => (opts.source ? { requestId: `start:${randomUUID()}`, source: opts.source } : undefined);
+const sourced = (opts: StartOptions) => ({ requestId: `start:${randomUUID()}`, source: { ...(opts.source ?? { kind: opts.asked ? "start" : "auto-start" }), ...(opts.guest ? { guest: "true" } : {}) } });
+
+/** A mode whose limit is known: "local" is whatever the agent's own configuration says. */
+const placed = (mode: string) => isKnown(mode) && mode !== "local";
+const noModeAsStrict = (agent: Agent, engineId: string) =>
+  `${agent.engineOf(engineId)?.title ?? engineId} has no permission mode as strict as the one last picked on this computer: someone paired with it has to pick one`;
 
 /** A branch beside the ticket's own for a second session on it: `-b`, `-c`… after it, the first no link or conversation has. */
 export function apartBranch(base: string, taken: string[]): string {
@@ -182,14 +212,106 @@ export class Starter {
     });
   }
 
-  async start(projectId: string, itemId: string, opts: StartOptions): Promise<StartResult> {
+  /** The conversation a start on this ticket goes on with, or null when it would open one. */
+  ticketThread(projectId: string, itemId: string): ThreadSummary | null {
+    const { ctx, store } = this.host;
+    const agent = ctx.get("agent");
+    const item = ctx.items.get(projectId, itemId);
+    const delivery = store.activeDelivery(projectId, itemId);
+    if (!agent || !item || !delivery) return null;
+    if (item.workType === "general") return agent.store.threadsForItem(projectId, itemId).find((t) => !t.archived && t.execution?.deliveryId === delivery.id) ?? null;
+    const repoId = ctx.boards.get(projectId, item.boardId)?.repoId;
+    return repoId ? this.linkedThread(agent, projectId, itemId, repoId, delivery.sequence) : null;
+  }
+
+  private linkedThread(agent: Agent, projectId: string, itemId: string, repoId: string, sequence: number): ThreadSummary | null {
+    const links = this.host.store.links(projectId, itemId).filter((l) => l.repoId === repoId && l.delivery === sequence && l.branch);
+    return links.map((l) => (l.threadId ? agent.store.thread(projectId, l.threadId) : null)).find((t) => !!t) ?? null;
+  }
+
+  private remembered(agent: Agent): (StartDefaultsView & { engine: string }) | null {
+    const memory = this.host.startDefaults();
+    return memory?.engine && memory.engine !== "other" ? { ...memory, engine: agent.answering(memory.engine) } : null;
+  }
+
+  /**
+   * What a guest's start runs with: the ticket's conversation as it is; for a new one what was last picked on this
+   * machine, or with nothing picked the first agent that can run.
+   */
+  async guestChoice(projectId: string, itemId: string): Promise<GuestChoice> {
+    const agent = this.host.ctx.get("agent");
+    if (!agent) return { ready: false };
+    const general = this.host.ctx.items.get(projectId, itemId)?.workType === "general";
+    const thread = this.ticketThread(projectId, itemId);
+    const memory = this.remembered(agent);
+    const able = (await agent.engineViews()).filter((view) => view.ok && !view.terminalOnly && view.capabilities.includes(general ? "general" : "code"));
+    const engine = thread?.engine ?? memory?.engine ?? able[0]?.id;
+    const options = thread ? thread.options : memory?.options;
+    const permissionMode = engine ? thread?.permissionMode ?? this.guestMode(agent, engine, !thread && !general) ?? null : null;
+    const playbook = thread ? undefined : this.host.startDefaults()?.playbook;
+    return {
+      ...(engine ? { engine } : {}), ready: able.some((view) => view.id === engine), ...(options ? { options } : {}),
+      ...(permissionMode ? { permissionMode } : {}), ...(playbook ? { playbook } : {})
+    };
+  }
+
+  /**
+   * The mode a guest's start gives a conversation nobody gave one: what was last picked on this machine, as it is for a
+   * new conversation, and for one there already only where that asks for more than its agent's default. Null leaves the
+   * default; undefined when the agent has no mode that holds it to what was picked.
+   */
+  guestMode(agent: Agent, engineId: string, fresh: boolean): string | null | undefined {
+    // Also with an agent of the person's own remembered, which no guest's start takes.
+    const memory = this.host.startDefaults();
+    const modes = agent.engineOf(engineId)?.permissionModes;
+    const picked = memory?.permissionMode ?? memory?.heldMode;
+    if (!picked || !modes) return null;
+    const same = !!memory!.permissionMode && !!memory!.engine && agent.answering(memory!.engine) === engineId;
+    const offered = modes.choices.map((choice) => choice.value);
+    const known = placed(picked);
+    const mode = offered.includes(picked) ? picked
+      : known && !same ? modeWithin(levelOf(picked), offered.filter(placed)) : null;
+    if (!mode) return undefined;
+    // One nobody can place is taken where the default holds nothing anyway, and nowhere else.
+    const preset = placed(modes.default) ? levelOf(modes.default) : "full";
+    return fresh || (known ? rankOf(levelOf(mode)) < rankOf(preset) : preset === "full") ? mode : null;
+  }
+
+  /** Before a guest's words begin a turn in a ticket's conversation: one nobody gave a mode gets what `guestMode` says, else why not. */
+  holdForGuest(thread: ThreadSummary): string | undefined {
+    const agent = this.host.ctx.get("agent");
+    if (!agent || (!thread.itemId && !thread.permissionMode)) return undefined;
+    // Another would answer for it, in a mode of its own.
+    if (!agent.engineOf(thread.engine)) return `${thread.engine}, which this conversation runs on, is not here: someone paired with this computer has to pick another`;
+    if (thread.permissionMode) return undefined;
+    const mode = this.guestMode(agent, thread.engine, false);
+    if (mode) agent.changePermissionMode(thread.projectId, thread.id, mode, { later: true });
+    return mode === undefined ? noModeAsStrict(agent, thread.engine) : undefined;
+  }
+
+  async start(projectId: string, itemId: string, request: StartOptions): Promise<StartResult> {
     const { ctx, store } = this.host;
     const found = ctx.items.get(projectId, itemId);
     if (!found) throw new Error(`unknown item ${itemId}`);
     let item: Item = found;
+    const choice = request.guest ? await this.guestChoice(projectId, itemId) : null;
+    const keep = !!request.guest || !!request.keep;
+    const kept = keep ? this.ticketThread(projectId, itemId) : null;
+    const engine = choice ? choice.engine : kept?.engine ?? request.engine;
+    const opts: StartOptions = { ...request, engine, ...(choice ? { permissionMode: undefined, options: undefined } : {}) };
+    /** The settings to write: a guest's changes over the conversation's own, or over what a new one starts with. */
+    const settings = (on: ThreadSummary | null): Record<string, unknown> | undefined => {
+      if (!choice) return keep && on ? undefined : opts.options;
+      const changes = request.engine && ctx.get("agent")?.answering(request.engine) === (on?.engine ?? engine) ? request.options : undefined;
+      if (!changes) return on ? undefined : choice.options;
+      return Object.fromEntries(Object.entries({ ...(on ? on.options : choice.options), ...changes }).filter(([, value]) => value !== ""));
+    };
     if (!OPEN.has(item.status)) throw new Error(`Reopen ${item.key} before starting another delivery`);
     if (item.humanLocked) return { ok: false, gate: "locked", message: `${item.key} is human-locked — unlock it before starting work on it` };
-    if (item.workType === "general") return this.startGeneral(projectId, item, opts);
+    if (choice && engine && item.workType === "general" && !kept?.permissionMode && this.guestMode(ctx.get("agent")!, engine, false) === undefined) {
+      return { ok: false, gate: "mode", message: noModeAsStrict(ctx.get("agent")!, engine), engine };
+    }
+    if (item.workType === "general") return this.startGeneral(projectId, item, { ...opts, keep, options: settings(kept) });
 
     const board = ctx.boards.get(projectId, item.boardId);
     const onBoard = board ? { board: { id: board.id, name: board.name } } : {};
@@ -304,7 +426,7 @@ export class Starter {
 
     // An open thread on this ticket is continued, not duplicated.
     const links = store.links(projectId, item.id).filter((l) => l.repoId === repo.id && l.delivery === delivery.sequence && l.branch);
-    const linked = opts.apart ? null : (links.map((l) => (l.threadId ? agent.store.thread(projectId, l.threadId) : null)).find((t) => !!t) ?? null);
+    const linked = opts.apart ? null : this.linkedThread(agent, projectId, item.id, repo.id, delivery.sequence);
     // A conversation from an earlier delivery comes along on this delivery's own branch: the old one is delivered.
     const named = !linked && !opts.apart && opts.threadId ? agent.store.thread(projectId, opts.threadId) : null;
     const carried = named?.itemId === item.id ? named : null;
@@ -325,6 +447,15 @@ export class Starter {
     // An open question takes any message as its answer, and switching engines would drop it: the thread
     // is left as it is and the question handed back, for the person to answer in the conversation.
     const asked = thread && opts.mode === "run" && !agent.activeRuns().some((a) => a.thread.id === thread!.id) ? agent.store.pending(projectId, thread.id)?.question : undefined;
+    // Read now, with nothing awaited until it is written: whoever may choose may have done so since the start was asked for.
+    if (keep && thread) engineId = thread.engine;
+    let held = choice && !thread?.permissionMode ? this.guestMode(agent, engineId, !thread) : null;
+    if (held === undefined) {
+      return { ok: false, gate: "mode", message: noModeAsStrict(agent, engineId), engine: engineId };
+    }
+    // The role's limit holds beside it: the stricter of the two, or than the default of a conversation there already.
+    const without = held ?? (choice && thread && !thread.permissionMode ? agent.engineOf(engineId)?.permissionModes?.default : undefined);
+    if (without && roleMode && rankOf(levelOf(roleMode)) < rankOf(without === "local" ? "full" : levelOf(without))) held = roleMode;
     if (thread) {
       continued = true;
       // continuing a conversation someone archived brings it back, so the run is not out of sight;
@@ -347,11 +478,14 @@ export class Starter {
     const discard = () => { if (fresh) agent.deleteThread(projectId, fresh); };
     let where: Awaited<ReturnType<typeof agent.workdir>> & { releasable?: boolean };
     try {
+      // What is under way keeps its mode; the turn this start begins, now or after it, has the new one.
+      if (held) thread = agent.changePermissionMode(projectId, thread.id, held, { later: true }).thread;
       if (!asked && engineId !== "other" && !agent.activeRuns().some((a) => a.thread.id === thread!.id)) {
-        if (opts.options !== undefined) thread = agent.setOptions(projectId, thread.id, opts.options);
-        if (opts.permissionMode && opts.mode === "run") agent.setPermissionMode(projectId, thread.id, opts.permissionMode);
+        const options = settings(continued ? thread : null);
+        if (options !== undefined) thread = agent.setOptions(projectId, thread.id, options);
+        if (opts.permissionMode && opts.mode === "run" && !(keep && continued)) agent.setPermissionMode(projectId, thread.id, opts.permissionMode);
         // A conversation the person has since given another mode keeps theirs.
-        else if (roleMode && (!continued || !thread.permissionMode)) agent.setPermissionMode(projectId, thread.id, roleMode);
+        else if (roleMode && !held && (!continued || (!choice && !thread.permissionMode))) agent.setPermissionMode(projectId, thread.id, roleMode);
       }
       // Start is the person asking for the work, so a finished ticket's worktree may come back here.
       where = await agent.workdir(projectId, thread.id, { create: true, revive: true });
@@ -801,6 +935,7 @@ export class Starter {
       ...(other ? {} : { engine: opts.engine }),
       playbook: opts.playbook,
       options: opts.options,
+      keep: opts.keep,
       surface: opts.mode === "terminal" ? "code" : "assistant",
       external: other,
       allowBlocked: opts.allowBlocked

@@ -30,6 +30,8 @@ const QUOTE_MAX = 80;
 
 const Message = z.object({
   id: z.string(), itemId: z.string(), key: z.string(), text: z.string(), from: z.string().nullable(), title: z.string().nullable(), at: z.number(),
+  /** A guest of a group chat asked for it, as an input's source says. */
+  guest: z.boolean().optional(),
   /** The run whose turn it was handed to. */
   steered: z.string().optional(),
   /** The session whose input box it was pasted into; from then on it is never pasted again. */
@@ -137,7 +139,7 @@ export class Relay {
   }
 
   /** `text` to the session working the ticket, now if it can take it, else at its next chance. */
-  send(projectId: string, item: Item, text: string, from: { threadId: string; title: string | null } | null): Promise<RelayResult> {
+  send(projectId: string, item: Item, text: string, from: { threadId: string; title: string | null; guest?: boolean } | null): Promise<RelayResult> {
     const said = clean(text).trim();
     if (!said) throw new Error("the message holds no text");
     return this.next(async () => {
@@ -145,7 +147,7 @@ export class Relay {
       const session = this.sessionFor(projectId, item.id);
       if (typeof session === "string") return { state: "refused", why: w(session, { key: item.key }) };
       if (this.pending(projectId, item.id).length >= WAITING_MAX) return { state: "refused", why: w("relayFull", { key: item.key, n: WAITING_MAX }) };
-      const message: RelayMessage = { id: `relay:${randomUUID()}`, itemId: item.id, key: item.key, text: said, from: from?.threadId ?? null, title: from?.title ?? null, at: Date.now() };
+      const message: RelayMessage = { id: `relay:${randomUUID()}`, itemId: item.id, key: item.key, text: said, from: from?.threadId ?? null, title: from?.title ?? null, at: Date.now(), ...(from?.guest ? { guest: true } : {}) };
       this.keep(projectId, [...this.waiting(projectId), message]);
       this.asked = message.id;
       try {
@@ -311,7 +313,7 @@ export class Relay {
           this.steered.delete(m.id);
           delete m.steered;
         };
-        const taken = agent.steer(projectId, threadId, m.id, relayPrompt(m), undefined, "relay").catch(() => false);
+        const taken = agent.steer(projectId, threadId, m.id, relayPrompt(m), undefined, "relay", m.guest).catch(() => false);
         let timer: NodeJS.Timeout | undefined;
         const soon = await Promise.race([taken, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), this.deps.steerMs ?? STEER_MS); })]);
         clearTimeout(timer);
@@ -336,8 +338,16 @@ export class Relay {
     if (agent.parked(projectId, threadId)) return { state: "waiting", on: "limit" };
     // Said before the person stopped the work: that stop stands until the conversation goes on.
     if (!this.asked && !agent.store.mayWake(projectId, threadId)) return { state: "waiting", on: "stopped" };
+    // A guest's begin a turn of their own: refused, they take nobody else's with them.
+    const others = messages.filter((m) => !m.guest);
+    const all = messages;
+    if (others.length) messages = others;
     const from = messages.at(-1)!.from;
-    agent.send(projectId, threadId, { kind: "text", text: promptOf(messages) }, { requestId: messages.map((m) => m.id).join("+"), source: { kind: "relay", ...(from ? { from } : {}) } });
+    agent.send(projectId, threadId, { kind: "text", text: promptOf(messages) }, { requestId: messages.map((m) => m.id).join("+"), source: { kind: "relay", ...(from ? { from } : {}), ...(messages.some((m) => m.guest) ? { guest: "true" } : {}) } });
+    if (messages.length < all.length) {
+      this.settle(projectId, messages, "relayDelivered");
+      return { state: "waiting", on: "turn" };
+    }
     return { state: "delivered" };
   }
 

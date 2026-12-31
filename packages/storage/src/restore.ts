@@ -3,7 +3,7 @@ import path from "node:path";
 import type { RemoteRef } from "@tomradex/hub";
 import { GitFolder, cleanRemote, cloneBranch, probeUrl, sameFolder, type Git } from "@tomradex/git";
 import type { HubManifest, HubProject } from "./hub.js";
-import { ARTIFACT_DIR, MANIFEST, projectIdOf, readClone, type ProjectState } from "./state.js";
+import { ARTIFACT_DIR, COMMITTED, MANIFEST, projectIdOf, readArtifact, type ProjectState } from "./state.js";
 import type { RemoteTarget, StorageProvider } from "./types.js";
 import { LinkedPathError, errorMessage, isProjectId, refusedId } from "@tomradex/contracts";
 
@@ -54,12 +54,10 @@ export interface RestoreHost {
   auto: boolean;
 }
 
-/** How a folder came to hold the project: already on disk, or just cloned and read (see `readClone`). */
+/** How a folder came to hold the project: already on disk, or just cloned and read. */
 export interface Adoption {
   found: boolean;
   state?: ProjectState;
-  fill?: Map<string, string>;
-  withheld?: string[];
 }
 
 export class RestoreProblem extends Error {
@@ -80,7 +78,7 @@ export const locationOf = (target: RemoteTarget): string => `${cleanRemote(targe
  * where a project would be looked for until it has been read whole, so an
  * interrupted download leaves nothing that looks like a project.
  */
-export async function fetchProject(git: Git, target: RemoteTarget, staging: string, onStep?: (step: RestoreStep) => void): Promise<NonNullable<ReturnType<typeof readClone>>> {
+export async function fetchProject(git: Git, target: RemoteTarget, staging: string, onStep?: (step: RestoreStep) => void): Promise<ProjectState> {
   const where = locationOf(target);
   const probe = await probeUrl(git, target.url, target.branch);
   if (probe.reach === "offline") throw new RestoreProblem("offline", `Cannot reach ${where}`, probe.detail);
@@ -90,9 +88,10 @@ export async function fetchProject(git: Git, target: RemoteTarget, staging: stri
   fs.rmSync(staging, { recursive: true, force: true });
   const cloned = await cloneBranch(git, target.url, target.branch, staging);
   if (!cloned.ok) throw new RestoreProblem(cloned.reach, cloned.reach === "offline" ? `Cannot reach ${where}` : `No access to ${where}`, cloned.detail);
-  let read: ReturnType<typeof readClone>;
+  let read: ProjectState | null;
   try {
-    read = readClone(staging);
+    // Of files changed by hand and committed so, it is these that are the project.
+    read = readArtifact(staging, { ...COMMITTED, verify: false });
   } catch (error) {
     if (!(error instanceof LinkedPathError)) throw error;
     // Named as the remote has it: the clone it was found in goes.
@@ -297,14 +296,13 @@ export class Restorer {
     if (!root) throw new Error("Choose where Tomrade keeps its files first (the Hub folder)");
     const staging = path.join(root, `.restoring-${record.id}`);
     try {
-      const read = await fetchProject(this.host.git, target, staging, (step) => this.patch(e, { step }));
-      const { state } = read;
+      const state = await fetchProject(this.host.git, target, staging, (step) => this.patch(e, { step }));
       if (projectIdOf(state) !== record.id) return this.settle(e, "failed", `${locationOf(target)} holds a different project (${projectIdOf(state)})`);
       this.patch(e, { step: "opening" });
       if (this.host.known(record.id)) return this.finish(record.id);
       const dir = this.host.folderFor(String(state.manifest.project.name ?? record.name) || record.name);
       fs.renameSync(staging, dir);
-      await this.host.adopt(record.id, dir, record.remote, { found: false, ...read });
+      await this.host.adopt(record.id, dir, record.remote, { found: false, state });
       return this.finish(record.id);
     } catch (error) {
       if (!(error instanceof RestoreProblem)) throw error;

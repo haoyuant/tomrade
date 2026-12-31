@@ -39,6 +39,7 @@ class FakeCode extends Service {
     this.ctx.emit("codeLink/changed", projectId);
   }
   startDefaults() { return { engine: "test" }; }
+  async guestChoice() { return { engine: "test", ready: true }; }
   async start(projectId: string, itemId: string, opts: StartOpts) {
     const item = this.ctx.items.get(projectId, itemId)!;
     const thread = this.ctx.agent.newThread(projectId, opts.engine, null, { surface: "assistant", itemId, title: `${item.key} ${item.title}` });
@@ -224,6 +225,48 @@ describe("ticket topics in an IM group", () => {
     expect(w.turns.at(-1)).toContain(`This thread follows ${w.item.key} Fix the login page`);
     // The group's own conversation is where it was.
     expect(w.ctx.im.store.binding(group.id)!.thread_id).toBe(group.thread_id);
+  });
+
+  it("opens a topic's own conversation for someone unpaired with what the group's has, not with what its route now says", async () => {
+    const w = await boot();
+    w.ctx.agent.engine({ id: "modal", title: "Modal", author: "ai:test", available: async () => ({ ok: true }), turn: async (_input, io) => { io.emit({ type: "text", text: "modal" }); return { stop: "end" }; },
+      permissionModes: { default: "bypass", choices: [{ value: "strict", label: "Strict" }, { value: "bypass", label: "Bypass" }] } });
+    const room = w.ctx.im.store.bindings().find(b => !JSON.parse(b.address_json).topicId)!;
+    w.ctx.agent.setEngine(w.project.id, room.thread_id, "modal");
+    w.ctx.agent.setPermissionMode(w.project.id, room.thread_id, "strict");
+    w.move("doing");
+    await expect.poll(() => w.log.some(l => l.kind === "open")).toBe(true);
+    await expect.poll(() => w.ctx.im.store.bindings().some(b => JSON.parse(b.address_json).topicId === "topic-1")).toBe(true);
+    await w.receive(say("in", "how is it going", { ...ROOM, topicId: "topic-1" }));
+    const topic = () => w.ctx.im.store.bindings().find(b => JSON.parse(b.address_json).topicId === "topic-1")!.thread_id;
+    await expect.poll(topic).toBeTruthy();
+    expect(w.ctx.agent.store.thread(w.project.id, topic())).toMatchObject({ engine: "modal", permissionMode: "strict" });
+  });
+
+  it("goes on in a ticket's topic with what the group has, not with what the ticket's session has", async () => {
+    const w = await boot();
+    w.ctx.agent.engine({ id: "modal", title: "Modal", author: "ai:test", available: async () => ({ ok: true }), turn: async (_input, io) => { io.emit({ type: "text", text: "modal" }); return { stop: "end" }; },
+      permissionModes: { default: "bypass", choices: [{ value: "strict", label: "Strict" }, { value: "bypass", label: "Bypass" }] } });
+    const topic = () => w.ctx.im.store.bindings().find(b => JSON.parse(b.address_json).topicId === "topic-1")!;
+    const room = w.ctx.im.store.bindings().find(b => !JSON.parse(b.address_json).topicId)!;
+    w.ctx.agent.setEngine(w.project.id, room.thread_id, "modal");
+    w.ctx.agent.setPermissionMode(w.project.id, room.thread_id, "strict");
+    w.move("doing");
+    await expect.poll(() => w.ctx.im.store.bindings().some(b => JSON.parse(b.address_json).topicId === "topic-1")).toBe(true);
+    const session = w.ctx.agent.newThread(w.project.id, "modal", null, { surface: "assistant", itemId: w.item.id, title: "Its session" });
+    w.ctx.agent.setPermissionMode(w.project.id, session.id, "bypass");
+    const free = w.ctx.agent.newThread(w.project.id, "modal", null, { title: "Free" });
+    w.ctx.agent.setPermissionMode(w.project.id, free.id, "bypass");
+    w.ctx.im.store.run("UPDATE plugin_im_bindings SET thread_id = ? WHERE id = ?", session.id, topic().id);
+    w.ctx.im.store.run("UPDATE plugin_im_topics SET own = 1, thread_id = ? WHERE binding_id = ?", session.id, topic().id);
+    await w.receive(say("list", "/sessions", { ...ROOM, topicId: "topic-1" }));
+    const list = await w.said(/Free/);
+    const n = list.content.text.split("\n").findIndex(l => l.includes("Free")) + 1;
+    await w.receive(say("sw", `/switch ${n} confirm`, { ...ROOM, topicId: "topic-1" }));
+    await w.said(/only someone paired with this computer can switch to it/);
+    await w.receive(say("new", "/new", { ...ROOM, topicId: "topic-1" }));
+    await expect.poll(() => topic().thread_id).not.toBe(session.id);
+    expect(w.ctx.agent.store.thread(w.project.id, topic().thread_id)).toMatchObject({ engine: "modal", permissionMode: "strict" });
   });
 
   it("shows a session started from the group in the ticket's topic instead of offering to follow it", async () => {

@@ -48,7 +48,7 @@ import { AUTHOR, currentLinks, deliveryMerged, GitScan, LANDED_ELSEWHERE, primar
 import { Sessions, END_AFTER_MS, endedContext, folderContext, sessionContext, type PromptNote, type SessionChange, type SessionMoment, type Speaker } from "./sessions.js";
 import { firstWords, guessable, similarIds, type TicketGuess } from "./guess.js";
 import { CODE_WORDS, type CodeWords } from "./words.js";
-import { Starter, type StartGate, type StartOptions, type StartResult, type StartMode } from "./start.js";
+import { Starter, type GuestChoice, type StartGate, type StartOptions, type StartResult, type StartMode } from "./start.js";
 import { ticketTimeline, type TicketTimeline } from "./timeline.js";
 import { isMergedPr, scorecardPrs, summarizeScorecard, type Scorecard, type ScorecardPr } from "./scorecard.js";
 import { CodeLinkStore, MIGRATIONS, TABLES, type CodeLinkView, type DeliveryView, type ProposalView, type Readiness, type RepoStatePatch, type RepoStateView, type SessionFilter, type SessionView } from "./store.js";
@@ -153,6 +153,11 @@ export interface StartBatchRequest {
   allowBlocked?: boolean;
   /** The person said to merge once delivered: Tomrade merges without asking again. */
   autoMerge?: boolean;
+  /** As in `StartOptions`. */
+  keep?: boolean;
+  guest?: boolean;
+  asked?: boolean;
+  remember?: false;
   /** The card in that conversation that asked for the configuration; it shows the outcome once started. */
   cardId?: string;
 }
@@ -598,6 +603,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       scan: (projectId) => this.scan(projectId),
       notify: (projectId) => this.notify(projectId),
       sessionDir: (id) => this.sessionDir(id),
+      startDefaults: () => this.startDefaults(),
       worktrees: this.worktrees
     });
     this.handoff = new Handoff({
@@ -770,11 +776,11 @@ export class CodeLink extends Service implements CodeLinkReader {
         notify: (projectId) => this.notify(projectId),
         summary: (projectId, itemId) => this.summary(projectId, itemId),
         mergeLocal: (projectId, itemId, opts) => this.mergeLocal(projectId, itemId, opts),
-        land: (projectId, itemId) => this.land(projectId, itemId),
+        land: (projectId, itemId, opts) => this.land(projectId, itemId, opts),
         pullHandedOver: (projectId, link) => this.landing.handedOver(projectId, link),
         startConfigFor: (projectId, threadId) => this.startConfigFor(projectId, threadId),
         startTickets: (projectId, request) => this.startTickets(projectId, request),
-        resolveMerge: (projectId, itemId, requestedBy) => this.resolveMerge(projectId, itemId, requestedBy),
+        resolveMerge: (projectId, itemId, requestedBy, how, opts) => this.resolveMerge(projectId, itemId, requestedBy, how, opts),
         tell: (projectId, item, text, from) => this.relay.send(projectId, item, text, from),
         untold: (projectId, itemId) => this.relay.pending(projectId, itemId)
       });
@@ -886,7 +892,9 @@ export class CodeLink extends Service implements CodeLinkReader {
       // A thread on a ticket is one Start opened.
       ctx.agent.threadOrigins((_projectId, threads) => threads.filter((th) => th.itemId).map((th) => [th.id, this.words()("origin")] as [string, string]));
       // One process on a conversation's session at a time: while its CLI runs in a terminal, nothing starts here.
-      ctx.on("agent/before-send", (thread) => this.handoff.refuseSend(thread));
+      ctx.on("agent/before-send", (thread, asked) => this.handoff.refuseSend(thread)
+        // Every turn begins here, whatever brought a guest's words to it.
+        ?? (asked?.guest ? this.starter.holdForGuest(thread) : undefined));
       ctx.on("agent/run-boundary", async (run, thread, phase, cwd) => {
         if (!thread.itemId) return;
         const moved = phase === "before" ? await this.changesReader.startRun(thread.projectId, thread.itemId, run.id, run.engine, cwd) : await this.changesReader.endRun(thread.projectId, run.id);
@@ -947,7 +955,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       ctx.ipc.handle("codeLink.setRepoPolicy", (projectId, repoId, patch) => ctx.codeLink.setRepoPolicy(projectId, repoId, patch));
       ctx.ipc.handle("codeLink.mergeChecks", (projectId, repoId) => ctx.codeLink.mergeChecks(projectId, repoId));
       ctx.ipc.handle("codeLink.allowMerge", (projectId, repoId, engineId) => ctx.codeLink.allowMerge(projectId, repoId, engineId));
-      ctx.ipc.handle("codeLink.start", (projectId, itemId, opts) => ctx.codeLink.start(projectId, itemId, opts));
+      ctx.ipc.handle("codeLink.start", (projectId, itemId, opts) => ctx.codeLink.start(projectId, itemId, { ...opts, asked: true }));
       ctx.ipc.handle("codeLink.sessions", (projectId, itemId) => ctx.codeLink.sessionsOf(projectId, itemId));
       ctx.ipc.handle("codeLink.recentSessions", (projectId) => ctx.codeLink.recentSessions(projectId));
       ctx.ipc.handle("codeLink.sessionCells", (projectId) => ctx.codeLink.sessionCells(projectId));
@@ -955,8 +963,8 @@ export class CodeLink extends Service implements CodeLinkReader {
       ctx.ipc.handle("codeLink.mergeLocal", (projectId, itemId) => ctx.codeLink.mergeLocal(projectId, itemId));
       ctx.ipc.handle("codeLink.prChecks", (projectId, itemId) => ctx.codeLink.openPrChecks(projectId, itemId));
       ctx.ipc.handle("codeLink.merge", (projectId, itemId) => ctx.codeLink.land(projectId, itemId));
-      ctx.ipc.handle("codeLink.startTickets", (projectId, request) => ctx.codeLink.startTickets(projectId, request));
-      ctx.ipc.handle("codeLink.resolveMerge", (projectId, itemId, requestedBy) => ctx.codeLink.resolveMerge(projectId, itemId, requestedBy));
+      ctx.ipc.handle("codeLink.startTickets", (projectId, request) => ctx.codeLink.startTickets(projectId, { ...request, asked: true }));
+      ctx.ipc.handle("codeLink.resolveMerge", (projectId, itemId, requestedBy) => ctx.codeLink.resolveMerge(projectId, itemId, requestedBy, {}, { asked: true }));
       ctx.ipc.handle("codeLink.worktree", (projectId, itemId) => ctx.codeLink.worktreeOf(projectId, itemId));
       ctx.ipc.handle("codeLink.worktrees", (projectId) => ctx.codeLink.worktreesOf(projectId));
       ctx.ipc.handle("codeLink.leftBranches", (projectId) => ctx.codeLink.leftBranchesOf(projectId));
@@ -1609,8 +1617,14 @@ export class CodeLink extends Service implements CodeLinkReader {
       if (!result.continued) contract(this.home, "analytics")?.activate("code.link", "start");
       // What a role chose is the project's way, not this person's habit on this machine: it is not remembered as theirs.
       const byRole = rest.role ? this.home.get("roles")?.get(projectId, rest.role) : null;
-      if (!byRole || (!byRole.engines.length && !byRole.permission)) {
-        this.defaults.write({ mode: rest.mode, engine: result.engine, options: rest.options, permissionMode: rest.permissionMode, playbook: rest.playbook });
+      // Only a pick is a habit: not what a guest asked for or a ticket's own work going on, nor, over an earlier pick, a start that names nothing.
+      const picked = !rest.guest && !rest.keep && rest.remember !== false && !!(rest.engine || rest.options || rest.permissionMode || rest.playbook || !this.defaults.read());
+      if (picked && (!byRole || (!byRole.engines.length && !byRole.permission))) {
+        // A terminal's agent takes no mode from here, so a start there says nothing about the one picked before.
+        const before = rest.mode === "terminal" ? this.defaults.read() : null;
+        const permissionMode = rest.permissionMode ?? (before?.engine === result.engine ? before.permissionMode : undefined);
+        const heldMode = permissionMode ? undefined : before?.permissionMode ?? before?.heldMode;
+        this.defaults.write({ mode: rest.mode, engine: result.engine, options: rest.options, permissionMode, heldMode, playbook: rest.playbook });
         // A start from a conversation, MCP or another window: every open Start button names the new choice at once.
         this.home.emit("codeLink/start-defaults");
         this.home.get("ipc")?.send("codeLink.startDefaultsChanged");
@@ -1621,6 +1635,11 @@ export class CodeLink extends Service implements CodeLinkReader {
       this.followOnStore.add({ projectId, itemId: then, afterItemId: itemId, options: { mode: rest.mode, engine: result.engine, options: rest.options, permissionMode: rest.permissionMode, playbook: rest.playbook }, at: Date.now() });
     }
     return result;
+  }
+
+  /** What a guest's start on this ticket would run with, for a card to show first. */
+  guestChoice(projectId: string, itemId: string): Promise<GuestChoice> {
+    return this.starter.guestChoice(projectId, itemId);
   }
 
   /** A coding agent started on the person's words with no ticket, in the project's repository folder (else the home folder). */
@@ -1728,7 +1747,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const item = this.ctx.items.get(followOn.projectId, followOn.itemId);
     if (!item || item.status === "done" || item.status === "cancelled") return;
     try {
-      const result = await this.start(followOn.projectId, followOn.itemId, followOn.options);
+      const result = await this.start(followOn.projectId, followOn.itemId, { ...followOn.options, remember: false });
       if (!result.ok) {
         this.ctx.logger.warn(`${item.key} did not start after ${landed.key} landed: ${result.message}`);
         return;
@@ -2274,7 +2293,7 @@ export class CodeLink extends Service implements CodeLinkReader {
    * The person said to merge: a card's button, a merge asked for up front, or merge_ticket. A conflict goes back to the
    * ticket's session by itself, and the merge follows its hand-over; what Tomrade cannot settle waits on the person.
    */
-  async land(projectId: string, itemId: string, opts: Pick<MergeOptions, "handedOver" | "head"> = {}): Promise<MergeLocalResult & { resolving?: boolean }> {
+  async land(projectId: string, itemId: string, opts: Pick<MergeOptions, "handedOver" | "head"> & { guest?: boolean } = {}): Promise<MergeLocalResult & { resolving?: boolean }> {
     clearTimeout(this.asked.get(itemId)?.timer);
     this.asked.delete(itemId);
     this.dropMergeWait(projectId, itemId);
@@ -2288,7 +2307,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       this.reportMerge(projectId, item, "merged", result.message);
       return result;
     }
-    if (result.cause === "conflict" && (await this.resolveByItself(projectId, item))) return { ...result, resolving: true };
+    if (result.cause === "conflict" && (await this.resolveByItself(projectId, item, opts.guest))) return { ...result, resolving: true };
     this.leaveMerge(projectId, item, result.message, result.cause);
     return result;
   }
@@ -2383,12 +2402,12 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /** Sends the conflict back to the ticket's session, merging once it hands over, unless it has been sent back enough. */
-  private async resolveByItself(projectId: string, item: Item): Promise<boolean> {
+  private async resolveByItself(projectId: string, item: Item, guest?: boolean): Promise<boolean> {
     const tries = this.autoResolved.get(item.id) ?? 0;
     if (tries >= AUTO_RESOLVES) return false;
     this.autoResolved.set(item.id, tries + 1);
     const requestedBy = this.mergeThreadsOf(projectId, item.id)?.threadIds[0] ?? null;
-    const entry = await this.resolveMerge(projectId, item.id, requestedBy, {}, { autoMerge: true }).catch((err: unknown) => {
+    const entry = await this.resolveMerge(projectId, item.id, requestedBy, {}, { autoMerge: true, guest }).catch((err: unknown) => {
       this.ctx.logger.warn(`could not send ${item.key} back for its conflict: ${errorMessage(err)}`);
       return null;
     });
@@ -2543,7 +2562,7 @@ export class CodeLink extends Service implements CodeLinkReader {
    * the merge wish the session had, so a merge the person asked for up front still happens by itself.
    * `how` says how it runs, for a caller whose tickets do not run in the background: a terminal agent goes on in its pane.
    */
-  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean; late?: StartOptions["late"] } = {}): Promise<StartBatchEntry> {
+  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean; guest?: boolean; asked?: boolean; late?: StartOptions["late"] } = {}): Promise<StartBatchEntry> {
     const item = this.ctx.items.get(projectId, itemId);
     if (!item) throw new Error(`unknown item ${itemId}`);
     const link = primaryOf(this.currentLinks(projectId, itemId).filter((l) => l.branch));
@@ -2562,7 +2581,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const talked = this.mergeThreadsOf(projectId, itemId);
     const resolving = talked && this.mergeCard(projectId, item, "resolving");
     if (talked && resolving) this.placeMergeCard(projectId, item, talked, resolving, true);
-    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
+    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(Object.keys(how).length ? { remember: false as const } : { keep: true }), ...(opts.guest ? { guest: true } : {}), ...(opts.asked ? { asked: true } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
     if (!entry!.ok) {
       const refused = talked && this.mergeCard(projectId, item, "refused", entry!.message ?? `${item.key} could not be started`, "refused");
       if (talked && refused) this.placeMergeCard(projectId, item, talked, refused, true);
@@ -2620,6 +2639,10 @@ export class CodeLink extends Service implements CodeLinkReader {
       ...(request.task?.trim() ? { message: request.task.trim() } : {}),
       ...(request.autoMerge ? { autoMerge: true } : {}),
       ...(request.requestedBy ? { requestedBy: request.requestedBy } : {}),
+      ...(request.keep ? { keep: true } : {}),
+      ...(request.guest ? { guest: true } : {}),
+      ...(request.asked ? { asked: true } : {}),
+      ...(request.remember === false ? { remember: false } : {}),
       ...(late ? { late } : {})
     };
     try {
