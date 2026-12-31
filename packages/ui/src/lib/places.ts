@@ -12,9 +12,9 @@ export type PlaceKind = "data" | "code" | "files";
 /**
  * One vocabulary for all three. `unset`: nobody decided about a remote yet; `local`: the person decided against one;
  * `carried`: it lies in the person's own code repository, whose git is theirs; `reachable`: a code remote that answers,
- * which says nothing of being in step; `away`: not on this machine; `none`: the project has no code.
+ * which says nothing of being in step; `held`: files wait for the person's decision; `away`: not on this machine; `none`: the project has no code.
  */
-export type PlaceState = "unknown" | "synced" | "waiting" | "unset" | "local" | "carried" | "reachable" | "unchecked" | "none" | "offline" | "conflicted" | "failed" | "away";
+export type PlaceState = "unknown" | "synced" | "waiting" | "unset" | "local" | "carried" | "reachable" | "unchecked" | "none" | "offline" | "conflicted" | "held" | "failed" | "away";
 
 export interface Place {
   kind: PlaceKind;
@@ -22,7 +22,7 @@ export interface Place {
 }
 
 /** What a person has to do something about. Being offline mends itself, so it is shown and not counted. */
-const NEEDS: ReadonlySet<PlaceState> = new Set(["unset", "conflicted", "failed", "away"]);
+const NEEDS: ReadonlySet<PlaceState> = new Set(["unset", "conflicted", "held", "failed", "away"]);
 const needsPerson = (place: Place): boolean => NEEDS.has(place.state);
 export const countNeeds = (places: Place[]): number => places.filter(needsPerson).length;
 
@@ -37,6 +37,7 @@ export function dataPlace(info: StorageInfo | undefined, state: StorageStatus["s
   if (info.git === "shared") return at("carried");
   if (!info.remote) return at(info.localOnly.includes("data") ? "local" : "unset");
   if (state === "offline") return at("offline");
+  if (info.heldBack.asked.length) return at("held");
   return at(state === "ahead" || state === "behind" || state === "syncing" ? "waiting" : "synced");
 }
 
@@ -83,6 +84,7 @@ export const PLACE_LOOK: Record<PlaceState, { icon: "i-check" | "i-ring" | "i-mo
   none: { icon: null, tone: "quiet", label: "places.stateNone" },
   offline: { icon: "i-warn", tone: "quiet", label: "places.stateOffline" },
   conflicted: { icon: "i-warn", tone: "bad", label: "places.stateConflicted" },
+  held: { icon: "i-ring", tone: "open", label: "places.stateHeld" },
   failed: { icon: "i-warn", tone: "bad", label: "places.stateFailed" },
   away: { icon: "i-warn", tone: "bad", label: "places.stateAway" }
 };

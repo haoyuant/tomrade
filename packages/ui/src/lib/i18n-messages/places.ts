@@ -33,6 +33,7 @@ export const places = {
     stateNone: "This project has no code",
     stateOffline: "Cannot reach it right now",
     stateConflicted: "Changed on both sides",
+    stateHeld: "Files wait for your decision",
     stateFailed: "Not syncing",
     stateAway: "Not on this computer",
 
@@ -137,6 +138,7 @@ export const places = {
     stateNone: "这个项目没有代码",
     stateOffline: "现在连不上",
     stateConflicted: "两边都有改动",
+    stateHeld: "有文件等你决定",
     stateFailed: "同步不了",
     stateAway: "这台电脑上没有",
 

@@ -28,6 +28,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "A file in this folder has a git conflict that is not settled, so Tomrade takes nothing from the remote for now. Settle it and git add the file, then choose Sync now.",
     gitTooOld:
       "Taking in what others changed needs git 2.38 or newer, and this computer has an older one. Your own changes are kept here. Update git, then choose Sync now.",
+    heldBack:
+      "Git left these files on this computer out until the ignore rules, or a repository in the folder, changed: {{files}}. Tomrade commits everything but these; decide about them in the project's settings.",
     noRepository:
       "There is no git repository in this folder any more, so nothing is committed or pushed. Forget the remote under Remote, then set it again, or choose this folder again to go on without one.",
     providerOff:
@@ -74,6 +76,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "这个文件夹里有文件的 git 冲突还没解决，所以 Tomrade 暂时不会读取远端的任何内容。请解决冲突并对该文件执行 git add，然后点“立即同步”。",
     gitTooOld:
       "合并其他人的改动需要 git 2.38 或更新的版本，而这台电脑上的版本较旧。你自己的改动仍保存在这里。请更新 git，然后点“立即同步”。",
+    heldBack:
+      "忽略规则或文件夹里的某个仓库变了，这台电脑上的这些文件原本不会被 git 提交，现在会了：{{files}}。Tomrade 照常提交其他内容，但不提交它们；请到项目设置里决定怎么处理。",
     noRepository:
       "这个文件夹里已经没有 git 仓库了，所以不会提交也不会推送。请在“远端”处先忘记远端，再重新设置；不需要远端的话，请重新选择这个文件夹。",
     providerOff:

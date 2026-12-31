@@ -20,6 +20,8 @@ declare module "@tomradex/ipc" {
     "storage.setFolder": (projectId: string, dir: string) => StorageInfo;
     /** The person says the repository in the project's folder is the project's own, to be committed and pushed whole. */
     "storage.claim": (projectId: string) => StorageInfo;
+    /** The person's word on files held back (`StorageInfo.heldBack`): commit them, keep them on this computer, or ask again. */
+    "storage.settleHeld": (projectId: string, paths: string[], to: "commit" | "keep" | "ask") => StorageInfo;
     "storage.setAutoCommit": (projectId: string, on: boolean) => StorageInfo;
     /** Keep the project's data or its files on this machine only, by choice; false takes the choice back. */
     "storage.setLocalOnly": (projectId: string, what: LocalOnly, on: boolean) => StorageInfo;

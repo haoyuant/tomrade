@@ -13,6 +13,7 @@ import {
   useSetExports,
   useSetFolder,
   useSetLocalOnly,
+  useSettleHeld,
   useStorageConnection,
   useStorageInfo,
   useStorageProviders,
@@ -176,6 +177,7 @@ export function StorageBlock({ projectId, choosing }: { projectId: string; choos
             })}
         </p>
         {info.data?.claimable && <ClaimRepository projectId={projectId} disabled={busy} />}
+        {info.data && <HeldFiles projectId={projectId} held={info.data.heldBack} disabled={busy} />}
       </PlaceSide>
 
       {dir && (
@@ -299,6 +301,58 @@ function ClaimRepository({ projectId, disabled }: { projectId: string; disabled:
         </button>
       </div>
     </div>
+  );
+}
+
+/** What someone else's change to a `.gitignore` would have put into the next commit. Nothing is ticked to begin with: a commit cannot be taken back from those who read it. */
+function HeldFiles({ projectId, held: { asked, kept }, disabled }: { projectId: string; held: StorageInfo["heldBack"]; disabled: boolean }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const settle = useSettleHeld(projectId);
+  const [picked, setPicked] = useState<string[]>([]);
+  const paths = asked.map((h) => h.path);
+  const ticked = paths.filter((p) => picked.includes(p));
+  const busy = disabled || settle.isPending;
+  const say = (about: string[], to: "commit" | "keep" | "ask") =>
+    settle.mutate({ paths: about, to }, { onSuccess: () => setPicked((now) => now.filter((p) => !about.includes(p))), onError: (error) => toast({ body: message(error) }) });
+  return (
+    <>
+      {asked.length > 0 && (
+        <div className="stack-2 stg-held" style={{ marginTop: "var(--space-3)" }}>
+          <strong>{t("storageBlock.heldTitle")}</strong>
+          <p className="meta-txt dense">{t("storageBlock.heldWhy")}</p>
+          <div style={{ maxHeight: 220, overflowY: "auto" }}>
+            {asked.map(({ path: p, count, some }) => (
+              <label key={p} className="cfg-row stg-held-file" style={{ cursor: busy ? "default" : "pointer" }}>
+                <input type="checkbox" checked={ticked.includes(p)} disabled={busy} onChange={(e) => setPicked(e.target.checked ? [...ticked, p] : ticked.filter((q) => q !== p))} />
+                <span className="cfg-name num place-path" title={p}>
+                  {p}
+                </span>
+                {some[0] !== p && <span className="meta-txt num place-path">{`${some.map((f) => f.slice(p.replace(/\/$/, "").length + 1)).join(", ")}${count > some.length ? ` … (${count})` : ""}`}</span>}
+              </label>
+            ))}
+          </div>
+          <div className="row" style={{ gap: "var(--space-2)", flexWrap: "wrap" }}>
+            <button type="button" className="btn btn-secondary stg-held-keep" disabled={busy || ticked.length === asked.length} onClick={() => say(paths.filter((p) => !ticked.includes(p)), "keep")}>
+              {t(ticked.length ? "storageBlock.heldKeepRest" : "storageBlock.heldKeepAll")}
+            </button>
+            <button type="button" className="btn btn-ghost stg-held-commit" disabled={busy || !ticked.length} onClick={() => say(ticked, "commit")}>
+              {t("storageBlock.heldCommit")}
+            </button>
+          </div>
+        </div>
+      )}
+      {kept.length > 0 && (
+        <div className="cfg-row stg-kept">
+          <span className="cfg-name meta-txt" title={kept.map((h) => h.path).join("\n")}>
+            {t("storageBlock.heldKept", { files: kept.length > 3 ? `${kept.slice(0, 3).map((h) => h.path).join(", ")} … (${kept.length})` : kept.map((h) => h.path).join(", ") })}
+          </span>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => say(kept.map((h) => h.path), "ask")}>
+            {t("storageBlock.heldAsk")}
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

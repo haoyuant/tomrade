@@ -3,8 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
-import { land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
+import { declaredIn, heldBack, hold, looseButHeld, noted, settleHeld, type Held } from "./held.js";
+import { LITTER, land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
 export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, type Landing } from "./landing.js";
+export type { Held, HeldEntry } from "./held.js";
 
 export interface ExecGitOptions {
   cwd?: string;
@@ -409,16 +411,59 @@ export class GitFolder {
 
   /** git refuses to add anything while a repository without a commit lies in the folder; such a one is left out, as those with commits are. */
   private async stage(subtree?: string): Promise<void> {
+    await noted(this.git, this.dir);
+    const may = await looseButHeld(this.git, this.dir, subtree ? [subtree] : []);
+    if (may) return this.stageButHeld(may, subtree);
     const all = subtree ? ["add", "-A", "--", subtree] : ["add", "-A"];
     if ((await this.git(all, { cwd: this.dir, ok: true })).code === 0) return;
     const loose = (await this.git(["ls-files", "-o", "--exclude-standard", "-z", "--", subtree ?? "."], { cwd: this.dir })).stdout.split("\0");
     const empty: string[] = [];
-    for (const p of loose) {
-      const at = path.join(this.dir, p);
-      if (p.endsWith("/") && (await isWorktreeRoot(this.git, at)) && (await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: at, ok: true })).code !== 0) empty.push(p);
-    }
+    for (const p of loose) if (p.endsWith("/") && !(await this.committedIn(path.join(this.dir, p)))) empty.push(p);
     // With none left out it fails again, in git's own words.
     await this.git(!empty.length ? all : [...all, ...(subtree ? [] : ["--", ":(top)"]), ...empty.map((p) => `:(top,exclude,literal)${p.replace(/\/$/, "")}`)], { cwd: this.dir });
+  }
+
+  /**
+   * The same but for what is held back: what is tracked, and then file by file what may go. Told to leave paths out, git
+   * would refuse to add anything once one of them is ignored again, or lies behind a link or in a repository's entry.
+   */
+  private async stageButHeld({ top, files }: { top: string; files: string[] }, subtree?: string): Promise<void> {
+    const within = subtree ?? ":(top)";
+    if ((await this.git(["ls-files", "-z", "--", within], { cwd: this.dir, maxBuffer: 512 * 1024 * 1024 })).stdout) await this.git(["add", "-u", "--", within], { cwd: this.dir });
+    const go: string[] = [];
+    for (const p of files) if (!p.endsWith("/")) go.push(p);
+      else if (await this.committedIn(path.join(top, p))) go.push(p.slice(0, -1));
+    if (!go.length) return;
+    const spelled = await this.asSpelled(top);
+    // One that is gone by now is no error to it.
+    await this.git(["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], { cwd: top, stdin: go.map((p) => `${spelled(p)}\0`).join("") });
+  }
+
+  /** On a disk that ignores case, a path with its folders as the index has them, as `add` spells it: else one folder would become two for everyone else. */
+  private async asSpelled(top: string): Promise<(rel: string) => string> {
+    if ((await this.git(["config", "--type=bool", "--get", "core.ignorecase"], { cwd: top, ok: true })).stdout.trim() !== "true") return (rel) => rel;
+    const folders = new Map<string, string>();
+    for (const p of (await this.git(["ls-files", "-z"], { cwd: top, maxBuffer: 512 * 1024 * 1024 })).stdout.split("\0"))
+      for (let end = p.lastIndexOf("/"); end > 0; end = p.lastIndexOf("/", end - 1)) {
+        const folder = p.slice(0, end);
+        if (folders.has(folder.toLowerCase())) break;
+        folders.set(folder.toLowerCase(), folder);
+      }
+    return (rel) => {
+      for (let end = rel.lastIndexOf("/"); end > 0; end = rel.lastIndexOf("/", end - 1)) {
+        const folder = folders.get(rel.slice(0, end).toLowerCase());
+        if (!folder) continue;
+        // Said to ignore case, and does not: no such file by that name.
+        const spelled = folder + rel.slice(end);
+        return fs.lstatSync(path.join(top, spelled), { throwIfNoEntry: false }) ? spelled : rel;
+      }
+      return rel;
+    };
+  }
+
+  /** Whether a folder is a repository with a commit, as git wants one it adds. */
+  private async committedIn(at: string): Promise<boolean> {
+    return !(await isWorktreeRoot(this.git, at)) || (await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: at, ok: true })).code === 0;
   }
 
   private async staged(subtree?: string): Promise<boolean> {
@@ -440,10 +485,18 @@ export class GitFolder {
     const staged = await this.git(["ls-files", "-s", "-z"], { cwd: this.dir });
     const pointers = staged.stdout.split("\0").filter((line) => line.startsWith("160000 ")).map((line) => line.slice(line.indexOf("\t") + 1));
     if (!pointers.length) return;
-    const modules = await this.git(["config", "-z", "-f", ".gitmodules", "--get-regexp", "\\.path$"], { cwd: this.dir, ok: true });
-    const declared = new Set(modules.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(entry.indexOf("\n") + 1)));
+    const declared = await declaredIn(this.git, this.dir);
     const strays = pointers.filter((p) => !declared.has(p));
-    if (strays.length) await this.git(["update-index", "--force-remove", "--", ...strays], { cwd: this.dir });
+    if (!strays.length) return;
+    // No repository there, only files that no commit took while the entry stood.
+    const bare = strays.filter((p) => {
+      const at = path.join(this.dir, p);
+      if (!fs.lstatSync(at, { throwIfNoEntry: false })?.isDirectory()) return false;
+      const inIt = fs.readdirSync(at).filter((name) => !LITTER.has(name.toLowerCase()));
+      return inIt.length > 0 && !inIt.includes(".git");
+    });
+    if (bare.length) await hold(this.git, this.dir, bare.map((p) => `${p}/`));
+    await this.git(["update-index", "--force-remove", "--", ...strays], { cwd: this.dir });
   }
 
   /**
@@ -491,6 +544,15 @@ export class GitFolder {
   /** Throws while a merge, a rebase or a conflict that is not Tomrade's own is not finished here. */
   refuseUnderWay(): Promise<void> {
     return refuseUnderWay(this.git, this.dir);
+  }
+
+  /** What a commit from the remote made no longer ignored here, and no commit takes unless the person says so. */
+  heldBack(): Promise<Held> {
+    return heldBack(this.git, this.dir);
+  }
+
+  settleHeld(paths: string[], to: "commit" | "keep" | "ask"): Promise<void> {
+    return settleHeld(this.git, this.dir, paths, to);
   }
 
   /** What it would do here to go on to a commit that has all of ours (`forward`), or to merge one. Throws where that would cost something only this computer has. */
@@ -615,7 +677,8 @@ export class GitFolder {
       for (const p of paths) if (!(p.indexOf("/") === p.length - 1 && fs.existsSync(path.join(this.dir, p, ".git")) && (await isWorktreeRoot(this.git, path.join(this.dir, p))))) found.push(p);
     };
     if (top && sameFolder(top, this.dir)) {
-      await loose(listed((await this.git(untracked, { cwd: this.dir })).stdout));
+      const may = await looseButHeld(this.git, this.dir, outside.slice(1));
+      await loose(may ? may.files : listed((await this.git(untracked, { cwd: this.dir })).stdout));
       found.push(...listed((await this.git(["ls-files", "-c", "-z", ...outside], { cwd: this.dir })).stdout));
       const tips = await this.tips();
       if (tips.length) found.push(...listed((await this.git([...WHOLE_LOG, "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, ...outside], { cwd: this.dir })).stdout));
