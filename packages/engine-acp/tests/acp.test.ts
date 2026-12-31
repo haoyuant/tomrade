@@ -94,6 +94,20 @@ describe("an ACP agent as an engine", () => {
     return { io, blocks, deltas, progress };
   };
 
+  it("tells which subagents a turn waits for, and of none once it is over, also when one is left working or the turn is stopped", async () => {
+    const engine = createAcpEngine(ctx, spec());
+    const turn = async (text: string, stop?: AbortController) => {
+      const told: string[][] = [];
+      const { io } = turnIO();
+      const result = await engine.turn(turnInput({ input: { kind: "text", text } }), { ...io, ...(stop ? { signal: stop.signal } : {}), tasks: (tasks) => { told.push(tasks.map((task) => `${task.kind}:${task.title}`)); if (tasks.length) stop?.abort(); } });
+      return { stop: result.stop, told };
+    };
+    expect(await turn("SUBAGENTS")).toEqual({ stop: "end", told: [["agent:Review the code"], []] });
+    expect(await turn("SUBAGENTS LEFT")).toEqual({ stop: "end", told: [["agent:Review the code"], []] });
+    expect(await turn("hello")).toMatchObject({ told: [] });
+    expect(await turn("SUBAGENTS HANG", new AbortController())).toEqual({ stop: "cancelled", told: [["agent:Review the code"], []] });
+  });
+
   describe("the model list before the first turn", () => {
     const until = async (cond: () => boolean) => { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > 10_000) throw new Error("timed out"); await new Promise((r) => setTimeout(r, 20)); } };
     const LISTED = [{ value: '["fake","small"]', label: "small" }, { value: '["fake","large"]', label: "Large · x2 credits" }];

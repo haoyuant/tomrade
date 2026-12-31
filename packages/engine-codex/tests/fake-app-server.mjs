@@ -23,6 +23,14 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
       send({ method: 'item/started', params: { threadId: 'fake-session', turnId: id, item: { type: 'userMessage', id: 'prompt-'+id, clientId: null, content: m.params.input } } });
       continue;
     }
+    if (m.params.input[0].text.includes('SUBAGENTS')) {
+      const item = (threadId, value, method = 'item/started') => send({ method, params: { threadId, turnId: id, item: value } });
+      const call = (tool, agentsStates, prompt = null) => item('fake-session', { type: 'collabAgentToolCall', id: tool+id, tool, status: 'completed', senderThreadId: 'fake-session', receiverThreadIds: Object.keys(agentsStates), prompt, agentsStates }, 'item/completed');
+      call('spawnAgent', { a: { status: 'running', message: null } }, 'Review the code');
+      item('a', { type: 'commandExecution', id: 'a1', command: 'npm test', status: 'inProgress' });
+      if (m.params.input[0].text.includes('HANG')) continue;
+      if (!m.params.input[0].text.includes('LEFT')) call('wait', { a: { status: 'completed', message: 'ok' } });
+    }
     if (m.params.input[0].text.includes('WAIT_FOREVER')) {
       send({ method: 'item/started', params: { threadId: 'fake-session', turnId: id, item: { type: 'commandExecution', id: 'waiting-'+id, command: 'npm test', status: 'inProgress' } } });
       for (const delta of ['partial\n', 'output\n']) send({ method: 'item/commandExecution/outputDelta', params: { threadId: 'fake-session', turnId: id, itemId: 'waiting-'+id, delta } });

@@ -136,3 +136,31 @@ it("steers a running turn with turn/steer and records the message where Codex ad
   } finally { await ctx.fiber.dispose(); await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 }); }
 }, 30_000);
 
+it("tells which subagents a turn has at work, and of none once it is over, also when one is left working or the turn is stopped", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-codex-subagents-"));
+  const bin = fakeProgram(path.join(dir, "codex"), `#!/bin/sh\nexec '${process.execPath}' '${path.resolve("packages/engine-codex/tests/fake-app-server.mjs")}'\n`);
+  const ctx = new Context();
+  await ctx.plugin(Tools); await ctx.plugin(Mcp, { port: 0 });
+  const engine = createCodexEngine(ctx);
+  const told: string[][] = [];
+  const turn = (text: string, signal = new AbortController().signal, heard?: () => void) => {
+    told.length = 0;
+    return engine.turn({ threadId: "thread", projectId: "project", purpose: "backlog", cwd: dir, input: { kind: "text", text }, messages: [], cards: [], brief: null, pending: null, options: { command: bin } }, {
+      emit() {}, delta() {}, progress() {}, signal, tasks: (tasks) => { told.push(tasks.map((task) => `${task.kind}:${task.title}${task.doing ? ` (${task.doing})` : ""}`)); if (told.length === 2) heard?.(); },
+      tools: { describe: () => [], execute: async () => ({}) }, llm: null, playbooks: { index: () => [], open: () => null }, workflows: { list: () => [] },
+      run: { id: "run", threadId: "thread", projectId: "project", author: "ai:codex", ledger: { all: () => [], find: () => undefined }, waivers: new Set(), scratch: new Map() }
+    });
+  };
+  const working = [["agent:Review the code"], [expect.stringMatching(/^agent:Review the code \(.*npm test.*\)$/)]];
+  try {
+    expect((await turn("SUBAGENTS")).stop).toBe("end");
+    expect(told).toEqual([...working, []]);
+    expect((await turn("SUBAGENTS LEFT")).stop).toBe("end");
+    expect(told).toEqual([...working, []]);
+    expect((await turn("hello")).stop).toBe("end");
+    expect(told).toEqual([]);
+    const stop = new AbortController();
+    expect((await turn("SUBAGENTS HANG", stop.signal, () => stop.abort())).stop).toBe("cancelled");
+    expect(told).toEqual([...working, []]);
+  } finally { await ctx.fiber.dispose(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
+});

@@ -7,6 +7,7 @@ import type {} from "@tomradex/mcp";
 import { isTomradeTool, policyOf, wrappedTool, type AcpAgent, type AcpOptions, type Catalog, type Policy, type RequestUsage } from "./agent.js";
 import { advertised, choicesOf, optionOf, type Setting } from "./catalog.js";
 import { acpConnection, AUTH_REQUIRED } from "./connection.js";
+import { Subagents } from "./subagents.js";
 import { ACP_WORDS } from "./words.js";
 
 type Json = Record<string, any>;
@@ -283,6 +284,8 @@ export class AcpRuntime implements Runtime {
     this.io = io; this.policy = policyOf(input, this.agent); this.calls = new Map(); this.refused = []; this.refusedCalls = new Set();
     let prompted = false;
     let abortTimer: NodeJS.Timeout | undefined;
+    // the ones this turn waits for
+    let subagents: Subagents | undefined;
 
     let text = "";
     let messageId: string | undefined;
@@ -322,7 +325,7 @@ export class AcpRuntime implements Runtime {
       explain: (error) => this.explain(error),
       stderr: () => this.conn?.stderrTail,
       thrown: () => { flush(); this.close(); },
-      cleanup: () => { clearTimeout(abortTimer); this.listener = undefined; this.io = undefined; }
+      cleanup: () => { clearTimeout(abortTimer); this.listener = undefined; this.io = undefined; if (subagents?.clear()) io.tasks?.([]); }
     }, async (turn) => {
       // Messages sent into this turn, until the agent reads them (TOM-111). CodeBuddy says so with a
       // user_message_chunk carrying the id it was given. Hermes only says it queued one; it reads it
@@ -402,6 +405,7 @@ export class AcpRuntime implements Runtime {
       };
 
       this.listener = (update) => {
+        if (subagents?.read(update)) io.tasks?.(subagents.list());
         switch (update.sessionUpdate) {
           case "user_message_chunk": {
             const id = update.messageId ?? update._meta?.["codebuddy.ai/messageId"];
@@ -460,6 +464,7 @@ export class AcpRuntime implements Runtime {
       // Known once it is open. `/steer` is a line of text; `session/steer` takes the blocks a prompt does.
       if (this.agent.steer === "method" && this.seesImages()) io.steersMedia?.();
       const blocks = this.prompt(input, io);
+      subagents = new Subagents((id) => this.nameOf(id));
       prompted = true;
       const prompting = this.conn!.request("session/prompt", { sessionId: this.session, prompt: blocks }, 0);
       if (this.agent.steer) io.steerTo?.(forward);
