@@ -32,9 +32,9 @@ class FakeCode extends Service {
   started: { projectId: string; itemId: string }[] = [];
   summary(_projectId: string, itemId: string) { return { links: [], session: this.sessions.has(itemId) ? { state: "working", blocked: null } : null, proposals: [] }; }
   resolve() { return { state: "accepted" }; }
-  /** The conversation a ticket is already worked in, by ticket id. */
-  own = new Map<string, string>();
-  ticketThread(projectId: string, itemId: string) { const id = this.own.get(itemId); return id ? this.ctx.agent.store.thread(projectId, id) : null; }
+  /** What a start by someone who may not choose runs with. */
+  asIs: { own: boolean; engine?: string; options?: Record<string, unknown>; permissionMode?: string } = { own: false, engine: "test", options: { model: "deep" }, permissionMode: "auto" };
+  asIsChoice() { return this.asIs; }
   startDefaults() { return { mode: "run", engine: "test", options: { model: "deep" }, permissionMode: "auto" }; }
   async start(projectId: string, itemId: string, opts: StartOpts) {
     this.starts.push(opts);
@@ -529,11 +529,17 @@ describe("starting a ticket from IM", () => {
     w.ctx.settings.set(before);
     await w.receive(act("late", select(card.content.elements, "Agent")!.token, "test", { group: true }));
     await w.said(refusedEngine);
-    pair(w);
+    // Start itself then runs as anyone's does: what the card carries no longer counts.
     await w.receive(act("go", card.content.actions![0].token, undefined, { group: true }));
     await expect.poll(() => w.code.starts.length).toBe(1);
-    expect(w.code.starts[0]).toMatchObject({ engine: "loose" });
-    expect(w.code.starts[0].asIs).toBeUndefined();
+    expect(w.code.starts[0].asIs).toBe(true);
+    pair(w);
+    await w.receive(say("again", `/start ${w.item.key} engine=loose`, { group: true }));
+    await expect.poll(() => w.delivered.filter(d => /Agent: Loose/.test(d.content.text) && d.content.actions?.length).length).toBeGreaterThan(1);
+    await w.receive(act("go-again", w.delivered.filter(d => /Agent: Loose/.test(d.content.text) && d.content.actions?.length).at(-1)!.content.actions![0].token, undefined, { group: true }));
+    await expect.poll(() => w.code.starts.length).toBe(2);
+    expect(w.code.starts[1]).toMatchObject({ engine: "loose" });
+    expect(w.code.starts[1].asIs).toBeUndefined();
   });
 
   it("in a group without selects, names the assistant among what can be changed only to someone paired", async () => {
@@ -560,9 +566,7 @@ describe("starting a ticket from IM", () => {
   it("in a group, shows someone unpaired the assistant and mode the ticket's conversation already has", async () => {
     const w = await boot();
     looser(w);
-    const thread = w.ctx.agent.newThread(w.project.id, "loose", null, { surface: "assistant", itemId: w.item.id, title: "Own" });
-    w.ctx.agent.setPermissionMode(w.project.id, thread.id, "strict");
-    w.code.own.set(w.item.id, thread.id);
+    w.code.asIs = { own: true, engine: "loose", permissionMode: "strict" };
     await w.receive(say("hi", "hello", { group: true }));
     await w.said(/^re:hello$/);
     await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));
@@ -571,6 +575,30 @@ describe("starting a ticket from IM", () => {
     pair(w);
     await w.receive(say("paired", `/start ${w.item.key}`, { group: true }));
     await w.said(/Agent: Test\n/);
+  });
+
+  it("in a group, sends a model put back to its default for a conversation's own settings", async () => {
+    const w = await boot();
+    w.code.asIs = { own: true, engine: "test", options: { model: "deep" }, permissionMode: "ask" };
+    await w.receive(say("hi", "hello", { group: true }));
+    await w.said(/^re:hello$/);
+    await w.receive(say("bare", `/start ${w.item.key} model=default`, { group: true }));
+    const card = await w.said(/Everyone in this group will see/);
+    expect(card.content.text).toMatch(/Model: Default/i);
+    await w.receive(act("go", card.content.actions![0].token, undefined, { group: true }));
+    await expect.poll(() => w.code.starts.length).toBe(1);
+    expect(w.code.starts[0].options).toEqual({});
+  });
+
+  it("in a group, offers someone unpaired no Start when the assistant it would run with cannot, and names it", async () => {
+    const w = await boot();
+    w.ctx.agent.engine({ id: "away", title: "Away", author: "ai:away", available: async () => ({ ok: false, reason: "signed out" }), turn: async () => ({ stop: "end" as const }) });
+    w.code.asIs = { own: false, engine: "away", permissionMode: "ask" };
+    await w.receive(say("hi", "hello", { group: true }));
+    await w.said(/^re:hello$/);
+    await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));
+    const card = await w.said(/Agent: Away can't run here now\. Someone paired with this computer can pick another/);
+    expect(card.content.actions ?? []).toEqual([]);
   });
 });
 

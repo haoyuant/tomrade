@@ -128,8 +128,8 @@ interface Connection {
   naming?: boolean;
 }
 /** What a start from IM settles, carried in the tokens of its card; `card` is that card's outbox id. */
-/** `projectId`: the ticket's project when it is not the conversation's. `expect`: the status an unprompted offer was made at. */
-interface StartDraft { itemId: string; card: string; projectId?: string; expect?: { status: string }; engine?: string; options?: Record<string, string>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; task?: string }
+/** `projectId`: the ticket's project when it is not the conversation's. `expect`: the status an unprompted offer was made at. `own`: it goes on with the settings of the ticket's conversation. */
+interface StartDraft { itemId: string; card: string; projectId?: string; expect?: { status: string }; engine?: string; options?: Record<string, string>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; task?: string; own?: boolean }
 type StartOutcome =
   | { ok: false; gate: string; message: string; blockers?: string[]; board?: { name: string }; remote?: string; repo?: { id: string; name: string }; cause?: { code: string; repoId?: string; branch?: string; heldAt?: string; releasable?: boolean } }
   | { ok: true; continued: boolean; threadId: string; runId?: string; engine: string; waitingOn?: string; warnings?: string[] };
@@ -137,7 +137,7 @@ type StartOutcome =
 interface CodeHost extends CodeLookup {
   resolve(projectId: string, proposalId: string, accept: boolean): { state: string };
   start(projectId: string, itemId: string, opts: { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; asIs?: boolean; message?: string; source?: Record<string, string> }): Promise<StartOutcome>;
-  ticketThread(projectId: string, itemId: string): { engine: string; options?: unknown; permissionMode?: string | null } | null;
+  asIsChoice(projectId: string, itemId: string): { own: boolean; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string };
   startDefaults(): { engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string } | null;
 }
 /** The part of `ctx.repos` a checkout offer runs; repos is optional and never imported. */
@@ -2048,19 +2048,18 @@ export class Im extends Service {
 
   /**
    * A ticket's start by default: what this computer last started with, where it still fits. For someone who may not
-   * choose the assistant, a ticket already in a conversation goes on with that conversation's own.
+   * choose the assistant, code link says what it will run with, and nothing stands in for one that cannot run.
    */
   private async draftFor(b: Binding, actorId: string, projectId: string, item: Startable, card: string): Promise<StartDraft> {
-    const own = this.maySetMode(b, actorId) ? null : this.code()?.ticketThread(projectId, item.id);
-    const remembered = own ? { engine: this.home.agent.answering(own.engine), options: (own.options ?? {}) as Record<string, unknown>, permissionMode: own.permissionMode ?? undefined, playbook: undefined }
-      : this.code()?.startDefaults() ?? null;
+    const asIs = this.maySetMode(b, actorId) ? null : this.code()?.asIsChoice(projectId, item.id) ?? null;
+    const remembered = asIs ?? this.code()?.startDefaults() ?? null;
     const engines = await this.headless();
-    const engine = engines.find(e => e.id === remembered?.engine)?.id ?? (own ? undefined : engines[0]?.id);
+    const engine = engines.find(e => e.id === remembered?.engine)?.id ?? (asIs?.engine ? undefined : engines[0]?.id);
     const same = !!engine && engine === remembered?.engine;
     const options = Object.fromEntries(Object.entries(same ? remembered?.options ?? {} : {}).filter((e): e is [string, string] => typeof e[1] === "string" && !!e[1]));
     const playbook = item.workType === "general" ? item.playbookId ?? remembered?.playbook : undefined;
     return { itemId: item.id, card, ...(engine ? { engine } : {}), ...(Object.keys(options).length ? { options } : {}),
-      ...(same && remembered?.permissionMode && item.workType !== "general" ? { permissionMode: remembered.permissionMode } : {}), ...(playbook ? { playbook } : {}) };
+      ...(same && remembered?.permissionMode && item.workType !== "general" ? { permissionMode: remembered.permissionMode } : {}), ...(playbook ? { playbook } : {}), ...(asIs?.own ? { own: true } : {}) };
   }
 
   /** `engine=… model=… effort=… mode=… playbook=…` over a draft; a new engine starts from its own defaults. */
@@ -2096,7 +2095,8 @@ export class Im extends Service {
       if (!chosen) this.refuse(this.w("noPick", { title: pick.title, value: v }));
       next.options = { ...rest, [k]: chosen };
     }
-    if (next.options && !Object.keys(next.options).length) delete next.options;
+    // For a conversation's own settings, none left means its choices go; left out, they would stay.
+    if (next.options && !Object.keys(next.options).length && !next.own) delete next.options;
     return next;
   }
 
@@ -2117,9 +2117,11 @@ export class Im extends Service {
     const methods = general ? this.methods(projectId) : [];
     const continuing = this.continuing(projectId, item.id);
     const maySetMode = this.maySetMode(b, actorId);
+    const missing = engine || maySetMode ? undefined : this.code()?.asIsChoice(projectId, item.id).engine;
+    const missingTitle = missing && ((await this.home.agent.engineViews()).find(v => v.id === missing)?.title ?? missing);
     const { w } = this;
     const lines = [continuing ? w("startContinue", { key: item.key, title: item.title }) : w("startStart", { key: item.key, title: item.title }),
-      `${w("agent")}: ${engine?.title ?? w("noAgentHere")}`];
+      `${w("agent")}: ${engine?.title ?? (missingTitle ? w("agentCantRun", { title: missingTitle }) : w("noAgentHere"))}`];
     for (const p of picks) {
       const v = draft.options?.[p.key];
       lines.push(`${p.title}: ${v ? p.choices.find(c => c.value === v)?.label ?? v : w("default")}`);

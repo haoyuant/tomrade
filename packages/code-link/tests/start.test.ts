@@ -2683,55 +2683,100 @@ describe("remembering the start configuration", () => {
     expect(fresh.codeLink.startDefaults()).toEqual({ mode: "run", engine: "fake-code", playbook: "task.assist" });
   });
 
-  it("a start as things are leaves this machine's choice and the ticket's own conversation alone", async () => {
-    const world = await machine(codeRepo(), { defaultsPath: path.join(root, `code-link-defaults-${n++}.json`) });
-    const { codeLink, ctx, project, repo, checkout, agent, ticket } = world;
-    const modes = { default: "bypass", choices: [{ value: "ask", label: "Ask" }, { value: "bypass", label: "Bypass" }] };
-    agent.engine({ ...fakeCodeEngine(world.turns), id: "strict", title: "Strict", author: "ai:strict", permissionModes: modes });
-    agent.engine({ ...fakeCodeEngine(world.turns), id: "loose", title: "Loose", author: "ai:loose", permissionModes: modes });
-    await ctx.repos.setCheckout(repo!.remote, checkout!);
-    const asked = ticket("Asked for by the person");
-    const first = await codeLink.start(project.id, asked.id, { mode: "run", engine: "strict", options: { model: "m1" }, permissionMode: "ask" });
-    if (!first.ok) throw new Error(first.message);
-    await untilRunsSettle(agent);
-    const remembered = codeLink.startDefaults();
-    expect(remembered).toMatchObject({ engine: "strict", permissionMode: "ask" });
-    let told = 0;
-    ctx.on("codeLink/start-defaults", () => void told++);
+  describe("a start by someone who may not choose", () => {
+    const boot = async () => {
+      const where = path.join(root, `code-link-defaults-${n++}.json`);
+      const world = await machine(codeRepo(), { defaultsPath: where });
+      const { codeLink, ctx, project, repo, checkout, agent } = world;
+      const modes = { default: "bypass", choices: ["ask", "auto", "bypass"].map((value) => ({ value, label: value })) };
+      for (const id of ["first", "second"]) agent.engine({ ...fakeCodeEngine(world.turns), id, title: id, author: `ai:${id}`, permissionModes: modes });
+      await ctx.repos.setCheckout(repo!.remote, checkout!);
+      const remember = (memory: Record<string, unknown>) => fs.writeFileSync(where, JSON.stringify({ mode: "run", ...memory, updatedAt: Date.now() }));
+      const start = async (itemId: string, opts: Partial<Parameters<typeof codeLink.start>[2]> = {}) => {
+        const result = await codeLink.start(project.id, itemId, { mode: "run", ...opts });
+        await untilRunsSettle(agent);
+        return result;
+      };
+      const threadOf = (itemId: string) => agent.store.threadsForItem(project.id, itemId)[0];
+      return { ...world, remember, start, threadOf };
+    };
 
-    // A new ticket runs with what was named, and nothing is remembered of it.
-    const fresh = ticket("Asked for in a group");
-    expect(codeLink.ticketThread(project.id, fresh.id)).toBeNull();
-    expect(await codeLink.start(project.id, fresh.id, { mode: "run", engine: "loose", permissionMode: "bypass", asIs: true })).toMatchObject({ ok: true, continued: false, engine: "loose" });
-    await untilRunsSettle(agent);
-    expect(codeLink.startDefaults()).toEqual(remembered);
-    expect(told).toBe(0);
+    it("runs a new ticket with what this machine remembers, whatever is named, and remembers nothing", async () => {
+      const w = await boot();
+      const item = w.ticket("Asked for in a group");
+      w.remember({ engine: "first", permissionMode: "ask", options: { model: "m1" } });
+      const remembered = w.codeLink.startDefaults();
+      let told = 0;
+      w.ctx.on("codeLink/start-defaults", () => void told++);
+      expect(await w.start(item.id, { engine: "second", permissionMode: "bypass", options: { model: "m2" }, asIs: true })).toMatchObject({ ok: true, continued: false, engine: "first" });
+      expect(w.turns.at(-1)).toMatchObject({ permissionMode: "ask", options: { model: "m1" } });
+      expect(w.codeLink.startDefaults()).toEqual(remembered);
+      expect(told).toBe(0);
+      // A setting of that same agent is theirs to name.
+      await w.start(w.ticket("Another").id, { engine: "first", permissionMode: "bypass", options: { model: "m2" }, asIs: true });
+      expect(w.turns.at(-1)).toMatchObject({ permissionMode: "ask", options: { model: "m2" } });
+    });
 
-    // The conversation the ticket already has goes on with its own assistant, mode and settings.
-    expect(codeLink.ticketThread(project.id, asked.id)?.id).toBe(first.threadId);
-    expect(await codeLink.start(project.id, asked.id, { mode: "run", engine: "loose", options: { model: "m2" }, permissionMode: "bypass", asIs: true })).toMatchObject({ ok: true, continued: true, engine: "strict", threadId: first.threadId });
-    await untilRunsSettle(agent);
-    expect(world.turns.at(-1)).toMatchObject({ permissionMode: "ask", options: { model: "m1" } });
-    expect(agent.store.thread(project.id, first.threadId!)).toMatchObject({ engine: "strict", permissionMode: "ask", options: { model: "m1" } });
-    // A setting of the same assistant is still taken.
-    await codeLink.start(project.id, asked.id, { mode: "run", engine: "strict", options: { model: "m2" }, permissionMode: "bypass", asIs: true });
-    await untilRunsSettle(agent);
-    expect(agent.store.thread(project.id, first.threadId!)).toMatchObject({ permissionMode: "ask", options: { model: "m2" } });
-    expect(codeLink.startDefaults()).toEqual(remembered);
-  });
+    it("starts nothing when the remembered agent cannot run, and takes the first that can when none is remembered", async () => {
+      const w = await boot();
+      const item = w.ticket("Asked for in a group");
+      w.remember({ engine: "gone", permissionMode: "ask" });
+      expect(await w.start(item.id, { engine: "second", asIs: true })).toMatchObject({ ok: false, gate: "engine" });
+      expect(w.threadOf(item.id)).toBeUndefined();
+      w.remember({ mode: "terminal", engine: "other" });
+      expect(await w.start(item.id, { asIs: true })).toMatchObject({ ok: true, engine: "fake-code" });
+    });
 
-  it("a General ticket started as things are keeps its conversation's assistant", async () => {
-    const world = await machine(null);
-    const { codeLink, project, agent } = world;
-    for (const id of ["first", "second"]) agent.engine({ ...fakeCodeEngine(world.turns), id, title: id, author: `ai:${id}`, capabilities: ["code", "general"] });
-    const general = world.items.create({ projectId: project.id, boardId: world.board.id, title: "Prepare the workshop", workType: "general", status: "todo", by: "human" });
-    const started = await codeLink.start(project.id, general.id, { mode: "run", engine: "first" });
-    if (!started.ok) throw new Error(started.message);
-    await untilRunsSettle(agent);
-    expect(codeLink.ticketThread(project.id, general.id)?.id).toBe(started.threadId);
-    expect(await codeLink.start(project.id, general.id, { mode: "run", engine: "second", asIs: true })).toMatchObject({ ok: true, continued: true, engine: "first", threadId: started.threadId });
-    await untilRunsSettle(agent);
-    expect(agent.store.thread(project.id, started.threadId!)?.engine).toBe("first");
+    it("keeps the agent, mode and settings of a conversation given a mode, one its agent no longer offers included", async () => {
+      const w = await boot();
+      const item = w.ticket("Asked for by the person");
+      await w.start(item.id, { engine: "first", options: { model: "m1" }, permissionMode: "ask" });
+      w.remember({ engine: "second", permissionMode: "bypass", options: { model: "m9" } });
+      expect(await w.start(item.id, { engine: "second", options: { model: "m2" }, permissionMode: "bypass", asIs: true })).toMatchObject({ ok: true, continued: true, engine: "first" });
+      expect(w.turns.at(-1)).toMatchObject({ permissionMode: "ask", options: { model: "m1" } });
+      await w.start(item.id, { engine: "first", options: { model: "m2" }, permissionMode: "bypass", asIs: true });
+      expect(w.threadOf(item.id)).toMatchObject({ engine: "first", permissionMode: "ask", options: { model: "m2" } });
+      await w.start(item.id, { engine: "first", options: {}, asIs: true });
+      expect(w.threadOf(item.id)).toMatchObject({ permissionMode: "ask", options: null });
+      w.agent.store.touchThread(w.project.id, w.threadOf(item.id).id, { permissionMode: "retired" });
+      expect(await w.start(item.id, { asIs: true })).toMatchObject({ ok: true, continued: true, engine: "first" });
+    });
+
+    it("gives a conversation nobody gave a mode the one this machine remembers, never its agent's own default", async () => {
+      const w = await boot();
+      const item = w.ticket("Started without a mode");
+      await w.start(item.id, { engine: "first" });
+      expect(w.threadOf(item.id).permissionMode).toBeNull();
+      w.remember({ engine: "first", permissionMode: "ask" });
+      expect(await w.start(item.id, { engine: "first", permissionMode: "bypass", asIs: true })).toMatchObject({ ok: true, continued: true });
+      expect(w.turns.at(-1)?.permissionMode).toBe("ask");
+    });
+
+    it.each(["the conversation's mode", "what this machine remembers"])("starts nothing when %s changed while the start was being prepared", async (what) => {
+      const w = await boot();
+      const item = w.ticket("Changed meanwhile");
+      w.remember({ engine: "first", permissionMode: "bypass" });
+      const own = what.startsWith("the conversation");
+      if (own) await w.start(item.id, { engine: "first", permissionMode: "bypass" });
+      const turns = w.turns.length;
+      const starting = w.start(item.id, { asIs: true });
+      if (own) w.agent.setPermissionMode(w.project.id, w.threadOf(item.id).id, "ask");
+      else w.remember({ engine: "first", permissionMode: "ask" });
+      expect(await starting).toMatchObject({ ok: false, gate: "engine" });
+      expect(w.turns).toHaveLength(turns);
+      if (own) expect(w.threadOf(item.id).permissionMode).toBe("ask");
+      expect(await w.start(item.id, { asIs: true })).toMatchObject({ ok: true });
+      expect(w.turns.at(-1)?.permissionMode).toBe("ask");
+    });
+
+    it("keeps the agent of a General ticket's conversation", async () => {
+      const w = await boot();
+      const general = w.items.create({ projectId: w.project.id, boardId: w.board.id, title: "Prepare the workshop", workType: "general", status: "todo", by: "human" });
+      await w.start(general.id, { engine: "first" });
+      w.remember({ engine: "second" });
+      expect(await w.start(general.id, { engine: "second", asIs: true })).toMatchObject({ ok: true, continued: true, engine: "first" });
+      expect(w.threadOf(general.id).engine).toBe("first");
+    });
   });
 
   it("hands back only what still fits: an agent or a knob the person has since removed is dropped", async () => {

@@ -48,7 +48,7 @@ import { AUTHOR, currentLinks, deliveryMerged, GitScan, LANDED_ELSEWHERE, primar
 import { Sessions, END_AFTER_MS, endedContext, folderContext, sessionContext, type PromptNote, type SessionChange, type SessionMoment, type Speaker } from "./sessions.js";
 import { firstWords, guessable, similarIds, type TicketGuess } from "./guess.js";
 import { CODE_WORDS, type CodeWords } from "./words.js";
-import { Starter, type StartGate, type StartOptions, type StartResult, type StartMode } from "./start.js";
+import { Starter, type AsIsChoice, type StartGate, type StartOptions, type StartResult, type StartMode } from "./start.js";
 import { ticketTimeline, type TicketTimeline } from "./timeline.js";
 import { isMergedPr, scorecardPrs, summarizeScorecard, type Scorecard, type ScorecardPr } from "./scorecard.js";
 import { CodeLinkStore, MIGRATIONS, TABLES, type CodeLinkView, type DeliveryView, type ProposalView, type Readiness, type RepoStatePatch, type RepoStateView, type SessionFilter, type SessionView } from "./store.js";
@@ -598,6 +598,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       scan: (projectId) => this.scan(projectId),
       notify: (projectId) => this.notify(projectId),
       sessionDir: (id) => this.sessionDir(id),
+      startDefaults: () => this.startDefaults(),
       worktrees: this.worktrees
     });
     this.handoff = new Handoff({
@@ -1624,9 +1625,9 @@ export class CodeLink extends Service implements CodeLinkReader {
     return result;
   }
 
-  /** The conversation a start on this ticket would go on with, or null when it would open one. */
-  ticketThread(projectId: string, itemId: string): ThreadSummary | null {
-    return this.starter.ticketThread(projectId, itemId);
+  /** What a start by someone who may not choose for this machine runs with, for a card to show first. */
+  asIsChoice(projectId: string, itemId: string): AsIsChoice {
+    return this.starter.asIsChoice(projectId, itemId);
   }
 
   /** A coding agent started on the person's words with no ticket, in the project's repository folder (else the home folder). */

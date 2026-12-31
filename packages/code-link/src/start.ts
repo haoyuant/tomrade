@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
 import type { Agent, Engine, EngineAvailability, EngineCapability, ThreadSummary } from "@tomradex/agent";
+import type { StartDefaultsView } from "./defaults.js";
 import { rulesSection } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/hub";
@@ -72,9 +73,18 @@ export interface StartOptions {
   apart?: boolean;
   /**
    * Headless runs only: asked for by someone who may not choose for this machine (a group's member who is not paired
-   * with it). The conversation the ticket already has keeps its agent and permission mode, and nothing is remembered.
+   * with it). The agent and permission mode are not taken from here (see `asIsChoice`), and nothing is remembered.
    */
   asIs?: boolean;
+}
+
+/** `own`: from the conversation the ticket already has, not from what this machine remembers. */
+export interface AsIsChoice {
+  own: boolean;
+  engine?: string;
+  options?: Record<string, unknown>;
+  permissionMode?: string;
+  playbook?: string;
 }
 
 export type StartResult =
@@ -138,6 +148,8 @@ export interface StartHost {
   scan(projectId: string): Promise<unknown>;
   notify(projectId: string): void;
   sessionDir(sessionId: string): string;
+  /** What this machine last started with, or null. */
+  startDefaults(): StartDefaultsView | null;
   /** Machine-local: where each thread's worktree is, for the section and the terminal. */
   worktrees: Map<string, string>;
 }
@@ -204,13 +216,26 @@ export class Starter {
     return links.map((l) => (l.threadId ? agent.store.thread(projectId, l.threadId) : null)).find((t) => !!t) ?? null;
   }
 
-  /** `asIs` over what was named: the agent and mode of the ticket's own conversation, and its settings unless they were named for that agent. */
-  private keepingOwn(projectId: string, itemId: string, opts: StartOptions): StartOptions {
-    const own = this.ticketThread(projectId, itemId);
-    if (!own) return opts;
-    const agent = this.host.ctx.get("agent")!;
-    const same = !!opts.engine && agent.answering(opts.engine) === agent.answering(own.engine);
-    return { ...opts, engine: own.engine, permissionMode: own.permissionMode ?? undefined, options: (same ? opts.options : own.options) ?? undefined };
+  /**
+   * What an `asIs` start runs with, whatever it names. A conversation someone gave a mode keeps its agent and mode; any
+   * other start goes with what this machine remembers. A General ticket takes no mode, so its conversation always stays.
+   */
+  asIsChoice(projectId: string, itemId: string): AsIsChoice {
+    const agent = this.host.ctx.get("agent");
+    const thread = this.ticketThread(projectId, itemId);
+    if (agent && thread && (thread.permissionMode || this.host.ctx.items.get(projectId, itemId)?.workType === "general")) {
+      return { own: true, engine: agent.answering(thread.engine), ...(thread.options ? { options: thread.options } : {}), ...(thread.permissionMode ? { permissionMode: thread.permissionMode } : {}) };
+    }
+    const remembered = this.host.startDefaults();
+    if (!agent || !remembered?.engine || remembered.engine === "other") return { own: false, ...(remembered?.playbook ? { playbook: remembered.playbook } : {}) };
+    const { mode: _mode, ...rest } = remembered;
+    return { own: false, ...rest, engine: agent.answering(remembered.engine) };
+  }
+
+  private withChoice(request: StartOptions, choice: AsIsChoice): StartOptions {
+    const named = !!request.engine && this.host.ctx.get("agent")?.answering(request.engine) === choice.engine;
+    // Its own mode is already on the conversation: written again, it could undo a change made meanwhile.
+    return { ...request, engine: choice.engine, permissionMode: choice.own ? undefined : choice.permissionMode, options: named ? request.options : choice.own ? undefined : choice.options };
   }
 
   async start(projectId: string, itemId: string, request: StartOptions): Promise<StartResult> {
@@ -218,7 +243,8 @@ export class Starter {
     const found = ctx.items.get(projectId, itemId);
     if (!found) throw new Error(`unknown item ${itemId}`);
     let item: Item = found;
-    const opts = request.asIs ? this.keepingOwn(projectId, itemId, request) : request;
+    const choice = request.asIs ? this.asIsChoice(projectId, itemId) : null;
+    const opts = choice ? this.withChoice(request, choice) : request;
     if (!OPEN.has(item.status)) throw new Error(`Reopen ${item.key} before starting another delivery`);
     if (item.humanLocked) return { ok: false, gate: "locked", message: `${item.key} is human-locked — unlock it before starting work on it` };
     if (item.workType === "general") return this.startGeneral(projectId, item, opts);
@@ -337,6 +363,13 @@ export class Starter {
     // An open thread on this ticket is continued, not duplicated.
     const links = store.links(projectId, item.id).filter((l) => l.repoId === repo.id && l.delivery === delivery.sequence && l.branch);
     const linked = opts.apart ? null : this.linkedThread(agent, projectId, item.id, repo.id, delivery.sequence);
+    // The checks above take seconds: someone who may choose may have done so meanwhile.
+    if (choice) {
+      const now = this.asIsChoice(projectId, item.id);
+      if (now.own !== choice.own || now.engine !== choice.engine || now.permissionMode !== choice.permissionMode) {
+        return { ok: false, gate: "engine", message: `the agent or permission mode ${item.key} runs with changed while it was starting — start it again` };
+      }
+    }
     // A conversation from an earlier delivery comes along on this delivery's own branch: the old one is delivered.
     const named = !linked && !opts.apart && opts.threadId ? agent.store.thread(projectId, opts.threadId) : null;
     const carried = named?.itemId === item.id ? named : null;
