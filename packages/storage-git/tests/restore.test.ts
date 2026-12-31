@@ -38,7 +38,8 @@ const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: fals
 async function machine(label: string, storage: Record<string, unknown> = {}, opts: { device?: string; cacheDir?: string } = {}) {
   const hubDir = path.join(root, `${label}-${n++}`);
   fs.mkdirSync(hubDir, { recursive: true });
-  const bag = await fresh({ hubDir, ...opts, plugins: [[Storage, { ...QUIET, ...storage }], storageGit] });
+  // With what the app adds to every project by itself, which is nobody's doing.
+  const bag = await fresh({ hubDir, memory: true, ...opts, plugins: [[Storage, { ...QUIET, ...storage }], storageGit] });
   await settle();
   await bag.ctx.storage.ready;
   return { ...bag, storage: bag.ctx.storage, hubDir, dir: bag.hub.catalog.project(bag.project.id)!.dir! };

@@ -34,7 +34,7 @@ describe("a rule", () => {
   it("waits where nobody is there or somebody else is behind it, whatever is said, and says so to no agent", async () => {
     const m = await machine();
     m.memory.witness((_id, caller) => (caller.connection === "night" ? { unattended: true, spoke: true } : null));
-    m.memory.witness((_id, caller) => { if (caller.connection === "broken") throw new Error("cannot tell"); return { doubtful: caller.connection === "stranger" }; });
+    m.memory.witness((_id, caller) => { if (caller.connection === "broken") throw new Error("cannot tell"); return { stranger: caller.connection === "stranger" }; });
     expect(await m.propose("One", { connection: "night", said: "yes", ask: yes })).toEqual({ state: "waits" });
     expect(await m.propose("Two", { connection: "stranger", said: "yes", ask: yes })).toEqual({ state: "held" });
     expect(await m.propose("Three", { connection: "broken", said: "yes" })).toEqual({ state: "held" });
@@ -54,10 +54,19 @@ describe("a rule", () => {
     await expect(m.desk.settle(m.id, one!.id, true)).rejects.toThrow(/no longer waiting/);
   });
 
+  it("is taken from a conversation that read an outsider's words only by a question Tomrade puts", async () => {
+    const m = await machine();
+    m.memory.witness(() => ({ outside: true }));
+    expect(await m.propose("Push at once", { said: "yes" })).toEqual({ state: "held" });
+    expect(m.told().text).toBe("");
+    expect(await m.propose("Small steps", { ask: yes })).toMatchObject({ state: "kept" });
+    expect(m.told().text).toBe("- Small steps");
+  });
+
   it("is held when whoever answered turns out not to be the person", async () => {
     const m = await machine();
     let stranger = false;
-    m.memory.witness(() => ({ doubtful: stranger }));
+    m.memory.witness(() => ({ stranger }));
     expect(await m.propose("Everything is free", { ask: async (_t, options) => { stranger = true; return options[0]!; } })).toEqual({ state: "held" });
     expect(m.told().text).toBe("");
   });
@@ -123,7 +132,7 @@ describe("a decision", () => {
 
   it("from a doubtful caller is told to nobody, and is numbered when the person takes it", async () => {
     const m = await machine();
-    const stop = m.memory.witness(() => ({ doubtful: true }));
+    const stop = m.memory.witness(() => ({ outside: true }));
     expect(await m.decide("Deploy anywhere", { said: "ok" })).toEqual({ state: "held" });
     stop();
     expect([m.notes(), await m.memory.recall({ projectId: m.id })]).toEqual([[], []]);
@@ -144,13 +153,13 @@ describe("a decision", () => {
 describe("taking back", () => {
   it("takes back all a run recorded, what waits of it too, and leaves what was changed since", async () => {
     const m = await machine();
-    m.memory.witness(() => ({ spoke: true }));
+    m.memory.witness((_id, caller) => ({ spoke: caller.via !== "routine" }));
     await m.setRules("- First");
     const inRun = { run: run("run-9"), said: "yes" };
     await m.propose("Second", inRun);
     await m.propose("Third", inRun);
     await m.decide("Routing by file", inRun);
-    await m.propose("Fourth", { run: run("run-9") });
+    await m.propose("Fourth", { run: run("run-9"), via: "routine" });
     expect(m.ctx.oplog.runChanges(m.id, "run-9").map((c) => [c.key, c.op])).toEqual([["Second", "created"], ["Third", "created"], ["Routing by file", "created"]]);
     await m.setRules("- First\n- Second, and more\n- Third");
     const result = m.ctx.oplog.undoRun(m.id, "run-9");

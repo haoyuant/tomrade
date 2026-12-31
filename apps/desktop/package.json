@@ -140,6 +140,7 @@
     "@tomradex/machine-setup": "workspace:*",
     "@tomradex/mcp": "workspace:*",
     "@tomradex/mcp-client": "workspace:*",
+    "@tomradex/memory": "workspace:*",
     "@tomradex/onboarding": "workspace:*",
     "@tomradex/oplog": "workspace:*",
     "@tomradex/pet": "workspace:*",

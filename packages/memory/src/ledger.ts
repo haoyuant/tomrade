@@ -133,7 +133,7 @@ export class Ledger {
   // ── waiting for the person ─────────────────────────────────────────────────
 
   waiting(projectId: string): Waiting[] {
-    return (this.db.prepare("SELECT * FROM waiting WHERE project_id = ? AND side IS NOT 'landing' ORDER BY at, id").all(projectId) as WaitingRow[]).map(toWaiting);
+    return (this.db.prepare("SELECT * FROM waiting WHERE project_id = ? AND side IS NOT 'landing' ORDER BY at, rowid").all(projectId) as WaitingRow[]).map(toWaiting);
   }
 
   oneWaiting(projectId: string, id: string): Waiting | null {
@@ -153,7 +153,7 @@ export class Ledger {
   }
 
   sided(projectId: string, side: Side): Waiting[] {
-    return (this.db.prepare("SELECT * FROM waiting WHERE project_id = ? AND side = ? ORDER BY at, id").all(projectId, side) as WaitingRow[]).map(toWaiting);
+    return (this.db.prepare("SELECT * FROM waiting WHERE project_id = ? AND side = ? ORDER BY at, rowid").all(projectId, side) as WaitingRow[]).map(toWaiting);
   }
 
   /** All that waits of one conversation or run, taken back with the rest of it. */

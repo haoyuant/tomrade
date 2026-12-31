@@ -23,6 +23,7 @@
     { "path": "../domain" },
     { "path": "../ipc" },
     { "path": "../items" },
+    { "path": "../memory" },
     { "path": "../settings" },
     { "path": "../tools" }
   ]

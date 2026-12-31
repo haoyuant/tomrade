@@ -45,8 +45,9 @@ export const TABLES = {
     project: "project_id",
     export: { order: "id", always: true, latest: { clock: "updated_at", together: ["kind", "title", "body", "status", "areas_json", "confirmed"] } }
   },
-  plugin_memory_copies: { project: "project_id", export: { order: "id", always: true, appendOnly: true } },
-  plugin_memory_marks: { project: "project_id", export: { order: "id", always: true, appendOnly: true } }
+  // Written for every project, a first-run one nobody has used too.
+  plugin_memory_copies: { project: "project_id", untouched: "1", export: { order: "id", always: true, appendOnly: true } },
+  plugin_memory_marks: { project: "project_id", untouched: "1", export: { order: "id", always: true, appendOnly: true } }
 } as const satisfies Record<string, PluginTableSpec>;
 
 interface Row {

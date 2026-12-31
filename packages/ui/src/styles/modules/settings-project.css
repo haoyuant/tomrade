@@ -24,6 +24,16 @@
 .project-settings-body { display: flex; flex-direction: column; gap: var(--space-5); }
 .project-settings-fields { display: flex; flex-direction: column; gap: var(--space-3); }
 .project-settings-section { min-width: 0; }
+.memory-title { margin: 0; font-size: var(--text-sm); }
+.memory-list, .memory-entries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.memory-entries { gap: var(--space-1); }
+.memory-item { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.memory-item p { margin: 0; }
+.memory-text { margin: 0; max-height: 14rem; overflow: auto; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.memory-text > * { display: block; min-height: 1em; text-decoration: none; }
+.memory-text > ins { background: var(--surface-warm); box-shadow: inset 2px 0 0 var(--success); padding-left: var(--space-2); }
+.memory-text > del { color: var(--meta); text-decoration: line-through; padding-left: var(--space-2); box-shadow: inset 2px 0 0 var(--danger); }
+.memory-actions { gap: var(--space-2); }
 .project-settings-copy { display: flex; flex-direction: column; gap: var(--space-2); }
 .project-settings-facts { display: flex; flex-direction: column; gap: var(--space-2); }
 .repo-row .repo-branch { width: 120px; flex: 0 1 120px; min-width: 60px; }

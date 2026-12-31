@@ -8,9 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import type { Context } from "cordis";
-import { Agent, BRIEF_MAX_CHARS, RULES_MAX_CHARS, promptParts, type TurnInput, type TurnIO } from "@tomradex/agent";
+import { Agent, BRIEF_MAX_CHARS, promptParts, type TurnInput, type TurnIO } from "@tomradex/agent";
+import { RULES_MAX_CHARS } from "@tomradex/memory";
 import { Settings } from "@tomradex/settings";
-import { REMEMBERED, fresh, memoryOutline, mentions, settle, writeDecisions } from "@tomradex/testkit";
+import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, setRules, settle, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const { rules, prose, brief } = REMEMBERED;
@@ -18,7 +19,7 @@ const { rules, prose, brief } = REMEMBERED;
 async function boot() {
   const artifact = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-memory-delivery-"));
   writeDecisions(artifact);
-  const fakeStorage = { name: "fake-storage", apply(ctx: Context) { ctx.provide("storage", { artifactDirFor: () => artifact }); } };
+  const fakeStorage = folderStorage(() => artifact);
   const f = await fresh({ plugins: [Tools, [Settings, { path: path.join(artifact, "settings.json") }], fakeStorage, Agent] });
   await settle();
   onTestFinished(async () => {
@@ -71,7 +72,7 @@ it("hands the assistant no rules and says that no brief is recorded, when there 
 
 it("hands the assistant the rules second and the brief last, in the part a provider caches", async () => {
   const t = await boot();
-  t.agent.setRules(t.projectId, rules);
+  await setRules(t.ctx, t.projectId, rules);
   t.agent.setBrief(t.projectId, brief);
   expect(await t.say()).toMatchInlineSnapshot(`
     {
@@ -105,7 +106,7 @@ it("hands the assistant the rules second and the brief last, in the part a provi
 
 it("hands rules in prose over as they were written", async () => {
   const t = await boot();
-  t.agent.setRules(t.projectId, prose);
+  await setRules(t.ctx, t.projectId, prose);
   expect((await t.say()).stable).toMatchInlineSnapshot(`
     [
       "· This conversation belongs to the…",
@@ -128,13 +129,13 @@ it("hands rules in prose over as they were written", async () => {
 
 it("hands the same words to every turn of a conversation, and what changed to the next", async () => {
   const t = await boot();
-  t.agent.setRules(t.projectId, rules);
+  await setRules(t.ctx, t.projectId, rules);
   t.agent.setBrief(t.projectId, brief);
   const thread = t.agent.newThread(t.projectId, "listen").id;
   await t.say(thread);
   await t.say(thread);
   expect(t.turns[1]!.parts.stable).toEqual(t.turns[0]!.parts.stable);
-  t.agent.setRules(t.projectId, "- Reply in English");
+  await setRules(t.ctx, t.projectId, "- Reply in English");
   await t.say(thread);
   expect(t.turns[2]!.parts.stable[1]!.split("\n").slice(1)).toEqual(["- Reply in English"]);
 });
@@ -153,7 +154,7 @@ it("cuts rules past the limit where a hand-made file has them, and drops nothing
 
 it("hands general work in the background the rules and the brief, with what the ticket needs between them", async () => {
   const t = await boot();
-  t.agent.setRules(t.projectId, rules);
+  await setRules(t.ctx, t.projectId, rules);
   t.agent.setBrief(t.projectId, brief);
   const item = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Prepare the workshop", workType: "general", by: "human" });
   const { runId } = await t.agent.startGeneral(t.projectId, item.id, { engine: "listen" });
@@ -196,7 +197,7 @@ it("hands general work in the background the rules and the brief, with what the 
 
 it("hands general work in a terminal the rules in its one file, and neither the brief nor a word that there is one", async () => {
   const t = await boot();
-  t.agent.setRules(t.projectId, rules);
+  await setRules(t.ctx, t.projectId, rules);
   t.agent.setBrief(t.projectId, brief);
   const item = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Prepare the workshop", workType: "general", by: "human" });
   const { prompt } = await t.agent.prepareGeneral(t.projectId, item.id, { engine: "listen", surface: "code" });
@@ -219,16 +220,16 @@ it("hands general work in a terminal the rules in its one file, and neither the 
     · Tomrade…"
   `);
   expect(mentions(prompt)).toEqual(["rules"]);
-  t.agent.setRules(t.projectId, "");
+  await setRules(t.ctx, t.projectId, "");
   expect((await t.agent.prepareGeneral(t.projectId, item.id, { engine: "listen", surface: "code" })).prompt).not.toContain("Project rules");
 });
 
 it("answers get_project_rules with the rules alone, or an empty text", async () => {
   const t = await boot();
   expect(await t.tool("get_project_rules", {})).toEqual({ rules: "" });
-  t.agent.setRules(t.projectId, `\n${rules}\n\n`);
+  await setRules(t.ctx, t.projectId, `\n${rules}\n\n`);
   expect(await t.tool("get_project_rules", {})).toEqual({ rules });
-  t.agent.setRules(t.projectId, prose);
+  await setRules(t.ctx, t.projectId, prose);
   expect(await t.tool("get_project_rules", {})).toEqual({ rules: prose });
 });
 
@@ -257,10 +258,10 @@ it("writes a proposed rule as one more line of the file, once the person agreed"
   expect(await t.tool("propose_rule", { rule: " *  Reply\n in   English " }, { ask: ask("Add rule") })).toEqual({ added: true, file });
   expect(fs.readFileSync(file, "utf8")).toBe("- Reply in English\n");
   // Under prose too it is a line of its own list, right after the text.
-  t.agent.setRules(t.projectId, prose);
+  await setRules(t.ctx, t.projectId, prose);
   expect(await t.tool("propose_rule", { rule: "Reply in English", userSaid: "yes, add it" })).toEqual({ added: true, file });
   expect(fs.readFileSync(file, "utf8")).toBe(`${prose}\n- Reply in English\n`);
-  await expect(t.tool("propose_rule", { rule: "Reply in English" })).rejects.toThrowErrorMatchingInlineSnapshot(`[Error: Tomrade cannot ask the user to confirm a rule from here. Show them the rule and ask whether to add it to the project's rules; once they agree, call propose_rule again with their words in userSaid. They can also add it themselves in Project settings → Rules.]`);
+  await expect(t.tool("propose_rule", { rule: "Reply in French" })).rejects.toThrowErrorMatchingInlineSnapshot(`[Error: Tomrade cannot ask the user to confirm a rule from here. Show them the rule and ask whether to add it to the project's rules; once they agree, call propose_rule again with their words in userSaid. They can also add it themselves in Project settings → Rules.]`);
 });
 
 it("writes the brief whole or by section, and answers with its size and its headings", async () => {

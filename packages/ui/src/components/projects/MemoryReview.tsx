@@ -1,0 +1,116 @@
+import type { WaitingView } from "@tomradex/memory";
+import { Spacer } from "~/components/ui/atoms";
+import { reportAction } from "~/lib/analytics";
+import { authorLabel, timeAgo } from "~/lib/domain";
+import { useI18n, type MessageKey } from "~/lib/i18n";
+import { useMemoryRecorded, useMemoryWaiting, useSettleMemory, useTakeBackMemory } from "~/lib/memory";
+import { errorSpec, useToast } from "~/lib/toast";
+
+/** The two ways on differ by why it waits; what came by a stranger is answered like any other proposal. */
+const answers = (why: WaitingView["why"]) => (why === "held" ? "ask" : why);
+
+/** A note as a person reads it: its header repeats the title, and is for programs. */
+const readable = (item: WaitingView, text: string) => (item.kind === "decision" ? text.replace(/^---\n[\s\S]*?\n---\n/, "") : text).trim();
+
+/** A list of rules against the one that holds: what comes in, what goes, and the rest as it is. */
+function RulesChange({ text, now }: { text: string; now: string }) {
+  const { t } = useI18n();
+  const [next, held] = [text.trim().split("\n"), now.trim().split("\n")];
+  const [has, had] = [new Set(next), new Set(held)];
+  return (
+    <div className="memory-text">
+      {held.filter((line) => !has.has(line)).map((line, at) => <del key={`-${at}`} aria-label={t("memory.lineGone", { line })}>{line}</del>)}
+      {next.map((line, at) => (had.has(line) ? <span key={at}>{line}</span> : <ins key={at} aria-label={t("memory.lineNew", { line })}>{line}</ins>))}
+    </div>
+  );
+}
+
+/** What of the project's memory is not in force before the person says so. Nothing is shown when nothing waits. */
+export function MemoryWaiting({ projectId }: { projectId: string }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const waiting = useMemoryWaiting(projectId);
+  const settle = useSettleMemory(projectId);
+  if (!waiting.data?.length) return null;
+  const answer = (id: string, yes: boolean) =>
+    settle.mutate({ id, yes }, { onSuccess: () => reportAction("project.settings", yes ? "memory_accept" : "memory_discard"), onError: (err) => toast(errorSpec(err)) });
+  return (
+    <section className="stack-3" data-testid="memory-waiting">
+      <h4 className="memory-title">{t("memory.waitingTitle")}</h4>
+      <ul className="memory-list">
+        {waiting.data.map((item) => (
+          <li key={item.id} className="memory-item" data-why={item.why}>
+            <p className="meta-txt dense">{t(`memory.why_${item.why}` as MessageKey, { file: item.file ?? "" })}</p>
+            {item.text === null ? (
+              <p className="dense">{t("memory.fileGone")}</p>
+            ) : item.kind === "rule" && item.now !== null ? (
+              <RulesChange text={item.text} now={item.now} />
+            ) : (
+              <pre className="memory-text">{readable(item, item.text)}</pre>
+            )}
+            {item.said && <p className="meta-txt dense">{t("memory.said", { said: item.said })}</p>}
+            {item.now && item.now !== item.text && (item.kind === "decision" || item.text === null) && (
+              <details>
+                <summary className="meta-txt">{t("memory.now")}</summary>
+                <pre className="memory-text">{readable(item, item.now)}</pre>
+              </details>
+            )}
+            <div className="row memory-actions">
+              <span className="meta-txt">{[item.by && authorLabel(item.by), timeAgo(item.at)].filter(Boolean).join(" · ")}</span>
+              <Spacer />
+              <button type="button" className="btn btn-ghost" disabled={settle.isPending} onClick={() => answer(item.id, false)}>
+                {t(`memory.no_${answers(item.why)}` as MessageKey)}
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={settle.isPending} onClick={() => answer(item.id, true)}>
+                {t(`memory.yes_${answers(item.why)}` as MessageKey)}
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** What agents recorded, by conversation, each taken back at once: in a terminal their word is all there is of the person's. */
+export function MemoryRecorded({ projectId }: { projectId: string }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const recorded = useMemoryRecorded(projectId);
+  const takeBack = useTakeBackMemory(projectId);
+  if (!recorded.data?.length) return null;
+  const undo = (session: string) =>
+    takeBack.mutate(session, {
+      onSuccess: ({ kept }) => {
+        reportAction("project.settings", "memory_take_back");
+        toast({ body: kept.length ? t("memory.keptSome", { labels: kept.map((k) => k.label).join(", ") }) : t("memory.tookBack") });
+      },
+      onError: (err) => toast(errorSpec(err))
+    });
+  return (
+    <section className="stack-3" data-testid="memory-recorded">
+      <h4 className="memory-title">{t("memory.recordedTitle")}</h4>
+      <ul className="memory-list">
+        {recorded.data.map((session) => (
+          <li key={session.session} className="memory-item">
+            <ul className="memory-entries">
+              {session.entries.map((entry, at) => (
+                <li key={at}>
+                  {entry.label}
+                  {entry.said && <span className="meta-txt"> {t("memory.said", { said: entry.said })}</span>}
+                </li>
+              ))}
+            </ul>
+            <div className="row memory-actions">
+              <span className="meta-txt">{[authorLabel(session.by), timeAgo(session.at)].join(" · ")}</span>
+              <Spacer />
+              <button type="button" className="btn btn-ghost" disabled={takeBack.isPending} onClick={() => undo(session.session)}>
+                {t("memory.takeBack")}
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

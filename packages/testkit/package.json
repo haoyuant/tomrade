@@ -24,9 +24,11 @@
     "@tomradex/fields": "workspace:*",
     "@tomradex/hub": "workspace:*",
     "@tomradex/items": "workspace:*",
+    "@tomradex/memory": "workspace:*",
     "@tomradex/oplog": "workspace:*",
     "@tomradex/plugin-sdk": "workspace:*",
     "@tomradex/projects": "workspace:*",
+    "@tomradex/storage": "workspace:*",
     "@tomradex/write": "workspace:*",
     "cordis": "4.0.0-rc.8"
   },

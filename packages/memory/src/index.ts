@@ -1,9 +1,9 @@
 export { copyHash, mergedEdits, outsideEdits, type Copies, type OutsideEdit } from "./copies.js";
 export { DECISIONS_DIR, covered, decisionOf, fileOf, isNote, newNote, noteEntry, takeDecisions, withStatus, type Decision, type DecisionInput, type DecisionStatus } from "./decisions.js";
 export { contentHash, flawOf, inOrder, isConfirmed, revOf, stored } from "./entry.js";
-export { RULES_MAX_CHARS, type Keeper } from "./keeper.js";
+export { PERSON, RULES_MAX_CHARS, type Keeper } from "./keeper.js";
 export { RULES_FILE, rulesEdited, rulesFile, rulesText, takeRules, tidy } from "./rules.js";
-export { Memory, MemoryConfig, deskOf, type Caller, type Draft, type Outlet, type Query, type Reader, type RecordedView, type Result, type RulesView, type Section, type Standing, type WaitingView, type Witness } from "./service.js";
+export { Memory, MemoryConfig, callerFrom, deskOf, type Caller, type Draft, type Outlet, type Query, type Reader, type RecordedView, type Result, type RulesView, type Section, type Standing, type WaitingView, type Witness } from "./service.js";
 export { hashOf, idsFor, join, split, splitWhole, type Piece } from "./split.js";
 export { MIGRATIONS, NAMESPACE, TABLES, TableStore } from "./tables.js";
 export type { Change, CommitResult, Entry, Kind, Layer, Loaded, MemoryStore, Problem, Scope, Status, Stored } from "./types.js";

@@ -19,7 +19,7 @@ import { Repos } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
 import { Settings } from "@tomradex/settings";
 import { Storage, digestState, exportState } from "@tomradex/storage";
-import { FakeGh, FakeHerdr, fakeProgram, fresh, settle, herdrUnsupported } from "@tomradex/testkit";
+import { FakeGh, FakeHerdr, fakeProgram, fresh, herdrUnsupported, rulesNow, setRules, settle } from "@tomradex/testkit";
 import { Herdr } from "@tomradex/herdr";
 import { claudeRecord } from "@tomradex/engine-kit";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -4343,7 +4343,7 @@ describe("syncing a session back", () => {
       await client.connect(new StreamableHTTPClientTransport(new URL(ctx.mcp.urlFor(project.id)!)));
       return client;
     };
-    ctx.agent.setRules(project.id, "- Write tickets in Chinese\n- Never touch billing");
+    await setRules(ctx, project.id, "- Write tickets in Chinese\n- Never touch billing");
     let client = await connect();
     try {
       const instructions = client.getInstructions()!;
@@ -4357,7 +4357,7 @@ describe("syncing a session back", () => {
     }
 
     // Too long to inline within Claude Code's 2048 characters: a pointer to the tool instead.
-    ctx.agent.setRules(project.id, Array.from({ length: 40 }, (_, i) => `- Rule number ${i} about how to work here`).join("\n"));
+    await setRules(ctx, project.id, Array.from({ length: 40 }, (_, i) => `- Rule number ${i} about how to work here`).join("\n"));
     client = await connect();
     try {
       const instructions = client.getInstructions()!;
@@ -4371,7 +4371,7 @@ describe("syncing a session back", () => {
 
   it("lets an agent on an unbound connection propose a rule for the project it names, once the user has agreed", async () => {
     const { ctx, project } = await machine();
-    ctx.agent.setRules(project.id, "- Keep tickets small");
+    await setRules(ctx, project.id, "- Keep tickets small");
     const client = new Client({ name: "pi", version: "0" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(ctx.mcp.url!)));
@@ -4379,11 +4379,11 @@ describe("syncing a session back", () => {
       const unasked = await client.callTool({ name: "propose_rule", arguments: { projectId: project.id, rule: "Test with the cheap model" } });
       expect(unasked.isError).toBe(true);
       expect(text(unasked)).toContain("userSaid");
-      expect(ctx.agent.rules(project.id)).toBe("- Keep tickets small");
+      expect(rulesNow(ctx, project.id)).toBe("- Keep tickets small");
       const agreed = await client.callTool({ name: "propose_rule", arguments: { projectId: project.id, rule: "Test with the cheap model", userSaid: "yes, add it" } });
       expect(agreed.isError).toBeFalsy();
       expect(JSON.parse(text(agreed))).toMatchObject({ added: true });
-      expect(ctx.agent.rules(project.id)).toBe("- Keep tickets small\n- Test with the cheap model");
+      expect(rulesNow(ctx, project.id)).toBe("- Keep tickets small\n- Test with the cheap model");
     } finally {
       await client.close();
     }

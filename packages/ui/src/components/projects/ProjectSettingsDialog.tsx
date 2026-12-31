@@ -11,6 +11,7 @@ import { useAllItems, useBoards, useLabels, useRemoveProject, useSaveSettings, u
 import { AutosaveInput } from "~/components/ui/AutosaveInput";
 import { PlacesBlock, PlacesSummary } from "./PlacesBlock";
 import { SetupFace } from "./SetupFace";
+import { useMemoryWaiting } from "~/lib/memory";
 import { RulesBlock } from "./RulesBlock";
 import { RolesBlock } from "./RolesBlock";
 import { PickupBlock } from "./PickupBlock";
@@ -217,6 +218,7 @@ function SettingsFace({ project, active, onActive, place, choosing, onPlace, onC
   const toast = useToast();
   const facts = useFacts(project.id);
   const needs = countNeeds(usePlaces(project.id));
+  const waiting = useMemoryWaiting(project.id).data?.length ?? 0;
   const settings = useSettings();
   const saveSettings = useSaveSettings({ reportErrors: false });
   const closed = closedWindowOf(settings.data, project.id);
@@ -318,6 +320,7 @@ function SettingsFace({ project, active, onActive, place, choosing, onPlace, onC
           id: "rules",
           label: t("projectRules.label"),
           icon: "i-pen",
+          badge: waiting,
           render: () => <><SectionHead title={t("projectRules.label")}>{t("projectRules.lede")}</SectionHead><RulesBlock projectId={project.id} /></>
         },
         {

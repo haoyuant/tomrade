@@ -160,10 +160,11 @@ export class Keeper {
     return { ...entry, confirmed: contentHash(entry) };
   }
 
-  async addRule(projectId: string, line: string, origin: Origin): Promise<void> {
+  async addRule(projectId: string, line: string, origin: Origin): Promise<Stored> {
     await this.ready(projectId, "rules");
     const entry = this.ruleFrom(projectId, line);
     await this.commit(projectId, [{ op: "put", entry, expected: null }], entry.title, origin);
+    return stored(entry);
   }
 
   /** The rules as the person left them in the editor, which began from `seen`. */
@@ -259,7 +260,10 @@ export class Keeper {
       const now = this.now(projectId).entries.find((other) => other.id === entry.id);
       return this.commit(projectId, [{ op: "put", entry: { ...entry, updatedAt: Date.now() }, expected: now?.rev ?? null }], entry.title, origin);
     }
-    if (entry.kind === "rule") return this.sameRule(projectId, entry.body) ? undefined : this.addRule(projectId, entry.body.replace(/^- /, ""), origin);
+    if (entry.kind === "rule") {
+      if (!this.sameRule(projectId, entry.body)) await this.addRule(projectId, entry.body.replace(/^- /, ""), origin);
+      return;
+    }
     await this.ready(projectId, "decisions");
     // Numbered now: others may have come since.
     const name = fileOf(entry).replace(/^\d{4}/, nextNumber(this.noteNames(projectId)));

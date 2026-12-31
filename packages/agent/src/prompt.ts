@@ -1,3 +1,4 @@
+import type { Memory } from "@tomradex/memory";
 import { linkedFileIds } from "@tomradex/domain";
 import type { FocusRef, ThreadMessage, UserInput } from "./thread.js";
 import type { OpenDependency, TurnInput, TurnIO } from "./turn.js";
@@ -96,9 +97,6 @@ export function generalBrief(ticket: { key: string; title: string; body?: string
 }
 
 /** The one line that starts (or resumes) a General delivery. */
-/** Past this a rules file is cut, so a long one cannot crowd out the work. */
-export const RULES_MAX_CHARS = 8000;
-
 /** The project brief rides in every run's prompt: this keeps it to roughly 1,500 tokens. */
 export const BRIEF_MAX_CHARS = 6000;
 
@@ -116,7 +114,16 @@ export function rulesInstructions(rules: string): string {
 /** The person's rules for every agent in the project, worded the same for every engine. */
 export const rulesSection = (rules: string): string =>
   "Project rules — the person set these for every agent working in this project; follow them throughout. A repository's CLAUDE.md or AGENTS.md still decides how code is written there; these decide everything else:\n" +
-  rules.trim().slice(0, RULES_MAX_CHARS);
+  rules.trim();
+
+/** What an agent is told where the project's rules cannot be read: having none is not the same as not knowing them. */
+export const RULES_UNREAD = "(This project has rules, and Tomrade cannot read them just now. Tell the user so before you change anything.)";
+
+/** A project's rules as every outlet passes them on; null when there are none. */
+export function rulesTold(memory: Pick<Memory, "deliver">, projectId: string): string | null {
+  const rules = memory.deliver({ projectId }, "turn").find((section) => section.kind === "rule");
+  return rules?.unread ? RULES_UNREAD : rules?.text || null;
+}
 
 export const generalOpener = (ticket: { key: string; title: string; outside?: boolean }, continued: boolean): string =>
   `${continued ? "Continue" : "Work on"} ${ticket.key}: ${ticket.outside ? "a ticket from outside the project" : ticket.title}. Follow the selected delivery playbook and submit results for review.`;

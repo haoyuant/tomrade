@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Context } from "cordis";
-import { fresh, settle } from "@tomradex/testkit";
+import { fresh, rulesNow, setRules, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Settings } from "@tomradex/settings";
 import { FakeChatModel, fakeChat } from "@tomradex/llm";
@@ -195,7 +195,7 @@ describe("import_playbook", () => {
     fs.mkdirSync(path.join(outside, "good", ".versions", "1"), { recursive: true });
     const files = () => (fs.readdirSync(outside, { recursive: true }) as string[]).sort();
     const before = files();
-    const { agent, project: { id } } = await boot(artifact);
+    const { ctx, agent, project: { id } } = await boot(artifact);
     const src = tmp("src-linked");
     writeSkill(src, "good", "Ours.");
     const load = () => agent.importPlaybooks({ source: src, scope: "project", projectId: id });
@@ -223,8 +223,8 @@ describe("import_playbook", () => {
     if (process.platform === "win32") return;
     const secret = path.join(outside, "good", "SKILL.md");
     fs.symlinkSync(secret, path.join(artifact, "rules.md"));
-    expect(agent.rules(id)).toBeNull();
-    expect(() => agent.setRules(id, "- Mine")).toThrow(/rules\.md is a link/);
+    expect(rulesNow(ctx, id)).toBe("");
+    await expect(setRules(ctx, id, "- Mine")).rejects.toThrow(/rules\.md is there but cannot be read: it is a link/);
     fs.mkdirSync(path.join(project, "skills", "leak"));
     fs.symlinkSync(secret, path.join(project, "skills", "leak", "SKILL.md"));
     await agent.refreshProjectPlaybooks(id);

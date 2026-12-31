@@ -10,6 +10,7 @@ import type {} from "@tomradex/hub";
 import type {} from "@tomradex/fields";
 import type {} from "@tomradex/oplog";
 import type {} from "@tomradex/storage";
+import { RULES_FILE, callerFrom } from "@tomradex/memory";
 import type {} from "@tomradex/ipc";
 import { writeContext } from "@tomradex/write";
 import { languageName, redactSecrets, type Author, type Item, type Patch, type UndoRunResult } from "@tomradex/domain";
@@ -21,7 +22,7 @@ import { installPlaybook, PlaybookImportError, readSkills, uninstallLatest, vali
 import { composeSkill, DRAFT_SYSTEM, draftPrompt, draftSchema, renameSkill } from "./playbook-draft.js";
 import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, askerMarks, type Asker, type PendingRecord } from "./store.js";
 import { AgentMediaStore, type MediaRef, type MediaUpload, type MediaContent } from "./media.js";
-import { RULES_MAX_CHARS, afterInterruption, backgroundOpener, generalOpener, generalPrompt, rulesInstructions, BRIEF_MAX_CHARS } from "./prompt.js";
+import { afterInterruption, backgroundOpener, generalOpener, generalPrompt, rulesInstructions, rulesTold, BRIEF_MAX_CHARS } from "./prompt.js";
 import { COMPACT_SYSTEM, briefTooLong, parseBrief, withSection } from "./brief.js";
 import type { AgentPolicy } from "./hooks.js";
 import type { CliCheck, Engine, EngineAvailability, EngineCapability, EngineRegistration, EngineTry, EngineView, McpLinkView } from "./engine.js";
@@ -175,9 +176,6 @@ declare module "@tomradex/ipc" {
     "agent.quota": (engineId: string) => QuotaView;
     /** One ticket's runs, all time, by agent and delivery. */
     "agent.ticketUsage": (projectId: string, itemId: string) => TicketSpend;
-    /** The project's rules for every agent, as the person wrote them; empty when there are none. */
-    "agent.rules": (projectId: string) => { body: string; file: string | null };
-    "agent.setRules": (projectId: string, body: string) => { body: string; file: string | null };
     /** The agent-maintained project brief every run reads; empty when none is written yet. */
     "agent.brief": (projectId: string) => BriefView;
     "agent.setBrief": (projectId: string, body: string) => BriefView;
@@ -469,7 +467,7 @@ function tidyTasks(given: unknown, before: AgentTask[] | undefined): AgentTask[]
 
 export class Agent extends Service implements AgentReader {
   static provide = "agent";
-  static inject = ["db", "tools", "oplog", "settings"];
+  static inject = ["db", "tools", "oplog", "settings", "memory"];
   static Config = AgentConfig;
 
   store!: AgentStore;
@@ -570,11 +568,17 @@ export class Agent extends Service implements AgentReader {
         this.loadUserPlaybooks();
       });
     });
+    this.ctx.memory.witness((_projectId, { run }) => run ? {
+      stranger: this.store.unpairedAsked(run.projectId, run.id),
+      outside: this.store.othersSpokeIn(run.projectId, run.threadId),
+      spoke: this.store.personSpokeIn(run.projectId, run.id),
+      session: run.threadId
+    } : null);
     // An agent Tomrade did not start reads the rules when it connects; the ones it starts hear them every turn.
     this.ctx.inject(["mcp"], (ctx) => {
       const mcp = contract(ctx, "mcp");
       mcp?.instruct(({ projectId }) => {
-        const rules = projectId ? this.rules(projectId) : null;
+        const rules = projectId ? rulesTold(this.ctx.memory, projectId) : null;
         return rules ? rulesInstructions(rules) : null;
       }, { order: -1 });
     });
@@ -595,11 +599,6 @@ export class Agent extends Service implements AgentReader {
       ctx.ipc.handle("agent.quota", (engineId) => ctx.agent.quota(engineId));
       ctx.ipc.handle("agent.usage", (days?: number) => ctx.agent.usage(Date.now(), typeof days === "number" ? days : 7));
       ctx.ipc.handle("agent.ticketUsage", (projectId: string, itemId: string) => ctx.agent.ticketUsage(projectId, itemId));
-      ctx.ipc.handle("agent.rules", (projectId) => ({ body: ctx.agent.rules(projectId) ?? "", file: ctx.agent.rulesFile(projectId) }));
-      ctx.ipc.handle("agent.setRules", (projectId, body) => {
-        ctx.agent.setRules(projectId, body);
-        return { body: ctx.agent.rules(projectId) ?? "", file: ctx.agent.rulesFile(projectId) };
-      });
       ctx.ipc.handle("agent.brief", (projectId) => ctx.agent.briefView(projectId));
       ctx.ipc.handle("agent.setBrief", (projectId, body) => ctx.agent.setBrief(projectId, body));
       ctx.ipc.handle("agent.restoreBrief", (projectId) => ctx.agent.restoreBrief(projectId));
@@ -1231,39 +1230,6 @@ export class Agent extends Service implements AgentReader {
     return { usd: rows.reduce((sum, r) => sum + (r.cost ?? 0), 0), unpriced: rows.filter((r) => r.cost === null).length };
   }
 
-  /** `<project folder>/.tomrade/rules.md`: text beside the project's playbooks and decisions, travelling with it. */
-  rulesFile(projectId: string): string | null {
-    const dir = contract(this.ctx, "storage")?.artifactDirFor(projectId);
-    return typeof dir === "string" ? this.inProject(dir, path.join(dir, "rules.md")) : null;
-  }
-
-  /** The project's rules for every agent, as the person wrote them; null when there are none. */
-  rules(projectId: string): string | null {
-    try {
-      const file = this.rulesFile(projectId);
-      const body = file ? fs.readFileSync(file, "utf8").trim() : "";
-      return body || null;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.ctx.logger.warn(`rules of ${projectId} not read: ${errorMessage(error)}`);
-      return null;
-    }
-  }
-
-  /** Empty removes the file. Rules are the person's: only their edit, or a rule they confirmed, lands here. */
-  setRules(projectId: string, body: string): void {
-    const text = body.replace(/\r\n/g, "\n").trim();
-    if (text.length > RULES_MAX_CHARS) throw new Error(`Rules are kept under ${RULES_MAX_CHARS} characters — every run reads them; trim some first`);
-    const file = this.rulesFile(projectId);
-    if (!file) throw new Error("This project has no folder to keep its rules in");
-    if (text) {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, `${text}\n`, "utf8");
-    } else {
-      fs.rmSync(file, { force: true });
-    }
-    this.ctx.emit("agent/rules-changed", projectId);
-  }
-
   /**
    * Throws where someone who is neither the person nor paired with this computer had the calling run write what every
    * agent of the project goes by, or answered for it: asked again after a question, whose answer may be theirs. A run
@@ -1496,7 +1462,7 @@ export class Agent extends Service implements AgentReader {
     // in-app turn would be told has to travel in the brief itself.
     const context: { projectId: string; itemId: string; filesIndex?: string } = { projectId, itemId };
     await this.ctx.parallel("agent/prepare-brief", context);
-    const rules = this.rules(projectId);
+    const rules = rulesTold(this.ctx.memory, projectId);
     const prompt = generalPrompt({ ticket, cwd: where.cwd, playbook: selected, continued, ...(context.filesIndex ? { filesIndex: context.filesIndex } : {}), ...(rules ? { rules } : {}) });
     return { preparation: { threadId: thread.id, continued, engine: engineId, cwd: where.cwd, playbook: selected, opener: generalOpener(ticket, continued), prompt }, item };
   }
@@ -2545,7 +2511,7 @@ export class Agent extends Service implements AgentReader {
       const selectedMode = modes ? this.modeUnderWay(this.store.thread(rc.projectId, rc.threadId) ?? rc.thread) ?? modes.default : undefined;
       if (selectedMode) rc.io.permissionMode?.(selectedMode);
       const project = contract(this.ctx, "projects")?.get(rc.projectId);
-      const rules = this.rules(rc.projectId);
+      const rules = rulesTold(this.ctx.memory, rc.projectId);
       const messages = this.store.messages(rc.projectId, rc.threadId);
       const turnInput: TurnInput = {
         threadId: rc.threadId,
@@ -3110,7 +3076,7 @@ export class Agent extends Service implements AgentReader {
         description: "The rules the person set for every agent working in this project (Project settings → Rules). Follow them throughout; empty when there are none.",
         input: z.object({ projectId: z.string().optional() }),
         readOnly: true,
-        execute: ({ projectId }, inv) => ({ rules: this.rules(requireProjectId("get_project_rules", projectId, inv)) ?? "" })
+        execute: ({ projectId }, inv) => ({ rules: rulesTold(this.ctx.memory, requireProjectId("get_project_rules", projectId, inv)) ?? "" })
       })
     );
 
@@ -3128,21 +3094,26 @@ export class Agent extends Service implements AgentReader {
         execute: async ({ projectId: given, rule, userSaid }, inv) => {
           const projectId = requireProjectId("propose_rule", given, inv);
           this.refuseUnpaired(inv, "propose_rule");
-          const w = this.words();
-          const line = rule.replace(/\s+/g, " ").trim().replace(/^[-*]\s*/, "");
-          if (inv.ask) {
-            const [addRule, skipRule] = [w("addRule"), w("skipRule")];
-            const answer = await inv.ask(w("proposeRule", { rule: line }), [addRule, skipRule]);
-            if (answer !== addRule) return { added: false, note: "The user did not add it. Follow it for this conversation only if they asked you to." };
-            this.refuseUnpaired(inv, "propose_rule");
-          } else if (!userSaid) {
+          const { ask } = inv;
+          const result = await this.ctx.memory.remember({ kind: "rule", projectId, text: rule }, {
+            ...callerFrom(inv, "propose_rule"),
+            ...(userSaid ? { said: userSaid } : {}),
+            ...(ask ? { ask: async (text: string, options: string[]) => {
+              const answer = await ask(text, options);
+              // Someone else in the chat may have given it.
+              if (answer === options[0]) this.refuseUnpaired(inv, "propose_rule");
+              return answer;
+            } } : {})
+          });
+          if (result.state === "declined") return { added: false, note: "The user did not add it. Follow it for this conversation only if they asked you to." };
+          if (result.state === "waits" || result.state === "held") return { added: false, waits: true, note: "It is not a rule yet: it waits for the user in Project settings → Rules. Go on without it, and do not propose it again." };
+          if (result.state === "ask") {
             throw new Error(
               "Tomrade cannot ask the user to confirm a rule from here. Show them the rule and ask whether to add it to the project's rules; once they agree, call propose_rule again with their words in userSaid. They can also add it themselves in Project settings → Rules."
             );
           }
-          const current = this.rules(projectId);
-          this.setRules(projectId, current ? `${current}\n- ${line}` : `- ${line}`);
-          return { added: true, file: this.rulesFile(projectId) };
+          const dir = contract(this.ctx, "storage")?.artifactDirFor(projectId);
+          return { added: true, file: typeof dir === "string" ? path.join(dir, RULES_FILE) : null };
         }
       })
     );

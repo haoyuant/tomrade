@@ -203,6 +203,9 @@ importers:
       '@tomradex/mcp-client':
         specifier: workspace:*
         version: link:../../packages/mcp-client
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../../packages/memory
       '@tomradex/night-shift':
         specifier: workspace:*
         version: link:../../packages/night-shift
@@ -407,6 +410,9 @@ importers:
       '@tomradex/llm':
         specifier: workspace:*
         version: link:../llm
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/oplog':
         specifier: workspace:*
         version: link:../oplog
@@ -856,6 +862,9 @@ importers:
       '@tomradex/mcp':
         specifier: workspace:*
         version: link:../mcp
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/oplog':
         specifier: workspace:*
         version: link:../oplog
@@ -2293,6 +2302,9 @@ importers:
       '@tomradex/llm':
         specifier: workspace:*
         version: link:../llm
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/settings':
         specifier: workspace:*
         version: link:../settings
@@ -3253,6 +3265,9 @@ importers:
       '@tomradex/items':
         specifier: workspace:*
         version: link:../items
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/oplog':
         specifier: workspace:*
         version: link:../oplog
@@ -3262,6 +3277,9 @@ importers:
       '@tomradex/projects':
         specifier: workspace:*
         version: link:../projects
+      '@tomradex/storage':
+        specifier: workspace:*
+        version: link:../storage
       '@tomradex/write':
         specifier: workspace:*
         version: link:../write
@@ -3578,6 +3596,9 @@ importers:
       '@tomradex/mcp-client':
         specifier: workspace:*
         version: link:../mcp-client
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/night-shift':
         specifier: workspace:*
         version: link:../night-shift

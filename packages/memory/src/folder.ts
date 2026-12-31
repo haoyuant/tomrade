@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { hashOf } from "./split.js";
 import { findCopies, type CopySides, type CopyWriter, type FoundCopies } from "@tomradex/storage";
 import type { ProjectDb } from "@tomradex/db";
@@ -48,7 +50,9 @@ export class Folder implements CopyWriter {
 
   found(projectId: string): FoundCopies {
     const dir = this.deps.artifactDir(projectId);
-    return dir ? findCopies(dir, this) : { files: new Map(), unread: [] };
+    if (!dir) return { files: new Map(), unread: [] };
+    // A folder that is not there, on a disk that is not in say, tells nothing of what is in it.
+    return fs.existsSync(path.dirname(dir)) ? findCopies(dir, this) : { files: new Map(), unread: this.under };
   }
 
   /** What was not taken in yet. The time is the same on every machine: two may do it before they hear of each other. */

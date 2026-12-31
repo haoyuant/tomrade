@@ -6,7 +6,7 @@ import { RamStore } from "./ram-store.js";
 import { entry, storeContract } from "./store-contract.js";
 
 async function tables() {
-  const { ctx, project } = await fresh();
+  const { ctx, project } = await fresh({ memory: false });
   ctx.db.migrate(NAMESPACE, MIGRATIONS, { tables: TABLES });
   const other = ctx.projects.create({ name: "Other", keyPrefix: "OT" });
   const store = new TableStore((projectId) => ctx.db.for(projectId));

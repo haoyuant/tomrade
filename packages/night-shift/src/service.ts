@@ -6,7 +6,7 @@ import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
 import type {} from "@tomradex/contributions";
-import type { Caller, SessionView, StartOptions, StartResult } from "@tomradex/code-link";
+import type { Caller, Origin, SessionView, StartOptions, StartResult } from "@tomradex/code-link";
 import type {} from "@tomradex/change-review";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/files";
@@ -289,7 +289,7 @@ function configOf(item: Pick<Item, "id"> & Item, rules: readonly WorkRule[], man
 
 export class NightShifts extends Service {
   static provide = "nightShift";
-  static inject = ["db", "items", "agent", "codeLink"];
+  static inject = ["db", "items", "agent", "codeLink", "memory"];
   static Config = NightShiftConfig;
 
   private readonly home: Context;
@@ -317,6 +317,7 @@ export class NightShifts extends Service {
 
   [Service.init]() {
     this.home.db.migrate("nightshift", MIGRATIONS, { tables: TABLES });
+    this.home.memory.witness((projectId, call) => ({ unattended: this.unattended(projectId, call) }));
     const timer = setInterval(() => void this.tick(), this.config.tickMs);
     this.home.effect(() => () => {
       clearInterval(timer);
@@ -806,6 +807,14 @@ export class NightShifts extends Service {
   /** Whether someone not paired with this computer asked for what the calling run does: what a run works on goes as the person's own. */
   private byUnpaired(inv: ToolInvocation): boolean {
     return !!inv.run && this.home.agent.store.unpairedAsked(inv.run.projectId, inv.run.id);
+  }
+
+  /** Whether a call comes from work this run set going, where nobody need be there to have said what it says they did. */
+  private unattended(projectId: string, call: Origin): boolean {
+    if (!this.going.has(projectId)) return false;
+    if (call.run && this.home.agent.store.personSpokeIn(call.run.projectId, call.run.id)) return false;
+    const working = this.home.codeLink.callerOf(projectId, call, null)?.working ?? [];
+    return !!this.running(projectId)?.tickets.some((ticket) => working.includes(ticket.itemId));
   }
 
   /** Whether a shift going anywhere wants the computer kept awake. */
@@ -1818,6 +1827,8 @@ export class NightShifts extends Service {
       const down = looksLikeOutage(text) ? outage(heard(ticket), text, now) : null;
       return down?.state === "limited" ? patch(down) : failTicket(patch({}), ticket.itemId, { kind: "gate", text });
     };
+    // With nobody there to ask, work does not begin without the rules it is to go by.
+    if (this.home.memory.deliver({ projectId: shift.projectId }, "ticket").some((section) => section.unread)) return refused(NIGHT_SHIFT_WORDS(this.locale())("rulesUnread"));
     try {
       const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, ...(ticket.switches?.length ? { remember: false as const } : {}), late: (late) => this.cameLate(shift, ticket, late) });
       if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, sessionId: result.threadId ? undefined : result.sessionId, branch: result.branch || ticket.branch, ...fields });

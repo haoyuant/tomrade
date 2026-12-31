@@ -13,7 +13,7 @@ import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
 import { Takeover, buildEntries, issueNumbers, organize, ticketBody, type BranchFact, type Facts, type SessionFact, type TakeoverEntry } from "@tomradex/takeover";
-import { REMEMBERED, fresh, settle } from "@tomradex/testkit";
+import { fresh, REMEMBERED, setRules, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { TAKEOVER_WORDS } from "../src/words.js";
 
@@ -233,7 +233,7 @@ describe("taking over a repository", () => {
     const { ctx, takeover, project, checkout } = await machine();
     branches(checkout, ["feature/a"]);
     ctx.items.create({ projectId: project.id, boardId: ctx.boards.list(project.id)[0]!.id, title: "Sell bread", by: "human" });
-    ctx.agent.setRules(project.id, REMEMBERED.rules);
+    await setRules(ctx, project.id, REMEMBERED.rules);
     ctx.agent.setBrief(project.id, REMEMBERED.brief);
     const told: string[] = [];
     const llm = new FakeLlm((_system, user) => {

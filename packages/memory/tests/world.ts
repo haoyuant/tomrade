@@ -6,7 +6,7 @@ import { afterAll } from "vitest";
 import { ARTIFACT_DIR, Storage } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
-import { Memory, deskOf, type Caller } from "@tomradex/memory";
+import { deskOf, type Caller } from "@tomradex/memory";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-memory-"));
 afterAll(async () => {
@@ -31,7 +31,7 @@ const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: fals
 /** One computer with its own Tomrade. `memory: false` is one from before there were entries. */
 export async function machine(device = "first", opts: { memory?: boolean } = {}) {
   const dir = tmp("private");
-  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, plugins: [[Storage, QUIET], storageGit, ...(opts.memory === false ? [] : [[Memory, { dir }] as [typeof Memory, unknown]])] });
+  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, memory: opts.memory === false ? false : { dir }, plugins: [[Storage, QUIET], storageGit] });
   const { ctx } = bag;
   await ctx.storage.ready;
   const on = (id: string) => {

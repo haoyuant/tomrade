@@ -9,7 +9,7 @@ import type {} from "@tomradex/storage";
 import type { Item } from "@tomradex/domain";
 import { defineTool, requireProjectId, type CallIdentity, type ToolInvocation } from "@tomradex/tools";
 import { MCP_AGENT, type Claimant } from "./connections.js";
-import { covered, listDecisions, recordDecision } from "./decisions.js";
+import { DECISIONS_DIR, callerFrom, covered, decisionOf, fileOf } from "@tomradex/memory";
 import { DEFAULT_BRANCH_TEMPLATE, branchFor, titleSlug } from "./keys.js";
 import type { RelayMessage, RelayResult, RelayWait } from "./relay.js";
 import { CODE_WORDS } from "./words.js";
@@ -916,12 +916,6 @@ export function registerTools(ctx: Context, host: ToolHost): void {
   );
 
   // ── decisions: the cross-cutting choices no ticket should make twice, or silently ──
-  const decisionsRoot = (tool: string, projectId: string): string => {
-    const dir = ctx.get("storage")?.artifactDirFor(projectId);
-    if (!dir) throw new Error(`${tool}: this project has no folder yet — choose one under the project's settings first`);
-    return dir;
-  };
-
   ctx.tools.register(
     defineTool({
       name: "list_decisions",
@@ -930,11 +924,11 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         "The cross-cutting decisions on record for this project (stack, state management, routing, persistence, deployment…), from .tomrade/docs/decisions/. Pass `area` to ask whether one area is settled — the pre-flight before touching it.",
       input: z.object({ area: z.string().optional(), projectId: z.string().optional() }),
       readOnly: true,
-      execute: ({ area, projectId: given }, inv) => {
+      execute: async ({ area, projectId: given }, inv) => {
         const projectId = requireProjectId("list_decisions", given, inv);
-        const decisions = listDecisions(decisionsRoot("list_decisions", projectId));
+        const decisions = (await ctx.memory.recall({ projectId }, { kind: "decision" })).map(decisionOf);
         return {
-          decisions: decisions.map(({ file: _file, ...d }) => d),
+          decisions,
           ...(area ? { area, covered: covered(decisions, area) } : {})
         };
       }
@@ -946,7 +940,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
       name: "record_decision",
       title: "Record a decision",
       description:
-        "Write a short decision note (context, decision, alternatives, consequences) into the project's .tomrade/docs/decisions/. Use it once the user has confirmed a cross-cutting choice; name the areas it settles so later tickets find it.",
+        "Write a short decision note (context, decision, alternatives, consequences) into the project's .tomrade/docs/decisions/. Use it once the user has confirmed a cross-cutting choice, and pass their yes, in their own words, as userSaid; without it the note is kept as a proposal, which settles nothing until they accept it in Project settings → Rules. Name the areas it settles so later tickets find it.",
       input: z.object({
         title: z.string().min(3),
         context: z.string().min(1),
@@ -956,13 +950,21 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         areas: z.array(z.string()).optional().describe('What it settles, e.g. ["state management", "routing"]'),
         status: z.enum(["proposed", "accepted", "superseded"]).optional(),
         supersedes: z.string().optional().describe("The id of the decision this one replaces"),
+        userSaid: z.string().trim().min(1).optional().describe("The user's own words agreeing to this decision, quoted"),
         projectId: z.string().optional()
       }),
-      execute: ({ projectId: given, ...input }, inv) => {
+      execute: async ({ projectId: given, userSaid, ...input }, inv) => {
         const projectId = requireProjectId("record_decision", given, inv);
         ctx.get("agent")?.refuseUnpaired(inv, "record_decision");
-        const { file, ...written } = recordDecision(decisionsRoot("record_decision", projectId), input);
-        return { ...written, path: file };
+        const result = await ctx.memory.remember({ kind: "decision", projectId, input }, { ...callerFrom(inv, "record_decision"), ...(userSaid ? { said: userSaid } : {}) });
+        if (result.state !== "kept" && result.state !== "proposed") return { recorded: false, waits: true, note: "It is not on record yet: it waits for the user in Project settings → Rules. Do not record it again." };
+        const written = decisionOf(result.entry);
+        const dir = ctx.get("storage")?.artifactDirFor(projectId);
+        return {
+          ...written,
+          path: dir ? path.join(dir, DECISIONS_DIR, fileOf(result.entry)) : null,
+          ...(result.state === "proposed" && input.status !== "proposed" ? { note: "Kept as a proposal, as nothing shows that the user agreed. It settles nothing until they accept it in Project settings → Rules." } : {})
+        };
       }
     })
   );

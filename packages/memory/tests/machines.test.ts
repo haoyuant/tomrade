@@ -16,11 +16,15 @@ const outside = (m: Seat) => m.waiting().filter((w) => w.why === "outside").map(
 const texts = (m: Seat) => m.desk.now(m.id).entries.map((e) => e.title);
 const OLD = { memory: false } as const;
 
+/** Nothing was taken in yet, as on the first start with entries. */
+const fromBefore = (m: Seat) => void m.ctx.db.for(m.id).prepare("DELETE FROM plugin_memory_marks").run();
+
 /** A project as a Tomrade from before there were entries left it. */
 const before = (m: Seat) => {
   m.write("rules.md", RULES);
   m.write("docs/decisions/0001-state.md", note("State"));
   m.write("docs/decisions/0002-by-hand.md", "Just prose\n");
+  if (m.memory) fromBefore(m);
 };
 
 describe("what was there before there were entries", () => {
@@ -61,11 +65,30 @@ describe("what was there before there were entries", () => {
     fs.mkdirSync(path.dirname(path.join(m.dir(), ".tomrade", "rules.md")), { recursive: true });
     fs.rmSync(path.join(m.dir(), ".tomrade", "rules.md"), { force: true });
     fs.symlinkSync(elsewhere, path.join(m.dir(), ".tomrade", "rules.md"));
-    // As a project from before: nothing was marked as taken in.
-    m.ctx.db.for(m.id).prepare("DELETE FROM plugin_memory_marks WHERE id = 'rules'").run();
+    fromBefore(m);
     expect(m.told()).toMatchObject({ text: "", unread: true });
     await expect(m.setRules("- Mine")).rejects.toThrow(/cannot be read/);
     expect(fs.readFileSync(elsewhere, "utf8")).toBe("- Not of this project\n");
+  });
+
+  it("goes through a link inside the project and through none that leads out of it", async () => {
+    const m = await machine();
+    const outside = path.join(m.dir(), "..", "notes-elsewhere");
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, "0001-theirs.md"), note("Theirs"));
+    const place = path.join(m.dir(), ".tomrade", "docs", "decisions");
+    fs.mkdirSync(path.dirname(place), { recursive: true });
+    fs.symlinkSync(outside, place, "junction");
+    await m.refresh();
+    await m.decide("Mine", { said: "ok" });
+    await m.publish();
+    expect([texts(m), fs.readdirSync(outside)]).toEqual([["Mine"], ["0001-theirs.md"]]);
+    fs.rmSync(place);
+    const inside = path.join(m.dir(), "docs", "adr");
+    fs.mkdirSync(inside, { recursive: true });
+    fs.symlinkSync(inside, place, "junction");
+    await m.publish();
+    expect(fs.readdirSync(inside)).toEqual(["0001-mine.md"]);
   });
 
   it("leaves a note that does not read where it is, and asks nobody about it", async () => {

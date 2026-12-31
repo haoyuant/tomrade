@@ -6,7 +6,7 @@ import type { RunChange, UndoProvider } from "@tomradex/oplog";
 import type { ContestedRow } from "@tomradex/storage";
 import { Context, Service } from "cordis";
 import { z } from "zod";
-import { decisionOf, type DecisionInput } from "./decisions.js";
+import { decisionOf, type DecisionInput, type DecisionStatus } from "./decisions.js";
 import { Folder } from "./folder.js";
 import { Keeper, PERSON, RULES_MAX_CHARS } from "./keeper.js";
 import { Ledger, type Origin, type WaitReason, type Written } from "./ledger.js";
@@ -30,6 +30,8 @@ export interface Section {
   text: string;
   /** The same from turn to turn until somebody changes it, so it may go where a provider caches. */
   stable: boolean;
+  /** What nobody has agreed to yet, to be told as that. */
+  unconfirmed?: string;
   /** How many entries were left out: too long, or not to be read. */
   omitted: number;
   /** Nothing could be read, so `text` is empty without there being nothing. */
@@ -57,14 +59,19 @@ export interface Caller {
   ask?(text: string, options: string[]): Promise<string | null>;
   /** The person's own words agreeing to it, as the agent passes them on. */
   said?: string;
-  /** The call itself, for a witness that knows its kind. */
-  call?: unknown;
 }
+
+/** A tool call as the memory judges it: who is behind it and over what it came. */
+export const callerFrom = (inv: Pick<Caller, "by" | "run" | "connection">, via: string): Caller => ({
+  by: inv.by, via, ...(inv.run ? { run: { id: inv.run.id, projectId: inv.run.projectId, threadId: inv.run.threadId } } : {}), ...(inv.connection ? { connection: inv.connection } : {})
+});
 
 /** What is known of a call beside what it says itself. */
 export interface Standing {
-  /** It goes back to someone who is not the person, or it has read what a stranger wrote. */
-  doubtful?: boolean;
+  /** Someone who is neither the person nor paired with this computer is behind it: they are not to be asked either. */
+  stranger?: boolean;
+  /** It has read what an outsider wrote, so the words it passes on may be theirs. A question Tomrade puts still counts: the person sees what they agree to. */
+  outside?: boolean;
   /** Nobody is there: whatever it says the person said, they did not say now. */
   unattended?: boolean;
   /** The person wrote in this very run. */
@@ -75,11 +82,11 @@ export interface Standing {
 export type Witness = (projectId: string, caller: Caller) => Standing | null;
 
 /**
- * `kept`: in force for every agent, or a decision told as `proposed`. `there`: it was already. `declined`: the person said
+ * `kept`: in force for every agent; `proposed`: a decision told as not agreed on yet. `there`: it was already. `declined`: the person said
  * no. `waits`: for the person, and told to nobody before. `held`: the same, as it came by someone or something not to be
  * taken at its word. `ask`: nothing was done, as the person's word is needed and the caller has to get it.
  */
-export type Result = { state: "kept" | "proposed"; entry: Stored | null } | { state: "there" | "declined" | "waits" | "held" | "ask" };
+export type Result = { state: "kept" | "proposed"; entry: Stored } | { state: "there" | "declined" | "waits" | "held" | "ask" };
 
 export interface RulesView {
   body: string;
@@ -223,8 +230,14 @@ export class Memory extends Service {
   }
 
   private decisionsTold(projectId: string): Section {
-    const settled = this.keeper.decisions(projectId).map(decisionOf).filter((d) => d.status === "accepted");
-    return { kind: "decision", layer: "project", text: settled.map((d) => `${d.id} ${d.title}${d.areas.length ? ` [${d.areas.join(", ")}]` : ""}`).join("; "), stable: true, omitted: 0 };
+    const { entries, unreadable, unread } = this.keeper.now(projectId);
+    const decisions = entries.filter((entry) => entry.kind === "decision").map(decisionOf);
+    const listed = (status: DecisionStatus) => decisions.filter((d) => d.status === status).map((d) => `${d.id} ${d.title}${d.areas.length ? ` [${d.areas.join(", ")}]` : ""}`).join("; ");
+    const unconfirmed = listed("proposed");
+    return {
+      kind: "decision", layer: "project", text: listed("accepted"), ...(unconfirmed ? { unconfirmed } : {}), stable: true,
+      omitted: unreadable.length, ...(unread.some((file) => file !== RULES_FILE) ? { unread: true as const } : {})
+    };
   }
 
   /** Entries by their words or their id. What waits for the person is not among them. */
@@ -265,11 +278,12 @@ export class Memory extends Service {
       } catch (error) {
         // Who asks for it cannot be told, so it is not taken at its word.
         this.home.logger.warn(error);
-        return { doubtful: true };
+        return { stranger: true };
       }
     });
     return {
-      doubtful: all.some((said) => said.doubtful),
+      stranger: all.some((said) => said.stranger),
+      outside: all.some((said) => said.outside),
       unattended: all.some((said) => said.unattended),
       spoke: all.some((said) => said.spoke),
       session: all.find((said) => said.session)?.session ?? caller.run?.threadId ?? caller.connection
@@ -278,7 +292,7 @@ export class Memory extends Service {
 
   /** Whether the person's word, as the agent passes it on, counts: in a run of Tomrade's only where they spoke, and never where nobody is. */
   private spokenFor(caller: Caller, standing: Standing): boolean {
-    return !!caller.said && !standing.unattended && (!caller.run || !!standing.spoke);
+    return !!caller.said && !standing.stranger && !standing.outside && !standing.unattended && (!caller.run || !!standing.spoke);
   }
 
   private originOf(caller: Caller, standing: Standing, said: string | null = null): Origin {
@@ -296,7 +310,7 @@ export class Memory extends Service {
       this.keeper.waitWithRule(projectId, state === "held" ? "held" : "ask", line, this.originOf(caller, from, caller.said ?? null));
       return { state };
     };
-    if (standing.doubtful) return wait("held");
+    if (standing.stranger) return wait("held");
     if (standing.unattended) return wait("waits");
     if (caller.ask) {
       const w = this.keeper.words();
@@ -304,15 +318,15 @@ export class Memory extends Service {
       if ((await caller.ask(w("proposeRule", { rule: line }), [add, skip])) !== add) return { state: "declined" };
       // Someone else in the chat may have pressed it.
       const after = this.standing(projectId, caller);
-      if (after.doubtful) return wait("held", after);
-    } else if (!this.spokenFor(caller, standing)) return caller.run ? wait("waits") : { state: "ask" };
-    await this.keeper.addRule(projectId, line, this.originOf(caller, standing, caller.ask ? null : (caller.said ?? null)));
-    return { state: "kept", entry: this.keeper.sameRule(projectId, line) };
+      if (after.stranger) return wait("held", after);
+    } else if (!caller.said) return caller.run && !standing.spoke ? wait("waits") : { state: "ask" };
+    else if (!this.spokenFor(caller, standing)) return wait(standing.outside ? "held" : "waits");
+    return { state: "kept", entry: await this.keeper.addRule(projectId, line, this.originOf(caller, standing, caller.ask ? null : (caller.said ?? null))) };
   }
 
   private async rememberDecision({ projectId, input }: Extract<Draft, { kind: "decision" }>, caller: Caller): Promise<Result> {
     const standing = this.standing(projectId, caller);
-    if (standing.doubtful) {
+    if (standing.stranger || standing.outside) {
       this.keeper.waitWithDecision(projectId, input, this.originOf(caller, standing, caller.said ?? null));
       return { state: "held" };
     }
