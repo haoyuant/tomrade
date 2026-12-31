@@ -1,8 +1,8 @@
 import fs from "node:fs";
-import path from "node:path";
 import type { Context } from "cordis";
 import type { Agent } from "@tomradex/agent";
 import type { Repo } from "@tomradex/domain";
+import type { Git } from "@tomradex/git";
 import { languageLine } from "./prompts.js";
 import type { Starter } from "./start.js";
 import type { CodeLinkStore } from "./store.js";
@@ -11,6 +11,7 @@ import type { CodeWords } from "./words.js";
 export interface OrientationHost {
   ctx: Context;
   store: CodeLinkStore;
+  git: Git;
   starter: Starter;
   words: () => CodeWords;
 }
@@ -36,17 +37,24 @@ export function orientationPrompt(input: { repo: Repo; manifests: string[]; subd
   ].join("\n");
 }
 
-/** The brief a machine without a coding agent writes: the manifests, and the documents a repository explains itself with. */
-export function scanBrief(checkout: string, repo: Repo, manifests: string[]): string {
+/**
+ * The brief a machine without a coding agent writes: the manifests, and the documents a repository explains itself with.
+ * Read from the default branch's commit, never from the disk, and only from files.
+ */
+export async function scanBrief(git: Git, checkout: string, repo: Repo, manifests: string[]): Promise<string> {
   const parts = [
     `${repo.name}: written by Tomrade from the repository's files, not by an agent that read the code. Treat it as partial, and replace it with update_project_brief once the code has been read.`,
     `Manifests: ${manifests.join(", ") || "none"}.`
   ];
-  const names = fs.readdirSync(checkout);
-  const documents = ["CLAUDE.md", "AGENTS.md", names.find((name) => /^readme(\.|$)/i.test(name))].filter((name): name is string => !!name && names.includes(name));
-  for (const name of documents) {
-    const text = fs.readFileSync(path.join(checkout, name), "utf8").trim();
-    if (text) parts.push(`## ${name}\n${text.length > EXCERPT ? `${text.slice(0, EXCERPT)}…` : text}`);
+  const list = async (ref: string) => (await git(["ls-tree", "-z", ref], { cwd: checkout, ok: true })).stdout.split("\0").filter(Boolean);
+  let entries: string[] = [];
+  for (const ref of ["remotes/origin", "heads"]) if (!entries.length) entries = await list(`refs/${ref}/${repo.defaultBranch}`);
+  const files = entries.flatMap((entry) => (entry.startsWith("100") ? [{ name: entry.slice(entry.indexOf("\t") + 1), oid: entry.split(/[ \t]/)[2]! }] : []));
+  for (const wanted of [/^CLAUDE\.md$/, /^AGENTS\.md$/, /^readme(\.\w+)*$/i]) {
+    const file = files.find(({ name }) => wanted.test(name));
+    const read = file && (await git(["cat-file", "blob", file.oid], { cwd: checkout, ok: true }));
+    const text = read?.code === 0 ? read.stdout.trim() : "";
+    if (text) parts.push(`## ${file!.name}\n${text.length > EXCERPT ? `${text.slice(0, EXCERPT)}…` : text}`);
   }
   return parts.join("\n\n");
 }
@@ -97,7 +105,9 @@ export class Orientation {
       return true;
     }
     this.started.add(key);
-    agent.store.setBrief(projectId, scanBrief(placement.checkout, repo, manifests));
+    const brief = await scanBrief(this.host.git, placement.checkout, repo, manifests);
+    // Somebody may have written one meanwhile.
+    if (!agent.brief(projectId)?.trim()) agent.store.setBrief(projectId, brief);
     return true;
   }
 }

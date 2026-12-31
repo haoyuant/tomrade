@@ -646,7 +646,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       archiveCompletedSessions: (projectId) => this.archiveCompletedSessions(projectId),
       superseded: (projectId, session) => this.connections.superseded(projectId, session)
     });
-    this.orientation = new Orientation({ ctx: this.ctx, store: this.store, starter: this.starter, words: () => this.words() });
+    this.orientation = new Orientation({ ctx: this.ctx, store: this.store, git: this.git, starter: this.starter, words: () => this.words() });
     this.landing = new Landing({
       ctx: this.ctx,
       store: this.store,
