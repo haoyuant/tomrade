@@ -1944,8 +1944,8 @@ export class Storage extends Service implements StorageReader {
     if (!odd) return;
     // Only what is here: the folder may be one just picked, and its git is not to fetch what it lacks.
     const g = new GitFolder((args, opts) => this.runGit(args, { ...opts, env: { ...opts?.env, GIT_NO_LAZY_FETCH: "1" } }), dir);
-    // In a merge that is not committed yet the folder has the other side's snapshot.
-    for (const commit of ["HEAD", "MERGE_HEAD"]) {
+    // In a merge the folder has the other side's snapshot until the result is written: before it is committed, and after, where that was stopped.
+    for (const commit of ["HEAD", "MERGE_HEAD", "HEAD^2"]) {
       const files = await g.filesAt(commit, ARTIFACT_DIR).catch(() => null);
       if (!files) continue;
       const there = read(() => parseArtifact(files, commit));
