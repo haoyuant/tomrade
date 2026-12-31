@@ -433,6 +433,9 @@ function settleBy<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
+/** Notes which run took a message, and how when it began none of its own. */
+type RecordInput = (runId: string, how?: { via: "permission" } | { declined: "true" }) => void;
+
 /** The delivery of an input the person made here; another transport passes its own request id with the same kind. */
 const fromPerson = () => ({ requestId: `person:${randomUUID()}`, source: { kind: "person" } });
 
@@ -1858,8 +1861,8 @@ export class Agent extends Service implements AgentReader {
         return { runId: receipt.run_id };
       }
     }
-    const record = (runId: string, via?: "permission") => {
-      if (delivery) this.store.recordInput(projectId, delivery.requestId, threadId, fingerprint, runId, via ? { ...delivery.source, via } : delivery.source);
+    const record: RecordInput = (runId, how) => {
+      if (delivery) this.store.recordInput(projectId, delivery.requestId, threadId, fingerprint, runId, how ? { ...delivery.source, ...how } : delivery.source);
     };
     const thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error(`unknown thread ${threadId}`);
@@ -1877,7 +1880,7 @@ export class Agent extends Service implements AgentReader {
       const value = input.value;
       const msg = this.store.transaction(projectId, () => {
         const msg = this.store.appendMessage(projectId, threadId, "user", { type: "text", text: value }, active.run.id);
-        record(active.run.id, "permission");
+        record(active.run.id, { via: "permission" });
         return msg;
       });
       this.broadcast(threadId, { type: "message", message: msg });
@@ -2008,7 +2011,7 @@ export class Agent extends Service implements AgentReader {
       // an agent that queues them itself takes it once its turn is under way (steerTo)
       rc.held.push(steer);
     }
-    if (from === "person") this.store.recordPersonInput(projectId, threadId, rc.run.id);
+    this.store.recordSteer(projectId, threadId, rc.run.id, from, steerId);
     return true;
   }
 
@@ -2029,10 +2032,13 @@ export class Agent extends Service implements AgentReader {
     return true;
   }
 
-  /** The work here was ended or taken elsewhere: no wake-up starts it again before another run does, and what its agent left in the background ends. */
-  hold(projectId: string, threadId: string): void {
+  /**
+   * The work here was ended or taken elsewhere: no wake-up starts it again before another run does, and what its agent
+   * left in the background ends. `terminal`: it goes on in a terminal, where what is said makes no run here.
+   */
+  hold(projectId: string, threadId: string, { terminal = false } = {}): void {
     if (!this.ctx.db.has(projectId)) return;
-    this.store.recordHold(projectId, threadId);
+    this.store.recordHold(projectId, threadId, terminal);
     // a turn that is on ends its own by its stop
     const thread = this.activeByThread.has(threadId) ? null : this.store.thread(projectId, threadId);
     if (thread) this.dropRuntime(thread, { working: true });
@@ -2672,7 +2678,7 @@ export class Agent extends Service implements AgentReader {
   }
 
   /** The person's word on an offer to switch engines; null when what came is something else, and the offer lapses for it. */
-  private answerSwitch(thread: ThreadSummary, waiting: PendingRecord, input: UserInput, record: (runId: string) => void): { runId: string } | null {
+  private answerSwitch(thread: ThreadSummary, waiting: PendingRecord, input: UserInput, record: RecordInput): { runId: string } | null {
     const { projectId, id: threadId } = thread;
     const said = input.kind === "answer" ? input.value : input.text.trim();
     const [yes, no] = waiting.question.options ?? [];
@@ -2682,7 +2688,7 @@ export class Agent extends Service implements AgentReader {
       // A wait stays parked and goes on by itself; no run starts here, so the answer belongs to the run that stopped.
       this.store.setSwitchDeclined(projectId, threadId, thread.engine);
       this.appendAndBroadcast(projectId, threadId, "user", { type: "text", text: no! }, offer.runId);
-      record(offer.runId);
+      record(offer.runId, { declined: "true" });
       return { runId: offer.runId };
     }
     if (said !== yes) return null;
@@ -2762,7 +2768,7 @@ export class Agent extends Service implements AgentReader {
     if (park.resume && this.settingsOf().resumeAfterLimit !== false) {
       this.resuming.set(threadId, park.attempt);
       try {
-        this.send(projectId, threadId, { kind: "text", text: this.words()("continueAfterLimit") });
+        this.send(projectId, threadId, { kind: "text", text: this.words()("continueAfterLimit") }, { requestId: `limit:${randomUUID()}`, source: { kind: "limit" } });
         return;
       } catch (err) {
         this.resuming.delete(threadId);
