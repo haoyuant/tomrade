@@ -480,7 +480,13 @@ describe("starting a ticket from IM", () => {
     w.ctx.settings.set({ ...settings, im: { ...(settings.im as object), identities: [{ connectionId: "bot", tenantId: "team", actorId: "owner", pairedAt: 1 }] } });
     await w.receive(say("paired", `/start ${w.item.key} mode=ask`, { group: true }));
     await expect.poll(() => w.delivered.some(d => select(d.content.elements, "Permission mode"))).toBe(true);
-    await w.said(/Permission mode: Ask first/);
+    const shown = await w.said(/Permission mode: Ask first/);
+    // one offered before they were unpaired is refused as well
+    w.ctx.settings.set(settings);
+    const refusals = () => w.delivered.filter(d => /only someone paired with this computer can change the permission mode/.test(d.content.text)).length;
+    const before = refusals();
+    await w.receive(act("late", select(shown.content.elements, "Permission mode")!.token, "auto", { group: true }));
+    await expect.poll(refusals).toBe(before + 1);
   });
 });
 

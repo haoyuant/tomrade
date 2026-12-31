@@ -317,6 +317,14 @@ it("goes on in the mode it had when a wake-up or a lifted limit sets it going, a
     await t.idle();
     expect(t.turns.at(-1)).toMatchObject({ onward: true, permissionMode: "plan" });
 
+    // unless the person at the desktop picked one for now meanwhile
+    const again = t.ctx.on("agent/prepare-turn", () => { agent.setPermissionMode(t.project.id, t.thread.id, "default"); throw new Error("no folder"); });
+    await send("person");
+    again();
+    expect(agent.modeUnderWay(agent.store.thread(t.project.id, t.thread.id)!)).toBe("default");
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+
     // the same assistant picked again ends none of its work
     agent.setEngine(t.project.id, t.thread.id, "coder");
     expect(agent.modeUnderWay(agent.store.thread(t.project.id, t.thread.id)!)).toBe("plan");
