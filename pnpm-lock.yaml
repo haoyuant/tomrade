@@ -2208,6 +2208,9 @@ importers:
       '@tomradex/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@tomradex/db':
+        specifier: workspace:*
+        version: link:../db
       '@tomradex/domain':
         specifier: workspace:*
         version: link:../domain

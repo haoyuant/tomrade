@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@tomradex/contracts": "workspace:*",
+    "@tomradex/db": "workspace:*",
     "@tomradex/domain": "workspace:*",
     "cordis": "4.0.0-rc.8"
   },
