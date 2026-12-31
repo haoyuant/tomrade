@@ -2041,11 +2041,7 @@ export class Storage extends Service implements StorageReader {
     const digest = base.manifest.snapshot?.digest ?? digestState(base);
     const patch: Partial<CatalogProject> = { lastPublishedDigest: digest, lastSyncAt: Date.now(), name: String(state.manifest.project.name ?? entry.name), keyPrefix: String(state.manifest.project.key_prefix ?? entry.keyPrefix) };
     patch.unimported = this.unimportedOf(state);
-    // A withheld table this snapshot carries is known here from now on.
-    if (entry.withheld.length) patch.withheld = entry.withheld.filter((key) => {
-      const [ns, table] = key.split("/");
-      return !state.plugins?.[ns]?.[table];
-    });
+    patch.withheld = this.stillWithheld(entry, state);
     // The folder's own log now holds every row of ours up to here.
     patch.lastLoggedSeq = this.lastSeq(projectId);
     this.nowTravels(projectId, { ...patch, ...placed }, taken.plugins);
@@ -2053,6 +2049,14 @@ export class Storage extends Service implements StorageReader {
     this.home.emit("projects/changed", projectId);
     this.notify(projectId);
     this.home.get("ipc")?.send("projects.changed");
+  }
+
+  /** A withheld table the snapshot carries is known here once that is taken in; the others go on being withheld. */
+  private stillWithheld(entry: CatalogProject, state: ProjectState): string[] {
+    return entry.withheld.filter((key) => {
+      const [ns, table] = key.split("/");
+      return !state.plugins?.[ns]?.[table];
+    });
   }
 
   /**
@@ -2762,7 +2766,7 @@ export class Storage extends Service implements StorageReader {
         const current = this.mustEntry(projectId);
         if (this.localDigest(projectId, current) !== current.lastPublishedDigest) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
       }
-      const state = this.readHere(dir, { verify: this.verifies(projectId) });
+      const { state, whole } = this.readForRebuild(projectId, dir);
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
       // It may have gone off while the above was written; from here to the end nothing waits.
@@ -2834,7 +2838,7 @@ export class Storage extends Service implements StorageReader {
         this.rebuilding = null;
       }
       try {
-        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), ...travels }, theirs.plugins);
+        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), ...(whole ? { withheld: this.stillWithheld(this.mustEntry(projectId), state) } : {}), ...travels }, theirs.plugins);
       } catch (error) {
         // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
         this.warn(projectId, error);
@@ -2851,6 +2855,16 @@ export class Storage extends Service implements StorageReader {
       const status = await this.statusFor(projectId);
       return partly ? { ...status, unkept: { plugins: [...unkept].sort(), at, ...(readable ? {} : { unread: true as const }) } } : status;
     });
+  }
+
+  /** The folder for a rebuild. While a table is withheld one that is not `whole` will do, but it may have only a part of that table: it stays withheld. */
+  private readForRebuild(projectId: string, dir: string): { state: ProjectState | null; whole: boolean } {
+    try {
+      return { state: this.readHere(dir), whole: true };
+    } catch (error) {
+      if (!(error instanceof TornArtifactError) || this.verifies(projectId)) throw error;
+      return { state: this.readHere(dir, { verify: false }), whole: false };
+    }
   }
 
   /** A folder's state for a rebuild, less a brief that was unticked or must not travel to its remote: as on any read, this machine's stands. */
