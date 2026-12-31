@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
-import { heldBack, hold, looseButHeld, noted, settleHeld, type Held } from "./held.js";
+import { declaredIn, heldBack, hold, looseButHeld, noted, settleHeld, type Held } from "./held.js";
 import { LITTER, land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
 export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, type Landing } from "./landing.js";
 export type { Held, HeldEntry } from "./held.js";
@@ -453,8 +453,9 @@ export class GitFolder {
       for (let end = rel.lastIndexOf("/"); end > 0; end = rel.lastIndexOf("/", end - 1)) {
         const folder = folders.get(rel.slice(0, end).toLowerCase());
         if (!folder) continue;
-        // Said to ignore case, and does not.
-        return fs.existsSync(path.join(top, folder)) ? folder + rel.slice(end) : rel;
+        // Said to ignore case, and does not: no such file by that name.
+        const spelled = folder + rel.slice(end);
+        return fs.lstatSync(path.join(top, spelled), { throwIfNoEntry: false }) ? spelled : rel;
       }
       return rel;
     };
@@ -484,8 +485,7 @@ export class GitFolder {
     const staged = await this.git(["ls-files", "-s", "-z"], { cwd: this.dir });
     const pointers = staged.stdout.split("\0").filter((line) => line.startsWith("160000 ")).map((line) => line.slice(line.indexOf("\t") + 1));
     if (!pointers.length) return;
-    const modules = await this.git(["config", "-z", "-f", ".gitmodules", "--get-regexp", "\\.path$"], { cwd: this.dir, ok: true });
-    const declared = new Set(modules.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(entry.indexOf("\n") + 1)));
+    const declared = await declaredIn(this.git, this.dir);
     const strays = pointers.filter((p) => !declared.has(p));
     if (!strays.length) return;
     // No repository there, only files that no commit took while the entry stood.

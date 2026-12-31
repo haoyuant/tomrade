@@ -313,6 +313,40 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
     put(r.dir, { mine: "m" });
     await r.g.commit("next");
     expect(tracked(r.dir).sort()).toEqual([".gitignore", ".gitmodules", "keep", "mine"]);
+    expect((await r.g.heldBack()).asked).toEqual([{ path: "inner/", count: 1, some: ["inner/"] }]);
+    await r.g.settleHeld(["inner/"], "commit");
+    await r.g.commit("on their word");
+    expect(tracked(r.dir)).toContain("inner");
+  });
+
+  it("says so of a submodule of the person's own, taken out by the remote and declared here again", async () => {
+    const modules = '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n';
+    const r = repo({ ".gitignore": "x\n" }, { never: "n" }, { "lib/a": "a" });
+    const lib = path.join(r.dir, "lib");
+    git(["init", "-q"], lib);
+    git(["add", "-A"], lib);
+    git(["commit", "-q", "-m", "own"], lib);
+    put(r.dir, { ".gitmodules": modules });
+    await r.g.commit("submodule");
+    expect(tracked(r.dir)).toContain("lib");
+    await push(r, { ".gitmodules": null }, (w) => git(["rm", "-q", "--cached", "--ignore-unmatch", "lib"], w));
+    expect(tracked(r.dir)).not.toContain("lib");
+    put(r.dir, { ".gitmodules": modules });
+    await r.g.commit("again");
+    expect((await names(r.g)).asked).toEqual(["lib/"]);
+    await r.g.settleHeld(["lib/"], "commit");
+    await r.g.commit("on their word");
+    expect(tracked(r.dir)).toContain("lib");
+  });
+
+  it("drops no file where the disk is only said to ignore case", async () => {
+    const r = repo({ ".gitignore": ".env\n", "Src/a": "a" }, { ".gitignore": "x\n" }, { ".env": "s" });
+    if (fs.existsSync(path.join(r.dir, "src"))) return;
+    git(["config", "core.ignorecase", "true"], r.dir);
+    await r.take();
+    put(r.dir, { "src/new": "n" });
+    await r.g.commit("next");
+    expect(tracked(r.dir)).toContain("src/new");
   });
 
   it("is asked about once where a folder comes to be left out around a part of it", async () => {

@@ -137,14 +137,21 @@ export async function looseButHeld(git: Git, dir: string, within: string[]): Pro
   return { top, files: (await looseIn(git, dir, within)).filter((rel) => under(held, rel) === undefined) };
 }
 
+/** The submodules `.gitmodules` declares. */
+export async function declaredIn(git: Git, dir: string): Promise<Set<string>> {
+  const { stdout } = await git(["config", "-z", "-f", ".gitmodules", "--get-regexp", "\\.path$"], { cwd: dir, ok: true });
+  return new Set(list(stdout).map((entry) => entry.slice(entry.indexOf("\n") + 1)));
+}
+
 /** Of what is held back, that which a commit would take now if it were not. */
 export async function heldBack(git: Git, dir: string): Promise<Held> {
   const { note, held, top } = await asOfNow(git, dir);
   if (!held.size) return { asked: [], kept: [] };
   const found = new Map<string, string[]>();
+  const declared = await declaredIn(git, top);
   for (const rel of await looseIn(git, top)) {
-    // A repository in here is never committed.
-    const entry = rel.endsWith("/") ? undefined : under(held, rel);
+    // A repository in here is only ever committed as a submodule.
+    const entry = rel.endsWith("/") && !declared.has(rel.slice(0, -1)) ? undefined : under(held, rel);
     if (entry === undefined) continue;
     const files = found.get(entry);
     if (files) files.push(rel);
