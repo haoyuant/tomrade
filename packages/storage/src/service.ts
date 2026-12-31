@@ -2658,7 +2658,7 @@ export class Storage extends Service implements StorageReader {
         const current = this.mustEntry(projectId);
         if (this.localDigest(projectId, current) !== current.lastPublishedDigest) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
       }
-      const state = readArtifact(dir, { verify: this.verifies(projectId) });
+      const { state, whole } = this.readForRebuild(projectId, dir);
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
       // It may have gone off while the above was written; from here to the end nothing waits.
@@ -2730,7 +2730,7 @@ export class Storage extends Service implements StorageReader {
         this.rebuilding = null;
       }
       try {
-        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), withheld: this.stillWithheld(this.mustEntry(projectId), state), ...travels }, theirs.plugins);
+        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), ...(whole ? { withheld: this.stillWithheld(this.mustEntry(projectId), state) } : {}), ...travels }, theirs.plugins);
       } catch (error) {
         // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
         this.warn(projectId, error);
@@ -2747,6 +2747,16 @@ export class Storage extends Service implements StorageReader {
       const status = await this.statusFor(projectId);
       return partly ? { ...status, unkept: { plugins: [...unkept].sort(), at, ...(readable ? {} : { unread: true as const }) } } : status;
     });
+  }
+
+  /** The folder for a rebuild. While a table is withheld one that is not `whole` will do, but it may have only a part of that table: it stays withheld. */
+  private readForRebuild(projectId: string, dir: string): { state: ProjectState | null; whole: boolean } {
+    try {
+      return { state: readArtifact(dir), whole: true };
+    } catch (error) {
+      if (!(error instanceof TornArtifactError) || this.verifies(projectId)) throw error;
+      return { state: readArtifact(dir, { verify: false }), whole: false };
+    }
   }
 
   /** A folder's state for a rebuild, less a brief that was unticked or must not travel to its remote: as on any read, this machine's stands. */

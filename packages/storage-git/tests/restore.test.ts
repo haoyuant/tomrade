@@ -583,4 +583,38 @@ describe("what reaches the backup", () => {
     await b.storage.publish(id);
     expect(pushed()).not.toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
   }, 20_000);
+
+  it("does not take a binding that is only partly there for the whole one", async () => {
+    const { a, b, id, item, entryOfB } = await heldBack("held-partly");
+    a.items.update(id, item.id, { title: "Edited where the binding is" }, "human");
+    await a.storage.publish(id);
+    git(["pull", "-q", "--ff-only", "origin", "main"], entryOfB().dir!);
+    const file = path.join(entryOfB().dir!, ARTIFACT_DIR, FILES_BINDING);
+    const body = fs.readFileSync(file);
+    fs.writeFileSync(file, "");
+    await b.storage.rebuild(id);
+    expect(entryOfB().withheld).toEqual(["files/plugin_files_remotes"]);
+    // The rest arrives, and an edit here goes out.
+    fs.writeFileSync(file, body);
+    b.items.update(id, item.id, { title: "Edited after the rebuild" }, "human");
+    await b.storage.publish(id);
+    await a.storage.sync(id);
+    expect(a.items.get(id, item.id)?.title).toBe("Edited after the rebuild");
+    expect(bindingOf(a, id)).toEqual(["github"]);
+  }, 20_000);
+
+  it("rebuilds past a leftover binding the snapshot does not count, and goes on syncing", async () => {
+    const { b, id, item, entryOfB } = await heldBack("held-leftover");
+    b.items.update(id, item.id, { title: "Edited without the binding" }, "human");
+    await b.storage.publish(id);
+    const file = path.join(entryOfB().dir!, ARTIFACT_DIR, FILES_BINDING);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ project_id: id, backend: "github" })}\n`);
+    await b.storage.rebuild(id);
+    b.items.update(id, item.id, { title: "Edited after the rebuild" }, "human");
+    await b.storage.publish(id);
+    expect((await b.storage.statusFor(id)).state).toBe("synced");
+    await b.storage.rebuild(id);
+    expect(b.items.get(id, item.id)?.title).toBe("Edited after the rebuild");
+  }, 20_000);
 });
