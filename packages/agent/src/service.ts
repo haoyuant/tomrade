@@ -491,6 +491,8 @@ export class Agent extends Service implements AgentReader {
   /** A run Tomrade started because a limit lifted, and how many limited runs came before it. */
   private limitTries = new Map<string, number>();
   private resuming = new Map<string, number>();
+  /** Per thread, the mode that what is under way there keeps, after one was picked for the next turn only. */
+  private keptModes = new Map<string, string | null>();
 
   constructor(
     ctx: Context,
@@ -1632,6 +1634,7 @@ export class Agent extends Service implements AgentReader {
     const thread = this.store.thread(projectId, threadId);
     if (!thread) return false;
     this.dropRuntime(thread);
+    this.keptModes.delete(threadId);
     this.store.deleteThread(projectId, threadId);
     this.media().removeThread(projectId, threadId);
     this.ctx.emit("agent/thread-deleted", projectId, threadId);
@@ -1726,7 +1729,8 @@ export class Agent extends Service implements AgentReader {
     const w = this.words();
     const title = thread.title ? w("backgroundTitle", { title: thread.title }) : w("backgroundTitleBare");
     const child = this.newThread(projectId, thread.engine, thread.boardId, { itemId: thread.itemId, branch: thread.branch, title, surface: thread.surface, options: thread.options, parentId: threadId });
-    if (thread.permissionMode) this.store.touchThread(projectId, child.id, { permissionMode: thread.permissionMode });
+    const mode = this.modeUnderWay(thread);
+    if (mode) this.store.touchThread(projectId, child.id, { permissionMode: mode });
     this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: w("movedToBackground", { title }), threadFor: child.id }, null);
     const opener = backgroundOpener(thread.title, handoffRecap(this.store.messages(projectId, threadId)));
     const { runId } = this.send(projectId, child.id, { kind: "text", text: opener });
@@ -1751,20 +1755,40 @@ export class Agent extends Service implements AgentReader {
   }
 
   setPermissionMode(projectId: string, threadId: string, mode: string): ThreadSummary {
+    return this.changePermissionMode(projectId, threadId, mode).thread;
+  }
+
+  /**
+   * `later`: only from the next turn somebody begins. What is under way (a turn, what waits for an answer in it, work in
+   * the background and the turns that come of it) keeps the mode it has. `reached` says whether a running turn took it.
+   */
+  changePermissionMode(projectId: string, threadId: string, mode: string, { later = false } = {}): { thread: ThreadSummary; reached: Promise<boolean> } {
     const thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error("unknown thread");
     const choices = this.engines.get(thread.engine)?.permissionModes?.choices;
     if (!choices?.some((choice) => choice.value === mode)) throw new Error("Unsupported permission mode");
+    if (later) this.keptModes.set(threadId, this.modeUnderWay(thread));
+    else this.keptModes.delete(threadId);
     this.store.touchThread(projectId, threadId, { permissionMode: mode });
-    // a running turn takes it now when its engine can; the active mode it reports clears the "next turn" note
     const rc = this.activeByThread.get(threadId);
-    if (rc?.mode && rc.io.run.scratch.get("permissionMode") !== mode) {
-      void rc.mode(mode).then((took) => { if (took && this.activeByThread.get(threadId) === rc) rc.io.permissionMode?.(mode); }, (error) => {
+    let reached = Promise.resolve(false);
+    if (!later && rc) {
+      // a running turn takes it now when its engine can; the active mode it reports clears the "next turn" note
+      if (rc.io.run.scratch.get("permissionMode") === mode) reached = Promise.resolve(true);
+      else if (rc.mode) reached = rc.mode(mode).then((took) => {
+        if (took && this.activeByThread.get(threadId) === rc) rc.io.permissionMode?.(mode);
+        return took;
+      }, (error) => {
         rc.io.emit({ type: "note", text: `The ${mode} mode could not reach the running turn (${errorMessage(error)}); it applies from the next turn` });
+        return false;
       });
     }
-    if (!rc) this.engines.get(thread.engine)?.follow?.({ projectId, threadId }, mode);
-    return this.store.thread(projectId, threadId)!;
+    if (!later && !rc) this.engines.get(thread.engine)?.follow?.({ projectId, threadId }, mode);
+    return { thread: this.store.thread(projectId, threadId)!, reached };
+  }
+
+  private modeUnderWay(thread: ThreadSummary): string | null {
+    return this.keptModes.has(thread.id) ? this.keptModes.get(thread.id)! : thread.permissionMode ?? null;
   }
 
   setEngine(projectId: string, threadId: string, asked: string): ThreadSummary {
@@ -1781,6 +1805,7 @@ export class Agent extends Service implements AgentReader {
     const before = this.store.thread(projectId, threadId);
     if (before && this.answering(before.engine) !== engineId) this.dropRuntime(before);
     // Overrides belong to the engine they were picked for.
+    this.keptModes.delete(threadId);
     this.store.touchThread(projectId, threadId, { engine: engineId, permissionMode: null, options: null });
     this.store.setSwitchDeclined(projectId, threadId, null);
     const thread = this.store.thread(projectId, threadId)!;
@@ -1942,6 +1967,7 @@ export class Agent extends Service implements AgentReader {
     this.clearPark(projectId, threadId);
 
     if (tries !== undefined) this.limitTries.set(run.id, tries);
+    this.keptModes.delete(threadId);
     const rc = this.begin(run, thread, engine);
     // a new run is the interruption's answer: the conversation goes on
     if (wasInterrupted) this.ctx.emit("agent/interrupted-changed", projectId, threadId);
@@ -2477,7 +2503,7 @@ export class Agent extends Service implements AgentReader {
       const where = await this.workdir(rc.projectId, rc.threadId, { create: true });
       if (where.problem) throw new Error(where.problem);
       const modes = rc.engine.permissionModes;
-      const selectedMode = modes ? rc.thread.permissionMode ?? modes.default : undefined;
+      const selectedMode = modes ? (onward ? this.modeUnderWay(rc.thread) : rc.thread.permissionMode) ?? modes.default : undefined;
       if (selectedMode) rc.io.permissionMode?.(selectedMode);
       const project = contract(this.ctx, "projects")?.get(rc.projectId);
       const rules = this.rules(rc.projectId);
@@ -2535,7 +2561,8 @@ export class Agent extends Service implements AgentReader {
       // A run within another leaves the agent to that one.
       if ((rc.abort.signal.aborted && !rc.within) || (onward && !reached)) this.dropRuntime(rc.thread, { working: true });
       // a mode picked too late for this turn holds for what goes on after it
-      const mode = this.ctx.db.has(rc.projectId) ? this.store.thread(rc.projectId, rc.threadId)?.permissionMode : null;
+      const now = this.ctx.db.has(rc.projectId) ? this.store.thread(rc.projectId, rc.threadId) : null;
+      const mode = now && this.modeUnderWay(now);
       try {
         if (mode) rc.engine.follow?.({ projectId: rc.projectId, threadId: rc.threadId }, mode);
       } catch (error) {

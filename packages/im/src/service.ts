@@ -34,6 +34,8 @@ const PAIR_TRIES = 5;
 const ASK_SNOOZE_MS = 24 * 60 * 60 * 1000;
 /** How long a message waits on the engine saying whether it can run; past that, the turn tries anyway. */
 const UNREADY_CHECK_MS = 10_000;
+/** How long the reply to `/mode` waits to hear whether the running turn took it. */
+const MODE_WAIT_MS = 3_000;
 
 export interface ImConnectionView {
   id: string; adapterId: string; label?: string; state: ImConnectionState | "unconfigured";
@@ -1706,6 +1708,11 @@ export class Im extends Service {
     return { kind: a.question_id.slice("cmd:".length), ...(a.value_json ? { value: JSON.parse(a.value_json) as string } : {}) };
   }
 
+  /** Who may change what the agent does without asking: in a group, only someone paired with this computer. */
+  private maySetMode(b: Binding, actorId: string): boolean {
+    return !this.isGroup(b) || this.paired(b, actorId);
+  }
+
   /** Whether this conversation is a group: its people see whatever the bound thread says. */
   private isGroup(b: Binding): boolean {
     // A direct chat stays one whatever its route's switches let in.
@@ -1810,10 +1817,11 @@ export class Im extends Service {
       if (!modes) this.refuse(this.w("noModes"));
       if (!arg) {
         const current = thread.permissionMode ?? modes.default;
+        const may = this.maySetMode(b, actor);
         this.choices(b, `mode:${row.id}`, actor, "mode",
           [this.w("currentMode", { mode: modes.choices.find(c => c.value === current)?.label ?? current }),
-            ...modes.choices.map(c => `- ${c.label} (${c.value})`), this.w("modeHint")].join("\n"),
-          modes.choices.map(c => ({ label: c.label, value: c.value })), reply);
+            ...modes.choices.map(c => `- ${c.label} (${c.value})`), this.w(may ? "modeHint" : "onlyPairedMode")].join("\n"),
+          may ? modes.choices.map(c => ({ label: c.label, value: c.value })) : [], reply);
         this.accept(row); return true;
       }
       await this.choose(b, row, actor, "mode", arg.trim(), reply); return true;
@@ -1955,14 +1963,27 @@ export class Im extends Service {
       const target = views.find(v => v.id === value || v.title.toLowerCase() === value.toLowerCase());
       if (!target) this.refuse(this.w("noAssistant", { value }));
       if (running) this.refuse(this.w("engineBusy"));
+      // another assistant starts in its own default mode, so this gives up the one that was picked
+      const picked = thread.permissionMode && thread.permissionMode !== this.home.agent.engineOf(thread.engine)?.permissionModes?.default;
+      if (picked && !this.maySetMode(b, actorId)) this.refuse(this.w("onlyPairedMode"));
       this.home.agent.setEngine(b.project_id, b.thread_id, target.id);
       done(this.w("assistantSet", { engine: target.title })); return;
     }
     if (kind === "mode") {
+      if (!this.maySetMode(b, actorId)) this.refuse(this.w("onlyPairedMode"));
       const choice = this.home.agent.engineOf(thread.engine)?.permissionModes?.choices.find(c => c.value === value || c.label.toLowerCase() === value.toLowerCase());
       if (!choice) this.refuse(this.w("noMode", { value }));
-      this.home.agent.setPermissionMode(b.project_id, b.thread_id, choice.value);
-      done(this.w("modeSet", { mode: choice.label, when })); return;
+      const runs = this.home.agent.activeRuns().filter(r => r.thread.id === b.thread_id);
+      // Work this chat does not see keeps its mode, and what it asks waits for whoever does see it.
+      const later = !(runs.length ? runs.every(r => this.visible(b, r.run.id)) : this.visible(b, null));
+      const { reached } = this.home.agent.changePermissionMode(b.project_id, b.thread_id, choice.value, { later });
+      let from = later ? this.w("appliesNextTurn") : "";
+      if (!later && runs.length) {
+        // An agent that does not answer holds up neither the reply nor the messages after it.
+        const now = await Promise.race([reached, new Promise<null>(r => setTimeout(() => r(null), MODE_WAIT_MS).unref())]);
+        if (now !== null) from = this.w(now ? "appliesNow" : "appliesNextTurn");
+      }
+      done(this.w("modeSet", { mode: choice.label, when: from })); return;
     }
     const pick = this.home.agent.engineOf(thread.engine)?.local?.picks?.().find(p => p.key === kind);
     if (!pick) this.refuse(this.w("choiceGone"));

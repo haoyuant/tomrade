@@ -29,11 +29,20 @@ async function boot(capabilities: ImCapabilities = RICH) {
   const ios = new Map<string, AdapterIO>();
   /** What each turn ran with. */
   const turns: { text: string; options: Record<string, unknown>; mode?: string }[] = [];
+  /** The modes a running turn was told of, and those work left between turns was. */
+  const reached: string[] = [];
+  const followed: string[] = [];
   let release: (() => void) | null = null;
   const turn: Engine["turn"] = async (input, io) => {
     const text = input.input.kind === "text" ? input.input.text : `answer:${String(input.input.value)}`;
     turns.push({ text, options: { ...(input.options as Record<string, unknown>) }, ...(input.permissionMode ? { mode: input.permissionMode } : {}) });
     if (text === "slow") await new Promise<void>(r => { release = r; });
+    if (text === "guarded" || text === "deaf") {
+      const settled = new AbortController();
+      io.modeTo!((mode) => { reached.push(mode); if (text === "deaf") return new Promise<boolean>(() => {}); settled.abort(); return Promise.resolve(true); });
+      io.emit({ type: "text", text: `deploy:${await io.requestPermission!("Run the deploy?", ["Allow", "Deny"], settled.signal)}` });
+      return { stop: io.signal.aborted ? "cancelled" : "end" };
+    }
     if (text === "ask") { await io.tools.execute("ask_user", { question: "Which first?", options: ["A", "B"] }); return { stop: "end" }; }
     io.emit({ type: "text", text: `re:${text}` });
     return { stop: "end" };
@@ -44,20 +53,21 @@ async function boot(capabilities: ImCapabilities = RICH) {
   } };
   const world = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json"), locale: "en" }], [Agent, { mediaDir: path.join(dir, "media") }], [Im, { pollMs: 10, retryMs: 10, progressMs: 100, sweepMs: 50 }]] });
   cleanups.push(async () => { release?.(); for (const r of world.ctx.agent.activeRuns()) world.ctx.agent.cancel(r.run.id); await expect.poll(() => world.ctx.agent.activeRuns().length).toBe(0); await world.ctx.fiber.dispose(); rmSync(dir, { recursive: true, force: true }); });
-  world.ctx.agent.engine({ id: "test", title: "Test", author: "ai:test", available: async () => ({ ok: true }), turn,
+  world.ctx.agent.engine({ id: "test", title: "Test", author: "ai:test", available: async () => ({ ok: true }), turn, follow: (_thread, mode) => void followed.push(mode),
     picks: () => [{ key: "model", title: "Model", choices: [{ value: "fast" }, { value: "deep", label: "Deep" }] }, { key: "effort", title: "Effort", choices: [{ value: "low" }, { value: "high" }] }],
     permissionModes: { default: "ask", choices: [{ value: "ask", label: "Ask first" }, { value: "auto", label: "Auto" }] } });
   world.ctx.agent.engine({ id: "other", title: "Other", author: "ai:test", available: async () => ({ ok: true }), turn });
   world.ctx.plugin(sdk(definePlugin({ inject: ["im"], async apply(ctx) { await ctx.im.register(adapter); } }), { id: "test/im", namespace: "test", origin: "extension" }));
   const route = { connectionId: "bot", tenantId: "team", projectId: world.project.id, engine: "test", allowedActors: ["owner", "mate"] };
   world.ctx.settings.set({ ...world.ctx.settings.get(), im: ImSettings.parse({ connections: [{ id: "bot", adapterId: "test_im" }],
+    identities: [{ connectionId: "bot", tenantId: "team", actorId: "owner", pairedAt: 1 }],
     routes: [{ ...route, id: "dm", conversationId: "chat" }, { ...route, id: "group", conversationId: "room", allowGroups: true }] }) });
   await expect.poll(() => ios.has("bot")).toBe(true);
   const receive = (e: ImInbound) => ios.get("bot")!.receive(e);
   const last = () => delivered.at(-1)!;
   const said = (match: RegExp) => expect.poll(() => delivered.some(d => match.test(d.content.text)), { timeout: 5000 }).toBe(true);
   const bound = (conversation = "chat") => world.ctx.im.store.bindings().find(b => JSON.parse(b.address_json).conversationId === conversation)!.thread_id;
-  return { ...world, delivered, turns, receive, last, said, bound, release: () => release?.() };
+  return { ...world, delivered, turns, reached, followed, receive, last, said, bound, release: () => release?.() };
 }
 
 describe("IM sessions and options", () => {
@@ -115,6 +125,84 @@ describe("IM sessions and options", () => {
     await w.receive(say("d", "/model default"));
     await w.said(/^Model: default\.$/);
     expect(w.ctx.agent.store.thread(w.project.id, thread)!.options).toEqual({ effort: "high" });
+  });
+
+  it("leaves a desktop turn the group does not see, and what it asks, in its mode", async () => {
+    const w = await boot();
+    await w.receive(say("a", "hi", { group: true }));
+    await w.said(/^re:hi$/);
+    const thread = w.bound("room");
+    await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
+    const { runId } = w.ctx.agent.send(w.project.id, thread, { kind: "text", text: "guarded" });
+    const now = () => w.ctx.agent.thread(w.project.id, thread);
+    await expect.poll(() => now().pending?.kind).toBe("permission");
+    w.followed.length = 0;
+
+    await w.receive(say("p", "/mode auto", { group: true }));
+    await w.said(/^Permission mode: Auto\. It applies from the next turn\.$/);
+    expect(w.reached).toEqual([]);
+    expect(now()).toMatchObject({ activePermissionMode: "ask", pending: { kind: "permission" }, thread: { permissionMode: "auto" } });
+
+    w.ctx.agent.send(w.project.id, thread, { kind: "answer", questionId: now().pending!.question.id, value: "Deny" });
+    await expect.poll(() => w.ctx.agent.store.run(w.project.id, runId)?.status).toBe("done");
+    // nor is work it left in the background told, once it is over
+    await w.receive(say("p2", "/mode Auto", { group: true }));
+    await expect.poll(() => w.delivered.filter(d => /from the next turn/.test(d.content.text)).length).toBe(2);
+    expect(w.followed).toEqual([]);
+    await w.receive(say("b", "next", { group: true }));
+    await expect.poll(() => w.turns.at(-1)).toMatchObject({ text: "next", mode: "auto" });
+  });
+
+  it("changes the mode of the turn a chat sees at once, and says so", async () => {
+    const w = await boot();
+    for (const group of [true, false]) {
+      await w.receive(say(`a${group}`, "guarded", { group }));
+      const thread = () => w.ctx.agent.thread(w.project.id, w.bound(group ? "room" : "chat"));
+      await expect.poll(() => w.turns.at(-1)?.text === "guarded" && thread().pending?.kind).toBe("permission");
+      await w.receive(say(`p${group}`, "/mode auto", { group }));
+      await expect.poll(() => w.delivered.filter(d => d.content.text === "Permission mode: Auto. It applies at once.").length).toBe(group ? 1 : 2);
+      await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
+    }
+    expect(w.reached).toEqual(["auto", "auto"]);
+    // with no turn on, a direct chat reaches what is left in the background, as the desktop does
+    w.followed.length = 0;
+    await w.receive(say("back", "/mode ask"));
+    await w.said(/^Permission mode: Ask first\.$/);
+    expect(w.followed).toEqual(["ask"]);
+  });
+
+  it("answers when the running turn does not say whether it took the mode", async () => {
+    const w = await boot();
+    await w.receive(say("a", "deaf"));
+    await expect.poll(() => w.turns.length && w.ctx.agent.thread(w.project.id, w.bound()).pending?.kind).toBe("permission");
+    await w.receive(say("p", "/mode auto"));
+    await w.said(/^Permission mode: Auto\.$/);
+  });
+
+  it("lets only someone paired with this computer change the mode in a group, whoever spoke last", async () => {
+    const w = await boot();
+    const mate = { actor: "mate", group: true };
+    await w.receive(say("a", "hi", mate));
+    await w.said(/^re:hi$/);
+    const mode = () => w.ctx.agent.store.thread(w.project.id, w.bound("room"))!.permissionMode ?? null;
+    await w.receive(say("list", "/mode", mate));
+    await w.said(/^Permission mode: Ask first\n[\s\S]*In a group, only someone paired/);
+    expect(w.last().content.elements).toBeUndefined();
+    await w.receive(say("p", "/mode auto", mate));
+    await w.said(/^[^\n]*In a group, only someone paired with this computer can change the permission mode/);
+    expect(mode()).toBeNull();
+
+    await w.receive(say("own", "/mode auto", { group: true }));
+    await w.said(/^Permission mode: Auto\./);
+    expect(mode()).toBe("auto");
+    // switching the assistant would drop the mode that was picked
+    await w.receive(say("e", "/engine other", mate));
+    await expect.poll(() => w.delivered.filter(d => /only someone paired with this computer can change/.test(d.content.text)).length).toBe(3);
+    expect(w.ctx.agent.store.thread(w.project.id, w.bound("room"))!.engine).toBe("test");
+    await w.receive(say("back", "/mode ask", { group: true }));
+    await w.said(/^Permission mode: Ask first\. /);
+    await w.receive(say("e2", "/engine other", mate));
+    await w.said(/^Assistant: Other$/);
   });
 
   it("switches the assistant only between turns", async () => {

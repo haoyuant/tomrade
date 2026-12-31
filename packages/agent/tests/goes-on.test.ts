@@ -234,6 +234,40 @@ it("tells the engine a mode picked with no turn on", async () => {
   } finally { await t.done(); }
 });
 
+it("keeps what is under way in its mode when one is picked for the next turn only", async () => {
+  const t = await setup();
+  const { agent } = t.ctx;
+  const later = (mode: string) => agent.changePermissionMode(t.project.id, t.thread.id, mode, { later: true });
+  try {
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    let release!: () => void;
+    t.holding(new Promise((resolve) => { release = resolve; }));
+    await t.send();
+    t.followed.length = 0;
+    expect(later("default").thread.permissionMode).toBe("default");
+    expect(await later("default").reached).toBe(false);
+    release();
+    await t.idle();
+    // neither the work left in the background nor what comes of it hears of the new mode, with no turn on either
+    expect(t.followed).toEqual(["plan"]);
+    later("default");
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(t.followed).toEqual(["plan", "plan"]);
+    await t.send("next");
+    await t.idle();
+    expect(t.turns.map((turn) => turn.permissionMode)).toEqual(["plan", "plan", "default"]);
+    expect(t.followed.at(-1)).toBe("default");
+    // a mode picked for now counts again at once
+    later("plan");
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    expect(t.followed.at(-1)).toBe("plan");
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(t.turns.at(-1)!.permissionMode).toBe("plan");
+  } finally { await t.done(); }
+});
+
 it("keeps what the agent has going after its run ended, for the conversation and for the lists, until the agent says none is left", async () => {
   const { ctx, project, thread, tasks, send, idle, done } = await setup();
   try {

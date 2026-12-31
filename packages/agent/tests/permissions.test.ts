@@ -87,8 +87,12 @@ it("hands a mode picked mid-turn to an engine that switches live, and shows it a
     ctx.agent.setPermissionMode(project.id, thread.id, "local");
     await expect.poll(() => applied).toEqual(["local"]);
     expect(ctx.agent.thread(project.id, thread.id)).toMatchObject({ activePermissionMode: "ask", thread: { permissionMode: "local" } });
-    ctx.agent.setPermissionMode(project.id, thread.id, "full");
-    await expect.poll(() => ctx.agent.thread(project.id, thread.id).activePermissionMode).toBe("full");
+    // for the next turn only: the running one is not told, and its question waits
+    expect(await ctx.agent.changePermissionMode(project.id, thread.id, "full", { later: true }).reached).toBe(false);
+    expect(applied).toEqual(["local"]);
+    expect(ctx.agent.thread(project.id, thread.id)).toMatchObject({ activePermissionMode: "ask", pending: { kind: "permission" }, thread: { permissionMode: "full" } });
+    expect(await ctx.agent.changePermissionMode(project.id, thread.id, "full").reached).toBe(true);
+    expect(ctx.agent.thread(project.id, thread.id).activePermissionMode).toBe("full");
     expect(applied).toEqual(["local", "full"]);
     expect(ctx.agent.thread(project.id, thread.id).pending).toBeNull();
     ctx.agent.cancel(runId);
