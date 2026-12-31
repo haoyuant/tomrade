@@ -135,7 +135,7 @@ describe("starting a ticket from IM", () => {
     await w.receive(act("go", card.content.actions![0].token));
     await w.said(/^Started .* with Test\./);
     expect(w.code.starts).toEqual([{ mode: "run", engine: "test", options: { model: "deep" }, permissionMode: "auto",
-      source: { connection: "bot", tenant: "team", conversation: "chat", actor: "owner" } }]);
+      unpaired: true, source: { connection: "bot", tenant: "team", conversation: "chat", actor: "owner" } }]);
     expect((await w.said(/^Started/)).content.text).toContain("⚠ Pushing is off for this repository");
     // The card clicked says so in place, and a second click on it is let go.
     expect((await w.said(new RegExp(`^Started ${w.item.key} Fix the login page$`))).replaceMessageId).toBeDefined();
@@ -165,7 +165,7 @@ describe("starting a ticket from IM", () => {
     await w.receive(act("go", card.content.actions![0].token));
     await w.said(/^Started .* with Test\./);
     expect(w.code.starts).toEqual([{ mode: "run", engine: "test", options: { model: "fast" }, permissionMode: "auto", message: "Do it",
-      source: { connection: "bot", tenant: "team", conversation: "chat", actor: "owner" } }]);
+      unpaired: true, source: { connection: "bot", tenant: "team", conversation: "chat", actor: "owner" } }]);
   });
 
   it("gives each ticket of a start-batch card its own Start, and Adjust when no agent was settled", async () => {

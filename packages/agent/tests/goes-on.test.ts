@@ -643,7 +643,7 @@ it("tells whether a guest asked for what a run does: in it, said into it, or bef
     expect(guest(await ask("sent back", { kind: "change-review", auto: "true" }))).toBe(true);
     expect(guest(await ask("passed on", { kind: "relay" }))).toBe(false);
     expect(guest(await ask("passed on for them", { kind: "relay", guest: "true" }))).toBe(true);
-    store.recordSteer(t.project.id, t.thread.id, again, "person", "said", true);
+    store.recordSteer(t.project.id, t.thread.id, again, "person", "said", { guest: true });
     expect(guest(again)).toBe(true);
     // Paired between a try and the next: the same message still.
     expect(t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "theirs" }, { requestId: "theirs", source: { kind: "person" } }).runId).toBe(theirs);

@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Context } from "cordis";
 import { z } from "zod";
-import { OUTSIDE_TEXT } from "@tomradex/agent";
+import { OUTSIDE_TEXT, type Asker } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/items";
 import { remoteIdentity } from "@tomradex/repos";
@@ -39,7 +39,7 @@ const RELAY_WAITS: Record<RelayWait, string> = {
 /** What the tools need from the service without importing it. */
 export interface ToolHost {
   /** Say something to the session working a ticket, now or at its next chance. */
-  tell(projectId: string, item: Item, text: string, from: { threadId: string; title: string | null; guest?: boolean }): Promise<RelayResult>;
+  tell(projectId: string, item: Item, text: string, from: { threadId: string; title: string | null } & Asker): Promise<RelayResult>;
   /** What was said to a ticket's session and still waits. */
   untold(projectId: string, itemId: string): RelayMessage[];
   store: CodeLinkStore;
@@ -359,9 +359,10 @@ export function registerTools(ctx: Context, host: ToolHost): void {
           agent.setCard(inv.run.id, { id: `start-batch-${inv.run.id}`, schema: "start-batch", title: keys, data: card });
           return { started: [], ...(problems.length ? { problems } : {}), note: `A card in the conversation asks the user whether to start ${keys}; nothing runs until they say so. Say what the ticket is about in a line and end your turn.` };
         }
-        const goesWith = agent.store.guestAsked(inv.run.projectId, inv.run.id) ? { guest: true }
+        const by = agent.store.asker(inv.run.projectId, inv.run.id);
+        const goesWith = by.guest ? {}
           : { engine: config.engine, ...(config.options ? { options: config.options } : {}), ...(config.permissionMode ? { permissionMode: config.permissionMode } : {}), remember: false as const };
-        const results = await host.startTickets(projectId, { itemIds: items.map((i) => i.id), requestedBy: inv.run.threadId, asked: true, ...goesWith, ...(task ? { task } : {}), ...(args.allowBlocked ? { allowBlocked: true } : {}), ...(args.autoMerge ? { autoMerge: true } : {}) });
+        const results = await host.startTickets(projectId, { itemIds: items.map((i) => i.id), requestedBy: inv.run.threadId, asked: true, ...by, ...goesWith, ...(task ? { task } : {}), ...(args.allowBlocked ? { allowBlocked: true } : {}), ...(args.autoMerge ? { autoMerge: true } : {}) });
         const card: StartBatchCard = {
           tickets: items.map((i) => ({ itemId: i.id, key: i.key, title: i.title })),
           ...(task ? { task } : {}),
@@ -414,8 +415,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         const thread = agent.store.thread(projectId, inv.run.threadId);
         if (thread?.itemId) throw new Error("message_ticket: a ticket's own session cannot direct another ticket's");
         if (!agent.store.personSpokeIn(projectId, inv.run.id)) throw new Error("message_ticket: nobody asked for this: only the user's own words are passed on, in the turn they said them");
-        const guest = agent.store.guestAsked(inv.run.projectId, inv.run.id);
-        const result = await host.tell(projectId, item, args.message, { threadId: inv.run.threadId, title: thread?.title || null, guest });
+        const result = await host.tell(projectId, item, args.message, { threadId: inv.run.threadId, title: thread?.title || null, ...agent.store.asker(inv.run.projectId, inv.run.id) });
         if (result.state === "refused") return { key: item.key, state: "not delivered", why: result.why };
         if (result.state === "unsure") return { key: item.key, state: "unsure", why: "It was typed into the ticket's terminal, but not seen to go in: ask the user to look there, and do not send it again." };
         return result.state === "delivered" ? { key: item.key, state: "delivered" } : { key: item.key, state: "waiting", why: RELAY_WAITS[result.on] };
@@ -960,6 +960,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
       }),
       execute: ({ projectId: given, ...input }, inv) => {
         const projectId = requireProjectId("record_decision", given, inv);
+        ctx.get("agent")?.refuseUnpaired(inv, "record_decision");
         const { file, ...written } = recordDecision(decisionsRoot("record_decision", projectId), input);
         return { ...written, path: file };
       }

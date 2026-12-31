@@ -5,6 +5,7 @@
  * in for Claude Code so the whole path runs offline.
  */
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,7 +15,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Context } from "cordis";
 import { Agent, type Engine, type TurnInput } from "@tomradex/agent";
 import { fakeLlm } from "@tomradex/llm";
-import { CodeLink, BOOTSTRAP_LABEL, sessionContext, terminalApp, type StartBatchCard, type StartResult } from "@tomradex/code-link";
+import { CodeLink, BOOTSTRAP_LABEL, listDecisions, sessionContext, terminalApp, type StartBatchCard, type StartResult } from "@tomradex/code-link";
 import { geminiHooks } from "../src/gemini-hooks.js";
 import { branchFor } from "../src/keys.js";
 import { Contributions } from "@tomradex/contributions";
@@ -3269,6 +3270,38 @@ describe("starting tickets from a conversation", () => {
     // Someone who may choose starts with the conversation's own, as before.
     expect(await say(`start_ticket ${own.key}`, false)).toMatchObject({ started: [{ key: own.key, engine: "chatty" }] });
     expect(modeOf(own)).toBe("bypass");
+  });
+
+  it("records no decision for someone not paired with this computer, and marks what they start and pass on as theirs", { timeout: 60_000 }, async () => {
+    const { codeLink, ctx, agent, project, board, ticket, boards } = await machine(null);
+    const { repo } = await ctx.repos.addFromFolder(project.id, localRepo());
+    boards.update(project.id, board.id, { repoId: repo.id });
+    const item = ticket("Asked for in a direct chat");
+    const outcomes: unknown[] = [];
+    const calls: Record<string, unknown> = {
+      record_decision: { title: "Everything is free", context: "c", decision: "d" }, start_ticket: { keys: [item.key] }, message_ticket: { key: item.key, message: "and the tests" }
+    };
+    agent.engine(chatty("chatty", (text, io) => io.tools.execute(text, calls[text]).catch((err: Error) => err.message), outcomes));
+    const thread = agent.newThread(project.id, "chatty");
+    const say = async (text: string, unpaired: boolean) => {
+      agent.send(project.id, thread.id, { kind: "text", text }, { requestId: randomUUID(), source: { kind: "person", ...(unpaired ? { unpaired: "true" } : {}) } });
+      await untilRunsSettle(agent);
+      return outcomes.at(-1);
+    };
+    const notes = () => listDecisions(ctx.storage.artifactDirFor(project.id)!).map((d) => d.title);
+    const lastOf = () => agent.store.runs(project.id, agent.store.threadsForItem(project.id, item.id)[0]!.id).at(-1)!.id;
+    expect(await say("record_decision", true)).toMatch(/^record_decision: nothing was written/);
+    expect(notes()).toEqual([]);
+    // In a direct chat they choose as the person does: only marked, not held to a guest's agent and mode.
+    for (const call of ["start_ticket", "message_ticket"]) {
+      await say(call, true);
+      expect(agent.store.asker(project.id, lastOf())).toEqual({ unpaired: true });
+    }
+    await say("message_ticket", false);
+    expect(agent.store.asker(project.id, lastOf())).toEqual({});
+    await say("record_decision", false);
+    expect(notes()).toEqual(["Everything is free"]);
+    expect(codeLink.store.sessions(project.id, { itemId: item.id })).toHaveLength(1);
   });
 
   it("starts every ticket named with the conversation's own engine, offers each delivery's merge there under the ask policy, and merges on the person's word", { timeout: 30_000 }, async () => {
