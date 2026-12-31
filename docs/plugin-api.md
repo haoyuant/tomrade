@@ -990,6 +990,12 @@ What an engine is beyond its turns is said in a few grouped options:
   turns false as soon as any turn listens. It resolves `false` when nothing
   may run in the conversation (the person stopped it, it is archived, its
   ticket is done): the engine then stops the agent.
+- **Subagents and background work**: the engine calls `io.tasks(tasks)` with the
+  whole list each time it changes, also after the turn is over, and with an
+  empty list once the agent's process ends. Each has `id`, `kind` (`"agent"` or
+  `"other"`), `title`, `doing` (what it does right now, or null) and
+  `startedAt`. The conversation shows them, and counts as running while a
+  subagent works.
 - **`local: { checkCli?, setup?, picks?, mcpLink?, commands?, diagnostics? }`**:
   the agent's own setup on this machine — whether a file is its CLI, its
   install and sign-in commands, its quick picks, its user-level connection to

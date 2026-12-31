@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { fresh } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Settings } from "@tomradex/settings";
-import { Agent, type TurnInput, type TurnIO } from "@tomradex/agent";
+import { Agent, type AgentEvent, type AgentTask, type TurnInput, type TurnIO } from "@tomradex/agent";
 
 async function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-goes-on-"));
@@ -36,6 +36,7 @@ async function setup() {
   const send = async (text = "Release it") => { const { runId } = ctx.agent.send(project.id, thread.id, { kind: "text", text }); await expect.poll(() => turns.length).toBeGreaterThan(0); return runId; };
   return {
     ctx, project, thread, turns, released, followed, idle, send,
+    tasks: (tasks: AgentTask[]) => io.tasks!(tasks),
     goesOn: (what: string | null = null, still = () => true) => io.goesOn!({ what, still }),
     holding: (until: Promise<void> | undefined) => { hold = until; },
     said: () => ctx.agent.store.messages(project.id, thread.id).map((m) => [m.role, "text" in m.block ? m.block.text : m.block.type]),
@@ -195,4 +196,26 @@ it("tells the engine a mode picked with no turn on", async () => {
     t.ctx.agent.setPermissionMode(t.project.id, t.thread.id, "plan");
     expect(t.followed).toEqual(["plan"]);
   } finally { await t.done(); }
+});
+
+it("keeps what the agent has going after its run ended, for the conversation and for the lists, until the agent says none is left", async () => {
+  const { ctx, project, thread, tasks, send, idle, done } = await setup();
+  try {
+    const heard: AgentEvent[] = [];
+    ctx.on("agent/event", (id, event) => { if (id === thread.id && event.type === "tasks") heard.push(event); });
+    await send();
+    await idle();
+    const review: AgentTask = { id: "a1", kind: "agent", title: "Review the code", doing: null, startedAt: 5 };
+    const upload: AgentTask = { id: "b1", kind: "other", title: "make upload", doing: null, startedAt: 6 };
+    tasks([review, upload]);
+    tasks([{ ...review, doing: "Reading a.ts" }, upload]);
+    expect(ctx.agent.thread(project.id, thread.id).tasks).toEqual([{ ...review, doing: "Reading a.ts" }, upload]);
+    expect(ctx.agent.taskCounts(thread.id)).toEqual({ agents: 1, others: 1 });
+    tasks([]);
+    tasks([]);
+    expect(ctx.agent.thread(project.id, thread.id).tasks).toEqual([]);
+    expect(ctx.agent.taskCounts(thread.id)).toBeUndefined();
+    // a step within a task is not news for the lists, and nothing left is said once
+    expect(heard.map((event) => event.type === "tasks" && [event.tasks.length, event.changed])).toEqual([[2, true], [2, false], [0, true]]);
+  } finally { await done(); }
 });

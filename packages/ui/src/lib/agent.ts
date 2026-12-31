@@ -285,6 +285,8 @@ export function useAgentEvents(
   const qc = useQueryClient();
   useEffect(() => {
     return subscribe("agent.event", (eventThreadId: string, event: AgentEvent) => {
+      // the thread list says which conversations wait for a subagent
+      if (event.type === "tasks" && event.changed) void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId), exact: true });
       if (eventThreadId !== threadId) {
         // another conversation's list entry changes when a run starts or ends, or a message lands — not per streamed word
         if (event.type === "run" || event.type === "done" || event.type === "message") void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId) });
@@ -311,6 +313,9 @@ export function useAgentEvents(
             const messages = insertMessage(d.messages, event.message);
             return messages === d.messages ? d : { ...d, messages };
           });
+          break;
+        case "tasks":
+          patch((d) => ({ ...d, tasks: event.tasks }));
           break;
         case "card":
           patch((d) => ({ ...d, cards: [...d.cards.filter((c) => c.id !== event.card.id), event.card] }));

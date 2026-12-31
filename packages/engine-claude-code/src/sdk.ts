@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { query, type Query, type SDKMessage, type SDKUserMessage, type Options, type SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import type { Context } from "cordis";
-import type { TurnIO, TurnInput, TurnResult, TurnMetrics } from "@tomradex/agent";
+import type { AgentTask, TurnIO, TurnInput, TurnResult, TurnMetrics } from "@tomradex/agent";
 import { claudeMediaBlocks, claudeMediaInput, resetTime, stepHint, stepSummary, withRecap } from "@tomradex/agent";
 import { engineLocale, KIT_WORDS, localCli, MessageQueue, MODE_ALLOWS, OpenAsks, runtimeDirectory, runTurn, sessionSystem, spawnCli, STDERR_CAP, turnPrompt, type CliLaunch, type Runtime } from "@tomradex/engine-kit";
 import { lostConversation } from "./cli.js";
@@ -51,6 +51,17 @@ const ownTurn = (message: SDKMessage): boolean => message.type === "result" && m
 /** Background work that lasts as long as the session, done or not: it keeps no process alive. */
 const LASTING_TASKS = new Set(["in_process_teammate"]);
 
+/** Tasks that are agents at work, not a command or a watch. */
+const AGENT_TASKS = new Set(["local_agent", "local_workflow"]);
+const ENDED = new Set(["completed", "failed", "killed"]);
+
+const brief = (text: string): string => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > 200 ? `${line.slice(0, 199)}…` : line;
+};
+const agentTask = (id: string, type: string, title: string, startedAt = Date.now()): AgentTask =>
+  ({ id, kind: AGENT_TASKS.has(type) ? "agent" : "other", title: brief(title), doing: null, startedAt });
+
 /** How long after its last background task the CLI may take to begin its turn about it. */
 const OWN_TURN_MS = 30_000;
 /** How long a tool waits for a run to hear its turn, well within the time the CLI gives a hook: past that it would run the tool. */
@@ -86,7 +97,11 @@ export class ClaudeRuntime implements Runtime {
   private openedMode?: ClaudeCodeOptions["codePermissionMode"];
   private asks = new OpenAsks();
   /** The background tasks alive in this process. */
-  private tasks = new Set<string>();
+  private tasks = new Map<string, AgentTask>();
+  /** The subagents a turn waits for before it goes on: they end with it at the latest. */
+  private awaited = new Map<string, AgentTask>();
+  private onTasks?: TurnIO["tasks"];
+  private showed = false;
   /** Runs once the last task is over, until the CLI's own turn about it begins. */
   private due?: NodeJS.Timeout;
   /** What the CLI said of tasks that ended while no turn was on. */
@@ -133,12 +148,14 @@ export class ClaudeRuntime implements Runtime {
     this.heard();
     this.queue.close();
     this.query?.close();
+    this.show();
     this.onFailure?.(new Error(this.kit("runtimeClosed", { name: "Claude" })));
   }
 
   async turn(input: TurnInput, io: TurnIO, warm: boolean): Promise<TurnResult> {
     this.activeIO = io;
     this.goesOn = io.goesOn;
+    this.onTasks = io.tasks;
     const options = ClaudeCodeOptions.parse(input.options ?? {});
     if (input.permissionMode) options.codePermissionMode = input.permissionMode === "local" ? undefined : ClaudeCodeOptions.shape.codePermissionMode.parse(input.permissionMode);
     const start = performance.now();
@@ -154,6 +171,7 @@ export class ClaudeRuntime implements Runtime {
       cleanup: () => {
         clearTimeout(interruptTimer);
         this.onMessage = undefined; this.onFailure = undefined; this.activeIO = undefined;
+        if (this.awaited.size) { this.awaited.clear(); this.show(); }
       }
     }, async (turn) => {
       let finish!: (result: TurnResult) => void;
@@ -446,12 +464,45 @@ export class ClaudeRuntime implements Runtime {
 
   /** What is known of the process whether or not a turn is on. */
   private track(message: SDKMessage): void {
-    if (message.type !== "system" || message.subtype !== "background_tasks_changed") return;
+    if (message.type !== "system") return;
+    if (message.subtype !== "background_tasks_changed") return this.trackOne(message);
     const before = this.tasks.size;
-    this.tasks = new Set(message.tasks.filter((task) => !task.ambient && !LASTING_TASKS.has(task.task_type)).map((task) => task.task_id));
+    this.tasks = new Map(message.tasks.filter((task) => !task.ambient && !LASTING_TASKS.has(task.task_type)).map((task) => {
+      const known = this.tasks.get(task.task_id) ?? this.awaited.get(task.task_id);
+      // newer than the SDK's types
+      const { start_time } = task as { start_time?: number };
+      return [task.task_id, { ...agentTask(task.task_id, task.task_type, task.description, known?.startedAt ?? start_time), doing: known?.doing ?? null }];
+    }));
+    for (const id of this.tasks.keys()) this.awaited.delete(id);
+    this.show();
     if (!before || this.tasks.size) return;
     clearTimeout(this.due);
     this.due = setTimeout(() => this.settled(), OWN_TURN_MS).unref();
+  }
+
+  /** One task's own news: a subagent the turn waits for begins or ends, or one says what it is doing. */
+  private trackOne(message: SDKMessage & { type: "system" }): void {
+    if (message.subtype === "task_started") {
+      // a subagent's own subagents and commands show as what it is doing
+      if (message.task_type !== "local_agent" || message.is_backgrounded !== false || message.ambient || (message.spawn_depth ?? 1) > 1) return;
+      this.awaited.set(message.task_id, agentTask(message.task_id, message.task_type, message.description));
+    } else if (message.subtype === "task_progress") {
+      const task = this.tasks.get(message.task_id) ?? this.awaited.get(message.task_id);
+      const doing = brief(message.summary || message.description);
+      if (!task || !doing || doing === task.title || doing === task.doing) return;
+      task.doing = doing;
+    } else if (message.subtype === "task_notification" || (message.subtype === "task_updated" && ENDED.has(message.patch.status ?? ""))) {
+      // one in the background leaves with the next whole list
+      if (!this.awaited.delete(message.task_id)) return;
+    } else return;
+    this.show();
+  }
+
+  private show(): void {
+    const tasks = this.alive ? [...this.tasks.values(), ...this.awaited.values()] : [];
+    if (!tasks.length && !this.showed) return;
+    this.showed = tasks.length > 0;
+    this.onTasks?.(tasks.map((task) => ({ ...task })));
   }
 
   private settled(): void {
@@ -486,6 +537,6 @@ export class ClaudeRuntime implements Runtime {
       }
       this.onFailure?.(new Error(this.kit("inputEnded", { name: "Claude" })));
     } catch (error) { this.onFailure?.(error); }
-    finally { this.alive = false; clearTimeout(this.due); this.heard(); this.queue.close(); this.rested?.(); }
+    finally { this.alive = false; this.show(); clearTimeout(this.due); this.heard(); this.queue.close(); this.rested?.(); }
   }
 }

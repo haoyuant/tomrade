@@ -27,7 +27,7 @@ import type { AgentPolicy } from "./hooks.js";
 import type { CliCheck, Engine, EngineAvailability, EngineCapability, EngineRegistration, EngineTry, EngineView, McpLinkView } from "./engine.js";
 import { normalizeEngine } from "./engine-shape.js";
 import { PANEL_SURFACES, type AgentEvent, type Block, type CardView, type FocusRef, type ParkView, type PendingView, type RunView, type ThreadMessage, type ThreadSummary, type ThreadSurface, type UserInput } from "./thread.js";
-import type { OpenDependency, RetryState, SteerInput, TurnInput, TurnIO, TurnResult } from "./turn.js";
+import type { AgentTask, OpenDependency, RetryState, SteerInput, TurnInput, TurnIO, TurnResult } from "./turn.js";
 import { isSuspended, type GeneralExecution, type Playbook, type PlaybookIndexEntry, type PlaybookSource, type Suspended, type TurnFollowUp, type WorkflowIO, type WorkflowSpec } from "./workflow.js";
 import { AGENT_WORDS, type AgentWords } from "./words.js";
 import { limitCause, untilLabel, type LimitCause } from "./limits.js";
@@ -84,6 +84,8 @@ export interface ThreadDetail {
   cards: CardView[];
   pending: PendingView | null;
   activePermissionMode?: string;
+  /** What its agent has going besides its own reply: subagents and background work, with a run or between two. */
+  tasks: AgentTask[];
 }
 
 /** How a General ticket is to be run: which engine, which method, and the engine knobs for this delivery. */
@@ -452,6 +454,8 @@ export class Agent extends Service implements AgentReader {
   private projectPlaybooks = new Map<string, Map<string, Playbook>>();
   private playbookMisses = 0;
   private playbookPausedUntil = 0;
+  /** What each conversation's agent has going besides its reply, as its engine last said; gone with the process that does it. */
+  private tasks = new Map<string, AgentTask[]>();
   private permissions = new Map<string, { pending: PendingView; answer(value: string | null): void }>();
   private permissionQueues = new Map<string, Promise<unknown>>();
   private activeByThread = new Map<string, RunCtx>();
@@ -546,11 +550,12 @@ export class Agent extends Service implements AgentReader {
         const running = new Set(ctx.agent.activeRuns().map((a) => a.thread.id));
         const parked = new Map(ctx.agent.store.allParked(projectId).map((p) => [p.threadId, p.until]));
         const interrupted = new Set(ctx.agent.store.interruptedThreads(projectId, PANEL_SURFACES).map((th) => th.id));
-        return ctx.agent.withOrigins(projectId, ctx.agent.store.threads(projectId, PANEL_SURFACES)).map((th) =>
-          running.has(th.id) || parked.has(th.id) || interrupted.has(th.id)
-            ? { ...th, ...(running.has(th.id) ? { running: true } : {}), ...(parked.has(th.id) ? { parkedUntil: parked.get(th.id) } : {}), ...(interrupted.has(th.id) && !running.has(th.id) ? { interrupted: true } : {}) }
-            : th
-        );
+        return ctx.agent.withOrigins(projectId, ctx.agent.store.threads(projectId, PANEL_SURFACES)).map((th) => {
+          const tasks = ctx.agent.taskCounts(th.id);
+          return running.has(th.id) || parked.has(th.id) || interrupted.has(th.id) || tasks
+            ? { ...th, ...(tasks ? { tasks } : {}), ...(running.has(th.id) ? { running: true } : {}), ...(parked.has(th.id) ? { parkedUntil: parked.get(th.id) } : {}), ...(interrupted.has(th.id) && !running.has(th.id) ? { interrupted: true } : {}) }
+            : th;
+        });
       });
       ctx.ipc.handle("agent.thread", (projectId, threadId, afterSeq) => ctx.agent.thread(projectId, threadId, afterSeq));
       ctx.ipc.handle("agent.quota", (engineId) => ctx.agent.quota(engineId));
@@ -780,8 +785,25 @@ export class Agent extends Service implements AgentReader {
       messages: this.store.messages(projectId, threadId, afterSeq),
       runs: this.store.runs(projectId, threadId),
       cards: this.store.cards(projectId, threadId),
-      pending: this.permissions.get(threadId)?.pending ?? (pending ? this.pendingView(pending) : null)
+      pending: this.permissions.get(threadId)?.pending ?? (pending ? this.pendingView(pending) : null),
+      tasks: this.tasks.get(threadId) ?? []
     };
+  }
+
+  /** How many subagents and other background tasks a conversation's agent has going; undefined for none. */
+  taskCounts(threadId: string): ThreadSummary["tasks"] {
+    const tasks = this.tasks.get(threadId);
+    if (!tasks?.length) return undefined;
+    const agents = tasks.filter((task) => task.kind === "agent").length;
+    return { agents, others: tasks.length - agents };
+  }
+
+  private setTasks(threadId: string, tasks: AgentTask[]): void {
+    const ids = (list: AgentTask[]) => list.map((task) => task.id).sort().join("|");
+    const changed = ids(this.tasks.get(threadId) ?? []) !== ids(tasks);
+    if (tasks.length) this.tasks.set(threadId, tasks);
+    else if (!this.tasks.delete(threadId)) return;
+    this.broadcast(threadId, { type: "tasks", tasks, changed });
   }
 
   /** The thread the assistant panel last showed; it outlives the panel, so leaving a project keeps it. */
@@ -2239,6 +2261,7 @@ export class Agent extends Service implements AgentReader {
         if (label) settleRetry(true);
         progress({ activity: label });
       },
+      tasks: (tasks) => this.setTasks(thread.id, tasks),
       retry: (state) => {
         if (!state) return settleRetry(true);
         retrying = { ...state, since: Date.now(), first: retrying?.first ?? Date.now() };

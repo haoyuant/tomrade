@@ -1,5 +1,5 @@
 import type { Author } from "@tomradex/domain";
-import type { RetryState } from "./turn.js";
+import type { AgentTask, RetryState } from "./turn.js";
 import type { GeneralExecution } from "./workflow.js";
 
 /**
@@ -91,6 +91,8 @@ export interface ThreadSummary {
   execution?: GeneralExecution | null;
   /** In a listing for the panel: a run of it is going right now. */
   running?: boolean;
+  /** In a listing for the panel: how many subagents and other background tasks its agent has going, with a run or between two; absent for none. */
+  tasks?: { agents: number; others: number };
   /** In a listing for the panel: it stopped on a usage limit that lifts then. */
   parkedUntil?: number | null;
   /** In a listing for the panel: the app closed while its last run was going, and nobody has continued or waved it away since. */
@@ -183,6 +185,8 @@ export type AgentEvent =
   | { type: "message"; message: ThreadMessage }
   | { type: "delta"; runId: string; text: string }
   | { type: "progress"; runId: string; activity?: string | null; retry?: (RetryState & { since: number }) | null; usage?: { inputTokens: number; outputTokens: number }; elapsedMs?: number; metrics?: RunView["metrics"] }
+  /** `changed`: one began or ended, not only moved on to its next step. */
+  | { type: "tasks"; tasks: AgentTask[]; changed: boolean }
   | { type: "card"; card: CardView }
   | { type: "pending"; pending: PendingView | null }
   | { type: "done"; run: RunView };

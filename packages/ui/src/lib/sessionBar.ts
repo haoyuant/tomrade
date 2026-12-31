@@ -59,6 +59,10 @@ export interface BarRow {
   ticket: string | null;
   /** What opened a conversation, as the plugin that did names it; chips after the title. */
   origins: string[];
+  /** The subagents and other background tasks its agent has going; null for none. */
+  tasks: ThreadSummary["tasks"] | null;
+  /** Its reply is over and only its subagents still work: it runs, but no turn of its own is on. */
+  resting: boolean;
   /** A conversation stopped by a usage limit continues then, on its own. */
   parkedUntil: number | null;
   startedAt: number;
@@ -68,6 +72,16 @@ export interface BarRow {
   parentKey: string | null;
   /** 0 for a row of its own, 1 under its parent. */
   depth: 0 | 1;
+}
+
+type TaskKey = "sessionBar.agentsAwaited" | "sessionBar.agentsAwaitedOne" | "sessionBar.agentsWork" | "sessionBar.agentsWorkOne" | "sessionBar.tasksLeft" | "sessionBar.tasksLeftOne";
+
+/** The subagents a conversation waits for, or has beside its own turn; else, with no turn on, the background tasks left. Null when neither says more than its activity. */
+export function tasksText(row: { tasks?: ThreadSummary["tasks"] | null; turnOn: boolean }, w: (key: TaskKey, vars: { n: number }) => string): string | null {
+  const { agents = 0, others = 0 } = row.tasks ?? {};
+  const one = (n: number, key: "sessionBar.agentsAwaited" | "sessionBar.agentsWork" | "sessionBar.tasksLeft") => w(n === 1 ? `${key}One` : key, { n });
+  if (agents) return one(agents, row.turnOn ? "sessionBar.agentsWork" : "sessionBar.agentsAwaited");
+  return others && !row.turnOn ? one(others, "sessionBar.tasksLeft") : null;
 }
 
 /** A conversation the app's closing interrupted, when the desktop's attention list (where its words come from) does not list it: a browser tab. */
@@ -124,7 +138,9 @@ export function sessionBarRows(input: {
     // the app closed mid-run and nobody has gone on since: it waits on the person, the desktop's list or not
     const wait = waits.get(`thread:${th.id}`) ?? (th.interrupted && !th.running ? INTERRUPTED_WAIT : null);
     const live = session && session.state !== "ended" && session.state !== "lost";
-    const busy: BarStatus = wait ? "wait" : th.running || (live && session.state === "running") ? "run" : "idle";
+    const turnOn = !!th.running || (!!live && session.state === "running");
+    const resting = !wait && !turnOn && !!th.tasks?.agents;
+    const busy: BarStatus = wait ? "wait" : turnOn || resting ? "run" : "idle";
     // done once its ticket is, or once it sat untouched a good while: what it said last is what came of it
     const finished = threadFinished({ idle: busy === "idle", live: !!live, ticketDone: !!th.itemId && !!input.itemDone?.(th.itemId), movedAt: th.updatedAt }, input.now);
     const status: BarStatus = finished ? "done" : busy;
@@ -134,7 +150,7 @@ export function sessionBarRows(input: {
       agent: th.engine, status, where: "panel", terminalApp: null,
       wait: wait && { kind: wait.kind, text: wait.text }, activity: live ? session.activity : finished ? null : (th.said ?? null), failedTool: live ? session.failedTool : null,
       outcome: finished && th.said ? { pr: null, commits: 0, asked: null, said: th.said } : null, cell: live ? cellOf(session.id) : null, prompt: null, tail: null, ask: null,
-      itemIds: th.itemId ? [th.itemId] : [], ticket: keyOf(th.itemId ? [th.itemId] : []), origins: th.origins ?? [], parkedUntil: th.parkedUntil ?? null, startedAt: th.createdAt, at: wait?.since ?? th.updatedAt,
+      itemIds: th.itemId ? [th.itemId] : [], ticket: keyOf(th.itemId ? [th.itemId] : []), origins: th.origins ?? [], tasks: th.tasks ?? null, resting, parkedUntil: th.parkedUntil ?? null, startedAt: th.createdAt, at: wait?.since ?? th.updatedAt,
       parentKey: th.parentId && panelThreads.has(th.parentId) ? `thread:${th.parentId}` : null, depth: 0
     });
   }
@@ -151,7 +167,7 @@ export function sessionBarRows(input: {
       wait: status === "wait" ? { kind: wait?.kind ?? (s.state === "error" ? "stuck" : "waiting"), text: wait?.text ?? s.activity ?? s.summary } : null,
       activity: ended ? null : s.activity, failedTool: ended ? null : s.failedTool, outcome: ended ? (s.outcome ?? { pr: null, commits: 0, asked: s.asked, said: s.summary }) : null, cell: ended ? null : cellOf(s.id),
       prompt: status !== "wait" ? null : s.prompt === "choice" ? (s.state === "waiting" && s.ask?.kind === "question" && s.ask.options?.length ? "choice" : null) : isApprovalAsk(s) && (s.approval || s.prompt === "trust") ? (s.prompt ?? null) : null, tail: ended ? null : (s.tail ?? null), ask: status === "wait" && s.state === "waiting" ? (s.ask ?? null) : null,
-      itemIds: s.itemIds, ticket: keyOf(s.itemIds), origins: [], parkedUntil: null, startedAt: s.startedAt, at: wait?.since ?? (ended ? s.endedAt : null) ?? s.lastEventAt ?? s.startedAt,
+      itemIds: s.itemIds, ticket: keyOf(s.itemIds), origins: [], tasks: null, resting: false, parkedUntil: null, startedAt: s.startedAt, at: wait?.since ?? (ended ? s.endedAt : null) ?? s.lastEventAt ?? s.startedAt,
       parentKey: null, depth: 0
     });
   }

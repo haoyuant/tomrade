@@ -161,6 +161,17 @@
   .working .w-tick, .working .w-dots span { animation: none; }
 }
 
+/* Subagents and background work, above the composer: they outlast the reply that began them. */
+.ai-tasks { margin-bottom: var(--space-2); padding: 6px 10px; border: 1px solid var(--border-soft); border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--meta); }
+.ai-tasks .working { margin: 0; }
+.ai-tasks ul { list-style: none; margin: 2px 0 0; padding: 0; }
+.ai-tasks li { display: flex; align-items: baseline; gap: 8px; padding: 1px 0 1px 10px; }
+.ai-tasks .task-group + .task-group { margin-top: 6px; }
+.ai-tasks .task-title { flex: 0 1 auto; min-width: 30%; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-tasks .task-doing { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-tasks .task-time { margin-left: auto; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.ai-tasks .task-hint { margin: 4px 0 0; padding-left: 10px; }
+
 /* Item keys in prose: one word wide, the card one click away. */
 .key-ref { display: inline-block; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--fg-2); font: inherit; font-size: 0.86em; text-decoration: none; white-space: nowrap; }
 button.key-ref { cursor: pointer; }

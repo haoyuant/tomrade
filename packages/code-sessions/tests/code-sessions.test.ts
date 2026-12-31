@@ -1642,12 +1642,14 @@ it("lists the assistant's conversations from a cache read when they change, neve
     sessionAnswer = async (projectId: string, sessionId: string, which: string) => (answered.push([projectId, sessionId, which]), takes);
     sessionTrust = async (projectId: string, sessionId: string, which: string) => (answered.push([projectId, sessionId, `trust:${which}`]), takes);
   }
+  let tasks: { agents: number; others: number } | undefined;
   class FakeAgent extends Service {
     static provide = "agent";
     constructor(ctx: Context) {
       super(ctx, "agent");
     }
     store = { threads: (projectId: string) => (threadReads.push(projectId), threadList.map((t) => ({ ...t, projectId, boardId: null, branch: null, surface: "assistant", archived: false }))) };
+    taskCounts = (id: string) => (id === "t-asks" ? tasks : undefined);
     activeRuns = () => [{ run: { id: "r1" }, thread: { id: "t-busy" } }];
     activities = () => pending.map((p) => ({ projectId: "p", threadId: p.threadId, run: null, pending: { threadId: p.threadId, kind: p.kind, workflow: null, question: { id: "q", text: p.text }, accepts: "text" } }));
     send = async (...args: unknown[]) => (sent.push(args), { runId: "r9" });
@@ -1691,6 +1693,15 @@ it("lists the assistant's conversations from a cache read when they change, neve
   expect(threadReads).toHaveLength(2);
   // it offers no choices: its card has none to press
   expect(win.states.at(-1)!.threads[0]!.wait).toEqual({ kind: "question", text: "要我取消 3 张重复工单吗？", since, questionId: "q", options: null });
+  // A subagent beginning is read; one only moving on to its next step is not.
+  tasks = { agents: 1, others: 0 };
+  w.ctx.emit("agent/event", "t-asks", { type: "tasks", tasks: [], changed: false });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(threadReads).toHaveLength(2);
+  w.ctx.emit("agent/event", "t-asks", { type: "tasks", tasks: [], changed: true });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(win.states.at(-1)!.threads[0]!.tasks).toEqual({ agents: 1, others: 0 });
+  threadReads.pop();
   // A conversation no window lists yet, and each message landing, leave it be: the conversation comes in with its run's start.
   pending = [];
   threadList.push({ id: "t-new", title: "新对话", engine: "loop", itemId: null, createdAt: 7, updatedAt: 8 });

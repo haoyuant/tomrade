@@ -108,6 +108,8 @@ export interface ThreadRow {
   /** The conversation it was opened under, to write its code in the background: it sits under that one in the bar. */
   parentId: string | null;
   running: boolean;
+  /** How many subagents and other background tasks its agent has going, with a run or between two; absent for none. */
+  tasks?: { agents: number; others: number };
   /** Its ticket is done: as in the assistant panel, it reads as finished once nothing runs in it. */
   ticketDone: boolean;
   /**
