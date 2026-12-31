@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
-import { land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
+import { WHOLE, land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
 export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, type Landing } from "./landing.js";
 
 export interface ExecGitOptions {
@@ -633,7 +633,7 @@ export class GitFolder {
 
   /** A file's content at a commit, or null when it did not exist there. */
   async show(commit: string, rel: string): Promise<string | null> {
-    const r = await this.git(["show", `${commit}:${rel.split(path.sep).join("/")}`], { cwd: this.dir, ok: true });
+    const r = await this.git(["show", `${commit}:${rel.split(path.sep).join("/")}`], { cwd: this.dir, ok: true, ...WHOLE });
     return r.code === 0 ? r.stdout : null;
   }
 
@@ -705,10 +705,10 @@ export class GitFolder {
     return (await this.git(args, { cwd: this.dir, ok: true })).stdout.split("\0").filter(Boolean);
   }
 
-  /** The artifact's files at a commit, shaped like a folder's, with its `.gitignore`. One that cannot be read fails it: without that it would pass for deleted. */
+  /** The artifact's own files at a commit, shaped like a folder's, with its `.gitignore`. One that cannot be read fails it: without that it would pass for deleted. */
   async filesAt(commit: string, dir: string): Promise<Map<string, string>> {
     const files = new Map<string, string>();
-    const rels = (await this.listAt(commit, dir)).filter((rel) => rel.endsWith(".jsonl") || rel.endsWith("project.json") || rel === `${dir}/.gitignore`);
+    const rels = (await this.listAt(commit, dir)).filter((rel) => [`${dir}/project.json`, `${dir}/.gitignore`].includes(rel) || (rel.endsWith(".jsonl") && [`${dir}/state/`, `${dir}/plugins/`].some((own) => rel.startsWith(own))));
     // `./`: listed from this folder, which need not be the repository's top.
     for (const [rel, body] of await this.showMany(commit, rels.map((rel) => `./${rel}`))) {
       if (body === null) throw new Error(`${rel} at ${commit} could not be read`);

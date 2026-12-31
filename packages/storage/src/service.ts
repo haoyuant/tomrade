@@ -1289,9 +1289,20 @@ export class Storage extends Service implements StorageReader {
       awaiting: entry.awaiting,
       ticks: entry.ticks,
       repo: entry.git === "dedicated" ? "dedicated" : undefined,
-      withhold: entry.withheld,
+      withhold: this.unknownHere(projectId, entry),
       carry: this.carried(projectId, entry, registrations)
     };
+  }
+
+  /** The withheld tables that are empty here. One with rows is known, wherever they are from: it goes out like any other. */
+  private unknownHere(projectId: string, entry: CatalogProject): string[] {
+    return entry.withheld.filter((key) => {
+      try {
+        return !this.db(projectId).prepare(`SELECT 1 FROM "${key.split("/")[1]!.replaceAll('"', '""')}" LIMIT 1`).get();
+      } catch {
+        return true; // no such table here, or it cannot be read
+      }
+    });
   }
 
   private exportFor(projectId: string, entry: CatalogProject, at = Date.now()): ProjectState {
@@ -1590,7 +1601,8 @@ export class Storage extends Service implements StorageReader {
         writeArtifact(dir, state, { mcpUrl: this.mcpUrl(projectId), files });
         compactLog(dir, this.hub.deviceId, (state.manifest.logWindowDays ?? DEFAULT_LOG_WINDOW_DAYS) * DAY, now);
         this.savePublished(projectId, state, files);
-        this.hub.catalog.patchProject(projectId, { lastPublishedDigest: digest, lastSyncAt: now });
+        // Written out, a table is known here, and to be emptied like any other.
+        this.hub.catalog.patchProject(projectId, { lastPublishedDigest: digest, lastSyncAt: now, withheld: this.stillWithheld(entry, state) });
       } else {
         refreshSupportFiles(dir, { mcpUrl: this.mcpUrl(projectId) });
       }
@@ -1862,8 +1874,8 @@ export class Storage extends Service implements StorageReader {
   /**
    * A folder whose files differ from its manifest may be still arriving, and is then left alone. One that is just what
    * was committed is not: nothing more is to come, and where the commit shows what it lacks, it is read as it is from
-   * here on. A file of that table beside it, which git was kept from, is nobody's word for what the snapshot counts.
-   * To be asked before a folder is read wherever there is a wait anyway.
+   * here on, with a file of that table that lies beside it and git was kept from. To be asked before a folder is read
+   * wherever there is a wait anyway.
    */
   private async settleFolder(dir: string): Promise<void> {
     if (!hasArtifact(dir) || !this.folderDigest(dir).problem) return;
@@ -1881,8 +1893,8 @@ export class Storage extends Service implements StorageReader {
     const files = await g.filesAt("HEAD", ARTIFACT_DIR).catch(() => null);
     if (!files) return;
     const head = read(() => parseArtifact(files, "HEAD"));
-    // A file left over was perhaps never committed: the snapshot that does not count it was.
-    const same = head.odd ? COMMITTED.settled(head.odd) && sameOddity(odd, head.odd) : odd.kind === "over" && head.state?.manifest.snapshot?.digest === odd.claims;
+    // The table's file here was perhaps never committed: the snapshot that does not count it, or counts an empty one, was.
+    const same = head.odd ? COMMITTED.settled(head.odd) && sameOddity(odd, head.odd) : (odd.kind === "over" || odd.empty) && head.state?.manifest.snapshot?.digest === odd.claims;
     if (same) this.settledAs.set(dir, odd);
   }
 
@@ -2086,7 +2098,7 @@ export class Storage extends Service implements StorageReader {
     const digest = base.manifest.snapshot?.digest ?? digestState(base);
     const patch: Partial<CatalogProject> = { lastPublishedDigest: digest, lastSyncAt: Date.now(), name: String(state.manifest.project.name ?? entry.name), keyPrefix: String(state.manifest.project.key_prefix ?? entry.keyPrefix) };
     patch.unimported = this.unimportedOf(state);
-    patch.withheld = this.stillWithheld(entry, state);
+    patch.withheld = union(this.stillWithheld(entry, state), this.lackedBy(base));
     // The folder's own log now holds every row of ours up to here.
     patch.lastLoggedSeq = this.lastSeq(projectId);
     this.nowTravels(projectId, { ...patch, ...placed }, taken.plugins);
@@ -2094,6 +2106,13 @@ export class Storage extends Service implements StorageReader {
     this.home.emit("projects/changed", projectId);
     this.notify(projectId);
     this.home.get("ipc")?.send("projects.changed");
+  }
+
+  /** What a snapshot short of a table says nothing of: that one, and any other that always travels and is not there. */
+  private lackedBy(state: ProjectState): string[] {
+    if (!state.missing) return [];
+    const always = Object.entries(this.hub.catalog.declared()).flatMap(([ns, said]) => said.always.filter((table) => !state.plugins[ns]?.[table]).map((table) => `${ns}/${table}`));
+    return union(state.missing, always);
   }
 
   /** A withheld table the snapshot carries is known here once that is taken in; the others go on being withheld. */
@@ -2755,7 +2774,7 @@ export class Storage extends Service implements StorageReader {
       lastPublishedDigest: digest,
       lastSyncAt: Date.now(),
       unimported: this.unimportedOf(state),
-      withheld: state.missing ?? []
+      withheld: this.lackedBy(state)
     });
     this.importForeignLogs(projectId, dir);
     this.savePublished(projectId, state);
@@ -2842,10 +2861,6 @@ export class Storage extends Service implements StorageReader {
       const old = pool.setAside(projectId);
       this.unwatch(projectId);
       const unkept = new Set(staying.lost);
-      const keptHere = (key: string) => {
-        const [ns, table] = key.split("/") as [string, string];
-        return !unkept.has(ns) && !!staying.plugins[ns]?.[table];
-      };
       this.rebuilding = projectId;
       try {
         const db = pool.open(projectId);
@@ -2901,7 +2916,7 @@ export class Storage extends Service implements StorageReader {
         this.rebuilding = null;
       }
       try {
-        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), withheld: union(this.stillWithheld(this.mustEntry(projectId), state), (state.missing ?? []).filter((key) => !keptHere(key))), ...travels }, theirs.plugins);
+        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), withheld: union(this.stillWithheld(this.mustEntry(projectId), state), this.lackedBy(state)), ...travels }, theirs.plugins);
       } catch (error) {
         // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
         this.warn(projectId, error);

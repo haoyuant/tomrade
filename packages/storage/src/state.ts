@@ -215,7 +215,7 @@ export interface ExportOptions {
   /** Every machine's furthest op present in this file, so a reader knows which log lines the snapshot already holds. */
   checkpoint?: Record<string, number>;
   at?: number;
-  /** `<namespace>/<table>` this machine has never seen: left out, so an empty copy here never stands in for the real one elsewhere. */
+  /** `<namespace>/<table>` this machine has never seen, and has no rows of its own for: left out, so an empty copy here never stands in for the real one elsewhere. */
   withhold?: string[];
   /** Tables this machine does not write, as the folder last had them: written back unchanged rather than dropped. */
   carry?: ProjectState["plugins"];
@@ -615,8 +615,8 @@ export const hasArtifact = (dir: string): boolean => fs.existsSync(path.join(dir
 /** The one table an unanchored `files/` in the `.gitignore` of early versions kept out of every repository. */
 const NEVER_COMMITTED = { ns: "files", table: "plugin_files_remotes", rel: path.join(ARTIFACT_DIR, PLUGINS_DIR, "files", "plugin_files_remotes.jsonl") };
 const HID_FILES = /^files\/\r?$/m;
-/** What those versions always wrote, rows or none. */
-const EARLY_TABLES = ["boards", "views", "items", "labels", "item_labels", "item_relations", "view_item_rank"].map((name) => path.join(ARTIFACT_DIR, STATE_DIR, `${name}.jsonl`));
+/** What those versions always wrote, rows or none; a table that came later is not among them. */
+const EARLY_TABLES = ["deliveries", "boards", "repos", "views", "items", "labels", "fields", "field_options", "item_values", "item_labels", "item_relations", "view_item_rank"].map((name) => path.join(ARTIFACT_DIR, STATE_DIR, `${name}.jsonl`));
 
 /**
  * How files differ from what their manifest counts, as far as that one table can be the reason. `over`: without the rows
@@ -629,7 +629,11 @@ export interface Oddity {
   rest: string;
   /** Whether that table's file is there. */
   there: boolean;
-  /** Whether it is known to be the only one missing: the rule that kept it from git is there, and all that was written beside it. */
+  /** Whether the manifest counts it as an empty one. */
+  empty: boolean;
+  /** Whether all that was always written beside it is there. */
+  whole: boolean;
+  /** Whether the rule that kept it from git is there. */
   hidden: boolean;
 }
 
@@ -664,9 +668,9 @@ export interface ParseOptions {
 }
 
 /** For the files of a commit, which cannot be caught half written. That something is missing does not say what, so the reason has to be there too. */
-export const COMMITTED = { settled: (odd: Oddity) => odd.kind === "over" || (!odd.there && odd.hidden) } satisfies ParseOptions;
+export const COMMITTED = { settled: (odd: Oddity) => odd.kind === "over" || (!odd.there && odd.whole && odd.hidden) } satisfies ParseOptions;
 /** For a copy of a snapshot kept on this machine, which an early version may have noted with the digest claimed for a table it lacked. */
-export const KEPT = { settled: (odd: Oddity) => odd.kind === "short" && !odd.there } satisfies ParseOptions;
+export const KEPT = { settled: (odd: Oddity) => odd.kind === "short" && !odd.there && odd.whole } satisfies ParseOptions;
 
 /**
  * Parse an artifact from its files. A v2 manifest carries a digest of its
@@ -734,21 +738,26 @@ export function parseArtifact(raw: ArtifactFiles, where: string, opts: ParseOpti
     const others = new Map([...covered].filter(([name]) => name !== rel));
     const rest = digestFiles(others);
     const empty = digestFiles(new Map([...others, [rel, ""]])) === claims;
-    const hidden = HID_FILES.test(files.get(path.join(ARTIFACT_DIR, GITIGNORE)) ?? "") && EARLY_TABLES.every((name) => covered.has(name));
-    const odd: Oddity = { kind: empty || rest === claims ? "over" : "short", claims, rest, there, hidden };
-    // Most often it was empty, and the digest says so.
-    if ((empty && !there) || opts.settled?.(odd)) {
+    const odd: Oddity = {
+      kind: rest === claims ? "over" : "short",
+      claims,
+      rest,
+      there,
+      empty,
+      whole: EARLY_TABLES.every((name) => covered.has(name)),
+      hidden: HID_FILES.test(files.get(path.join(ARTIFACT_DIR, GITIGNORE)) ?? "")
+    };
+    const settled = opts.settled?.(odd);
+    if (empty && !there) {
+      // Most often it was empty, and the digest says so.
+      (plugins[ns] ??= {})[table] = [];
+      covered.set(rel, "");
+    } else if (settled && odd.kind === "over") {
+      delete plugins[ns]![table];
+      if (!Object.keys(plugins[ns]!).length) delete plugins[ns];
       covered.delete(rel);
-      delete plugins[ns]?.[table];
-      if (empty) {
-        (plugins[ns] ??= {})[table] = [];
-        covered.set(rel, "");
-      } else if (plugins[ns] && !Object.keys(plugins[ns]).length) delete plugins[ns];
-      if (odd.kind === "short") {
-        missing = [`${ns}/${table}`];
-        manifest.snapshot!.digest = rest;
-      }
-    } else if (opts.verify === false) {
+    } else if (settled || opts.verify === false) {
+      // Read as they are. A file that lies there may be the only one with those rows, whatever the manifest counts.
       if (!there) missing = [`${ns}/${table}`];
       manifest.snapshot!.digest = is;
     } else throw new TornArtifactError(where, odd);
