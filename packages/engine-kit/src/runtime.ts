@@ -18,6 +18,8 @@ export interface Runtime {
   rested?: () => void;
   /** Its permission mode is no longer the one it was opened with, which its fingerprint still names. */
   strayed?: boolean;
+  /** Its turn waits while a run of the agent's own, begun within it, hears what the agent does for itself first. */
+  aside?: boolean;
   /** Between turns: what still works in the background goes on under this permission mode, or ends. */
   follow?(mode: string): void;
   close(): void;
@@ -36,6 +38,8 @@ export class RuntimePool<T extends Runtime> {
 
   async run(key: string, fingerprint: string, create: () => T, input: TurnInput, io: TurnIO): Promise<TurnResult> {
     let entry = this.entries.get(key);
+    // the turn it is within keeps the runtime busy, and answers for it
+    if (input.onward && entry?.runtime.aside) return entry.runtime.turn(input, io, true);
     if (entry?.runtime.busy) throw new Error("A turn is already active on this runtime");
     // Only the process already going on by itself can be listened to: neither changed settings nor a lost one make a new one.
     if (input.onward) { if (!entry?.runtime.alive) throw new Error("The agent's process ended before it could go on"); }
@@ -118,7 +122,7 @@ export function bindTurn(ctx: Context, token: string, io: TurnIO, input: TurnInp
   let asked = false;
   let active = true;
   const inflight = new Set<Promise<unknown>>();
-  const unbind = ctx.mcp.bindRun(token, {
+  const bind = () => ctx.mcp.bindRun(token, {
     author: io.run.author, projectId: input.projectId,
     async execute(name, args) {
       if (!active || io.signal.aborted) throw new Error("This turn is no longer active");
@@ -134,8 +138,11 @@ export function bindTurn(ctx: Context, token: string, io: TurnIO, input: TurnInp
       } finally { inflight.delete(task); }
     }
   });
+  let unbind = bind();
   return {
     asked: () => asked,
+    /** Another turn had the token meanwhile. */
+    rebind() { unbind(); unbind = bind(); },
     async release() {
       active = false; unbind();
       // Complete already admitted writes before the run is marked done.

@@ -11,6 +11,9 @@ const note = (value) => fs.appendFileSync(log, JSON.stringify(value) + '\n');
 note({ spawn: process.pid });
 let n = 0;
 let hook;
+let merges = false;
+const users = [];
+const merged = new Set();
 const answers = new Map();
 const ask = (request) => new Promise((resolve) => { const id = 'ask-' + Math.random(); answers.set(id, resolve); send({ type: 'control_request', request_id: id, request }); });
 const stamp = (uuid) => (uuid ? { user_message_uuid: uuid, user_message_uuids: [uuid] } : {});
@@ -29,16 +32,22 @@ async function own(tool) {
   init();
   if (tool) {
     const input = { command: 'make upload' };
+    send({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-tool', role: 'assistant', content: [{ type: 'tool_use', id: 'bash-1', name: 'Bash', input }], usage: { input_tokens: 0, output_tokens: 0 } } });
     await ask({ subtype: 'hook_callback', callback_id: hook, input: { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: input }, tool_use_id: 'bash-1' });
     note({ hook: true });
     note({ permission: (await ask({ subtype: 'can_use_tool', tool_name: 'Bash', input, tool_use_id: 'bash-1' })).behavior });
   }
   said('uploaded');
-  result('uploaded');
+  // an older one reads a message that waits between two steps, and answers both at once
+  const read = merges && users.at(-1);
+  if (read) merged.add(read);
+  result('uploaded', read || undefined);
 }
 async function run(m) {
+  if (merged.has(m.uuid)) return;
   const prompt = typeof m.message.content === 'string' ? m.message.content : m.message.content[0].text;
   init(m.uuid);
+  merges = prompt.includes('MERGES');
   const later = /IN_(\d+)/.exec(prompt);
   if (prompt.includes('WATCHER')) tasks(['w1', { ambient: true }]);
   if (prompt.includes('AWAITED')) {
@@ -84,5 +93,6 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
     send({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id,
       response: m.request.subtype === 'initialize' ? { commands: [], models: [], agents: [], output_style: 'default', available_output_styles: [], account: {} } : {} } });
   }
+  if (m.type === 'user') users.push(m.uuid);
   if (m.type === 'user') turns = turns.then(() => run(m));
 }

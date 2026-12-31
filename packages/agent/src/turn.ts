@@ -148,8 +148,11 @@ export interface TurnIO {
    * opens a run for it, whose turn comes with `onward`. Meant to be called after this turn ended. `what` is the
    * agent's word on what set it going; `still` turns false once a turn listens to it, whoever began that turn.
    * Resolves false when nothing may run in the conversation now: the engine then stops the agent.
+   *
+   * `within`: this turn is on and its message not read yet, but the agent does that work first. The run is opened
+   * at once while this one waits, and the call resolves when it is over.
    */
-  goesOn?(about: { what: string | null; still(): boolean }): Promise<boolean>;
+  goesOn?(about: { what: string | null; still(): boolean; within?: boolean }): Promise<boolean>;
   /**
    * For an engine that keeps its own session: the conversation so far, to lead the first prompt of a
    * session it starts without `resume` (empty when there is nothing before this message).

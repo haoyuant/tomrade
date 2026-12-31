@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { fresh } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Settings } from "@tomradex/settings";
-import { Agent, type AgentEvent, type AgentTask, type TurnInput, type TurnIO } from "@tomradex/agent";
+import { Agent, type AgentEvent, type AgentTask, type TurnInput, type TurnIO, type TurnResult } from "@tomradex/agent";
 
 async function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-goes-on-"));
@@ -361,4 +361,89 @@ it("copies what an engine says and puts it in shape, and tells the window though
     expect(kept).toHaveLength(100);
     expect(kept[0]).toEqual({ id: "a", kind: "other", title: "a", doing: expect.stringMatching(/^x{199}…$/), startedAt: expect.any(Number) });
   } finally { await done(); }
+
+/** A turn whose agent does something for itself before it reads the message. */
+async function within() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-goes-on-within-"));
+  const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: path.join(root, "settings.json") }], [Agent, { mediaDir: path.join(root, "media") }]] });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const steered: string[] = [];
+  const dropped: string[] = [];
+  let end: TurnResult = { stop: "end" };
+  ctx.agent.engine({
+    id: "coder", title: "Coder", author: "ai:coder", steering: "forward", available: async () => ({ ok: true }), release: ({ threadId }) => void dropped.push(threadId),
+    async turn(input, io) {
+      const stopped = new Promise<void>((resolve) => io.signal.addEventListener("abort", () => resolve(), { once: true }));
+      if (input.onward) {
+        await Promise.race([gate, stopped]);
+        if (io.signal.aborted) return { stop: "cancelled" };
+        io.emit({ type: "text", text: "Uploaded." });
+        return end;
+      }
+      await io.goesOn!({ what: "the tests passed", still: () => true, within: true });
+      if (io.signal.aborted) return { stop: "cancelled" };
+      io.steerTo!(async (steer) => { steered.push(steer.text); io.steered!(steer.id); return true; });
+      io.emit({ type: "text", text: "Here you are." });
+      return { stop: "end" };
+    }
+  });
+  const thread = ctx.agent.newThread(project.id, "coder");
+  const events: string[] = [];
+  const names = new Map<string, string>();
+  const name = (id: string) => names.get(id) ?? "own";
+  ctx.on("agent/run-started", (run) => void events.push(`${name(run.id)} runs`));
+  ctx.on("agent/run-ended", (run) => void events.push(`${name(run.id)} ${run.status}`));
+  const runId = ctx.agent.send(project.id, thread.id, { kind: "text", text: "Where is it?" }).runId;
+  names.set(runId, "message");
+  await expect.poll(() => ctx.agent.activeRuns().length).toBe(2);
+  const own = () => ctx.agent.store.runs(project.id, thread.id).find((run) => run.id !== runId)!;
+  return {
+    ctx, project, thread, runId, own, steered, dropped, events, release: () => release(), ends: (result: TurnResult) => { end = result; },
+    idle: () => expect.poll(() => ctx.agent.activeRuns().length).toBe(0),
+    said: () => ctx.agent.store.messages(project.id, thread.id).map((m) => [m.runId === runId || !m.runId ? "message" : "own", "text" in m.block ? m.block.text : m.block.type]),
+    done: async () => { await ctx.fiber.dispose(); fs.rmSync(root, { recursive: true, force: true }); }
+  };
+}
+
+it("hears what the agent does before it reads a message as a run of its own, and the message's run goes on after it", async () => {
+  const t = await within();
+  try {
+    expect(() => t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "Hello?" })).toThrow(/in progress/);
+    // a word sent meanwhile is for the message's run, once that one reads
+    expect(await t.ctx.agent.steer(t.project.id, t.thread.id, "steer", "Quickly")).toBe(true);
+    expect(t.steered).toEqual([]);
+    t.release();
+    await t.idle();
+    expect(t.steered).toEqual(["Quickly"]);
+    expect(t.said()).toEqual([["message", "Where is it?"], ["own", "A background task is over, and Coder goes on: the tests passed"], ["own", "Uploaded."], ["message", "Quickly"], ["message", "Here you are."]]);
+    expect(t.events).toEqual(["own runs", "own runs", "own done", "message runs", "message done"]);
+    expect(t.ctx.agent.store.beforeOnward(t.project.id, t.own().id)).toEqual([t.runId]);
+    expect(t.dropped).toEqual([]);
+  } finally { await t.done(); }
+});
+
+it.each(["message", "own"])("stops both when either is stopped (the %s one)", async (which) => {
+  const t = await within();
+  try {
+    expect(t.ctx.agent.cancel(which === "own" ? t.own().id : t.runId)).toBe(true);
+    await t.idle();
+    expect(t.ctx.agent.store.runs(t.project.id, t.thread.id).map((run) => run.status)).toEqual(["cancelled", "cancelled"]);
+    // nothing is left that keeps the conversation from going on
+    t.release();
+    t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "Again" });
+    await t.idle();
+    expect(t.said().at(-1)![1]).toBe("Here you are.");
+  } finally { await t.done(); }
+});
+
+it("goes on to the message when what came first failed on a limit, and waits for no limit then", async () => {
+  const t = await within();
+  try {
+    t.ends({ stop: "error", error: "usage limit reached", limit: { until: Date.now() + 60_000 } });
+    t.release();
+    await t.idle();
+    expect(t.events.slice(-3)).toEqual(["own error", "message runs", "message done"]);
+    expect(t.ctx.agent.parked(t.project.id, t.thread.id)).toBeNull();
+  } finally { await t.done(); }
 });
