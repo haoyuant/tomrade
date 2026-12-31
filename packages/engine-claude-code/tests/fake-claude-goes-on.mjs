@@ -53,6 +53,11 @@ async function run(m) {
   if (prompt.includes('HANDED_OUT')) {
     tasks(['b1'], ['w1', { ambient: true }], ['t1', { task_type: 'in_process_teammate' }], ['a2', { task_type: 'local_agent', description: 'Check the docs', start_time: 1234 }]);
     setTimeout(() => system('task_progress', { task_id: 'a2', description: 'Reading README.md', usage: { total_tokens: 1, tool_uses: 1, duration_ms: 1 } }), 100);
+  } else if (prompt.includes('NESTED')) {
+    tasks(['a2', { task_type: 'local_agent', description: undefined }], ['b1', { parent_task_id: 'a2', owned_by_subagent: true }]);
+    system('task_updated', { task_id: 'a2' });
+    system('task_progress', { task_id: 'a2' });
+    setTimeout(() => tasks(['b1', { parent_task_id: 'a2', owned_by_subagent: true }]), 100);
   } else if (later || prompt.includes('SERVER')) tasks(['b1']);
   said('waiting', m.uuid);
   if (prompt.includes('AT_ONCE')) { tasks(['b1']); over(); }

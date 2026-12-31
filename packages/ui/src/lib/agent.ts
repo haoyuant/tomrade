@@ -5,11 +5,13 @@ import { useEffect, useRef } from "react";
 import { invoke, subscribe } from "./api";
 import { useI18n, type MessageKey } from "./i18n";
 import { invalidateWorkspace, keys, useSaveSettings, useSettings } from "./queries";
+import { changesLists } from "./sessionBar";
 import { useToast } from "./toast";
 import { useErrorToast } from "~/lib/toast";
 import { catchUp, heldThrough, insertMessage, missedBefore, withHeld } from "./threadLive";
 
-export const useAgentThreads = (projectId: string) => useQuery({ queryKey: keys.agent.threads(projectId), queryFn: () => invoke("agent.threads", projectId) });
+// Read again whenever it comes back into view: outside a project nothing hears the events that change it.
+export const useAgentThreads = (projectId: string) => useQuery({ queryKey: keys.agent.threads(projectId), queryFn: () => invoke("agent.threads", projectId), staleTime: 0 });
 
 export function useUnarchiveThread(projectId: string) {
   const qc = useQueryClient();
@@ -287,7 +289,7 @@ export function useAgentEvents(
     return subscribe("agent.event", (eventThreadId: string, event: AgentEvent) => {
       // The thread lists say which conversations run or wait for a subagent; the event does not name its project, which may
       // be one the person just left, whose list would still say so on their return.
-      if (event.type === "run" || event.type === "done" || (event.type === "tasks" && event.changed)) void qc.invalidateQueries({ queryKey: keys.agent.threadsAll });
+      if (changesLists(event)) void qc.invalidateQueries({ queryKey: keys.agent.threadsAll });
       if (eventThreadId !== threadId) {
         // another conversation's list entry also changes when a message lands — not per streamed word
         if (event.type === "message") void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId) });

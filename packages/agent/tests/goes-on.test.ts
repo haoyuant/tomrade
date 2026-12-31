@@ -222,3 +222,79 @@ it("keeps what the agent has going after its run ended, for the conversation and
     expect(heard.map((event) => event.type === "tasks" && [event.tasks.length, event.changed])).toEqual([[2, true], [2, false], [0, true]]);
   } finally { await done(); }
 });
+
+it("forgets what an engine left listed once the conversation is over for it, though the engine says nothing", async () => {
+  const { ctx, project, thread, tasks, send, idle, done } = await setup();
+  try {
+    const review: AgentTask = { id: "a1", kind: "agent", title: "Review the code", doing: null, startedAt: 5 };
+    const { agent } = ctx;
+    const heard: number[] = [];
+    ctx.on("agent/event", (_id, event) => { if (event.type === "tasks") heard.push(event.tasks.length); });
+    await send();
+    await idle();
+    const over = [
+      () => agent.archiveThread(project.id, thread.id),
+      () => { agent.unarchiveThread(project.id, thread.id); tasks([review]); agent.releaseRuntime(project.id, thread.id); },
+      () => { tasks([review]); agent.hold(project.id, thread.id); },
+      () => { tasks([review]); agent.setEngine(project.id, thread.id, "other"); },
+    ];
+    tasks([review]);
+    for (const [at, end] of over.entries()) {
+      end();
+      expect(agent.taskCounts(thread.id), String(at)).toBeUndefined();
+      expect(heard.at(-1)).toBe(0);
+    }
+    // the engine it was taken from, and one that tells of a conversation no longer there
+    tasks([review]);
+    expect(agent.taskCounts(thread.id)).toBeUndefined();
+    agent.setEngine(project.id, thread.id, "coder");
+    tasks([review]);
+    expect(agent.taskCounts(thread.id)).toEqual({ agents: 1, others: 0 });
+    agent.deleteThread(project.id, thread.id);
+    tasks([review]);
+    expect(agent.taskCounts(thread.id)).toBeUndefined();
+  } finally { await done(); }
+});
+
+it("forgets what an engine left listed when the engine is removed", async () => {
+  const { ctx, project, done } = await setup();
+  try {
+    let io!: TurnIO;
+    const remove = ctx.agent.engine({ id: "guest", title: "Guest", author: "ai:guest", available: async () => ({ ok: true }), async turn(_input, given) { io = given; return { stop: "end" }; } });
+    const { id } = ctx.agent.newThread(project.id, "guest");
+    ctx.agent.send(project.id, id, { kind: "text", text: "Go" });
+    await expect.poll(() => !!io && !ctx.agent.activeRuns().length).toBe(true);
+    io.tasks!([{ id: "a1", kind: "agent", title: "Review", doing: null, startedAt: 5 }]);
+    // it cannot end its work, so a stop leaves it listed
+    ctx.agent.hold(project.id, id);
+    expect(ctx.agent.taskCounts(id)).toEqual({ agents: 1, others: 0 });
+    remove();
+    expect(ctx.agent.taskCounts(id)).toBeUndefined();
+  } finally { await done(); }
+});
+
+it("copies what an engine says and puts it in shape, and tells the window though a listener fails", async () => {
+  const { ctx, project, thread, tasks, send, idle, done } = await setup();
+  try {
+    await send();
+    await idle();
+    const sent: [number, boolean][] = [];
+    (ctx as unknown as { provide(name: string, value: unknown): void }).provide("ipc", {
+      handle: () => () => {}, send: (_name: string, _id: string, event: AgentEvent) => { if (event.type === "tasks") sent.push([event.tasks.length, event.changed]); }
+    });
+    ctx.on("agent/event", (_id, event) => { if (event.type === "tasks") throw new Error("listener"); });
+    const same: AgentTask[] = [];
+    for (const id of ["a", "b"]) { same.push({ id, kind: "agent", title: id, doing: null, startedAt: 1 }); tasks(same); }
+    same.length = 0;
+    tasks(same);
+    expect(sent).toEqual([[1, true], [2, true], [0, true]]);
+
+    const odd = (value: unknown) => tasks(value as AgentTask[]);
+    for (const value of [undefined, null, [null], [{}], "x"]) expect(() => odd(value)).not.toThrow();
+    expect(ctx.agent.taskCounts(thread.id)).toBeUndefined();
+    odd([{ id: "a", kind: "robot", title: { x: 1 }, doing: "x".repeat(5000) }, ...Array.from({ length: 500 }, (_, i) => ({ id: `n${i}` }))]);
+    const kept = ctx.agent.thread(project.id, thread.id).tasks!;
+    expect(kept).toHaveLength(100);
+    expect(kept[0]).toEqual({ id: "a", kind: "other", title: "a", doing: expect.stringMatching(/^x{199}…$/), startedAt: expect.any(Number) });
+  } finally { await done(); }
+});

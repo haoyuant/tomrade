@@ -16,6 +16,8 @@ it("says which subagents the conversation waits for, what each does and for how 
   expect(shown([task("a", { doing: "Reading a.ts" }), task("b"), task("c", { kind: "other", title: "make test" })], false))
     .toBe("在等子 agent · 2 task a Reading a.ts 1分05秒 task b 1分05秒 后台运行中 · 1 make test 1分05秒 有结果后它会自己接着做。");
   expect(shown([task("a")], true)).toBe("子 agent 在工作 · 1 task a 1分05秒");
+  // it may leave a command going for good, so nothing says a result is awaited
+  expect(shown([task("c", { kind: "other", title: "pnpm dev" })], false)).toBe("后台运行中 · 1 pnpm dev 1分05秒");
   expect(shown([], false)).toBe("");
 });
 

@@ -114,6 +114,13 @@ it("tells of its subagents and background commands while they work, with what ea
   expect(told).toHaveLength(ended);
 }, 15_000);
 
+it("lists a subagent's own command only once the subagent is not listed, and takes messages that leave words out", async () => {
+  const told: AgentTask[][] = [];
+  expect((await turn("NESTED", { tasks: (list: AgentTask[]) => { told.push(list); } })).stop).toBe("end");
+  expect(told[0]!.map((task) => [task.id, task.title])).toEqual([["a2", ""]]);
+  await vi.waitFor(() => expect(told.at(-1)!.map((task) => task.id)).toEqual(["b1"]), { timeout: 3000 });
+}, 15_000);
+
 it("takes a subagent its turn waited for as gone when the turn is stopped", async () => {
   const told: AgentTask[][] = [];
   const stop = new AbortController();

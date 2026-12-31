@@ -436,6 +436,26 @@ function settleBy<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 /** The delivery of an input the person made here; another transport passes its own request id with the same kind. */
 const fromPerson = () => ({ requestId: `person:${randomUUID()}`, source: { kind: "person" } });
 
+/** At most this many of a conversation's tasks are kept, each text at most this long. */
+const TASKS_KEPT = 100;
+const TASK_CHARS = 200;
+
+/** What an engine said is going, copied and in shape: it comes from a plugin, on every step, and goes to every window. */
+function tidyTasks(given: unknown, before: AgentTask[] | undefined): AgentTask[] {
+  const line = (text: unknown) => {
+    const said = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+    return said.length > TASK_CHARS ? `${said.slice(0, TASK_CHARS - 1)}…` : said;
+  };
+  const out = new Map<string, AgentTask>();
+  for (const task of Array.isArray(given) ? given : []) {
+    if (typeof task?.id !== "string" || !task.id) continue;
+    if (out.size === TASKS_KEPT) break;
+    const startedAt = Number.isFinite(task.startedAt) ? task.startedAt : before?.find((one) => one.id === task.id)?.startedAt ?? Date.now();
+    out.set(task.id, { id: task.id, kind: task.kind === "agent" ? "agent" : "other", title: line(task.title) || line(task.id), doing: line(task.doing) || null, startedAt });
+  }
+  return [...out.values()];
+}
+
 export class Agent extends Service implements AgentReader {
   static provide = "agent";
   static inject = ["db", "tools", "oplog", "settings"];
@@ -455,7 +475,7 @@ export class Agent extends Service implements AgentReader {
   private playbookMisses = 0;
   private playbookPausedUntil = 0;
   /** What each conversation's agent has going besides its reply, as its engine last said; gone with the process that does it. */
-  private tasks = new Map<string, AgentTask[]>();
+  private tasks = new Map<string, { projectId: string; engineId: string; list: AgentTask[] }>();
   private permissions = new Map<string, { pending: PendingView; answer(value: string | null): void }>();
   private permissionQueues = new Map<string, Promise<unknown>>();
   private activeByThread = new Map<string, RunCtx>();
@@ -497,6 +517,7 @@ export class Agent extends Service implements AgentReader {
     // A project closing (removed from this machine) stops the runs working in it.
     this.ctx.on("db/closed", (projectId) => {
       for (const rc of this.activeById.values()) if (rc.projectId === projectId) rc.abort.abort();
+      this.endTasks((held) => held.projectId === projectId);
     });
     this.ctx.effect(() => () => {
       for (const timer of this.parkTimers.values()) clearTimeout(timer);
@@ -686,7 +707,10 @@ export class Agent extends Service implements AgentReader {
       this.engines.set(engine.id, engine);
       if (engine.usesModels) this.forgetRemovedProfiles();
       this.ctx.emit("agent/engine-added", engine);
-      return () => this.engines.delete(engine.id);
+      return () => {
+        this.engines.delete(engine.id);
+        this.endTasks((held) => held.engineId === engine.id);
+      };
     }, `agent.engine(${engine.id})`);
   }
 
@@ -786,29 +810,44 @@ export class Agent extends Service implements AgentReader {
       runs: this.store.runs(projectId, threadId),
       cards: this.store.cards(projectId, threadId),
       pending: this.permissions.get(threadId)?.pending ?? (pending ? this.pendingView(pending) : null),
-      tasks: this.tasks.get(threadId) ?? []
+      tasks: this.tasks.get(threadId)?.list ?? []
     };
   }
 
   /** How many subagents and other background tasks a conversation's agent has going; undefined for none. */
   taskCounts(threadId: string): ThreadSummary["tasks"] {
-    const tasks = this.tasks.get(threadId);
-    if (!tasks?.length) return undefined;
+    const tasks = this.tasks.get(threadId)?.list;
+    if (!tasks) return undefined;
     const agents = tasks.filter((task) => task.kind === "agent").length;
     return { agents, others: tasks.length - agents };
   }
 
-  private setTasks(threadId: string, tasks: AgentTask[]): void {
+  private setTasks({ projectId, id: threadId }: { projectId: string; id: string }, engineId: string, given: AgentTask[]): void {
+    const held = this.tasks.get(threadId);
+    const own = held?.engineId === engineId ? held : undefined;
+    const tasks = tidyTasks(given, own?.list);
+    if (tasks.length) {
+      // an engine may still tell of a conversation that was archived, deleted or handed to another one
+      const thread = own || !this.ctx.db.has(projectId) ? null : this.store.thread(projectId, threadId);
+      if (!own && (!thread || thread.archived || this.answering(thread.engine) !== engineId)) return;
+      this.tasks.set(threadId, { projectId, engineId, list: tasks });
+    } else {
+      if (!own) return;
+      this.tasks.delete(threadId);
+    }
     const ids = (list: AgentTask[]) => list.map((task) => task.id).sort().join("|");
-    const changed = ids(this.tasks.get(threadId) ?? []) !== ids(tasks);
-    if (tasks.length) this.tasks.set(threadId, tasks);
-    else if (!this.tasks.delete(threadId)) return;
+    const changed = ids(held?.list ?? []) !== ids(tasks);
     // An engine tells of these also while its process closes: a listener that fails must not reach it.
     try {
       this.broadcast(threadId, { type: "tasks", tasks, changed });
     } catch (error) {
       this.ctx.logger.warn(`could not tell of a conversation's subagents: ${errorMessage(error)}`);
     }
+  }
+
+  /** The work is over, whether or not its engine says so. */
+  private endTasks(which: (held: { projectId: string; engineId: string }, threadId: string) => boolean): void {
+    for (const [threadId, held] of [...this.tasks]) if (which(held, threadId)) this.setTasks({ projectId: held.projectId, id: threadId }, held.engineId, []);
   }
 
   /** The thread the assistant panel last showed; it outlives the panel, so leaving a project keeps it. */
@@ -1744,7 +1783,7 @@ export class Agent extends Service implements AgentReader {
     const thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error(`unknown thread ${threadId}`);
     if (this.activeByThread.has(threadId)) throw new Error("a run is in progress on this thread");
-    this.engines.get(this.answering(thread.engine))?.release?.({ projectId, threadId });
+    this.dropRuntime(thread);
   }
 
   /** The session to resume: the engine's own, else one an engine it took in left on the thread. */
@@ -1933,7 +1972,10 @@ export class Agent extends Service implements AgentReader {
 
   /** The conversation is over, or goes on elsewhere: what its agent left going in the background ends with it. */
   private dropRuntime(thread: ThreadSummary, only?: { working?: boolean }): void {
-    this.engines.get(this.answering(thread.engine))?.release?.({ projectId: thread.projectId, threadId: thread.id }, only);
+    const engine = this.engines.get(this.answering(thread.engine));
+    engine?.release?.({ projectId: thread.projectId, threadId: thread.id }, only);
+    // An engine that cannot end its work may go on with it in a conversation that is only held.
+    if (!only || engine?.release) this.endTasks((_held, threadId) => threadId === thread.id);
   }
 
   /** The stored files a message names, each one the thread's agent takes. */
@@ -2266,7 +2308,7 @@ export class Agent extends Service implements AgentReader {
         if (label) settleRetry(true);
         progress({ activity: label });
       },
-      tasks: (tasks) => this.setTasks(thread.id, tasks),
+      tasks: (tasks) => this.setTasks(thread, engine.id, tasks),
       retry: (state) => {
         if (!state) return settleRetry(true);
         retrying = { ...state, since: Date.now(), first: retrying?.first ?? Date.now() };
@@ -2750,8 +2792,12 @@ export class Agent extends Service implements AgentReader {
   }
 
   private broadcast(threadId: string, event: AgentEvent): void {
-    this.ctx.emit("agent/event", threadId, event);
-    this.ctx.get("ipc")?.send("agent.event", threadId, event);
+    try {
+      this.ctx.emit("agent/event", threadId, event);
+    } finally {
+      // a listener here that fails does not keep it from the window
+      this.ctx.get("ipc")?.send("agent.event", threadId, event);
+    }
   }
 
   // ── platform tools ─────────────────────────────────────────────────────────

@@ -46,7 +46,7 @@ export function TaskList({ tasks, running }: { tasks: AgentTask[]; running: bool
     <section className="ai-tasks" aria-label={t("agentPanel.tasksLabel")} data-testid="ai-tasks">
       {group("agent", running ? "agentPanel.tasksAgents" : "agentPanel.tasksAwaited")}
       {group("other", "agentPanel.tasksOthers")}
-      {!running && <p className="task-hint">{t("agentPanel.tasksGoesOn")}</p>}
+      {!running && tasks.some((task) => task.kind === "agent") && <p className="task-hint">{t("agentPanel.tasksGoesOn")}</p>}
     </section>
   );
 }

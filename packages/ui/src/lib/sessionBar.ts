@@ -1,4 +1,4 @@
-import type { ThreadSummary } from "@tomradex/agent";
+import type { AgentEvent, ThreadSummary } from "@tomradex/agent";
 import type { SessionAsk, SessionOutcome, SessionView } from "@tomradex/code-link";
 import type { AttentionEntry } from "~/lib/attention";
 import { doingText, isApprovalAsk, type AskWords } from "./terminalSession";
@@ -87,6 +87,9 @@ export function tasksText(row: { tasks?: ThreadSummary["tasks"] | null; turnOn: 
 
 /** What a row that neither waits nor ended does now: the subagents it waits for, else its activity. */
 export const rowDoing = (r: BarRow, w: TaskWords & AskWords): string | null => tasksText({ tasks: r.tasks, turnOn: r.status === "run" && !r.resting }, w) ?? doingText(r, w);
+
+/** Whether an event changes which conversations the lists show as running or waiting for a subagent. */
+export const changesLists = (event: AgentEvent): boolean => event.type === "run" || event.type === "done" || (event.type === "tasks" && event.changed);
 
 /** A conversation the app's closing interrupted, when the desktop's attention list (where its words come from) does not list it: a browser tab. */
 const INTERRUPTED_WAIT: Pick<AttentionEntry, "kind" | "text"> & { since?: undefined } = { kind: "stuck", text: null };

@@ -55,11 +55,12 @@ const LASTING_TASKS = new Set(["in_process_teammate"]);
 const AGENT_TASKS = new Set(["local_agent", "local_workflow"]);
 const ENDED = new Set(["completed", "failed", "killed"]);
 
-const brief = (text: string): string => {
-  const line = text.replace(/\s+/g, " ").trim();
+// the person's CLI may be another version than the SDK's types: what it leaves out must not end the turn
+const brief = (text: string | undefined): string => {
+  const line = (text ?? "").replace(/\s+/g, " ").trim();
   return line.length > 200 ? `${line.slice(0, 199)}…` : line;
 };
-const agentTask = (id: string, type: string, title: string, startedAt = Date.now()): AgentTask =>
+const agentTask = (id: string, type: string, title: string | undefined, startedAt = Date.now()): AgentTask =>
   ({ id, kind: AGENT_TASKS.has(type) ? "agent" : "other", title: brief(title), doing: null, startedAt });
 
 /** How long after its last background task the CLI may take to begin its turn about it. */
@@ -98,6 +99,8 @@ export class ClaudeRuntime implements Runtime {
   private asks = new OpenAsks();
   /** The background tasks alive in this process. */
   private tasks = new Map<string, AgentTask>();
+  /** Those a subagent in the list started: they count as its work. */
+  private nested = new Set<string>();
   /** The subagents a turn waits for before it goes on: they end with it at the latest. */
   private awaited = new Map<string, AgentTask>();
   private onTasks?: TurnIO["tasks"];
@@ -473,6 +476,8 @@ export class ClaudeRuntime implements Runtime {
       const { start_time } = task as { start_time?: number };
       return [task.task_id, { ...agentTask(task.task_id, task.task_type, task.description, known?.startedAt ?? start_time), doing: known?.doing ?? null }];
     }));
+    // newer than the SDK's types too; one whose subagent only waits for it, and so is not listed, stands for both
+    this.nested = new Set(message.tasks.filter((task) => this.tasks.has((task as { parent_task_id?: string }).parent_task_id ?? "")).map((task) => task.task_id));
     for (const id of this.tasks.keys()) this.awaited.delete(id);
     this.show();
     if (!before || this.tasks.size) return;
@@ -491,7 +496,7 @@ export class ClaudeRuntime implements Runtime {
       const doing = brief(message.summary || message.description);
       if (!task || !doing || doing === task.title || doing === task.doing) return;
       task.doing = doing;
-    } else if (message.subtype === "task_notification" || (message.subtype === "task_updated" && ENDED.has(message.patch.status ?? ""))) {
+    } else if (message.subtype === "task_notification" || (message.subtype === "task_updated" && ENDED.has(message.patch?.status ?? ""))) {
       // one in the background leaves with the next whole list
       if (!this.awaited.delete(message.task_id)) return;
     } else return;
@@ -499,7 +504,7 @@ export class ClaudeRuntime implements Runtime {
   }
 
   private show(): void {
-    const tasks = this.alive ? [...this.tasks.values(), ...this.awaited.values()] : [];
+    const tasks = this.alive ? [...this.tasks.values(), ...this.awaited.values()].filter((task) => !this.nested.has(task.id)) : [];
     if (!tasks.length && !this.showed) return;
     this.showed = tasks.length > 0;
     this.onTasks?.(tasks.map((task) => ({ ...task })));

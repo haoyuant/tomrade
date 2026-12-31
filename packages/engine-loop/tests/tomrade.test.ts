@@ -286,3 +286,23 @@ it("takes the pictures a borrowed local agent takes while no model is connected,
     expect(ctx.agent.mediaFor("tomrade").input).toEqual([]);
   } finally { await done(); }
 });
+
+it("ends, or hands the new mode to, what a borrowed agent left working when the conversation is over or its mode changes", async () => {
+  const { ctx, project, done } = await setup();
+  try {
+    const heard: unknown[] = [];
+    ctx.agent.engine({
+      id: "claude-code", title: "Claude Code", author: "ai:claude-code", capabilities: ["backlog"], available: async () => ({ ok: true }),
+      permissionModes: { default: "default", choices: ["default", "plan"].map((value) => ({ value, label: value })) },
+      release: ({ threadId }, only) => void heard.push(["release", threadId, !!only?.working]),
+      follow: ({ threadId }, mode) => void heard.push(["follow", threadId, mode]),
+      turn: async () => ({ stop: "end" })
+    });
+    const { id } = ctx.agent.newThread(project.id);
+    const of = { projectId: project.id, threadId: id };
+    ctx.agent.engineOf("tomrade")!.follow!(of, "plan");
+    ctx.agent.engineOf("tomrade")!.follow!(of, "no-such-mode");
+    ctx.agent.archiveThread(project.id, id);
+    expect(heard).toEqual([["follow", id, "plan"], ["release", id, true], ["release", id, false]]);
+  } finally { await done(); }
+});

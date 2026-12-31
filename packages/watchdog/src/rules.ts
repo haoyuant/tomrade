@@ -44,9 +44,9 @@ const clip = (text: string, n: number) => {
 
 const callOf = (tool: string, args: unknown) => createHash("sha1").update(`${tool}\u0000${JSON.stringify(args) ?? ""}`).digest("base64");
 
-/** Takes in what a run just did. A `permission-mode` is the person's doing, not the agent's. */
+/** Takes in what a run just did. A `permission-mode` is the person's doing, not the agent's; `tasks` tells of others beside the run, which may itself be stuck. */
 export function heard(watch: Watch, event: AgentEvent, now: number): void {
-  if (event.type === "permission-mode") return;
+  if (event.type === "permission-mode" || event.type === "tasks") return;
   watch.lastAt = now;
   if (event.type === "pending") watch.waiting = !!event.pending;
   if (event.type === "progress" && event.activity !== undefined) watch.activity = event.activity;

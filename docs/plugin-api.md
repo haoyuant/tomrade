@@ -992,7 +992,9 @@ What an engine is beyond its turns is said in a few grouped options:
   ticket is done): the engine then stops the agent.
 - **Subagents and background work**: the engine calls `io.tasks(tasks)` with the
   whole list each time it changes, also after the turn is over, and with an
-  empty list once the agent's process ends. Each has `id`, `kind` (`"agent"` or
+  empty list once the agent's process ends. Tomrade empties it itself when the
+  conversation is archived, deleted or handed to another engine, and when the
+  engine is removed. Each has `id`, `kind` (`"agent"` or
   `"other"`), `title`, `doing` (what it does right now, or null) and
   `startedAt`. The conversation shows them, and counts as running while a
   subagent works.
