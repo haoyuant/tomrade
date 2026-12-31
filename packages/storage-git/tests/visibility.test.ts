@@ -200,6 +200,7 @@ describe("a remote only some can read", () => {
 
 describe("a repository a host said is public", () => {
   const plain = (a: Awaited<ReturnType<typeof machine>>, remote: string) => a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+  const check = (a: Awaited<ReturnType<typeof machine>>) => (a.storage as unknown as { checkVisibility(id: string, force: boolean): Promise<void> }).checkVisibility(a.project.id, true);
   const tickAndSync = async (a: Awaited<ReturnType<typeof machine>>) => {
     const { exports } = await a.storage.setExports(a.project.id, ["notes", "talk"]);
     await a.storage.sync(a.project.id);
@@ -227,25 +228,109 @@ describe("a repository a host said is public", () => {
     expect(git(["log", "-p", "--all"], remote)).not.toContain("what we said");
   }, 20_000);
 
-  it("stays so when an answer that comes too late says otherwise", async () => {
+  it.each(["a later one", "a disconnect"])("stays so when an answer that comes too late says otherwise: after %s", async (how) => {
     answer.value = "public";
     const a = await machine("public-late", { visibilityMs: 0 });
     const id = a.project.id;
     const remote = bareRemote();
     await a.storage.bind(id, "hosted", { remote, branch: "main" });
-    const ask = () => (a.storage as unknown as { checkVisibility(id: string, force: boolean): Promise<void> }).checkVisibility(id, true);
     let say!: (value: RemoteVisibility) => void;
     held.value = new Promise((resolve) => (say = resolve));
-    const early = ask();
+    const early = check(a);
     await settle();
     held.value = null;
-    await ask();
+    if (how === "a later one") await check(a);
+    else {
+      let sayPublic!: (value: RemoteVisibility) => void;
+      held.value = new Promise((resolve) => (sayPublic = resolve));
+      const later = check(a);
+      await settle();
+      held.value = null;
+      await a.storage.unbind(id);
+      sayPublic("public");
+      await later;
+    }
     say("private");
     await early;
     await plain(a, remote);
     expect((await a.storage.info(id)).visibility).toBe("public");
     expect(await tickAndSync(a)).toEqual(["notes"]);
     expect(pushed(remote)).toEqual([NOTES]);
+  }, 20_000);
+
+  it.each(["connected by plain git", "disconnected", "moved into a person's own code"])("stays so when an earlier version's project is first %s", async (how) => {
+    answer.value = "public";
+    const a = await machine("public-first");
+    const id = a.project.id;
+    const remote = bareRemote();
+    await a.storage.bind(id, "hosted", { remote, branch: "main" });
+    await a.plugged.get("hosted")!.dispose();
+    a.hub.catalog.patchProject(id, { publicRemotes: [] });
+    if (how === "disconnected") await a.storage.unbind(id);
+    if (how.startsWith("moved")) {
+      const code = path.join(root, `code-${n++}`);
+      fs.mkdirSync(code);
+      git(["init", "-q", "-b", "main", "."], code);
+      git(["remote", "add", "origin", "https://git.invalid/me/code.git"], code);
+      await a.storage.setFolder(id, code);
+      await a.storage.setFolder(id, code);
+      const own = path.join(root, `own-${n++}`);
+      await a.storage.setFolder(id, own);
+    }
+    await plain(a, remote);
+    expect((await a.storage.info(id)).visibility).toBe("public");
+    expect(await tickAndSync(a)).toEqual(["notes"]);
+    expect(pushed(remote)).toEqual([NOTES]);
+  }, 20_000);
+
+  it("is not taken for the origin of a person's own code", async () => {
+    answer.value = "public";
+    const a = await machine("public-shared");
+    const id = a.project.id;
+    const remote = bareRemote();
+    await a.storage.bind(id, "hosted", { remote, branch: "main" });
+    await a.plugged.get("hosted")!.dispose();
+    git(["remote", "set-url", "origin", "https://git.invalid/me/code.git"], a.dir);
+    const kept = () => a.hub.catalog.project(id)!.publicRemotes;
+    a.hub.catalog.patchProject(id, { publicRemotes: [], git: "shared" });
+    await a.storage.publish(id);
+    expect(kept()).toEqual([]);
+    await a.ctx.plugin(hosted);
+    await a.storage.setFolder(id, a.dir);
+    expect(a.hub.catalog.project(id)!.remote).toBeNull();
+    expect(kept()).toEqual([remote]);
+  }, 20_000);
+
+  it("is kept without what signs in to it", async () => {
+    answer.value = "public";
+    const a = await machine("public-secret");
+    const id = a.project.id;
+    await a.storage.bind(id, "hosted", { remote: bareRemote(), branch: "main" });
+    await a.plugged.get("hosted")!.dispose();
+    git(["remote", "set-url", "origin", "https://me:to@ken@git.invalid/me/app.git?access_token=tok"], a.dir);
+    a.hub.catalog.patchProject(id, { publicRemotes: [] });
+    await a.storage.publish(id);
+    expect(a.hub.catalog.project(id)!.publicRemotes).toEqual(["https://git.invalid/me/app.git"]);
+  }, 20_000);
+
+  it("stays so when the host's plugin goes off before it has answered", async () => {
+    answer.value = "public";
+    const a = await machine("public-gone", { visibilityMs: 0 });
+    const id = a.project.id;
+    const [first, remote] = [bareRemote(), bareRemote()];
+    await a.storage.bind(id, "hosted", { remote: first, branch: "main" });
+    answer.value = "private";
+    await a.storage.bind(id, "hosted", { remote, branch: "main" });
+    let say!: (value: RemoteVisibility) => void;
+    held.value = new Promise((resolve) => (say = resolve));
+    const asked = check(a);
+    await settle();
+    await a.plugged.get("hosted")!.dispose();
+    held.value = null;
+    say("public");
+    await asked;
+    await plain(a, remote);
+    expect((await a.storage.info(id)).visibility).toBe("public");
   }, 20_000);
 
   it("is known by its other spellings", async () => {
