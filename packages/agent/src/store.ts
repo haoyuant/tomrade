@@ -454,9 +454,12 @@ export class AgentStore {
     return this.askedMarked(projectId, runId, ["guest"]);
   }
 
-  /** As `guestAsked`, of anyone not paired with this computer, someone let into a direct chat included. */
+  /**
+   * As `guestAsked`, of anyone not paired with this computer, someone let into a direct chat included. Told for what a
+   * run may write, so a word from someone paired does not make their own what began by itself after such a person's.
+   */
   unpairedAsked(projectId: string, runId: string): boolean {
-    return this.askedMarked(projectId, runId, ["guest", "unpaired"]);
+    return this.askedMarked(projectId, runId, ["guest", "unpaired"], true);
   }
 
   /** Who asked for what this run does, for what it sets going to be marked the same. */
@@ -464,13 +467,13 @@ export class AgentStore {
     return { ...(this.guestAsked(projectId, runId) ? { guest: true } : {}), ...(this.unpairedAsked(projectId, runId) ? { unpaired: true } : {}) };
   }
 
-  private askedMarked(projectId: string, runId: string, marks: (keyof Asker)[]): boolean {
+  private askedMarked(projectId: string, runId: string, marks: (keyof Asker)[], lookBack = false): boolean {
     const db = this.db(projectId);
     const asked = `json_extract(source_json, '$.via') IS NULL AND json_extract(source_json, '$.auto') IS NULL AND COALESCE(json_extract(source_json, '$.kind'), '') NOT IN ('auto-start', 'onward', 'wakeup', 'limit', 'pr-feedback', 'hold')`;
     const marked = `(${marks.map((mark) => `COALESCE(json_extract(source_json, '$.${mark}'), '') = 'true'`).join(" OR ")})`;
-    const own = db.prepare(`SELECT ${marked} AS marked, ${asked} AS asked FROM plugin_agent_inputs WHERE run_id = ?`).all(runId) as { marked: number; asked: number }[];
+    const own = db.prepare(`SELECT ${marked} AS marked, ${asked} AS asked, json_extract(source_json, '$.via') IS NULL AS began FROM plugin_agent_inputs WHERE run_id = ?`).all(runId) as { marked: number; asked: number; began: number }[];
     if (own.some((input) => input.marked)) return true;
-    if (own.some((input) => input.asked)) return false;
+    if (own.some((input) => input.asked) && !(lookBack && own.some((input) => input.began && !input.asked))) return false;
     // What was asked after it began is for a later run.
     return !!db.prepare(`SELECT 1 FROM plugin_agent_inputs WHERE thread_id = (SELECT thread_id FROM plugin_agent_runs WHERE id = @runId)
       AND rowid < COALESCE((SELECT MIN(rowid) FROM plugin_agent_inputs WHERE run_id = @runId), 9223372036854775807) AND ${marked} LIMIT 1`).pluck().get({ runId });

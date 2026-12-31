@@ -650,6 +650,22 @@ it("tells whether a guest asked for what a run does: in it, said into it, or bef
   } finally { await t.done(); }
 });
 
+it("does not take what began by itself after someone not paired spoke for the person's own once they say a word into it", async () => {
+  const t = await setup();
+  try {
+    const { store } = t.ctx.agent;
+    const ask = async (requestId: string, source: Record<string, string>) => { const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: requestId }, { requestId, source }); await t.idle(); return runId; };
+    const by = (runId: string) => store.asker(t.project.id, runId);
+    expect(by(await ask("in an hour", { kind: "person", unpaired: "true" }))).toEqual({ unpaired: true });
+    const woken = await ask("the hour is over", { kind: "wakeup" });
+    store.recordSteer(t.project.id, t.thread.id, woken, "person", "keep it short");
+    expect(by(woken)).toEqual({ unpaired: true });
+    const own = await ask("mine", { kind: "person" });
+    store.recordSteer(t.project.id, t.thread.id, own, "person", "keep it short");
+    expect(by(own)).toEqual({});
+  } finally { await t.done(); }
+});
+
 it("holds what it begins to what a listener gives the conversation first, and moves a guest's work on as theirs", async () => {
   const t = await setup();
   try {
