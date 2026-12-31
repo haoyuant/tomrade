@@ -4,6 +4,9 @@ const TEAM = "codebuddy.ai/teamUpdate";
 const SUBAGENT = "codebuddy.ai/isSubagent";
 const BACKGROUND = "codebuddy.ai/isBackground";
 const PARENT = "codebuddy.ai/parentToolCallId";
+/** Antigravity's call that starts one, and what its subagents' own calls begin their ids with. */
+const INVOKE = "invoke_subagent";
+const FROM = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):/;
 
 const brief = (text: unknown): string => {
   const line = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
@@ -11,10 +14,13 @@ const brief = (text: unknown): string => {
 };
 
 interface Subagent { id: string; kind: "agent"; title: string; doing: string | null; startedAt: number }
+/** One of Antigravity's, known by its own calls. `one`: which it is; null while several could be, "counted" once those are all gone. */
+interface Child { one: Subagent | null | "counted"; reported: boolean }
 
 /**
  * The subagents at work, read from a session's updates. ACP has no word for them, so only what an agent says plainly
- * counts: a call that names a `subagent_type` (OpenCode), or one CodeBuddy marks as a subagent's. No other is guessed.
+ * counts: a call that names a `subagent_type` (OpenCode), one CodeBuddy marks as a subagent's, or Antigravity's own tool
+ * for it. No other is guessed.
  */
 export class Subagents {
   private working = new Map<string, Subagent>();
@@ -22,6 +28,10 @@ export class Subagents {
   private background = new Set<string>();
   private joined = new Set<string>();
   private ended = new Set<string>();
+  private children = new Map<string, Child>();
+
+  /** `session`: the conversation's own, which Antigravity's subagents report to. */
+  constructor(private session?: string) {}
 
   list(): Subagent[] {
     return [...this.working.values()].map((one) => ({ ...one }));
@@ -34,8 +44,10 @@ export class Subagents {
     if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return false;
     const id = update.toolCallId;
     if (typeof id !== "string") return false;
+    const from = FROM.exec(id)?.[1];
+    if (from) return this.child(from, update);
     const step = this.step(update);
-    if (update._meta?.[BACKGROUND] === true) this.background.add(id);
+    if (update._meta?.[BACKGROUND] === true || update.name === INVOKE) this.background.add(id);
     if (update.status === "completed" || update.status === "failed") {
       if (update.status === "completed" && this.background.has(id)) return step;
       this.ended.add(id);
@@ -43,8 +55,8 @@ export class Subagents {
     }
     const type = update.rawInput?.subagent_type;
     const known = this.working.get(id);
-    if (!known && (this.ended.has(id) || (update._meta?.[SUBAGENT] !== true && !(typeof type === "string" && type)))) return step;
-    const title = brief(update.rawInput?.description) || known?.title || brief(update.title) || brief(type);
+    if (!known && (this.ended.has(id) || (update._meta?.[SUBAGENT] !== true && update.name !== INVOKE && !(typeof type === "string" && type)))) return step;
+    const title = brief(update.rawInput?.description) || (update.name === INVOKE && brief(update.rawInput?.Role)) || known?.title || brief(update.title) || brief(type);
     if (known?.title === title) return step;
     this.working.set(id, known ? { ...known, title } : { id, kind: "agent", title, doing: null, startedAt: Date.now() });
     return true;
@@ -53,7 +65,7 @@ export class Subagents {
   /** None outlives the turn: the agent answers its prompt once they are done. */
   clear(): boolean {
     const had = this.working.size > 0;
-    this.working.clear(); this.background.clear(); this.joined.clear(); this.ended.clear();
+    this.working.clear(); this.background.clear(); this.joined.clear(); this.ended.clear(); this.children.clear();
     return had;
   }
 
@@ -63,6 +75,39 @@ export class Subagents {
     const doing = brief(update.rawInput?.description) || brief(update.title);
     if (!parent || !doing || parent.doing === doing) return false;
     parent.doing = doing;
+    return true;
+  }
+
+  /** A call an Antigravity subagent makes: nothing says which start it came from, so with several open none is named. */
+  private child(from: string, update: Json): boolean {
+    const sure = () => [...this.children.values()].map((child) => child.one);
+    const open = () => [...this.working.values()].filter((one) => this.background.has(one.id) && !sure().includes(one));
+    let child = this.children.get(from);
+    if (!child) {
+      const could = open();
+      this.children.set(from, (child = { one: could.length === 1 ? could[0]! : could.length ? null : "counted", reported: false }));
+    }
+    const { one } = child;
+    if (update.name === "send_message") {
+      if (update.status !== "completed" || !this.session || update.rawInput?.Recipient !== this.session || child.reported) return false;
+      child.reported = true;
+      if (one === "counted") return false;
+      if (one) return this.working.delete(one.id);
+      const unsure = [...this.children.values()].filter((other) => other.one === null);
+      const left = open();
+      if (unsure.filter((other) => other.reported).length < left.length) return false;
+      for (const other of unsure) other.one = "counted";
+      for (const gone of left) this.working.delete(gone.id);
+      return true;
+    }
+    // it told something on its way, and goes on
+    const back = child.reported && !!one && one !== "counted";
+    child.reported = false;
+    if (!one || one === "counted") return false;
+    if (back) this.working.set(one.id, one);
+    const doing = brief(update.rawInput?.toolSummary) || brief(update.title);
+    if (!doing || one.doing === doing) return back;
+    one.doing = doing;
     return true;
   }
 

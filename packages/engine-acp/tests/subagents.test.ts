@@ -60,3 +60,42 @@ it("takes no other call for a subagent, and drops one whose start failed", () =>
   expect(s.clear()).toBe(true);
   expect(s.clear()).toBe(false);
 });
+
+// As Antigravity 1.6.6 sends them.
+const MAIN = "0ca8971c-0b80-460e-9df4-a31a1adc5074";
+const X = "d65c2851-4ad9-44f9-89e8-9e98853ec01a";
+const Y = "6c01d0bf-90eb-428f-8d66-946b6c9bd902";
+const invoke = (id: string, Role: string, status: string) => ({ sessionUpdate: "tool_call_update", toolCallId: id, name: "invoke_subagent", title: "Run invoke_subagent", kind: "other", status, rawInput: { Role, Prompt: "Run it", TypeName: "self" } });
+const runs = (child: string, toolSummary: string) => ({ sessionUpdate: "tool_call", toolCallId: `${child}:call_1`, name: "run_command", title: "sleep 8", kind: "execute", status: "pending", rawInput: { CommandLine: "sleep 8", toolSummary } });
+const tells = (child: string, Recipient = MAIN, status = "completed") => ({ sessionUpdate: "tool_call_update", toolCallId: `${child}:call_2`, name: "send_message", title: "Run send_message", status, rawInput: { Message: "ok", Recipient } });
+
+it("keeps the one Antigravity started until it reports to the conversation, and again if it goes on after", () => {
+  const s = new Subagents(MAIN);
+  for (const status of ["in_progress", "pending", "in_progress", "completed"]) s.read(invoke("a", "Review the code", status));
+  expect(s.list()).toMatchObject([{ id: "a", title: "Review the code", doing: null }]);
+  expect(s.read(runs(X, "Sleep and echo"))).toBe(true);
+  expect(s.list()).toMatchObject([{ title: "Review the code", doing: "Sleep and echo" }]);
+  expect([s.read(tells(X, Y)), s.read(tells(X, MAIN, "pending"))]).toEqual([false, false]);
+  expect(s.read(tells(X))).toBe(true);
+  expect(s.list()).toEqual([]);
+  expect(s.read(runs(X, "Sleep and echo"))).toBe(true);
+  expect(titles(s)).toEqual(["Review the code"]);
+  expect(s.read(tells(X))).toBe(true);
+  // one started later is its own
+  s.read(invoke("b", "Check the docs", "completed"));
+  s.read(invoke("c", "Check the docs", "in_progress"));
+  expect(titles(s)).toEqual(["Check the docs"]);
+});
+
+it("names none of several Antigravity started at once, and keeps them until as many have reported", () => {
+  const s = new Subagents(MAIN);
+  for (const [id, role] of [["a", "Review the code"], ["b", "Check the docs"]] as const) for (const status of ["in_progress", "completed"]) s.read(invoke(id, role, status));
+  expect([s.read(runs(X, "one")), s.read(runs(Y, "two")), s.read(tells(X))]).toEqual([false, false, false]);
+  expect(s.list()).toMatchObject([{ title: "Review the code", doing: null }, { title: "Check the docs", doing: null }]);
+  expect(s.read(tells(Y))).toBe(true);
+  expect(s.list()).toEqual([]);
+  // a word more from one of them does not end another started since
+  s.read(invoke("c", "Fix it", "in_progress"));
+  expect([s.read(runs(X, "more")), s.read(tells(X))]).toEqual([false, false]);
+  expect(titles(s)).toEqual(["Fix it"]);
+});
