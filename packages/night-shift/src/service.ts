@@ -5,6 +5,7 @@ import { languageName, languageTag, type Author, type DeliverySubmission, type I
 import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
+import type {} from "@tomradex/memory";
 import type {} from "@tomradex/contributions";
 import type { Caller, Origin, SessionView, StartOptions, StartResult } from "@tomradex/code-link";
 import type {} from "@tomradex/change-review";
