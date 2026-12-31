@@ -10,21 +10,27 @@ import engineLoop from "@tomradex/engine-loop";
 import engineScripted from "@tomradex/engine-scripted";
 import { FakeChatModel, fakeChat, type FakeTurn } from "@tomradex/llm";
 import { Settings } from "@tomradex/settings";
-import { REMEMBERED, fresh, memoryOutline, settle } from "@tomradex/testkit";
+import { REMEMBERED, fresh, memoryOutline, mentions, settle, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 /** Plays `turns` of the assistant and records what each worker call is told. */
 async function boot(turns: FakeTurn[]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-memory-planners-"));
+  writeDecisions(dir);
   const told: string[] = [];
+  const whole: string[] = [];
   const model = fakeChat(new FakeChatModel(turns), (system, user) => {
     told.push(user);
+    whole.push(`${system}\n${user}`);
     return system.includes("dependencies between backlog tickets") ? { add: [], remove: [] } : { epics: [{ title: "Cart", features: [{ title: "Add to cart" }] }], missing: [], duplicates: [], related: [] };
   });
   const storage = { name: "fake-storage", apply: (ctx: Context) => void ctx.provide("storage", { artifactDirFor: () => dir }) };
   const f = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }], storage, model, Agent, engineLoop, engineScripted, backlog] });
   await settle();
   onTestFinished(async () => {
+    // Beside the brief nothing of the memory is told, in either part of any call.
+    expect(whole.length).toBeGreaterThan(0);
+    for (const text of whole) expect(mentions(text).filter((kind) => kind !== "brief")).toEqual([]);
     await f.ctx.fiber.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   });

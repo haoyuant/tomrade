@@ -67,3 +67,60 @@ it("says in the message that no brief is recorded, and nothing of rules", () => 
     · hi…"
   `);
 });
+
+it("puts them in the message of a ticket's turn too, after what the ticket asks, and says nothing where there is neither", () => {
+  const ticket = { key: "SH-1", title: "Add a cart", branch: "sh-1/cart", completionPolicy: "merge" };
+  const working = (over: Partial<TurnInput> = {}) => turn({ purpose: "code", ticket: ticket as never, ...over });
+  expect(memoryOutline(turnPrompt(working({ rules: REMEMBERED.rules, brief: REMEMBERED.brief }), io))).toMatchInlineSnapshot(`
+    "· Current Tomrade state…
+
+    · This conversation belongs to the…
+
+    Project rules — the person set these for every agent working in this project; follow them throughout. A repository's CLAUDE.md or AGENTS.md still decides how code is written there; these decide everything else:
+    - Write tickets in Chinese
+    - Never touch billing
+    * Keep a ticket to one outcome
+
+    · Use display_media to show generated…
+
+    · Playbooks — methodology for multi-step…
+    · - backlog.intake — a new…
+
+    · You are implementing ticket SH-…
+    · Code conventions: stay on this…
+
+    Project brief:
+    Shop: a storefront for small bakeries.
+
+    ## Stack
+    Vue and Vite; run it with \`pnpm dev\`.
+
+    ## Data
+    Products come from the supplier feed, never edited here.
+
+    · No workflow is currently waiting…
+
+    · USER MESSAGE:…
+
+    · hi…"
+  `);
+  expect(memoryOutline(turnPrompt(working(), io))).toMatchInlineSnapshot(`
+    "· Current Tomrade state…
+
+    · This conversation belongs to the…
+
+    · Use display_media to show generated…
+
+    · Playbooks — methodology for multi-step…
+    · - backlog.intake — a new…
+
+    · You are implementing ticket SH-…
+    · Code conventions: stay on this…
+
+    · No workflow is currently waiting…
+
+    · USER MESSAGE:…
+
+    · hi…"
+  `);
+});

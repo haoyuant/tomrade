@@ -8,7 +8,7 @@ import { Agent, promptParts } from "@tomradex/agent";
 import { Im, ImSettings } from "@tomradex/im";
 import { definePlugin, type ImAdapter, type ImInbound } from "@tomradex/plugin-sdk";
 import { Settings } from "@tomradex/settings";
-import { REMEMBERED, fresh, memoryOutline, sdk } from "@tomradex/testkit";
+import { REMEMBERED, fresh, memoryOutline, mentions, sdk, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const message = (id: string, conversationId: string, actorId: string): ImInbound => ({
@@ -18,6 +18,7 @@ const message = (id: string, conversationId: string, actorId: string): ImInbound
 
 it("hands a direct chat, a group and a group's guest the rules and the brief alike", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "tomrade-im-memory-"));
+  writeDecisions(dir);
   const ios = new Map<string, Parameters<ImAdapter["open"]>[1]>();
   const adapter: ImAdapter = { id: "test_im", title: "Fake IM",
     capabilities: { edit: true, buttons: true, inboundFiles: false, outboundFiles: false, maxTextLength: 4000, maxFileBytes: 0 },
@@ -30,8 +31,11 @@ it("hands a direct chat, a group and a group's guest the rules and the brief ali
     rmSync(dir, { recursive: true, force: true });
   });
   const heard: string[] = [];
+  const told: string[][] = [];
   ctx.agent.engine({ id: "test", title: "Test", author: "ai:test", available: async () => ({ ok: true }), async turn(input, io) {
-    heard.push(memoryOutline(promptParts(input, io).stable.join("\n\n")));
+    const { stable, volatile } = promptParts(input, io);
+    told.push(mentions([...stable, ...volatile].join("\n")));
+    heard.push(memoryOutline(stable.join("\n\n")));
     return { stop: "end" };
   } });
   ctx.plugin(sdk(definePlugin({ inject: ["im"], async apply(plugin) { await plugin.im.register(adapter); } }), { id: "test/im", namespace: "test", origin: "extension" }));
@@ -74,6 +78,7 @@ it("hands a direct chat, a group and a group's guest the rules and the brief ali
     ## Data
     Products come from the supplier feed, never edited here."
   `);
+  expect(told).toEqual([["rules", "brief"], ["rules", "brief"], ["rules", "brief"]]);
   expect(heard[1]).toBe(heard[0]);
   expect(heard[2]).toBe(heard[0]);
 });
