@@ -18,7 +18,6 @@ export {
   primaryKeyOf,
   projectIdOf,
   readArtifact,
-  readClone,
   refreshSupportFiles,
   serializeState,
   stateFiles,

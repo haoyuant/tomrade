@@ -50,3 +50,18 @@ it("reads files at a commit just as show reads each, in batches past 12 MB and w
   expect(calls).toEqual(["cat-file", "cat-file", "cat-file"]);
   for (const rel of clean) expect(read.get(rel), rel).toEqual(await g.show("HEAD", rel));
 });
+
+it("fails rather than leave out a file of a commit that it could not read, and reads one below the repository's top", async () => {
+  const dir = path.join(root, "below", "sub");
+  fs.mkdirSync(path.join(dir, ".tomrade", "state"), { recursive: true });
+  git(path.dirname(dir), "init", "-q");
+  fs.writeFileSync(path.join(dir, ".tomrade", "project.json"), "{}\n");
+  fs.writeFileSync(path.join(dir, ".tomrade", ".gitignore"), "/files/\n");
+  fs.writeFileSync(path.join(dir, ".tomrade", "state", "items.jsonl"), "{}\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "one");
+  const run = gitRunner("git", dir);
+  expect([...(await new GitFolder(run, dir).filesAt("HEAD", ".tomrade")).keys()].sort()).toEqual([".gitignore", "project.json", path.join("state", "items.jsonl")].map((rel) => path.join(".tomrade", rel)));
+  const failing = new GitFolder(async (args, opts) => (args[0] === "cat-file" || args[0] === "show" ? { stdout: "", stderr: "too much", code: 1 } : run(args, opts)), dir);
+  await expect(failing.filesAt("HEAD", ".tomrade")).rejects.toThrow(/could not be read/);
+});
