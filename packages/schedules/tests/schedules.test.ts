@@ -233,3 +233,15 @@ it("takes no template to save, nor a schedule, from a guest of a group chat", as
     await t.ctx.fiber.dispose();
   }
 });
+
+it("marks a prompt run for someone not paired with this computer as theirs", async () => {
+  const t = await boot();
+  try {
+    const template = t.s.createTemplate(t.project.id, { name: "Tidy", action: { kind: "assistant", prompt: "Tidy up" } });
+    const run = await t.s.runTemplate(t.project.id, template.id, { unpaired: true });
+    const { store } = t.ctx.agent;
+    expect(store.asker(t.project.id, store.runs(t.project.id, run.threadId!).at(-1)!.id)).toEqual({ unpaired: true });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});

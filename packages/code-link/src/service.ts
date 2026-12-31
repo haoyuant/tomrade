@@ -156,6 +156,7 @@ export interface StartBatchRequest {
   /** As in `StartOptions`. */
   keep?: boolean;
   guest?: boolean;
+  unpaired?: boolean;
   asked?: boolean;
   remember?: false;
   /** The card in that conversation that asked for the configuration; it shows the outcome once started. */
@@ -2641,6 +2642,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       ...(request.requestedBy ? { requestedBy: request.requestedBy } : {}),
       ...(request.keep ? { keep: true } : {}),
       ...(request.guest ? { guest: true } : {}),
+      ...(request.unpaired ? { unpaired: true } : {}),
       ...(request.asked ? { asked: true } : {}),
       ...(request.remember === false ? { remember: false } : {}),
       ...(late ? { late } : {})
