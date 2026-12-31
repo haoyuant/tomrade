@@ -3,9 +3,8 @@ import { z } from "zod";
 import { projectSection } from "./plan.js";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/items";
-import type { Author, Item, LanguageTag } from "@tomradex/domain";
+import { overlap, type Author, type Item, type LanguageTag } from "@tomradex/domain";
 import type { LlmService } from "@tomradex/llm";
-import { overlap } from "./similar.js";
 import { BACKLOG_WORDS } from "./words.js";
 import { errorMessage } from "@tomradex/contracts";
 
