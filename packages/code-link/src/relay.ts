@@ -202,7 +202,7 @@ export class Relay {
     }).catch((err) => { if (!this.disposed) this.deps.ctx.logger.warn(`passing messages on: ${errorMessage(err)}`); });
   }
 
-  /** Everything waiting for the ticket, in the order it was said and together: a later word never overtakes the one it corrects. */
+  /** Everything waiting for the ticket, in the order it was said and together: a later word never overtakes the one it corrects, but for a guest's, which goes last. */
   private async deliver(projectId: string, itemId: string): Promise<RelayResult> {
     const stays = (on: RelayWait) => ({ state: "waiting", on }) as const;
     try {
@@ -339,10 +339,14 @@ export class Relay {
     if (agent.parked(projectId, threadId)) return { state: "waiting", on: "limit" };
     // Said before the person stopped the work: that stop stands until the conversation goes on.
     if (!this.asked && !agent.store.mayWake(projectId, threadId)) return { state: "waiting", on: "stopped" };
-    // A turn goes as the least trusted of those it speaks for, so each kind has its own: one that is refused, or held to less, takes nobody else's with it.
+    // A turn goes as the least trusted of those it speaks for, so each kind has its own. A guest's may be refused, and
+    // waits behind the others; those go in the order they were said, or a word would overtake the one that corrects it.
     const all = messages;
-    const kinds = [all.filter((m) => !m.guest && !m.unpaired), all.filter((m) => !m.guest && m.unpaired), all.filter((m) => m.guest)];
-    messages = kinds.find((kind) => kind.length)!;
+    const others = all.filter((m) => !m.guest);
+    if (others.length) {
+      const change = others.findIndex((m) => !m.unpaired !== !others[0]!.unpaired);
+      messages = change < 0 ? others : others.slice(0, change);
+    }
     const from = messages.at(-1)!.from;
     agent.send(projectId, threadId, { kind: "text", text: promptOf(messages) }, { requestId: messages.map((m) => m.id).join("+"), source: { kind: "relay", ...(from ? { from } : {}), ...askerMarks({ guest: messages.some((m) => m.guest), unpaired: messages.some((m) => m.unpaired) }) } });
     if (messages.length < all.length) {
