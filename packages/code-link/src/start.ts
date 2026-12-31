@@ -28,7 +28,7 @@ import { githubHttps } from "@tomradex/github";
 import { contract, errorMessage } from "@tomradex/contracts";
 
 export type StartMode = "run" | "terminal";
-export type StartGate = "locked" | "workstream" | "checkout" | "remote" | "readiness" | "blocked" | "engine" | "mcp" | "workdir" | "pane" | "prompt";
+export type StartGate = "locked" | "workstream" | "checkout" | "remote" | "readiness" | "blocked" | "engine" | "mcp" | "workdir" | "pane" | "prompt" | "changed" | "mode";
 /** Why the workdir gate found no folder, when that is known. */
 export type WorkdirCause = "no-board" | "no-board-repo" | "unknown-repo" | "no-hub" | "branch-in-use" | "folder-outside";
 
@@ -73,7 +73,8 @@ export interface StartOptions {
   apart?: boolean;
   /**
    * Headless runs only: asked for by someone who may not choose for this machine (a group's member who is not paired
-   * with it). The agent and permission mode are not taken from here (see `asIsChoice`), and nothing is remembered.
+   * with it). The agent and permission mode are not taken from here (see `asIsChoice`), and nothing is remembered;
+   * `options` holds only what they changed of that agent's settings, "" putting one back to its default.
    */
   asIs?: boolean;
 }
@@ -154,6 +155,12 @@ export interface StartHost {
   worktrees: Map<string, string>;
 }
 
+/** The settings an `asIs` start writes: `changes` over the ones it goes with. Undefined leaves a conversation's own alone. */
+function optionsOver(choice: AsIsChoice, changes: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!changes || !Object.keys(changes).length) return choice.own ? undefined : choice.options;
+  return Object.fromEntries(Object.entries({ ...choice.options, ...changes }).filter(([, value]) => value !== ""));
+}
+
 const OPEN = new Set(["backlog", "todo", "doing", "verifying"]);
 
 const sourced = (opts: StartOptions) => (opts.source ? { requestId: `start:${randomUUID()}`, source: opts.source } : undefined);
@@ -186,12 +193,13 @@ export class Starter {
   constructor(private readonly host: StartHost) {}
 
   /** Sends `text` into the thread once the turn `runId` ends; a send that fails then is logged, not thrown. */
-  private afterTurn(agent: Agent, projectId: string, threadId: string, runId: string, text: string, source: ReturnType<typeof sourced>): void {
+  private afterTurn(agent: Agent, projectId: string, threadId: string, runId: string, text: string, source: ReturnType<typeof sourced>, before?: () => void): void {
     const { ctx } = this.host;
     const off = ctx.on("agent/run-ended", (run) => {
       if (run.id !== runId) return;
       off();
       try {
+        before?.();
         agent.send(projectId, threadId, { kind: "text", text }, source);
       } catch (err) {
         ctx.logger.warn(`could not continue thread ${threadId} after its turn: ${errorMessage(err)}`);
@@ -218,24 +226,41 @@ export class Starter {
 
   /**
    * What an `asIs` start runs with, whatever it names. A conversation someone gave a mode keeps its agent and mode; any
-   * other start goes with what this machine remembers. A General ticket takes no mode, so its conversation always stays.
+   * other start goes with what this machine remembers, or, with nothing remembered, with the conversation's agent. A
+   * General ticket takes no mode, so its conversation always stays as it is.
    */
   asIsChoice(projectId: string, itemId: string): AsIsChoice {
     const agent = this.host.ctx.get("agent");
+    if (!agent) return { own: false };
     const thread = this.ticketThread(projectId, itemId);
-    if (agent && thread && (thread.permissionMode || this.host.ctx.items.get(projectId, itemId)?.workType === "general")) {
-      return { own: true, engine: agent.answering(thread.engine), ...(thread.options ? { options: thread.options } : {}), ...(thread.permissionMode ? { permissionMode: thread.permissionMode } : {}) };
-    }
     const remembered = this.host.startDefaults();
-    if (!agent || !remembered?.engine || remembered.engine === "other") return { own: false, ...(remembered?.playbook ? { playbook: remembered.playbook } : {}) };
-    const { mode: _mode, ...rest } = remembered;
-    return { own: false, ...rest, engine: agent.answering(remembered.engine) };
+    const own = !!thread && (!!thread.permissionMode || this.host.ctx.items.get(projectId, itemId)?.workType === "general");
+    if (!own && remembered?.engine && remembered.engine !== "other") {
+      const { mode: _mode, ...rest } = remembered;
+      return { own, ...rest, engine: agent.answering(remembered.engine) };
+    }
+    const playbook = !thread && remembered?.playbook ? { playbook: remembered.playbook } : {};
+    return { own, ...playbook, ...(thread ? { engine: agent.answering(thread.engine), ...(thread.options ? { options: thread.options } : {}), ...(own && thread.permissionMode ? { permissionMode: thread.permissionMode } : {}) } : {}) };
   }
 
-  private withChoice(request: StartOptions, choice: AsIsChoice): StartOptions {
-    const named = !!request.engine && this.host.ctx.get("agent")?.answering(request.engine) === choice.engine;
-    // Its own mode is already on the conversation: written again, it could undo a change made meanwhile.
-    return { ...request, engine: choice.engine, permissionMode: choice.own ? undefined : choice.permissionMode, options: named ? request.options : choice.own ? undefined : choice.options };
+  private async withChoice(request: StartOptions, choice: AsIsChoice): Promise<{ opts: StartOptions; changes: StartOptions["options"] }> {
+    const agent = this.host.ctx.get("agent");
+    // Nothing remembered and no conversation: the first that can run, as the card that asked shows it.
+    const engine = choice.engine ?? (await agent?.engineViews())?.find((view) => view.ok && !view.terminalOnly)?.id;
+    const changes = request.engine && agent?.answering(request.engine) === engine ? request.options : undefined;
+    // A conversation's own mode is on it already: written again, it could undo a change made meanwhile.
+    return { opts: { ...request, engine, permissionMode: choice.own ? undefined : choice.permissionMode, options: optionsOver(choice, changes) }, changes };
+  }
+
+  /** The agent and mode of an `asIs` start, put on a conversation whose turn was still running when it was asked for. */
+  private settleChoice(agent: Agent, projectId: string, itemId: string, threadId: string): void {
+    const choice = this.asIsChoice(projectId, itemId);
+    if (choice.own) return;
+    if (choice.engine && agent.store.thread(projectId, threadId)?.engine !== choice.engine) {
+      if (agent.store.pending(projectId, threadId)) throw new Error("it waits for an answer, which another agent would drop");
+      agent.setEngine(projectId, threadId, choice.engine);
+    }
+    if (choice.permissionMode) agent.setPermissionMode(projectId, threadId, choice.permissionMode);
   }
 
   async start(projectId: string, itemId: string, request: StartOptions): Promise<StartResult> {
@@ -244,7 +269,7 @@ export class Starter {
     if (!found) throw new Error(`unknown item ${itemId}`);
     let item: Item = found;
     const choice = request.asIs ? this.asIsChoice(projectId, itemId) : null;
-    const opts = choice ? this.withChoice(request, choice) : request;
+    const { opts, changes } = choice ? await this.withChoice(request, choice) : { opts: request, changes: undefined };
     if (!OPEN.has(item.status)) throw new Error(`Reopen ${item.key} before starting another delivery`);
     if (item.humanLocked) return { ok: false, gate: "locked", message: `${item.key} is human-locked — unlock it before starting work on it` };
     if (item.workType === "general") return this.startGeneral(projectId, item, opts);
@@ -350,6 +375,10 @@ export class Starter {
       const picked = opts.engine || !role?.engines.length ? await this.pickEngine(agent, opts.engine, opts.mode === "terminal") : await this.pickForRole(agent, role, opts.mode === "terminal");
       if (!picked.ok) return { ok: false, gate: "engine", message: picked.reason, ...(opts.engine ? { engine: opts.engine } : {}) };
       engineId = picked.engine.id;
+      // Said before anything is touched; its agent's default could be looser than what was remembered.
+      if (choice && opts.permissionMode && !picked.engine.permissionModes?.choices.some((mode) => mode.value === opts.permissionMode)) {
+        return { ok: false, gate: "mode", message: `${picked.engine.title} no longer has the permission mode this machine last started with (${opts.permissionMode})`, engine: engineId };
+      }
       // A role's limit holds a run inside Tomrade; a terminal's agent is started by the machine's own command.
       if (role?.permission && opts.mode === "run" && !opts.permissionMode) {
         const modes = picked.engine.permissionModes?.choices.map((choice) => choice.value);
@@ -367,8 +396,9 @@ export class Starter {
     if (choice) {
       const now = this.asIsChoice(projectId, item.id);
       if (now.own !== choice.own || now.engine !== choice.engine || now.permissionMode !== choice.permissionMode) {
-        return { ok: false, gate: "engine", message: `the agent or permission mode ${item.key} runs with changed while it was starting — start it again` };
+        return { ok: false, gate: "changed", message: `the agent or permission mode ${item.key} runs with changed while it was starting — start it again` };
       }
+      opts.options = optionsOver(now, changes);
     }
     // A conversation from an earlier delivery comes along on this delivery's own branch: the old one is delivered.
     const named = !linked && !opts.apart && opts.threadId ? agent.store.thread(projectId, opts.threadId) : null;
@@ -500,7 +530,7 @@ export class Starter {
       const active = agent.activeRuns().find((a) => a.thread.id === thread!.id)?.run.id ?? null;
       // A task for a session still in its turn (sent back from its own hand-over, such as a conflict) goes once that turn
       // ends: sent now it would be refused, and reusing the turn would lose it. A Start with nothing new reuses the turn.
-      if (active && !opts.claim && opts.message?.trim()) this.afterTurn(agent, projectId, thread.id, active, prompt, sourced(opts));
+      if (active && !opts.claim && opts.message?.trim()) this.afterTurn(agent, projectId, thread.id, active, prompt, sourced(opts), choice ? () => this.settleChoice(agent, projectId, item.id, thread!.id) : undefined);
       const runId = active ?? (opts.claim ? null : agent.send(projectId, thread.id, { kind: "text", text: prompt }, sourced(opts)).runId);
       store.patchSession(projectId, session.id, { state: runId ? "running" : "idle", lastEventAt: now });
       this.host.notify(projectId);

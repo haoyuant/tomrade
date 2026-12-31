@@ -39,7 +39,7 @@ class FakeCode extends Service {
     this.ctx.emit("codeLink/changed", projectId);
   }
   startDefaults() { return { engine: "test" }; }
-  asIsChoice() { return { own: false, engine: "test" }; }
+  asIsChoice() { return { engine: "test" }; }
   async start(projectId: string, itemId: string, opts: StartOpts) {
     const item = this.ctx.items.get(projectId, itemId)!;
     const thread = this.ctx.agent.newThread(projectId, opts.engine, null, { surface: "assistant", itemId, title: `${item.key} ${item.title}` });

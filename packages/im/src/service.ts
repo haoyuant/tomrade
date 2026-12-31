@@ -128,8 +128,8 @@ interface Connection {
   naming?: boolean;
 }
 /** What a start from IM settles, carried in the tokens of its card; `card` is that card's outbox id. */
-/** `projectId`: the ticket's project when it is not the conversation's. `expect`: the status an unprompted offer was made at. `own`: it goes on with the settings of the ticket's conversation. */
-interface StartDraft { itemId: string; card: string; projectId?: string; expect?: { status: string }; engine?: string; options?: Record<string, string>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; task?: string; own?: boolean }
+/** `projectId`: the ticket's project when it is not the conversation's. `expect`: the status an unprompted offer was made at. `changed`: the options picked here, "" for back to the default. */
+interface StartDraft { itemId: string; card: string; projectId?: string; expect?: { status: string }; engine?: string; options?: Record<string, string>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; task?: string; changed?: Record<string, string> }
 type StartOutcome =
   | { ok: false; gate: string; message: string; blockers?: string[]; board?: { name: string }; remote?: string; repo?: { id: string; name: string }; cause?: { code: string; repoId?: string; branch?: string; heldAt?: string; releasable?: boolean } }
   | { ok: true; continued: boolean; threadId: string; runId?: string; engine: string; waitingOn?: string; warnings?: string[] };
@@ -137,7 +137,7 @@ type StartOutcome =
 interface CodeHost extends CodeLookup {
   resolve(projectId: string, proposalId: string, accept: boolean): { state: string };
   start(projectId: string, itemId: string, opts: { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; asIs?: boolean; message?: string; source?: Record<string, string> }): Promise<StartOutcome>;
-  asIsChoice(projectId: string, itemId: string): { own: boolean; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string };
+  asIsChoice(projectId: string, itemId: string): { engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string };
   startDefaults(): { engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string } | null;
 }
 /** The part of `ctx.repos` a checkout offer runs; repos is optional and never imported. */
@@ -156,7 +156,7 @@ interface Startable { id: string; key: string; title: string; status: string; ki
 /** What a gate means, in the person's language; where the word is empty, the gate's own message. */
 const GATE: Partial<Record<string, ImPlainWord>> = {
   locked: "gateLocked", workstream: "gateWorkstream", checkout: "gateCheckout",
-  remote: "gateRemote", readiness: "gateReadiness", engine: "gateEngine", mcp: "gateMcp"
+  remote: "gateRemote", readiness: "gateReadiness", engine: "gateEngine", mcp: "gateMcp", changed: "gateChanged", mode: "gateMode"
 };
 /** The part of `ctx.items` a delivery card reads and settles, the service review_delivery records through. */
 interface ReviewHost {
@@ -2059,7 +2059,7 @@ export class Im extends Service {
     const options = Object.fromEntries(Object.entries(same ? remembered?.options ?? {} : {}).filter((e): e is [string, string] => typeof e[1] === "string" && !!e[1]));
     const playbook = item.workType === "general" ? item.playbookId ?? remembered?.playbook : undefined;
     return { itemId: item.id, card, ...(engine ? { engine } : {}), ...(Object.keys(options).length ? { options } : {}),
-      ...(same && remembered?.permissionMode && item.workType !== "general" ? { permissionMode: remembered.permissionMode } : {}), ...(playbook ? { playbook } : {}), ...(asIs?.own ? { own: true } : {}) };
+      ...(same && remembered?.permissionMode && item.workType !== "general" ? { permissionMode: remembered.permissionMode } : {}), ...(playbook ? { playbook } : {}) };
   }
 
   /** `engine=… model=… effort=… mode=… playbook=…` over a draft; a new engine starts from its own defaults. */
@@ -2090,13 +2090,13 @@ export class Im extends Service {
       const pick = engine?.picks?.find(p => p.key === k);
       if (!pick) this.refuse(this.w("noSetting", { k }));
       const { [k]: _old, ...rest } = next.options ?? {};
-      if (v.toLowerCase() === "default") { next.options = rest; continue; }
+      if (v.toLowerCase() === "default") { next.options = rest; next.changed = { ...next.changed, [k]: "" }; continue; }
       const chosen = pick.choices.find(c => c.value === v || c.label?.toLowerCase() === v.toLowerCase())?.value ?? (pick.freeText ? v : undefined);
       if (!chosen) this.refuse(this.w("noPick", { title: pick.title, value: v }));
       next.options = { ...rest, [k]: chosen };
+      next.changed = { ...next.changed, [k]: chosen };
     }
-    // For a conversation's own settings, none left means its choices go; left out, they would stay.
-    if (next.options && !Object.keys(next.options).length && !next.own) delete next.options;
+    if (next.options && !Object.keys(next.options).length) delete next.options;
     return next;
   }
 
@@ -2352,13 +2352,15 @@ export class Im extends Service {
     const { w } = this;
     const settle = (on: Binding, text: string) => this.settleStart(on, draft.card, text);
     settle(b, this.startingText(projectId, item));
+    const asIs = !this.maySetMode(b, actorId);
+    const options = asIs ? draft.changed : draft.options;
     let result: StartOutcome;
     try {
       result = await code.start(projectId, item.id, { mode: "run",
-        ...(draft.engine ? { engine: draft.engine } : {}), ...(draft.options ? { options: draft.options } : {}),
+        ...(draft.engine ? { engine: draft.engine } : {}), ...(options ? { options } : {}),
         ...(draft.permissionMode && !general ? { permissionMode: draft.permissionMode } : {}), ...(draft.playbook && general ? { playbook: draft.playbook } : {}),
         ...(draft.allowBlocked ? { allowBlocked: true } : {}), ...(draft.releaseBranch ? { releaseBranch: true } : {}), ...(draft.task ? { message: draft.task } : {}),
-        ...(this.maySetMode(b, actorId) ? {} : { asIs: true }),
+        ...(asIs ? { asIs } : {}),
         source: { connection: b.connection_id, tenant: address.tenantId, conversation: address.conversationId, actor: actorId } });
     } catch (e) { settle(b, w("notStarted", { key: item.key })); throw e; }
     if (!result.ok) {
@@ -2375,7 +2377,7 @@ export class Im extends Service {
         const reason = result.gate === "workdir" ? this.workdirReason(result) : (gate && w(gate)) || result.message;
         // A branch held where nothing would be lost is freed by the person's say-so, here.
         const free = result.cause?.code === "branch-in-use" && result.cause.releasable;
-        this.enqueue(b, `start-gate:${row.id}`, { text: w(free ? "startGateHere" : "startGate", { key: item.key, reason }),
+        this.enqueue(b, `start-gate:${row.id}`, { text: w(free || result.gate === "changed" || result.gate === "mode" ? "startGateHere" : "startGate", { key: item.key, reason }),
           ...(free ? { actions: [{ label: w("freeAndStart"), token: this.offerValue(b, "start!", actorId, JSON.stringify({ ...draft, releaseBranch: true })), style: "primary" as const }] } : {}) }, reply);
       }
       this.accept(row); return;

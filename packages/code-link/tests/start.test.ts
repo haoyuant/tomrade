@@ -2724,7 +2724,8 @@ describe("remembering the start configuration", () => {
       expect(await w.start(item.id, { engine: "second", asIs: true })).toMatchObject({ ok: false, gate: "engine" });
       expect(w.threadOf(item.id)).toBeUndefined();
       w.remember({ mode: "terminal", engine: "other" });
-      expect(await w.start(item.id, { asIs: true })).toMatchObject({ ok: true, engine: "fake-code" });
+      expect(await w.start(item.id, { engine: "fake-code", options: { model: "m2" }, asIs: true })).toMatchObject({ ok: true, engine: "fake-code" });
+      expect(w.turns.at(-1)?.options).toEqual({ model: "m2" });
     });
 
     it("keeps the agent, mode and settings of a conversation given a mode, one its agent no longer offers included", async () => {
@@ -2736,7 +2737,9 @@ describe("remembering the start configuration", () => {
       expect(w.turns.at(-1)).toMatchObject({ permissionMode: "ask", options: { model: "m1" } });
       await w.start(item.id, { engine: "first", options: { model: "m2" }, permissionMode: "bypass", asIs: true });
       expect(w.threadOf(item.id)).toMatchObject({ engine: "first", permissionMode: "ask", options: { model: "m2" } });
-      await w.start(item.id, { engine: "first", options: {}, asIs: true });
+      await w.start(item.id, { engine: "first", options: { effort: "high" }, asIs: true });
+      expect(w.threadOf(item.id).options).toEqual({ model: "m2", effort: "high" });
+      await w.start(item.id, { engine: "first", options: { model: "", effort: "" }, asIs: true });
       expect(w.threadOf(item.id)).toMatchObject({ permissionMode: "ask", options: null });
       w.agent.store.touchThread(w.project.id, w.threadOf(item.id).id, { permissionMode: "retired" });
       expect(await w.start(item.id, { asIs: true })).toMatchObject({ ok: true, continued: true, engine: "first" });
@@ -2752,6 +2755,51 @@ describe("remembering the start configuration", () => {
       expect(w.turns.at(-1)?.permissionMode).toBe("ask");
     });
 
+    it("keeps the agent and settings of a conversation without a mode when nothing usable is remembered", async () => {
+      const w = await boot();
+      const item = w.ticket("Started without a mode");
+      await w.start(item.id, { engine: "second", options: { model: "m1" } });
+      w.remember({ mode: "terminal", engine: "other" });
+      expect(await w.start(item.id, { engine: "fake-code", options: { model: "m2" }, asIs: true })).toMatchObject({ ok: true, continued: true, engine: "second" });
+      expect(w.threadOf(item.id)).toMatchObject({ engine: "second", options: { model: "m1" } });
+    });
+
+    it("touches nothing when the agent no longer has the remembered mode", async () => {
+      const w = await boot();
+      const item = w.ticket("Started without a mode");
+      await w.start(item.id, { engine: "second", options: { model: "m1" } });
+      w.remember({ engine: "first", permissionMode: "retired" });
+      expect(await w.start(item.id, { asIs: true })).toMatchObject({ ok: false, gate: "mode" });
+      expect(w.threadOf(item.id)).toMatchObject({ engine: "second", options: { model: "m1" } });
+    });
+
+    it("runs a task that waited for the conversation's turn with what is remembered as well", async () => {
+      const w = await boot();
+      const item = w.ticket("Busy");
+      await w.start(item.id, { engine: "second" });
+      w.remember({ engine: "first", permissionMode: "ask" });
+      const thread = w.threadOf(item.id);
+      const { runId } = w.agent.send(w.project.id, thread.id, { kind: "text", text: "hold for transfer" });
+      await until(() => w.turns.at(-1)?.input.kind === "text" && (w.turns.at(-1)!.input as { text: string }).text === "hold for transfer");
+      expect(await w.codeLink.start(w.project.id, item.id, { mode: "run", message: "and the tests", asIs: true })).toMatchObject({ ok: true, continued: true });
+      expect(w.threadOf(item.id)).toMatchObject({ engine: "second", permissionMode: null });
+      w.agent.cancel(runId);
+      await until(() => ((w.turns.at(-1)?.input as { text?: string }).text ?? "").endsWith("and the tests"));
+      await untilRunsSettle(w.agent);
+      expect(w.turns.at(-1)?.permissionMode).toBe("ask");
+      expect(w.threadOf(item.id)).toMatchObject({ engine: "first", permissionMode: "ask" });
+    });
+
+    it("leaves a model someone changed while the start was being prepared", async () => {
+      const w = await boot();
+      const item = w.ticket("Changed meanwhile");
+      await w.start(item.id, { engine: "first", options: { model: "m1", effort: "low" }, permissionMode: "ask" });
+      const starting = w.start(item.id, { engine: "first", options: { effort: "high" }, asIs: true });
+      w.agent.setOptions(w.project.id, w.threadOf(item.id).id, { model: "m-new", effort: "low" });
+      expect(await starting).toMatchObject({ ok: true });
+      expect(w.threadOf(item.id).options).toEqual({ model: "m-new", effort: "high" });
+    });
+
     it.each(["the conversation's mode", "what this machine remembers"])("starts nothing when %s changed while the start was being prepared", async (what) => {
       const w = await boot();
       const item = w.ticket("Changed meanwhile");
@@ -2762,7 +2810,7 @@ describe("remembering the start configuration", () => {
       const starting = w.start(item.id, { asIs: true });
       if (own) w.agent.setPermissionMode(w.project.id, w.threadOf(item.id).id, "ask");
       else w.remember({ engine: "first", permissionMode: "ask" });
-      expect(await starting).toMatchObject({ ok: false, gate: "engine" });
+      expect(await starting).toMatchObject({ ok: false, gate: "changed" });
       expect(w.turns).toHaveLength(turns);
       if (own) expect(w.threadOf(item.id).permissionMode).toBe("ask");
       expect(await w.start(item.id, { asIs: true })).toMatchObject({ ok: true });
