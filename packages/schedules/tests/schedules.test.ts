@@ -245,3 +245,23 @@ it("marks a prompt run for someone not paired with this computer as theirs", asy
     await t.ctx.fiber.dispose();
   }
 });
+
+it("saves no template on a yes from someone not paired with this computer", async () => {
+  const t = await boot();
+  try {
+    let outcome: unknown;
+    t.ctx.agent.engine({ id: "maker", title: "Maker", author: "ai:test", available: async () => ({ ok: true }), async turn(_input, io) {
+      outcome = await io.tools.execute("create_template", todo).catch((err: Error) => err.message);
+      return { stop: "end" };
+    } });
+    const thread = t.ctx.agent.newThread(t.project.id, "maker");
+    t.ctx.agent.send(t.project.id, thread.id, { kind: "text", text: "every day" }, { requestId: "own", source: { kind: "person" } });
+    const question = () => t.ctx.agent.thread(t.project.id, thread.id).pending?.question;
+    await expect.poll(question).toBeTruthy();
+    t.ctx.agent.send(t.project.id, thread.id, { kind: "answer", questionId: question()!.id, value: question()!.options![0]! }, { requestId: "theirs", source: { kind: "person", unpaired: "true" } });
+    await expect.poll(() => outcome).toMatch(/Only someone paired/);
+    expect(t.s.templates(t.project.id)).toEqual([]);
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});

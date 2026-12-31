@@ -128,6 +128,17 @@ it("leaves whether this machine accepts work to the person", async () => {
   expect(a.s.policy().accept).toBe(false);
 });
 
+it("sends nothing on a yes from someone in the chat who is not paired", async () => {
+  const { a, ticket } = await desk([device("win-b", { name: "Tower" })]);
+  const run = { id: "run", projectId: a.project.id, threadId: "thread" } as never;
+  const read = a.ctx.get.bind(a.ctx);
+  let answered = false;
+  vi.spyOn(a.ctx, "get").mockImplementation(((name: string) => (name === "agent" ? { store: { unpairedAsked: () => answered } } : read(name as never))) as never);
+  const ask = async () => ((answered = true), "Send");
+  expect(await a.ctx.tools.execute("dispatch_ticket", { key: ticket.key, to: "Tower" }, { by, projectId: a.project.id, run, ask })).toMatchObject({ sent: false, why: expect.stringMatching(/only someone paired/) });
+  expect(a.queue.list()).toEqual([]);
+});
+
 it("sends nothing for someone in a chat who is not paired, and does not ask them", async () => {
   const { a, ticket, questions } = await desk([device("win-b", { name: "Tower" })]);
   const run = { id: "run", projectId: a.project.id, threadId: "thread" } as never;
