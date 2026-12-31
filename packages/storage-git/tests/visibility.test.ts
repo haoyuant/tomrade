@@ -31,6 +31,7 @@ function bareRemote(): string {
 
 /** A host that says whatever `answer` holds — or nothing at all. */
 const answer: { value: RemoteVisibility | Error } = { value: "public" };
+const held: { value: Promise<RemoteVisibility> | null } = { value: null };
 const hosted = {
   name: "hosted",
   inject: ["storage"],
@@ -43,6 +44,7 @@ const hosted = {
         defaults: { remote: "", branch: "main" },
         toRemote: (c) => ({ url: c.remote, branch: c.branch }),
         visibility: async () => {
+          if (held.value) return held.value;
           if (answer.value instanceof Error) throw answer.value;
           return answer.value;
         }
@@ -204,7 +206,7 @@ describe("a repository a host said is public", () => {
     return exports;
   };
 
-  it.each(["right after", "disconnected in between", "with the host's plugin off", "known from a version that kept no address"])("stays so when it is connected by plain git: %s", async (how) => {
+  it.each(["right after", "disconnected in between", "with the host's plugin off", "known from a version that kept no address", "known from such a version, the host silent", "known from such a version, the host's plugin off"])("stays so when it is connected by plain git: %s", async (how) => {
     answer.value = "public";
     const a = await machine("public-then-plain");
     const id = a.project.id;
@@ -214,6 +216,8 @@ describe("a repository a host said is public", () => {
     if (how === "with the host's plugin off") await a.plugged.get("hosted")!.dispose();
     if (how.startsWith("known from")) {
       a.hub.catalog.patchProject(id, { publicRemotes: [] });
+      if (how.endsWith("silent")) answer.value = new Error("offline");
+      if (how.endsWith("plugin off")) await a.plugged.get("hosted")!.dispose();
       await a.storage.reconcile(id);
     }
     await plain(a, remote);
@@ -221,6 +225,27 @@ describe("a repository a host said is public", () => {
     expect(await tickAndSync(a)).toEqual(["notes"]);
     expect(pushed(remote)).toEqual([NOTES]);
     expect(git(["log", "-p", "--all"], remote)).not.toContain("what we said");
+  }, 20_000);
+
+  it("stays so when an answer that comes too late says otherwise", async () => {
+    answer.value = "public";
+    const a = await machine("public-late", { visibilityMs: 0 });
+    const id = a.project.id;
+    const remote = bareRemote();
+    await a.storage.bind(id, "hosted", { remote, branch: "main" });
+    const ask = () => (a.storage as unknown as { checkVisibility(id: string, force: boolean): Promise<void> }).checkVisibility(id, true);
+    let say!: (value: RemoteVisibility) => void;
+    held.value = new Promise((resolve) => (say = resolve));
+    const early = ask();
+    await settle();
+    held.value = null;
+    await ask();
+    say("private");
+    await early;
+    await plain(a, remote);
+    expect((await a.storage.info(id)).visibility).toBe("public");
+    expect(await tickAndSync(a)).toEqual(["notes"]);
+    expect(pushed(remote)).toEqual([NOTES]);
   }, 20_000);
 
   it("is known by its other spellings", async () => {
@@ -256,6 +281,19 @@ describe("a repository a host said is public", () => {
 });
 
 describe("while the plugin that connects the remote is off", () => {
+  it("the window is told once it is back, with nothing waiting", async () => {
+    answer.value = "private";
+    const a = await machine("provider-back");
+    const id = a.project.id;
+    await a.storage.bind(id, "hosted", { remote: bareRemote(), branch: "main" });
+    await a.plugged.get("hosted")!.dispose();
+    expect((await a.storage.statusFor(id)).state).toBe("offline");
+    const seen: string[] = [];
+    vi.spyOn(a.storage as unknown as { notify(id: string): void }, "notify").mockImplementation(() => void seen.push(a.storage.cachedState(id)));
+    await a.ctx.plugin(hosted);
+    await vi.waitFor(() => expect(seen.at(-1)).toBe("synced"), { timeout: 5_000 });
+  }, 20_000);
+
   it.each(["published", "at a quit"])("what is written counts as not sent, the status says why, and it goes once the plugin is back: %s", async (how) => {
     answer.value = "private";
     const a = await machine("provider-off");
