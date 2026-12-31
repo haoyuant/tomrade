@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { GitFolder, gitRunner, type Git } from "../src/index.js";
+import { GitFolder, InTheWayError, gitRunner, type Git } from "../src/index.js";
 import { spawnBudget } from "@tomradex/testkit";
 
 let root: string;
@@ -47,6 +47,20 @@ function repo(base: Files, theirs: Files, local: Files, ours: Files | null = nul
 }
 const tracked = (dir: string) => git(["ls-tree", "-r", "--name-only", "-z", "HEAD"], dir).split("\0").filter(Boolean);
 const none = { asked: [], kept: [] };
+const names = async (g: GitFolder) => {
+  const { asked, kept } = await g.heldBack();
+  return { asked: asked.map((h) => h.path).sort(), kept: kept.map((h) => h.path).sort() };
+};
+/** One more commit from the remote, on top of where it is here. */
+async function push(r: { dir: string; g: GitFolder }, change: Files, more: (work: string) => void = () => {}): Promise<void> {
+  const work = path.join(root, `work-${n++}`);
+  git(["worktree", "add", "-q", "--detach", work, "HEAD"], r.dir);
+  put(work, change);
+  git(["add", "-A"], work);
+  more(work);
+  git(["commit", "-q", "-m", "push"], work);
+  await r.g.land(await r.g.plan(git(["rev-parse", "HEAD"], work), true));
+}
 
 describe("what a remote's commit made no longer ignored", { timeout: spawnBudget(30_000) }, () => {
   const rules: [string, Files, Files, Files, string[]][] = [
@@ -60,7 +74,7 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
     it(`is in no commit until the person says so: ${what}, ${ours ? "merging" : "going on"}`, async () => {
       const r = repo(base, theirs, local, ours);
       await r.take();
-      expect((await r.g.heldBack()).asked.sort()).toEqual(held);
+      expect((await names(r.g)).asked).toEqual(held);
       put(r.dir, { mine: "m", keep: "changed" });
       expect(await r.g.commit("next")).toBe(true);
       const secret = Object.entries(local).flatMap(([rel, body]) => (body === "s" ? [rel] : []));
@@ -69,7 +83,7 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
       expect(git(["show", "HEAD:keep"], r.dir)).toBe("changed");
       expect(await r.g.commit("nothing left")).toBe(false);
       await r.g.settleHeld(held, "commit");
-      expect(await r.g.heldBack()).toEqual(none);
+      expect(await names(r.g)).toEqual(none);
       expect(await r.g.commit("said so")).toBe(true);
       // Still ignored by what is left of the rules.
       expect(tracked(r.dir).filter((p) => secret.includes(p))).toEqual(secret.filter((p) => ![".env", "out/x.log"].includes(p) || held.includes(p)).sort());
@@ -83,16 +97,16 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
     put(r.dir, { "d/other": "s" });
     await r.take(false);
     await r.g.commit("next");
-    expect((await r.g.heldBack()).asked.sort()).toEqual(["a.key", "b.key", "d/other"]);
+    expect((await names(r.g)).asked).toEqual(["a.key", "b.key", "d/other"]);
     put(r.dir, { "d/new": "changed" });
     await r.g.settleHeld(["a.key", "not/there", "keep"], "keep");
     await r.g.settleHeld(["b.key"], "commit");
     await r.g.commit("next");
-    expect(await r.g.heldBack()).toEqual({ asked: ["d/other"], kept: ["a.key"] });
+    expect(await names(r.g)).toEqual({ asked: ["d/other"], kept: ["a.key"] });
     expect(tracked(r.dir).sort()).toEqual([".gitignore", "b.key", "d/.keep", "d/new", "keep"]);
     expect(git(["show", "HEAD:d/new"], r.dir)).toBe("changed");
     await r.g.settleHeld(["a.key"], "ask");
-    expect(await r.g.heldBack()).toEqual({ asked: ["d/other", "a.key"], kept: [] });
+    expect(await names(r.g)).toEqual({ asked: ["a.key", "d/other"], kept: [] });
   });
 
   it("is still held after its file was away for a moment, or a new one lies in its folder", async () => {
@@ -100,24 +114,154 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
     await r.take();
     put(r.dir, { ".env": null, secrets: null, one: "1" });
     await r.g.commit("away");
-    expect(await r.g.heldBack()).toEqual(none);
+    expect(await names(r.g)).toEqual(none);
     put(r.dir, { ".env": "s2", "secrets/b": "s", two: "2" });
     await r.g.commit("back");
     expect(tracked(r.dir).sort()).toEqual([".gitignore", "keep", "one", "two"]);
-    expect((await r.g.heldBack()).asked.sort()).toEqual([".env", "secrets/"]);
+    expect((await names(r.g)).asked).toEqual([".env", "secrets/"]);
   });
 
-  it("is let go of once it is ignored again, and what the person takes out of the rules here is theirs to commit", async () => {
+  it("is asked about no more while it is ignored again, and what else the person takes out of the rules here is theirs to commit", async () => {
     const r = repo({ ".gitignore": ".env\ndist/\n" }, { ".gitignore": "dist/\n" }, { ".env": "s", "dist/a": "a" });
     await r.take();
-    expect((await r.g.heldBack()).asked).toEqual([".env"]);
+    expect((await names(r.g)).asked).toEqual([".env"]);
     put(r.dir, { ".gitignore": ".env\n" });
     await r.g.commit("mine");
-    expect(await r.g.heldBack()).toEqual(none);
+    expect(await names(r.g)).toEqual(none);
     expect(tracked(r.dir).sort()).toEqual([".gitignore", "dist/a", "keep"]);
-    put(r.dir, { ".gitignore": "x\n" });
-    await r.g.commit("mine too");
-    expect(tracked(r.dir)).toContain(".env");
+  });
+
+  it("keeps the person's word where the rules come and go, on another branch or in what the remote brings", async () => {
+    const r = repo({ ".gitignore": ".env\nsecrets/\n" }, { ".gitignore": "x\n" }, { ".env": "s", "secrets/token": "s" });
+    const before = git(["rev-parse", "HEAD"], r.dir);
+    await r.take();
+    await r.g.settleHeld([".env", "secrets/"], "keep");
+    git(["checkout", "-q", "-b", "older", before], r.dir);
+    put(r.dir, { mine: "m" });
+    await r.g.commit("there");
+    git(["checkout", "-q", "main"], r.dir);
+    put(r.dir, { other: "m" });
+    await r.g.commit("back");
+    await push(r, { ".gitignore": "*.bak\nsecrets/*\n!secrets/token\n" });
+    put(r.dir, { last: "m" });
+    await r.g.commit("last");
+    expect(tracked(r.dir).sort()).toEqual([".gitignore", "keep", "last", "other"]);
+    expect(await names(r.g)).toEqual({ asked: [], kept: [".env", "secrets/"] });
+  });
+
+  it("does not hold what the rules, put another way, leave to the person", async () => {
+    const r = repo({ ".gitignore": "logs/\n" }, { ".gitignore": "logs/*\n!logs/.gitkeep\n" }, { "logs/a.log": "l" });
+    await r.take();
+    put(r.dir, { ".gitignore": "logs/*\n!logs/.gitkeep\n!logs/README.md\n", "logs/README.md": "r" });
+    await r.g.commit("mine");
+    expect(tracked(r.dir)).toContain("logs/README.md");
+    expect(await names(r.g)).toEqual(none);
+  });
+
+  const between: [string, Files, Files, Files, (work: string) => void][] = [
+    ["a file put into an ignored folder", { ".gitignore": "dist/\n" }, { "dist/out.js": "s" }, {}, (w) => { put(w, { "dist/readme": "r" }); git(["add", "-f", "dist/readme"], w); }],
+    ["a repository's entry in place of a folder", { ".gitignore": ".DS_Store\nnode_modules/\n", "lib/a": "a" }, { "lib/.DS_Store": "s", "node_modules/m": "s" }, { lib: null }, (w) => git(["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},lib`], w)],
+    ["a link in place of a folder", { ".gitignore": ".DS_Store\n", "app/a": "a" }, { "app/.DS_Store": "s" }, { app: null }, (w) => { fs.symlinkSync("elsewhere", path.join(w, "app")); git(["add", "app"], w); }]
+  ];
+  for (const [what, base, local, change, more] of between) {
+    it.skipIf(process.platform === "win32")(`does not stop commits for ${what}`, async () => {
+      const r = repo(base, { never: "n" }, local);
+      await push(r, change, more);
+      put(r.dir, { mine: "m", keep: "changed" });
+      expect(await r.g.commit("next")).toBe(true);
+      expect(tracked(r.dir)).toContain("mine");
+      expect(tracked(r.dir).filter((p) => p in local)).toEqual([]);
+      await push(r, { undone: "u" });
+      expect(await r.g.commit("nothing")).toBe(false);
+    });
+  }
+
+  it.skipIf(process.platform === "win32")("does not stop commits where its folder is moved away for a link", async () => {
+    const r = repo({ ".gitignore": "*.bin\n", "data/a": "a" }, { ".gitignore": "x\n" }, { "data/k.bin": "s" });
+    await r.take();
+    const aside = path.join(root, `aside-${n++}`);
+    fs.renameSync(path.join(r.dir, "data"), aside);
+    fs.symlinkSync(aside, path.join(r.dir, "data"));
+    put(r.dir, { mine: "m" });
+    expect(await r.g.commit("next")).toBe(true);
+    expect(tracked(r.dir).sort()).toEqual([".gitignore", "data", "keep", "mine"]);
+    fs.rmSync(path.join(r.dir, "data"));
+    fs.renameSync(aside, path.join(r.dir, "data"));
+    await r.g.commit("back");
+    expect(tracked(r.dir)).not.toContain("data/k.bin");
+    expect((await names(r.g)).asked).toEqual(["data/k.bin"]);
+  });
+
+  it("is seen where a repository's entry hid its folder, and once that is gone", async () => {
+    const modules = '[submodule "s"]\n\tpath = secrets\n\turl = ./s\n';
+    for (const only of [false, true]) {
+      const r = repo({ ".gitignore": "secrets/\n" }, { never: "n" }, {});
+      await push(r, { ".gitmodules": modules }, (w) => git(["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},secrets`], w));
+      put(r.dir, { "secrets/token": "s" });
+      await push(r, { ".gitignore": "x\n", ".gitmodules": null }, (w) => (only ? git(["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},secrets`], w) : git(["rm", "-q", "--cached", "--ignore-unmatch", "secrets"], w)));
+      for (const mine of ["one", "two", "three"]) {
+        put(r.dir, { [mine]: "m" });
+        await r.g.commit(mine);
+      }
+      expect(tracked(r.dir).sort(), `${only}`).toEqual([".gitignore", "keep", "one", "three", "two"]);
+      expect((await names(r.g)).asked).toEqual(["secrets/"]);
+    }
+  });
+
+  it("is the same thing when a file becomes a folder, or a folder a file", async () => {
+    const r = repo({ ".gitignore": "data\nsecrets/\n" }, { ".gitignore": "x\n" }, { data: "s", "secrets/a": "s" });
+    await r.take();
+    put(r.dir, { data: null, secrets: null });
+    put(r.dir, { "data/report.md": "s", secrets: "s", mine: "m" });
+    await r.g.commit("next");
+    expect(tracked(r.dir).sort()).toEqual([".gitignore", "keep", "mine"]);
+    expect((await names(r.g)).asked).toEqual(["data", "secrets/"]);
+  });
+
+  it("does not stand in the way of the same file when somebody commits it", async () => {
+    for (const ours of [null, { ours: "o" }]) {
+      const r = repo({ ".gitignore": "cfg\nother\n" }, { ".gitignore": "x\n" }, { cfg: "same", other: "mine" }, ours);
+      await r.take();
+      await r.g.commit("merge");
+      const work = path.join(root, `work-${n++}`);
+      git(["worktree", "add", "-q", "--detach", work, r.theirs], r.dir);
+      put(work, { cfg: "same" });
+      git(["add", "-A"], work);
+      git(["commit", "-q", "-m", "cfg"], work);
+      await r.g.land(await r.g.plan(git(["rev-parse", "HEAD"], work), !ours));
+      await r.g.commit("next");
+      expect(tracked(r.dir)).toContain("cfg");
+      expect(git(["status", "--porcelain"], r.dir)).toBe("?? other");
+      expect((await names(r.g)).asked).toEqual(["other"]);
+      put(work, { other: "theirs" });
+      git(["add", "-A"], work);
+      git(["commit", "-q", "-m", "other"], work);
+      await expect(r.g.plan(git(["rev-parse", "HEAD"], work), !ours)).rejects.toBeInstanceOf(InTheWayError);
+    }
+  });
+
+  it("names what is in a folder, the hidden first, and takes only words it knows", async () => {
+    const r = repo({ ".gitignore": "out/\n.env\n" }, { ".gitignore": "x\n" }, { ".env": "s", "out/.env": "s", ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`out/${i}`, "o"])) });
+    await r.take();
+    const out = (await r.g.heldBack()).asked.find((h) => h.path === "out/");
+    expect(out).toMatchObject({ count: 9, some: expect.arrayContaining(["out/.env"]) });
+    expect(out!.some[0]).toBe("out/.env");
+    await expect(r.g.settleHeld([".env"], "whatever" as "keep")).rejects.toThrow("whatever");
+    expect((await names(r.g)).asked).toEqual([".env", "out/"]);
+  });
+
+  it("is not forgotten by a question asked while it lands", async () => {
+    const r = repo({ ".gitignore": ".env\n" }, { ".gitignore": "x\n" }, { ".env": "s" });
+    const real = gitRunner("git");
+    const asking: Git = async (args, opts) => {
+      if (args[0] === "merge") for (const ask of [() => r.g.wouldSend([".git"]), () => r.g.heldBack()]) await ask();
+      return real(args, opts);
+    };
+    const g = new GitFolder(asking, r.dir);
+    await g.land(await g.plan(r.theirs, true));
+    put(r.dir, { mine: "m" });
+    await r.g.commit("next");
+    expect(tracked(r.dir)).not.toContain(".env");
   });
 
   it("is known to the next commit even where Tomrade stopped just as it landed", async () => {
@@ -134,7 +278,7 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
       const dying = new GitFolder(cut, r.dir);
       const landing = await dying.plan(r.theirs, !ours);
       await expect(dying.land(landing)).rejects.toThrow("gone");
-      expect((await r.g.heldBack()).asked).toEqual([".env"]);
+      expect((await names(r.g)).asked).toEqual([".env"]);
       put(r.dir, { mine: "m" });
       await r.g.commit("next");
       expect(tracked(r.dir)).not.toContain(".env");
@@ -162,7 +306,7 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
     put(r.dir, { "xyz": "m" });
     await r.g.commit("next");
     expect(tracked(r.dir).sort()).toEqual([".gitignore", "keep", "xyz"]);
-    expect((await r.g.heldBack()).asked.sort()).toEqual([...odd.map((p) => (p === "键/值" ? "键/" : p)), "[x]1"].sort());
+    expect((await names(r.g)).asked).toEqual([...odd.map((p) => (p === "键/值" ? "键/" : p)), "[x]1"].sort());
     await r.g.settleHeld(["[x]*?"], "commit");
     await r.g.commit("one");
     expect(tracked(r.dir).sort()).toEqual([".gitignore", "[x]*?", "keep", "xyz"]);

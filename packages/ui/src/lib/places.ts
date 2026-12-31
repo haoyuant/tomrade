@@ -12,7 +12,7 @@ export type PlaceKind = "data" | "code" | "files";
 /**
  * One vocabulary for all three. `unset`: nobody decided about a remote yet; `local`: the person decided against one;
  * `carried`: it lies in the person's own code repository, whose git is theirs; `reachable`: a code remote that answers,
- * which says nothing of being in step; `held`: in step but for files the person has to decide about; `away`: not on this machine; `none`: the project has no code.
+ * which says nothing of being in step; `held`: files wait for the person's decision; `away`: not on this machine; `none`: the project has no code.
  */
 export type PlaceState = "unknown" | "synced" | "waiting" | "unset" | "local" | "carried" | "reachable" | "unchecked" | "none" | "offline" | "conflicted" | "held" | "failed" | "away";
 
@@ -34,10 +34,10 @@ export function dataPlace(info: StorageInfo | undefined, state: StorageStatus["s
   if (!info) return at("unknown");
   if (state === "error" || state === "unavailable") return at("failed");
   if (state === "diverged") return at("conflicted");
-  if (info.heldBack.asked.length) return at("held");
   if (info.git === "shared") return at("carried");
   if (!info.remote) return at(info.localOnly.includes("data") ? "local" : "unset");
   if (state === "offline") return at("offline");
+  if (info.heldBack.asked.length) return at("held");
   return at(state === "ahead" || state === "behind" || state === "syncing" ? "waiting" : "synced");
 }
 

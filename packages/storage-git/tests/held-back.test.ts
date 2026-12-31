@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { fresh, settle, spawnBudget } from "@tomradex/testkit";
-import { Storage } from "@tomradex/storage";
+import { Storage, type StorageInfo } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-held-back-"));
@@ -42,6 +42,7 @@ const write = (dir: string, rel: string, body: string) => {
 };
 /** Every name any commit of the remote ever had. */
 const everSent = (remote: string) => new Set(git(["log", "--all", "--format=", "--name-only", "--full-history", "-m"], remote).split("\n").filter(Boolean));
+const names = (info: StorageInfo) => ({ asked: info.heldBack.asked.map((h) => h.path), kept: info.heldBack.kept.map((h) => h.path) });
 const RULES = ".env\nsecrets/\n";
 const secrets = (dir: string) => { write(dir, ".env", "KEY=1"); write(dir, "secrets/token", "t"); };
 
@@ -72,11 +73,11 @@ describe("files a teammate's push made no longer ignored here", { timeout: spawn
       unsent(a.remote);
       expect(everSent(a.remote)).toContain("notes.txt");
       expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "synced", detail: expect.stringMatching(/\.env.*secrets\//) });
-      expect((await a.storage.info(a.id)).heldBack).toEqual({ asked: [".env", "secrets/"], kept: [] });
+      expect(names(await a.storage.info(a.id))).toEqual({ asked: [".env", "secrets/"], kept: [] });
 
-      expect((await a.storage.settleHeld(a.id, ["secrets/"], "keep")).heldBack).toEqual({ asked: [".env"], kept: ["secrets/"] });
+      expect(names(await a.storage.settleHeld(a.id, ["secrets/"], "keep"))).toEqual({ asked: [".env"], kept: ["secrets/"] });
       unsent(a.remote);
-      expect((await a.storage.settleHeld(a.id, [".env"], "commit")).heldBack).toEqual({ asked: [], kept: ["secrets/"] });
+      expect(names(await a.storage.settleHeld(a.id, [".env"], "commit"))).toEqual({ asked: [], kept: ["secrets/"] });
       expect(everSent(a.remote)).toContain(".env");
       a.mine("Last");
       const last = await a.storage.sync(a.id);
@@ -99,7 +100,7 @@ describe("files a teammate's push made no longer ignored here", { timeout: spawn
     await b.storage.sync(a.id);
     unsent(a.remote);
     expect(everSent(a.remote)).toContain("notes.txt");
-    expect((await b.storage.info(a.id)).heldBack.asked).toEqual([".env", "secrets/"]);
+    expect(names(await b.storage.info(a.id)).asked).toEqual([".env", "secrets/"]);
   });
 
   it("stay here when the project is bound to a remote that has other rules", async () => {
@@ -113,7 +114,7 @@ describe("files a teammate's push made no longer ignored here", { timeout: spawn
     a.mine("After");
     await a.storage.sync(a.id);
     unsent(other);
-    expect((await a.storage.info(a.id)).heldBack.asked).toEqual([".env", "secrets/"]);
+    expect(names(await a.storage.info(a.id)).asked).toEqual([".env", "secrets/"]);
 
     // One with nothing in common, that adds a rule where there was none.
     const b = await machine("held-bind");
@@ -129,7 +130,27 @@ describe("files a teammate's push made no longer ignored here", { timeout: spawn
     await b.storage.bind(b.project.id, "git", { remote: strange, branch: "main" });
     await b.storage.sync(b.project.id);
     unsent(strange);
-    expect((await b.storage.info(b.project.id)).heldBack.asked).toEqual(["app/.env"]);
+    expect(names(await b.storage.info(b.project.id)).asked).toEqual(["app/.env"]);
+  });
+
+  it("stay here, chosen to or not, when the rules let go of one file in a folder, and nothing stops for a file put into it", async () => {
+    const a = await owner();
+    teammateEdits(a.remote, (work) => { write(work, "secrets/readme", "r"); git(["add", "-f", "secrets/readme"], work); });
+    write(a.dir, "notes.txt", "n");
+    expect((await a.storage.sync(a.id)).state).toBe("synced");
+    expect(everSent(a.remote)).toContain("notes.txt");
+    teammateEdits(a.remote, (work) => write(work, ".gitignore", ".env\nsecrets/*\n!secrets/token\n"));
+    await a.storage.sync(a.id);
+    a.mine("After");
+    await a.storage.sync(a.id);
+    expect(everSent(a.remote)).not.toContain("secrets/token");
+    expect(names(await a.storage.info(a.id)).asked).toEqual(["secrets/token"]);
+    await a.storage.settleHeld(a.id, ["secrets/token"], "keep");
+    teammateEdits(a.remote, (work) => write(work, ".gitignore", ".env\n*.bak\n"));
+    a.mine("Last");
+    await a.storage.sync(a.id);
+    expect(everSent(a.remote)).not.toContain("secrets/token");
+    expect(names(await a.storage.info(a.id))).toEqual({ asked: [], kept: ["secrets/token"] });
   });
 
   it("go when it is this computer's own rules that changed", async () => {
@@ -138,7 +159,7 @@ describe("files a teammate's push made no longer ignored here", { timeout: spawn
     a.mine("Later");
     await a.storage.sync(a.id);
     expect(everSent(a.remote)).toContain(".env");
-    expect((await a.storage.info(a.id)).heldBack).toEqual({ asked: [], kept: [] });
+    expect(names(await a.storage.info(a.id))).toEqual({ asked: [], kept: [] });
   });
 
   it("are asked about no more once they are ignored again", async () => {
@@ -148,7 +169,7 @@ describe("files a teammate's push made no longer ignored here", { timeout: spawn
     write(a.dir, ".gitignore", RULES);
     await a.storage.sync(a.id);
     unsent(a.remote);
-    expect((await a.storage.info(a.id)).heldBack).toEqual({ asked: [], kept: [] });
+    expect(names(await a.storage.info(a.id))).toEqual({ asked: [], kept: [] });
     expect((await a.storage.statusFor(a.id)).detail).toBeUndefined();
   });
 });

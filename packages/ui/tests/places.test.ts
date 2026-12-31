@@ -31,9 +31,10 @@ describe("the project's data", () => {
 
   it("in step but for files that wait for a decision is counted, until there is one", () => {
     const held = (heldBack: StorageInfo["heldBack"]) => dataPlace(info({ git: "dedicated", remote: github, heldBack }));
-    expect(held({ asked: [".env"], kept: [] }).state).toBe("held");
-    expect(countNeeds([held({ asked: [".env"], kept: [] })])).toBe(1);
-    expect(held({ asked: [], kept: [".env"] }).state).toBe("synced");
+    const env = { path: ".env", count: 1, some: [".env"] };
+    expect(held({ asked: [env], kept: [] }).state).toBe("held");
+    expect(countNeeds([held({ asked: [env], kept: [] })])).toBe(1);
+    expect(held({ asked: [], kept: [env] }).state).toBe("synced");
   });
 
   it("whose folder is gone says that first", () => {

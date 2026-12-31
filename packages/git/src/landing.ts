@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { dropIgnored, holdIgnored } from "./held.js";
+import { beforeLanding, noted } from "./held.js";
 import { GitError, type Git } from "./index.js";
 
 /** Something here that no commit has stands where `at` would land. */
@@ -192,9 +192,7 @@ async function refuseInTheWay(git: Git, dir: string, { head, changes }: Landing)
     const link = stat.isSymbolicLink();
     if (!link && !stat.isFile()) return false;
     const here = (await git(link ? ["hash-object", "--stdin"] : ["hash-object", "--no-filters", "--", rel], { cwd: dir, ok: true, ...(link ? { stdin: fs.readlinkSync(path.join(dir, rel)) } : {}) })).stdout.trim();
-    if (here === was) return true;
-    // Git refuses to write over what it neither knows nor ignores, even with the same.
-    return here === oid && link === (kind === "link") && (await git(["check-ignore", "-q", "--", rel], { cwd: dir, ok: true })).code === 0;
+    return here === was || (here === oid && link === (kind === "link"));
   };
   const holdsLoose = (rel: string): boolean =>
     fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).some((entry) => {
@@ -225,17 +223,19 @@ async function refuseInTheWay(git: Git, dir: string, { head, changes }: Landing)
 /** Puts a landing here, a merge without its commit: the caller has more to write before it is one. */
 export async function land(git: Git, dir: string, landing: Landing): Promise<void> {
   await refuseUnderWay(git, dir);
-  // Before anything lands: cut short in between, the next commit must know it too.
-  await holdIgnored(git, dir);
+  const loose = await beforeLanding(git, dir);
   try {
     // Looked at again: working on what was planned may have taken a while.
     await refuseInTheWay(git, dir, landing);
+    // Git refuses to write over what it neither knows nor ignores, even with the same: it is told of it first.
+    const same = landing.changes.filter((c) => (c.kind === "file" || c.kind === "link") && loose.has(c.path));
+    if (same.length) await git(["update-index", "--add", "-z", "--stdin"], { cwd: dir, stdin: same.map((c) => `${c.path}\0`).join("") });
     if (landing.forward || !landing.head) return void (await git(["merge", "-q", "--ff-only", landing.theirs], { cwd: dir }));
     const at = await gitDir(git, dir);
     await git(["-c", "submodule.recurse=false", "read-tree", "-m", "-u", landing.head, landing.tree], { cwd: dir });
     // Last: with only this done, the next commit would take back all of theirs.
     fs.writeFileSync(path.join(at, "MERGE_HEAD"), `${landing.theirs}\n`);
   } finally {
-    await dropIgnored(git, dir);
+    await noted(git, dir);
   }
 }

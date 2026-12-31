@@ -199,6 +199,35 @@ const run = async () => {
   }
   check("one row is unfolded at a time", (await $(`document.querySelectorAll('.places__row[aria-expanded="true"]').length`)) === 1);
 
+  // ── ignored here until someone else's push changed the rules ────────────
+  const harborDir = ctx.hub.catalog.project(harbor.id).dir;
+  fs.writeFileSync(path.join(harborDir, ".gitignore"), ".env\nsecrets/\n");
+  fs.writeFileSync(path.join(harborDir, ".env"), "KEY=1\n");
+  fs.mkdirSync(path.join(harborDir, "secrets"));
+  fs.writeFileSync(path.join(harborDir, "secrets", "token"), "t");
+  await ctx.storage.sync(harbor.id);
+  const mate = path.join(WORK, "mate");
+  git(["clone", "-q", bare("harbor-tomrade"), mate], WORK);
+  fs.writeFileSync(path.join(mate, ".gitignore"), "x\n");
+  git(["-c", "user.name=Mate", "-c", "user.email=mate@localhost", "commit", "-qam", "rules"], mate);
+  git(["push", "-q", "origin", "HEAD:main"], mate);
+  await ctx.storage.sync(harbor.id);
+  await ctx.storage.sync(harbor.id);
+  check("files someone else's push stopped ignoring stay here and are counted", (await until(`(${badge}) === '1' && document.querySelector('.places [data-place="data"][data-state="held"]') && true`)) && !tree("harbor-tomrade", "main").some((f) => /env|secrets/.test(f)), [await $(badge), await state("data"), tree("harbor-tomrade", "main")]);
+  await press(`document.querySelector('[data-place="data"] .places__row')`);
+  check("and are named, none of them ticked", (await until(`document.querySelectorAll('.stg-held-file').length === 2`)) && (await $(`[...document.querySelectorAll('.stg-held-file')].map(n => n.textContent.trim()).join()`)) === ".env,secrets/token" && (await $(`document.querySelector('.stg-held-commit').disabled && !document.querySelector('.stg-held-file input:checked')`)), await text(".stg-held"));
+  await sleep(400);
+  await $(`document.querySelector('.stg-held').scrollIntoView({ block: 'center' }); true`);
+  await shot("settings-15-held");
+  await $(`document.querySelector('.stg-held-file input').click(); true`);
+  await until(`!document.querySelector('.stg-held-commit').disabled`);
+  await press(`document.querySelector('.stg-held-commit')`);
+  check("the one that is ticked is committed and pushed", (await until(`document.querySelectorAll('.stg-held-file').length === 1`, 20_000)) && tree("harbor-tomrade", "main").includes(".env") && !tree("harbor-tomrade", "main").some((f) => f.startsWith("secrets")), tree("harbor-tomrade", "main"));
+  await until(`!document.querySelector('.stg-held-keep').disabled`);
+  await press(`document.querySelector('.stg-held-keep')`);
+  check("the other, kept here, is asked about no more and can be again", (await until(`(${badge}) === '' && !document.querySelector('.stg-held') && (document.querySelector('.stg-kept')?.textContent ?? '').includes('secrets/')`)) && !tree("harbor-tomrade", "main").some((f) => f.startsWith("secrets")), await $(badge));
+  await shot("settings-16-kept");
+
   // ── each field is written as it is left ─────────────────────────────────
   await press(`document.querySelector('.dlg-nav [data-pane="overview"]')`);
   await until(`!!document.querySelector('#psDesc')`);

@@ -75,7 +75,7 @@ export interface StorageInfo {
   exportable: { namespace: string; tables: string[]; private: boolean; /** Travels only once a person ticked it. */ asks: boolean }[];
   /** The folder is a repository that nothing says is the project's own: the person can say so, and it is then committed and pushed whole. */
   claimable: boolean;
-  /** Files, and folders with a slash at the end, that were ignored here until someone else's change to a `.gitignore`: `asked` waits for the person's word and `kept` has it. Neither is committed. */
+  /** What was ignored here until someone else's change to a `.gitignore`: none of it is committed unless the person says so. */
   heldBack: Held;
   /** Who can read the dedicated repository's remote, as its provider last said; null without a remote or before it was asked. */
   visibility: RemoteVisibility | null;

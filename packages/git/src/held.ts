@@ -2,25 +2,57 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Git } from "./index.js";
 
-/**
- * What was ignored here until a commit from the remote changed what is: files, and folders with a slash at the end, from
- * the top of the repository. `asked` waits for the person's word; `kept` has it, and stays on this computer.
- */
+/** A file no commit takes, or a folder (with a slash at the end) of which no commit takes anything new. */
+export interface HeldEntry {
+  path: string;
+  /** How many files there are of it now, and the names of a few, the hidden ones first. */
+  count: number;
+  some: string[];
+}
+
+/** What was left out of every commit until a commit from the remote changed that: `asked` waits for the person's word; `kept` has it, and stays on this computer. */
 export interface Held {
+  asked: HeldEntry[];
+  kept: HeldEntry[];
+}
+
+interface Note {
   asked: string[];
   kept: string[];
+  /** As it was before a commit from the remote began to land: what git left out, and what a commit would have taken. There until what came of it is worked out. */
+  landing?: { left: string[]; loose: string[] };
 }
 
 const NOTE = "tomrade-held.json";
 const WHOLE = { maxBuffer: 512 * 1024 * 1024 };
-/** What bytes that are not UTF-8 are read as. */
-const UNREADABLE = "\uFFFD";
+const SOME = 5;
 
 const list = (stdout: string): string[] => stdout.split("\0").filter(Boolean);
-const noteAt = async (git: Git, dir: string): Promise<string> => path.join((await git(["rev-parse", "--absolute-git-dir"], { cwd: dir })).stdout.replace(/\r?\n$/, ""), NOTE);
+/** One name for a file or folder, whichever it is by now and however a disk that ignores case has it. */
+const plain = (rel: string): string => rel.replace(/\/$/, "").normalize("NFC").toLowerCase();
+
+/** The entry a path is, or lies nearest under. */
+function under(entries: ReadonlyMap<string, string>, rel: string): string | undefined {
+  if (!entries.size) return undefined;
+  for (let at = plain(rel); at; at = at.slice(0, Math.max(at.lastIndexOf("/"), 0))) {
+    const entry = entries.get(at);
+    if (entry !== undefined) return entry;
+  }
+  return undefined;
+}
+const named = (entries: string[]): Map<string, string> => new Map(entries.map((entry) => [plain(entry), entry]));
+
+async function whereabouts(git: Git, dir: string): Promise<{ note: string; top: string }> {
+  const [at, up] = (await git(["rev-parse", "--absolute-git-dir", "--show-cdup"], { cwd: dir })).stdout.split(/\r?\n/);
+  return { note: path.join(at!, NOTE), top: path.join(dir, up ?? "") };
+}
+
+/** Files a commit would take that none has yet, from the top. A repository in here ends with a slash. */
+const looseIn = async (git: Git, cwd: string, within: string[] = []): Promise<string[]> =>
+  list((await git(["ls-files", "-o", "--exclude-standard", "--full-name", "-z", "--", ...within], { cwd, ...WHOLE })).stdout);
 
 /** A note that is there and cannot be read throws: without it, nothing says what must not be committed. */
-function readNote(file: string): Held {
+function readNote(file: string): Note {
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
@@ -29,75 +61,115 @@ function readNote(file: string): Held {
     throw error;
   }
   const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === "string");
-  let note: Partial<Held> | null = null;
+  let note: Partial<Note> | null = null;
   try {
-    note = JSON.parse(text) as Partial<Held> | null;
+    note = JSON.parse(text) as Partial<Note> | null;
   } catch {
     // said below
   }
-  if (!strings(note?.asked) || !strings(note.kept)) throw new Error(`${file} cannot be read`);
-  return { asked: note.asked, kept: note.kept };
+  const { asked, kept, landing } = note ?? {};
+  if (!strings(asked) || !strings(kept) || (landing && !(strings(landing.left) && strings(landing.loose)))) throw new Error(`${file} cannot be read`);
+  return { asked, kept, ...(landing ? { landing } : {}) };
 }
 
-function writeNote(file: string, held: Held): void {
-  if (!held.asked.length && !held.kept.length) return fs.rmSync(file, { force: true });
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(held));
+function writeNote(file: string, note: Note): void {
+  if (!note.asked.length && !note.kept.length && !note.landing) return fs.rmSync(file, { force: true });
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(note));
   fs.renameSync(`${file}.tmp`, file);
 }
 
-/** Notes everything ignored here, before a commit from the remote may change what is; `dropIgnored` then takes out what still is. */
-export async function holdIgnored(git: Git, dir: string): Promise<void> {
-  const file = await noteAt(git, dir);
-  const held = readNote(file);
-  const { stdout } = await git(["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--no-renames", "--ignore-submodules=all"], { cwd: dir, ...WHOLE });
-  const known = new Set([...held.asked, ...held.kept]);
-  const ignored = list(stdout).flatMap((line) => (line.startsWith("!! ") && !known.has(line.slice(3)) ? [line.slice(3)] : []));
-  if (ignored.length) writeNote(file, { ...held, asked: [...held.asked, ...ignored] });
+/** The note once what landed is accounted for: whatever a commit would take now and would not have before is asked about, by the folder that was left out whole where there is one. */
+async function settled(git: Git, top: string, note: Note): Promise<Note> {
+  if (!note.landing) return note;
+  const before = new Set(note.landing.loose);
+  const left = named(note.landing.left);
+  const held = named([...note.asked, ...note.kept]);
+  const asked = [...note.asked];
+  for (const rel of await looseIn(git, top)) {
+    if (rel.endsWith("/") || before.has(rel) || under(held, rel) !== undefined) continue;
+    const entry = under(left, rel) ?? rel;
+    held.set(plain(entry), entry);
+    asked.push(entry);
+  }
+  return { asked, kept: note.kept };
 }
 
-/** What is still held back: whatever is ignored now needs no note, and the person may change that as they like. */
-export async function dropIgnored(git: Git, dir: string): Promise<Held> {
-  const file = await noteAt(git, dir);
-  const held = readNote(file);
-  const all = [...held.asked, ...held.kept];
-  if (!all.length) return held;
-  // `./` keeps a name that starts with a colon from being read as more than a name.
-  const said = await git(["check-ignore", "-z", "--stdin"], { cwd: dir, ok: true, stdin: all.map((p) => `./${p}\0`).join(""), ...WHOLE });
-  if (said.code > 1) return held;
-  const ignored = new Set(list(said.stdout).map((p) => p.slice(2)));
-  if (!ignored.size) return held;
-  const left = { asked: held.asked.filter((p) => !ignored.has(p)), kept: held.kept.filter((p) => !ignored.has(p)) };
-  writeNote(file, left);
-  return left;
+/** Before a commit from the remote lands: notes how things are, so that even cut short in between, the next commit knows. Gives what a commit would take as it is. */
+export async function beforeLanding(git: Git, dir: string): Promise<Set<string>> {
+  const { note: file, top } = await whereabouts(git, dir);
+  const note = await settled(git, top, readNote(file));
+  const [status, index, loose] = await Promise.all([
+    git(["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all", "--no-renames", "--ignore-submodules=all"], { cwd: top, ...WHOLE }),
+    git(["ls-files", "-s", "-z"], { cwd: top, ...WHOLE }),
+    looseIn(git, top)
+  ]);
+  const ignored = list(status.stdout).flatMap((line) => (line.startsWith("!! ") ? [line.slice(3)] : []));
+  // Git tells nothing of what lies in the folder of a repository's entry.
+  const entries = list(index.stdout).flatMap((line) => (line.startsWith("160000 ") ? [`${line.slice(line.indexOf("\t") + 1)}/`] : []));
+  writeNote(file, { ...note, landing: { left: [...entries, ...ignored], loose } });
+  return new Set(loose);
 }
 
-/** The folder a path lies in, with its slash; empty at the top. */
-const above = (rel: string): string => rel.slice(0, rel.lastIndexOf("/", rel.length - 2) + 1);
+/** The note as it stands, with what last landed worked out: also called once something has landed, or could not. */
+export async function noted(git: Git, dir: string): Promise<{ file: string; note: Note }> {
+  const { note: file, top } = await whereabouts(git, dir);
+  const read = readNote(file);
+  const note = await settled(git, top, read);
+  if (note !== read) writeNote(file, note);
+  return { file, note };
+}
+
+/** The note as it stands. Nothing is written: a landing may be under way, and needs what it noted. */
+async function asOfNow(git: Git, dir: string): Promise<{ note: Note; held: Map<string, string>; top: string }> {
+  const { note: file, top } = await whereabouts(git, dir);
+  const note = await settled(git, top, readNote(file));
+  return { note, held: named([...note.asked, ...note.kept]), top };
+}
+
+/** What a commit may take that none has yet, within these paths; null where nothing at all is held back. */
+export async function looseButHeld(git: Git, dir: string, within: string[]): Promise<{ top: string; files: string[] } | null> {
+  const { held, top } = await asOfNow(git, dir);
+  if (!held.size) return null;
+  return { top, files: (await looseIn(git, dir, within)).filter((rel) => rel.endsWith("/") || under(held, rel) === undefined) };
+}
 
 /** Of what is held back, that which a commit would take now if it were not. */
 export async function heldBack(git: Git, dir: string): Promise<Held> {
-  const held = readNote(await noteAt(git, dir));
-  if (!held.asked.length && !held.kept.length) return held;
-  // A repository in here, listed with a slash, is never committed.
-  const loose = list((await git(["ls-files", "-o", "--exclude-standard", "--full-name", "-z"], { cwd: dir, ...WHOLE })).stdout).filter((p) => !p.endsWith("/"));
-  const found = new Set<string>();
-  for (const p of loose) for (let at = p; at; at = above(at)) found.add(at);
-  const there = (entries: string[]) => entries.filter((entry) => found.has(entry));
-  return { asked: there(held.asked), kept: there(held.kept) };
+  const { note, held, top } = await asOfNow(git, dir);
+  if (!held.size) return { asked: [], kept: [] };
+  const found = new Map<string, string[]>();
+  for (const rel of await looseIn(git, top)) {
+    // A repository in here is never committed.
+    const entry = rel.endsWith("/") ? undefined : under(held, rel);
+    if (entry === undefined) continue;
+    const files = found.get(entry);
+    if (files) files.push(rel);
+    else found.set(entry, [rel]);
+  }
+  const hidden = (rel: string) => /(^|\/)\./.test(rel);
+  const there = (entries: string[]) =>
+    entries.flatMap((entry): HeldEntry[] => {
+      const files = found.get(entry);
+      if (!files) return [];
+      return [{ path: entry, count: files.length, some: [...files.filter(hidden), ...files.filter((rel) => !hidden(rel))].slice(0, SOME) }];
+    });
+  return { asked: there(note.asked), kept: there(note.kept) };
+}
+
+/** Holds these back as well, to be asked about once there is something of them. */
+export async function hold(git: Git, dir: string, paths: string[]): Promise<void> {
+  const { file, note } = await noted(git, dir);
+  const held = named([...note.asked, ...note.kept]);
+  const more = paths.filter((p) => under(held, p) === undefined);
+  if (more.length) writeNote(file, { ...note, asked: [...note.asked, ...more] });
 }
 
 /** The person's word on some of what is held back: to be committed from now on, kept on this computer, or asked about again. */
 export async function settleHeld(git: Git, dir: string, paths: string[], to: "commit" | "keep" | "ask"): Promise<void> {
-  const file = await noteAt(git, dir);
-  const held = readNote(file);
-  const known = new Set([...held.asked, ...held.kept]);
-  const named = new Set(paths.filter((p) => known.has(p)));
-  const rest = { asked: held.asked.filter((p) => !named.has(p)), kept: held.kept.filter((p) => !named.has(p)) };
-  if (to === "ask") rest.asked.push(...named);
-  if (to === "keep") rest.kept.push(...named);
-  writeNote(file, rest);
+  if (!["commit", "keep", "ask"].includes(to)) throw new Error(`"${String(to)}" is no word on a file`);
+  const { file, note } = await noted(git, dir);
+  const said = new Set(paths);
+  const about = [...note.asked, ...note.kept].filter((p) => said.has(p));
+  const rest = { asked: note.asked.filter((p) => !said.has(p)), kept: note.kept.filter((p) => !said.has(p)) };
+  writeNote(file, { asked: to === "ask" ? [...rest.asked, ...about] : rest.asked, kept: to === "keep" ? [...rest.kept, ...about] : rest.kept });
 }
-
-/** Leaves one of them out of what git is given to add. */
-export const leavingOut = (rel: string): string =>
-  rel.includes(UNREADABLE) ? `:(top,exclude,glob)${rel.replace(/[\\*?[\]]/g, "\\$&").replace(/\uFFFD+/g, "*")}${rel.endsWith("/") ? "**" : ""}` : `:(top,exclude,literal)${rel}`;

@@ -2464,8 +2464,9 @@ export class Storage extends Service implements StorageReader {
     if (transport.state === "diverged" || (transport.state === "behind" && state === "ahead") || (transport.state === "ahead" && state === "behind")) state = "diverged";
     // The folder is in step, but nothing goes to the remote until the person says whose this repository is.
     if (state === "synced" && entry.git === "shared" && entry.remote && (await this.claimable(entry))) return this.remember(projectId, { state: "error", location, detail: STORAGE_WORDS(localeOf(this.home))("unclaimedRepository"), lastSyncAt: entry.lastSyncAt });
-    const { asked } = await this.heldBack(entry);
-    const detail = asked.length ? STORAGE_WORDS(localeOf(this.home))("heldBack", { files: asked.length > 3 ? `${asked.slice(0, 3).join(", ")} … (${asked.length})` : asked.join(", ") }) : transport.detail;
+    const asked = (await this.heldBack(entry)).asked.map((held) => held.path);
+    const held = asked.length ? STORAGE_WORDS(localeOf(this.home))("heldBack", { files: asked.length > 3 ? `${asked.slice(0, 3).join(", ")} … (${asked.length})` : asked.join(", ") }) : null;
+    const detail = held && transport.detail ? `${transport.detail}. ${held}` : (held ?? transport.detail);
     return this.remember(projectId, { state, location, detail, lastSyncAt: entry.lastSyncAt });
   }
 

@@ -3,10 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
-import { dropIgnored, heldBack, leavingOut, settleHeld, type Held } from "./held.js";
+import { heldBack, hold, looseButHeld, noted, settleHeld, type Held } from "./held.js";
 import { land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
 export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, type Landing } from "./landing.js";
-export type { Held } from "./held.js";
+export type { Held, HeldEntry } from "./held.js";
 
 export interface ExecGitOptions {
   cwd?: string;
@@ -409,31 +409,37 @@ export class GitFolder {
     return true;
   }
 
-  /**
-   * git refuses to add anything while a repository without a commit lies in the folder; such a one is left out, as those
-   * with commits are. So is what a commit from the remote made no longer ignored, until the person says that it may go.
-   */
+  /** git refuses to add anything while a repository without a commit lies in the folder; such a one is left out, as those with commits are. */
   private async stage(subtree?: string): Promise<void> {
-    const { asked, kept } = await dropIgnored(this.git, this.dir);
-    const held = [...asked, ...kept].map(leavingOut);
+    await noted(this.git, this.dir);
+    const may = await looseButHeld(this.git, this.dir, subtree ? [subtree] : []);
+    if (may) return this.stageButHeld(may, subtree);
+    const all = subtree ? ["add", "-A", "--", subtree] : ["add", "-A"];
+    if ((await this.git(all, { cwd: this.dir, ok: true })).code === 0) return;
+    const loose = (await this.git(["ls-files", "-o", "--exclude-standard", "-z", "--", subtree ?? "."], { cwd: this.dir })).stdout.split("\0");
+    const empty: string[] = [];
+    for (const p of loose) if (p.endsWith("/") && !(await this.committedIn(path.join(this.dir, p)))) empty.push(p);
+    // With none left out it fails again, in git's own words.
+    await this.git(!empty.length ? all : [...all, ...(subtree ? [] : ["--", ":(top)"]), ...empty.map((p) => `:(top,exclude,literal)${p.replace(/\/$/, "")}`)], { cwd: this.dir });
+  }
+
+  /**
+   * The same but for what is held back: what is tracked, and then file by file what may go. Told to leave paths out, git
+   * would refuse to add anything once one of them is ignored again, or lies behind a link or in a repository's entry.
+   */
+  private async stageButHeld({ top, files }: { top: string; files: string[] }, subtree?: string): Promise<void> {
     const within = subtree ?? ":(top)";
-    const add = (out: string[], ok: boolean) => {
-      // There may be more to leave out than fits a command line.
-      if (held.length) return this.git(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { cwd: this.dir, ok, stdin: [within, ...held, ...out].join("\0") });
-      return this.git(["add", "-A", ...(subtree || out.length ? ["--", within, ...out] : [])], { cwd: this.dir, ok });
-    };
-    if ((await add([], true)).code !== 0) {
-      const loose = (await this.git(["ls-files", "-o", "--exclude-standard", "-z", "--", subtree ?? "."], { cwd: this.dir })).stdout.split("\0");
-      const empty: string[] = [];
-      for (const p of loose) {
-        const at = path.join(this.dir, p);
-        if (p.endsWith("/") && (await isWorktreeRoot(this.git, at)) && (await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: at, ok: true })).code !== 0) empty.push(p);
-      }
-      // With none left out it fails again, in git's own words.
-      await add(empty.map((p) => `:(top,exclude,literal)${p.replace(/\/$/, "")}`), false);
-    }
-    // What is committed already of a folder held back goes on as before.
-    if (held.length && (await this.git(["ls-files", "-z", "--", within], { cwd: this.dir, maxBuffer: 512 * 1024 * 1024 })).stdout) await this.git(["add", "-u", "--", within], { cwd: this.dir });
+    if ((await this.git(["ls-files", "-z", "--", within], { cwd: this.dir, maxBuffer: 512 * 1024 * 1024 })).stdout) await this.git(["add", "-u", "--", within], { cwd: this.dir });
+    const go: string[] = [];
+    for (const p of files) if (!p.endsWith("/")) go.push(p);
+      else if (await this.committedIn(path.join(top, p))) go.push(p.slice(0, -1));
+    // One that is gone by now is no error to it.
+    if (go.length) await this.git(["update-index", "--add", "--remove", "-z", "--stdin"], { cwd: top, stdin: go.map((p) => `${p}\0`).join("") });
+  }
+
+  /** Whether a folder is a repository with a commit, as git wants one it adds. */
+  private async committedIn(at: string): Promise<boolean> {
+    return !(await isWorktreeRoot(this.git, at)) || (await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: at, ok: true })).code === 0;
   }
 
   private async staged(subtree?: string): Promise<boolean> {
@@ -458,7 +464,11 @@ export class GitFolder {
     const modules = await this.git(["config", "-z", "-f", ".gitmodules", "--get-regexp", "\\.path$"], { cwd: this.dir, ok: true });
     const declared = new Set(modules.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(entry.indexOf("\n") + 1)));
     const strays = pointers.filter((p) => !declared.has(p));
-    if (strays.length) await this.git(["update-index", "--force-remove", "--", ...strays], { cwd: this.dir });
+    if (!strays.length) return;
+    // No repository there, only files that no commit took while the entry stood.
+    const bare = strays.filter((p) => fs.existsSync(path.join(this.dir, p)) && !fs.existsSync(path.join(this.dir, p, ".git")));
+    if (bare.length) await hold(this.git, this.dir, bare.map((p) => `${p}/`));
+    await this.git(["update-index", "--force-remove", "--", ...strays], { cwd: this.dir });
   }
 
   /**
@@ -508,7 +518,7 @@ export class GitFolder {
     return refuseUnderWay(this.git, this.dir);
   }
 
-  /** What a commit from the remote made no longer ignored here, and no commit takes until the person says so. */
+  /** What a commit from the remote made no longer ignored here, and no commit takes unless the person says so. */
   heldBack(): Promise<Held> {
     return heldBack(this.git, this.dir);
   }
@@ -639,9 +649,8 @@ export class GitFolder {
       for (const p of paths) if (!(p.indexOf("/") === p.length - 1 && fs.existsSync(path.join(this.dir, p, ".git")) && (await isWorktreeRoot(this.git, path.join(this.dir, p))))) found.push(p);
     };
     if (top && sameFolder(top, this.dir)) {
-      const { asked, kept } = await this.heldBack();
-      const held = new Set([...asked, ...kept]);
-      await loose(listed((await this.git(untracked, { cwd: this.dir })).stdout).filter((p) => !held.has(p)));
+      const may = await looseButHeld(this.git, this.dir, outside.slice(1));
+      await loose(may ? may.files : listed((await this.git(untracked, { cwd: this.dir })).stdout));
       found.push(...listed((await this.git(["ls-files", "-c", "-z", ...outside], { cwd: this.dir })).stdout));
       const tips = await this.tips();
       if (tips.length) found.push(...listed((await this.git([...WHOLE_LOG, "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, ...outside], { cwd: this.dir })).stdout));
