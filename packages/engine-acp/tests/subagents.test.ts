@@ -79,17 +79,24 @@ it("takes no other call for a subagent, and drops one whose start failed", () =>
 it("keeps those Antigravity started for the rest of the turn, unless they were not let start", () => {
   const s = new Subagents();
   const both = [{ Model: "inherit", Prompt: "Run it", Role: "Review login", TypeName: "self" }, { Prompt: "Run it", TypeName: "self" }];
-  const start = (toolCallId: string) => s.read({ sessionUpdate: "tool_call", toolCallId, title: "Run invoke_subagent?", kind: "other", status: "pending", rawInput: { Subagents: both } });
+  const ask = (toolCallId: string) => s.read({ sessionUpdate: "tool_call", toolCallId, title: "Run invoke_subagent?", kind: "other", status: "pending", rawInput: { Subagents: both } });
+  const start = (toolCallId: string, sessionUpdate = "tool_call_update") => s.read({ sessionUpdate, toolCallId, title: "Running invoke_subagent", kind: "other", status: "in_progress", rawInput: {} });
+  // not at work while the person is asked
+  expect([ask("a"), s.list().length]).toEqual([false, 0]);
   expect(start("a")).toBe(true);
-  expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: "a", title: "Running invoke_subagent", kind: "other", status: "in_progress", rawInput: {} })).toBe(false);
   expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed", rawOutput: "Parallel subagent launch" })).toBe(false);
   s.read({ sessionUpdate: "tool_call", toolCallId: "x", title: "sleep 12; echo one", kind: "execute", status: "pending", rawInput: { CommandLine: "sleep 12; echo one" } });
   expect(s.list()).toMatchObject([{ id: "a/0", title: "Review login", doing: null }, { id: "a/1", title: "subagent" }]);
-  start("b");
-  expect(s.list()).toHaveLength(4);
+  ask("n");
+  expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: "n", status: "failed" })).toBe(false);
+  expect([ask("b"), start("b"), s.list().length]).toEqual([false, true, 4]);
   expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: "b", status: "failed" })).toBe(true);
   expect(s.list().map((one) => one.id)).toEqual(["a/0", "a/1"]);
   expect(s.clear()).toBe(true);
+  // allowed for good, the call does not say whom it starts
+  expect(start("c", "tool_call")).toBe(true);
+  expect(titles(s)).toEqual(["subagent"]);
+  expect(s.read({ sessionUpdate: "tool_call", toolCallId: "g", title: "grep invoke_subagent src", kind: "execute", status: "in_progress", rawInput: {} })).toBe(false);
 });
 
 it("takes a message out of shape for no news", () => {

@@ -15,6 +15,8 @@ interface Subagent { id: string; kind: "agent"; title: string; doing: string | n
 export class CodexSubagents {
   private known = new Map<string, Subagent>();
   private working = new Set<string>();
+  /** Threads in a turn of their own, also those not known yet: which comes first, that or the word of who they are, is not said. */
+  private active = new Set<string>();
 
   constructor(private session: string) {}
 
@@ -33,20 +35,21 @@ export class CodexSubagents {
       return this.ours(thread.parentThreadId) ? this.began(thread.id, brief(thread.agentNickname) || brief(thread.agentRole)) : false;
     }
     const id = params.threadId;
+    const active = method === "turn/started" ? true
+      : method === "turn/completed" || method === "thread/closed" ? false
+      : method === "thread/status/changed" ? params.status?.type === "active" : undefined;
+    if (active !== undefined && typeof id === "string") this.active[active ? "add" : "delete"](id);
     if (!this.ours(id)) return false;
     const item = method === "item/started" || method === "item/completed" ? params.item : undefined;
     if (item?.type === "collabAgentToolCall") return this.called(item);
     if (item?.type === "subAgentActivity") {
       const title = brief(String(item.agentPath ?? "").split("/").at(-1));
       if (item.kind === "started") return this.began(item.agentThreadId, title);
-      // a message may only wait for it; one that wakes it begins a turn of its own
-      if (item.kind === "interacted") return this.met(item.agentThreadId, title);
+      if (item.kind === "interacted") return this.heard(item.agentThreadId, title);
       return this.ended(item.agentThreadId);
     }
     if (id === this.session) return false;
-    if (method === "turn/started") return this.began(id);
-    if (method === "turn/completed" || method === "thread/closed") return this.ended(id);
-    if (method === "thread/status/changed") return params.status?.type === "active" ? this.began(id) : this.ended(id);
+    if (active !== undefined) return active ? this.began(id) : this.ended(id);
     const doing = method === "item/started" ? brief(codexStep(item ?? {})?.label) : "";
     if (!doing) return false;
     const back = this.began(id);
@@ -59,7 +62,7 @@ export class CodexSubagents {
   /** The turn is over. One that goes on is listed again once a later turn hears of it, by the name it had. */
   clear(): boolean {
     const had = this.working.size > 0;
-    this.working.clear();
+    this.working.clear(); this.active.clear();
     return had;
   }
 
@@ -75,11 +78,16 @@ export class CodexSubagents {
       const title = item.tool === "spawnAgent" ? brief(item.prompt) : "";
       // said of how it was before it was closed, or of one reopened with nothing to do yet
       if (item.tool === "closeAgent") changed = this.ended(id) || changed;
-      else if (item.tool === "resumeAgent") changed = this.met(id) || changed;
+      else if (item.tool === "resumeAgent") changed = this.heard(id) || changed;
       else if (WORKING.has(status)) changed = this.began(id, title) || changed;
       else if (status) changed = this.ended(id) || changed;
     }
     return changed;
+  }
+
+  /** Named by a call that may give it nothing to do: at work only if it is in a turn. */
+  private heard(id: unknown, title = ""): boolean {
+    return this.active.has(id as string) ? this.began(id, title) : this.met(id, title);
   }
 
   /** Whether one in the list got its name. */
@@ -101,6 +109,8 @@ export class CodexSubagents {
   }
 
   private ended(id: unknown): boolean {
-    return typeof id === "string" && this.working.delete(id);
+    if (typeof id !== "string") return false;
+    this.active.delete(id);
+    return this.working.delete(id);
   }
 }

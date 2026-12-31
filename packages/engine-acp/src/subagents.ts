@@ -5,7 +5,7 @@ const SUBAGENT = "codebuddy.ai/isSubagent";
 const BACKGROUND = "codebuddy.ai/isBackground";
 const PARENT = "codebuddy.ai/parentToolCallId";
 /** Antigravity's tool for them, one call for several, named in the title alone; and Gemini CLI's, named in the call's id. */
-const INVOKE = /\binvoke_subagent\b/;
+const INVOKE = /^Run(ning)? invoke_subagent\??$/;
 const GEMINI = "invoke_agent";
 
 const brief = (text: unknown): string => {
@@ -27,6 +27,8 @@ export class Subagents {
   private background = new Set<string>();
   private joined = new Set<string>();
   private ended = new Set<string>();
+  /** Those a call of Antigravity's asks to start: named only while it waits for permission. */
+  private asked = new Map<string, Json[]>();
 
   /** `callName`: the tool a call's id names. */
   constructor(private callName?: (id: string) => string | undefined) {}
@@ -43,7 +45,7 @@ export class Subagents {
   /** The turn is over, and the agent begins none by itself. */
   clear(): boolean {
     const had = this.working.size > 0;
-    this.working.clear(); this.background.clear(); this.joined.clear(); this.ended.clear();
+    this.working.clear(); this.background.clear(); this.joined.clear(); this.ended.clear(); this.asked.clear();
     return had;
   }
 
@@ -53,7 +55,13 @@ export class Subagents {
     if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return false;
     const id = update.toolCallId;
     if (typeof id !== "string") return false;
-    if (Array.isArray(update.rawInput?.Subagents) && INVOKE.test(update.title)) return this.several(id, update.rawInput.Subagents);
+    if (INVOKE.test(update.title)) {
+      const given = update.rawInput?.Subagents;
+      if (Array.isArray(given) && given.length) this.asked.set(id, given);
+      // allowed for good, it asks no more, and says neither whom nor how many
+      if (update.status === "in_progress") return this.several(id, this.asked.get(id) ?? [{}]);
+      if (update.status === "pending") return false;
+    }
     const step = this.step(update);
     if (update._meta?.[BACKGROUND] === true) this.background.add(id);
     if (update.status === "completed" || update.status === "failed") {

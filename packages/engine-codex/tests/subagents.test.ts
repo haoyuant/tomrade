@@ -77,3 +77,16 @@ it("takes a message out of shape for no news", () => {
   expect(s.read(...item("a", { type: "fileChange", changes: [null] }))).toBe(false);
   expect(s.list()).toHaveLength(1);
 });
+
+it("lists one of an earlier process that a message set to work, whichever Codex says first", () => {
+  const woken = item("main", { type: "subAgentActivity", id: "1", kind: "interacted", agentThreadId: "a", agentPath: "/root/review" });
+  const s = new CodexSubagents("main");
+  expect(s.read("turn/started", { threadId: "a", turn: { id: "t" } })).toBe(false);
+  expect(s.read(...woken)).toBe(true);
+  expect(titles(s)).toEqual(["review"]);
+  expect(s.read("turn/completed", { threadId: "a", turn: { id: "t" } })).toBe(true);
+  expect(s.read(...woken)).toBe(false);
+  const later = new CodexSubagents("main");
+  expect([later.read(...woken), later.read("turn/started", { threadId: "a", turn: { id: "t" } })]).toEqual([false, true]);
+  expect(titles(later)).toEqual(["review"]);
+});
