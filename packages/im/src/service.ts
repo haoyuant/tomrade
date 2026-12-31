@@ -1367,8 +1367,7 @@ export class Im extends Service {
 
   /** What was written here went to this run, which is the conversation's from now on. An offer turned down begins none: it names an earlier one, maybe the desktop's. */
   private took(b: Binding, row: Inbox, runId: string) {
-    const run = this.home.agent.store.run(b.project_id, runId);
-    const ours = run?.status === "running" || (!!run && run.startedAt >= row.created_at) || this.visible(b, runId);
+    const ours = !this.home.agent.store.inputReceipt(b.project_id, `im:${row.id}`)?.declined || this.visible(b, runId);
     this.store.run("UPDATE plugin_im_inbox SET state = 'accepted', run_id = ? WHERE id = ?", ours ? runId : null, row.id);
     if (ours) this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
   }

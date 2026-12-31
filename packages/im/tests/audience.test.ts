@@ -504,8 +504,8 @@ describe("what the agent goes on with by itself after background work", () => {
     await w.receive(group("g2", "Stay here"));
     await expect.poll(() => w.ctx.agent.store.pending(w.project.id, threadId)).toBeFalsy();
     await idle(w);
-    // the app closed before the chat noted it down, and reads it again
-    w.ctx.im.store.run("UPDATE plugin_im_inbox SET state = 'queued' WHERE event_json LIKE '%Stay here%'");
+    // the app closed before the chat noted it down, and reads it again; it had waited there since before the desktop's run
+    w.ctx.im.store.run("UPDATE plugin_im_inbox SET state = 'queued', created_at = ? WHERE event_json LIKE '%Stay here%'", w.ctx.agent.store.run(w.project.id, runId)!.startedAt - 1);
     await expect.poll(() => w.ctx.im.store.get<{ state: string }>("SELECT state FROM plugin_im_inbox WHERE event_json LIKE '%Stay here%'")!.state, { timeout: 5000 }).toBe("accepted");
     await goOn(w, threadId, "secret");
     await idle(w);

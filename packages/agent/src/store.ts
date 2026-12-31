@@ -325,8 +325,10 @@ export class AgentStore {
     return this.db(projectId).transaction(work);
   }
 
-  inputReceipt(projectId: string, requestId: string): { thread_id: string; fingerprint: string; run_id: string } | undefined {
-    return this.db(projectId).prepare("SELECT thread_id, fingerprint, run_id FROM plugin_agent_inputs WHERE request_id = ?").get(requestId) as { thread_id: string; fingerprint: string; run_id: string } | undefined;
+  /** `declined`: it turned down an offer and began nothing; `run_id` is the run the offer came from. */
+  inputReceipt(projectId: string, requestId: string): { thread_id: string; fingerprint: string; run_id: string; declined: 0 | 1 } | undefined {
+    return this.db(projectId).prepare("SELECT thread_id, fingerprint, run_id, json_extract(source_json, '$.declined') IS NOT NULL AS declined FROM plugin_agent_inputs WHERE request_id = ?")
+      .get(requestId) as { thread_id: string; fingerprint: string; run_id: string; declined: 0 | 1 } | undefined;
   }
 
   recordInput(projectId: string, requestId: string, threadId: string, fingerprint: string, runId: string, source?: Record<string, string>): void {
