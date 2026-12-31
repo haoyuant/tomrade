@@ -11,7 +11,10 @@ let n = 0;
 beforeAll(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-held-"))); });
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull };
+const ENV = {
+  ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull,
+  GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@localhost", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@localhost"
+};
 const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, env: ENV, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
 
 type Files = Record<string, string | null>;
@@ -220,7 +223,7 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
 
   it("is not made tracked by a commit that brings the very same, ignored or held, however it is spelled", async () => {
     for (const ours of [null, { ours: "o" }])
-      for (const name of process.platform === "darwin" ? [".env", ".ENV"] : [".env"])
+      for (const name of fs.existsSync(root.toUpperCase()) ? [".env", ".ENV"] : [".env"])
         for (const rules of [".env\n", "x\n"]) {
           const r = repo({ ".gitignore": ".env\n" }, { ".gitignore": `${rules}#\n` }, { ".env": "KEY=" }, ours);
           await r.take();
@@ -361,7 +364,7 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
   it("leaves a folder one folder where only its case was changed", async () => {
     const r = repo({ ".gitignore": ".env\n", "App/x": "x" }, { ".gitignore": "x\n" }, { ".env": "s" });
     await r.take();
-    if (git(["config", "core.ignorecase"], r.dir) !== "true") return;
+    if (git(["config", "--type=bool", "--default", "false", "--get", "core.ignorecase"], r.dir) !== "true") return;
     fs.renameSync(path.join(r.dir, "App"), path.join(r.dir, "app"));
     put(r.dir, { "app/y": "y", "app/deep/z": "z" });
     await r.g.commit("next");
