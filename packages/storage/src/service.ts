@@ -2680,8 +2680,15 @@ export class Storage extends Service implements StorageReader {
         for (const [namespace, tables] of Object.entries(staying.plugins)) {
           const folder = given[namespace] ?? {};
           try {
-            const kept = Object.entries(tables).map(([table, rows]) => [table, keptRows(db, table, rows, folder[table], before?.plugins?.[namespace]?.[table])]);
-            importPlugins(db, { [namespace]: { ...folder, ...Object.fromEntries(kept) } }, registrations, () => "replace");
+            const kept = Object.entries(tables).map(([table, rows]) => [table, keptRows(db, table, rows, folder[table], before?.plugins?.[namespace]?.[table])] as const);
+            const replaced = kept.filter(([, k]) => k.replaced.length).map(([table, k]) => [table, k.replaced]);
+            // On their own they may lack a row they hang on; what a plugin makes of them is worth no more than a try.
+            try {
+              if (replaced.length) importPlugins(db, { [namespace]: Object.fromEntries(replaced) }, registrations, () => "replace");
+            } catch (error) {
+              this.warn(projectId, error);
+            }
+            importPlugins(db, { [namespace]: { ...folder, ...Object.fromEntries(kept.map(([table, k]) => [table, k.rows])) } }, registrations, () => "replace");
             // A column the new tables lack is left out by the import.
             if (Object.entries(tables).some(([table, rows]) => rows[0] && Object.keys(rows[0]).some((c) => !columnsOf(db, table).includes(c)))) unkept.add(namespace);
           } catch (error) {

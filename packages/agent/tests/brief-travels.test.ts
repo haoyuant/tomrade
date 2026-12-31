@@ -861,7 +861,7 @@ describe("no brief is lost", () => {
     await a.storage.publish(a.id);
     a.store.setBrief(a.id, "Shop: not written yet.");
     await a.storage.rebuild(a.id);
-    expect(a.brief()).toBe("Shop: not written yet.");
+    expect([a.brief(), a.previous()]).toEqual(["Shop: not written yet.", "Shop: sells tea."]);
   });
 
   it("by rebuilding the cache, when only the conversations are ticked by hand", async () => {

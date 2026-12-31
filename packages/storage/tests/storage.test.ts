@@ -1335,15 +1335,21 @@ describe("ctx.storage", () => {
 
     it("takes nothing along that hangs on a changed row", async () => {
       const { ctx, storage, project } = await machine({ cacheDir: tmp("cache") });
-      ctx.db.migrate("tree", [{ version: 1, up: "CREATE TABLE plugin_tree_a (id TEXT PRIMARY KEY, name TEXT); CREATE TABLE plugin_tree_b (id TEXT PRIMARY KEY, a_id TEXT NOT NULL REFERENCES plugin_tree_a(id) ON DELETE CASCADE)" }], {
+      ctx.db.migrate("tree", [{ version: 1, up: "CREATE TABLE plugin_tree_a (id TEXT PRIMARY KEY, name TEXT); CREATE TABLE plugin_tree_b (id TEXT PRIMARY KEY, a_id TEXT NOT NULL REFERENCES plugin_tree_a(id) ON DELETE CASCADE, name TEXT)" }], {
         tables: { plugin_tree_a: { project: { via: "id", table: "plugin_tree_a" }, export: { order: "id" } }, plugin_tree_b: { project: { via: "a_id", table: "plugin_tree_a" }, export: { order: "id" } } }
       });
       const db = () => ctx.db.for(project.id);
-      db().exec("INSERT INTO plugin_tree_a VALUES ('a1', 'one'); INSERT INTO plugin_tree_b VALUES ('b1', 'a1')");
+      db().exec("INSERT INTO plugin_tree_a VALUES ('a1', 'one'); INSERT INTO plugin_tree_b VALUES ('b1', 'a1', 'leaf'), ('b2', 'a1', 'leaf')");
       await storage.setExports(project.id, ["tree"]);
       db().prepare("UPDATE plugin_tree_a SET name = 'one, changed'").run();
+      const tree = () => db().prepare("SELECT a.name AS a, b.id, b.name AS b FROM plugin_tree_a a JOIN plugin_tree_b b ON b.a_id = a.id ORDER BY b.id").all();
       expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
-      expect(db().prepare("SELECT a.name, b.id FROM plugin_tree_a a JOIN plugin_tree_b b ON b.a_id = a.id").all()).toEqual([{ name: "one, changed", id: "b1" }]);
+      expect(tree()).toEqual([{ a: "one, changed", id: "b1", b: "leaf" }, { a: "one, changed", id: "b2", b: "leaf" }]);
+      await storage.publish(project.id);
+      // One below alone, whose own is not among what changed.
+      db().prepare("UPDATE plugin_tree_b SET name = 'leaf, changed' WHERE id = 'b2'").run();
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+      expect(tree()).toEqual([{ a: "one, changed", id: "b1", b: "leaf" }, { a: "one, changed", id: "b2", b: "leaf, changed" }]);
     });
 
     it("says so and keeps the old cache when that cannot be read", async () => {

@@ -24,11 +24,12 @@ function defaultOf(db: Queryable, type: string, value: string): unknown {
 /**
  * A plugin's table after a rebuild: the folder's rows, with those added or changed here since both last had the same
  * (`before`) in place of them, unless the folder's changed since as well. Worked out before anything is written, so
- * no row is taken out again and takes those that hang on it along. Rows go by the columns the table has here: one a row
- * was written without counts as its default, so a version that added a column has not changed every row.
+ * no row is taken out again and takes those that hang on it along. `replaced` are the ones that gave way, for a plugin
+ * that keeps what a row said before (the brief does). Rows go by the columns the table has here: one a row was written
+ * without counts as its default, so a version that added a column has not changed every row.
  */
-export function keptRows(db: Queryable, table: string, here: Row[], folder: Row[] | undefined, before: Row[] = []): Row[] {
-  if (!folder) return here;
+export function keptRows(db: Queryable, table: string, here: Row[], folder: Row[] | undefined, before: Row[] = []): { rows: Row[]; replaced: Row[] } {
+  if (!folder) return { rows: here, replaced: [] };
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; type: string; dflt_value: string | null; pk: number }[];
   const defaults = new Map<string, unknown>();
   const missing = ({ name, type, dflt_value: value }: (typeof columns)[number]) => {
@@ -50,14 +51,18 @@ export function keptRows(db: Queryable, table: string, here: Row[], folder: Row[
     theirs.set(keyOf(row), { row, news: !was || !same(row, was, all.filter((c) => c in given)) });
   }
   const ours: Row[] = [];
+  const replaced: Row[] = [];
   for (const given of here) {
     const row = whole(given);
     const k = keyOf(row);
     const was = last.get(k);
-    if ((was && same(row, was, all)) || theirs.get(k)?.news) continue;
+    if (was && same(row, was, all)) continue;
+    const other = theirs.get(k);
+    if (other) replaced.push(other.news ? row : other.row);
+    if (other?.news) continue;
     ours.push(row);
     theirs.delete(k);
   }
   // The folder's come last: where two rows cannot both be, the later one stands.
-  return [...ours, ...[...theirs.values()].map(({ row }) => row)];
+  return { rows: [...ours, ...[...theirs.values()].map(({ row }) => row)], replaced };
 }
