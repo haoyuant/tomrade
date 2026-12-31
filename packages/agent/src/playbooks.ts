@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { frontmatter } from "@tomradex/contracts";
 import type { Playbook, PlaybookIndexEntry, PlaybookOrigin, PlaybookSource } from "./workflow.js";
 
 export type { PlaybookOrigin };
@@ -35,10 +35,6 @@ export function missingPlaybookCapabilities(playbook: Pick<Playbook, "requires">
   return (playbook.requires ?? []).filter(capability => !capabilities.has(capability));
 }
 
-export const frontmatter = (raw: string): { meta: Record<string, unknown>; body: string } => {
-  // A file saved on Windows ends its lines in CRLF, a SKILL.md or decision note as much as any.
-  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
-  if (!match) return { meta: {}, body: raw.trim() };
   const meta = parseYaml(match[1]) as Record<string, unknown> | null;
   return { meta: meta ?? {}, body: raw.slice(match[0].length).trim() };
 };

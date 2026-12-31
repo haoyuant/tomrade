@@ -1,4 +1,4 @@
-import { redactSecrets } from "@tomradex/agent";
+import { redactSecrets } from "@tomradex/domain";
 import { z } from "zod";
 import type { NightShiftTicketView, NightShiftView } from "./service.js";
 import type { BriefWords } from "./words.js";

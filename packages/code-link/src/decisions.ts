@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { refuseLinksOut } from "@tomradex/contracts";
-import { frontmatter } from "@tomradex/agent";
+import { frontmatter, refuseLinksOut } from "@tomradex/contracts";
 import { slugify } from "./keys.js";
 
 export type DecisionStatus = "proposed" | "accepted" | "superseded";

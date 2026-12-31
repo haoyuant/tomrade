@@ -5,6 +5,7 @@
  */
 
 import { z } from "zod";
+import { slugify as slugOf } from "@tomradex/domain";
 import type { LlmService } from "@tomradex/llm";
 
 /** `{key}` lowercase key, `{KEY}` as written, `{num}` the number, `{slug}` from the title. */
@@ -14,23 +15,12 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** What a branch slug may be: lowercase letters, digits and single dashes. */
 export const SLUG_MAX = 40;
-const FALLBACK_SLUG = "work";
+
+/** ASCII slug of a title for a branch name. */
+export const slugify = (title: string, max = SLUG_MAX): string => slugOf(title, max);
 
 /** A title a local rule can slug on its own: Latin letters and digits, no CJK to translate. */
 const hasCjk = (title: string) => /[\u3400-\u9fff\uf900-\ufaff]/.test(title);
-
-/** ASCII slug of a title for a branch name: lowercase, dashes, capped, never empty. */
-export function slugify(title: string, max = SLUG_MAX): string {
-  const slug = title
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, max)
-    .replace(/-+$/g, "");
-  return slug || FALLBACK_SLUG;
-}
 
 /** Whatever a model answered, forced into a slug shape: lowercase, dashes, capped, or "" when nothing is left. */
 export function usableSlug(value: unknown, max = SLUG_MAX): string {

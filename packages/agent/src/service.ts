@@ -31,7 +31,7 @@ import type { AgentTask, OpenDependency, RetryState, SteerInput, TurnInput, Turn
 import { isSuspended, type GeneralExecution, type Playbook, type PlaybookIndexEntry, type PlaybookSource, type Suspended, type TurnFollowUp, type WorkflowIO, type WorkflowSpec } from "./workflow.js";
 import { AGENT_WORDS, type AgentWords } from "./words.js";
 import { limitCause, untilLabel, type LimitCause } from "./limits.js";
-import { describeFailure, readableError, redactSecrets } from "./failure.js";
+import { describeFailure, readableError } from "./failure.js";
 import { conversationRecap, firstSentence, handoffRecap } from "./recap.js";
 import { ticketSpend, usageSummary, windowStart, type EngineUsage, type TicketSpend, type UsageRun, type UsageSummary } from "./usage.js";
 import { type AgentReader, LinkedPathError, bestEffort, contract, errorMessage, localeOf, quotaProblem, refuseLinksOut, settleQuota, type QuotaView } from "@tomradex/contracts";
