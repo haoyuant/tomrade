@@ -150,6 +150,18 @@ function edit(dir: string, change: (state: ProjectState) => void, old = false) {
   state.manifest.snapshot = { ...state.manifest.snapshot!, at: Date.now(), digest: digestState(state) };
   writeArtifact(dir, state);
 }
+/** The remote's history made anew by somebody whose earlier Tomrade had `ns` unticked. */
+function madeAnew(remote: string, ns: string) {
+  const work = tmp("work");
+  git(["clone", "-q", remote, "."], work);
+  edit(work, (state) => {
+    state.manifest.exports = (state.manifest.exports ?? []).filter((name) => name !== ns);
+    delete state.plugins[ns];
+  }, true);
+  git(["add", "-A"], work);
+  const anew = git(["-c", "user.email=o@localhost", "-c", "user.name=O", "commit-tree", git(["write-tree"], work), "-m", "anew"], work);
+  git(["push", "-q", "--force", remote, `${anew}:refs/heads/main`], work);
+}
 const copyOf = (dir: string, to = tmp("copy")) => {
   fs.cpSync(path.join(dir, ARTIFACT_DIR), path.join(to, ARTIFACT_DIR), { recursive: true });
   return to;
@@ -2013,18 +2025,37 @@ describe("a folder something else changed, not read here yet", () => {
       expect(pushed(remote)).toContain("maps");
     }, spawnBudget(40_000));
 
-    it("with the news here and not written yet, still has what no plugin here reads once somebody changes the folder", async () => {
-      const { a, offline } = await behind();
+    it.each(["somebody changes the folder", "more news could not be put there", "it is rebuilt"] as const)("with the news here and not written yet, still has what no plugin here reads once %s", async (then) => {
+      const { a, b, offline } = await behind(then !== "it is rebuilt");
       const rows = [{ id: "x", body: "x" }];
       edit(a.dir(), (state) => void (state.plugins.maps = { plugin_maps_pins: rows }));
       await offline(() => a.storage.publish(a.id));
       await expect(afterLanding(a, "headOrNone", () => Promise.reject(CUT))).rejects.toThrow("cut off");
       expect(titles(a)).toContain("From the mate");
       expect(readArtifact(a.dir())!.plugins.maps).toBeUndefined();
-      edit(a.dir(), (state) => page(state, "by hand"));
+      if (then === "more news could not be put there") {
+        b.ticket("More from the mate");
+        await b.sync();
+        await cutAt(a, "land");
+      }
+      if (then === "it is rebuilt") await a.storage.rebuild(a.id);
+      else edit(a.dir(), (state) => page(state, "by hand"));
       await a.sync();
       expect(readArtifact(a.dir())!.plugins.maps?.plugin_maps_pins).toEqual(rows);
-      expect(a.noted()).toContain("by hand");
+      if (then !== "it is rebuilt") expect(a.noted()).toContain("by hand");
+    }, spawnBudget(30_000));
+
+    it("with nothing in common but the project, does not send what was unticked there", async () => {
+      const a = await owner();
+      const remote = bareRemote();
+      await bind(a, remote);
+      madeAnew(remote, "talk");
+      a.ticket("Here");
+      await cuts["with the remote's news in the folder and not here yet"](a);
+      for (let i = 0; i < 2; i++) await a.sync();
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+      expect(pushed(remote)).toEqual(["notes"]);
+      expect(a.said()).toEqual(["a1"]);
     }, spawnBudget(30_000));
 
     it("with nothing in common but the project, still has what the remote lacks", async () => {
@@ -2597,13 +2628,91 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
     ["is kept where the others have none", null, [x, y], undefined, [x, y]],
     ["is kept where only this machine changed it", [x], [row("x", "here"), y], undefined, [row("x", "here"), y]],
     ["is the others' where only they changed it", [x, y], [x, y], [row("x", "there"), z], [row("x", "there"), z]],
-    ["goes where only the others took it out", [x], [x], null, undefined],
+    ["goes where only the others took it out", [y, x], [y, x], null, undefined],
     ["is kept where the others took it out and it was changed here", [x], [x, y], null, [x, y]],
-    ["has the rows of both where both changed it", [x], [x, y], [row("x", "there"), z], [row("x", "there"), y, z]],
-    ["has the rows of both where they have no id", [p], [p, q], [p, r], [p, q, r]],
-    ["has the one row of each where they have no id", null, [q], [r], [q, r]]
+    ["has the rows of both where both changed it", [x], [x, y], [z, row("x", "there")], [z, row("x", "there"), y]],
+    ["has the rows of both where they have no id", [p], [p, q], [p, r], [p, r, q]],
+    ["has the one row of each where they have no id", null, [q], [r], [r, q]]
   ] as [string, Rows | null, Rows | null, Rows | null | undefined, Rows | undefined][])("%s", async (_, both, here, there, expected) => {
     await together(await apart(both, here, there), expected);
+  }, spawnBudget(30_000));
+
+  it("does not go back and forth with a machine that has the plugin and orders its rows another way", async () => {
+    const queue = {
+      name: "queue",
+      inject: ["db"],
+      apply(ctx: Context) {
+        ctx.db.migrate("queue", [{ version: 1, up: "CREATE TABLE plugin_queue_all (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, seq INTEGER)" }], { tables: { plugin_queue_all: { project: "project_id", export: { order: "seq" } } } });
+      }
+    };
+    const a = await owner();
+    await a.load(queue);
+    const add = (id: string, seq: number) => a.ctx.db.for(a.id).prepare("INSERT INTO plugin_queue_all (id, project_id, seq) VALUES (?, ?, ?)").run(id, a.id, seq);
+    add("z", 1);
+    add("a", 2);
+    await a.tick("notes", "talk", "queue");
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    const commits = () => Number(git(["rev-list", "--count", "main"], remote));
+    add("m", 0);
+    await a.sync();
+    const sent = commits();
+    for (const m of [b, a, b, a]) await m.sync();
+    expect(commits()).toBe(sent);
+    expect(readArtifact(b.dir())!.plugins.queue!.plugin_queue_all!.map((r) => r.id)).toEqual(["m", "z", "a"]);
+  }, spawnBudget(30_000));
+
+  it("keeps every row of a plugin that was switched off and whose table has no key", async () => {
+    const loose = {
+      name: "loose",
+      inject: ["db"],
+      apply(ctx: Context) {
+        ctx.db.migrate("loose", [{ version: 1, up: "CREATE TABLE plugin_loose_all (project_id TEXT NOT NULL, body TEXT)" }], { tables: { plugin_loose_all: { project: "project_id", export: { order: "body" } } } });
+      }
+    };
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const add = (m: typeof a, body: string) => m.ctx.db.for(a.id).prepare("INSERT INTO plugin_loose_all (project_id, body) VALUES (?, ?)").run(a.id, body);
+    await a.load(loose);
+    add(a, "1");
+    add(a, "2");
+    await a.tick("notes", "talk", "loose");
+    const b = await mate(remote);
+    await b.load(loose);
+    await b.tick("notes", "talk", "loose");
+    await b.sync();
+    fs.renameSync(remote, `${remote}.away`);
+    add(a, "3");
+    await a.storage.publish(a.id).catch(() => undefined);
+    await a.unload(loose);
+    fs.renameSync(`${remote}.away`, remote);
+    add(b, "4");
+    await b.sync();
+    await a.sync();
+    expect(readArtifact(a.dir())!.plugins.loose!.plugin_loose_all!.map((r) => r.body).sort()).toEqual(["1", "2", "3", "4"]);
+  }, spawnBudget(30_000));
+
+  it.each(["switched off", "never here", "on"] as const)("is not sent once somebody unticked it with an earlier Tomrade and made the history anew, the plugin %s", async (which) => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const ns = which === "never here" ? "maps" : "talk";
+    if (which === "switched off") await a.unload(talkPlugin);
+    if (which === "never here") {
+      edit(a.dir(), (state) => {
+        state.plugins.maps = { [TABLE]: [x] };
+        state.manifest.exports = [...(state.manifest.exports ?? []), "maps"].sort();
+      });
+      await a.sync();
+    }
+    expect(pushed(remote)).toContain(ns);
+    madeAnew(remote, ns);
+    a.ticket("Here");
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+    expect(pushed(remote)).not.toContain(ns);
   }, spawnBudget(30_000));
 
   it("is not sent once a teammate unticked it, though it was changed here", async () => {

@@ -115,14 +115,6 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === 
 const byKey = (rows: Row[], key: string[]): Map<string, Row> => new Map(rows.map((r) => [keyOf(r, key), r]));
 const sortedKeys = (...maps: Map<string, Row>[]): string[] => [...new Set(maps.flatMap((m) => [...m.keys()]))].sort();
 
-export const sameRows = (a: Row[], b: Row[]): boolean => same(a, b);
-
-/** For a table no plugin here can tell the key of: `id` where that names one row on every side, else the row as a whole. */
-export function unreadRule(sides: Row[][]): TableRule {
-  const named = sides.every((rows) => rows.every((r) => r.id != null) && new Set(rows.map((r) => r.id)).size === rows.length);
-  return named ? { key: ["id"], mode: "rows" } : { key: [...new Set(sides.flat().flatMap((r) => Object.keys(r)))].sort(), mode: "set" };
-}
-
 /** The latest moment a side's log touched one field of one entity; null when the log says nothing. */
 function lastTouch(log: LogOp[], entity: string, entityId: string, field: string): { at: number; device: string } | null {
   let best: { at: number; device: string } | null = null;
@@ -277,6 +269,25 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
     }
   }
   return out;
+}
+
+/**
+ * A table no plugin here reads; undefined where a side has none. As it lies where only one side changed it: how the plugin
+ * orders its rows is not known here, and one written in another order would go back and forth for ever. `key` is what may
+ * be its key, if anything is.
+ */
+export function mergeUnread(base: Row[] | undefined, ours: Row[] | undefined, theirs: Row[] | undefined, key: string[]): Row[] | undefined {
+  if (!ours || same(ours, base)) return theirs;
+  if (!theirs || same(theirs, base)) return ours;
+  const named = [base ?? [], ours, theirs].every((rows) => rows.every((r) => key.every((k) => r[k] != null)) && byKey(rows, key).size === rows.length);
+  if (!named) {
+    const whole = (row: Row) => JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const [was, here, there] = [new Set(base?.map(whole)), new Set(ours.map(whole)), new Set(theirs.map(whole))];
+    return [...theirs.filter((r) => here.has(whole(r)) || !was.has(whole(r))), ...ours.filter((r) => !was.has(whole(r)) && !there.has(whole(r)))];
+  }
+  const side = (rows: Row[]): MergeState => ({ project: {}, tables: { unread: rows } });
+  const merged = byKey(mergeTable("unread", { key, mode: "rows" }, { base: base ? side(base) : null, ours: side(ours), theirs: side(theirs), logs: { ours: [], theirs: [] }, rules: {} }, []), key);
+  return [...byKey([...theirs, ...ours], key).keys()].filter((k) => merged.has(k)).map((k) => merged.get(k)!);
 }
 
 /** For ordering rows: the side whose row is not the base's, else theirs. No timestamps to compare, so the caller's rule is "quiet". */
