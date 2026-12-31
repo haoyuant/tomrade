@@ -11,6 +11,8 @@ export interface TurnFrame {
   readonly cancelled: boolean;
   /** The turn posted a question for the person and waits for the answer. */
   asked(): boolean;
+  /** Takes Tomrade's tools back after a turn within this one had them. */
+  rebind(): void;
   /** What cancelling does to this runtime; called once, after `cancelled` turned true. */
   onAbort(stop: () => void): void;
   /** Everything known about a failure, with what the agent last wrote to stderr. */
@@ -58,6 +60,7 @@ export async function runTurn(io: TurnIO, spec: TurnSpec, body: (turn: TurnFrame
   const turn: TurnFrame = {
     get cancelled() { return cancelled; },
     asked: binding.asked,
+    rebind: binding.rebind,
     onAbort: (fn) => { stop = fn; },
     details,
     failed: (error, sections = {}) => (cancelled ? spec.result("cancelled") : spec.result("error", error, details(sections)))

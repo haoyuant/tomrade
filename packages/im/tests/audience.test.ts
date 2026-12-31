@@ -32,6 +32,8 @@ const turn: Engine["turn"] = async (input, io) => {
   const text = input.onward ? own.shift()! : input.input.kind === "text" ? input.input.text : "";
   ios.set(io.run.threadId, io);
   if (input.input.kind === "answer") { io.emit({ type: "text", text: `answer:${input.input.value}` }); return { stop: "end" }; }
+  // the agent does something for itself before it reads this
+  if (/^(first|asks first)$/.test(text)) { own.push(text === "first" ? "desk result" : "which"); await io.goesOn!({ what: "the desk's tests passed", still: () => true, within: true }); io.emit({ type: "text", text: "your answer" }); return { stop: "end" }; }
   if (text === "which") { await io.tools.execute("ask_user", { question: `Which one, for ${input.onward ? "it" : "me"}?`, options: ["A", "B"] }); return { stop: "end" }; }
   if (text === "fail") return { stop: "error", error: "The upload was refused" };
   if (text === "long") await new Promise<void>((resolve) => { finish = resolve; });
@@ -510,6 +512,46 @@ describe("what the agent goes on with by itself after background work", () => {
     await goOn(w, threadId, "secret");
     await idle(w);
     expect(w.to("room").join("\n")).not.toMatch(/secret|Private/);
+  });
+
+  it.each([["unshared", ["your answer"]], ["none", ["desk result", "your answer"]]])("answers a message that comes while the agent does something for itself, and shows that only by the same rule (%s desktop turn before)", async (before, expected) => {
+    const w = await boot();
+    const threadId = await fromRoom(w);
+    if (before === "unshared") await w.desktop(threadId, "private");
+    const heard = w.to("room").length;
+    await w.receive(group("g2", "first"));
+    await expect.poll(() => w.to("room"), { timeout: 5000 }).toContain("your answer");
+    await idle(w);
+    const words = w.to("room").slice(heard).join("\n");
+    for (const text of ["desk result", "desk's tests"]) expect(words.includes(text)).toBe(expected.includes("desk result") && text === "desk result");
+    expect(w.ctx.agent.store.messages(w.project.id, threadId).flatMap(m => m.block.type === "text" ? [m.block.text] : [])).toEqual(expect.arrayContaining(["re:desk result", "your answer"]));
+
+    // its question is no more the group's than its words are
+    await w.receive(group("g3", "asks first"));
+    await expect.poll(() => w.to("room").filter(text => text === "your answer").length, { timeout: 5000 }).toBe(2);
+    await idle(w);
+    expect(w.to("room").some(text => text.startsWith("Which one"))).toBe(before === "none");
+  });
+
+  it("says nothing in the group of what the agent does meanwhile in a run only the direct chat sees", async () => {
+    const w = await boot();
+    await w.receive(dm("d1", "hello"));
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:hello");
+    const threadId = await fromRoom(w);
+    w.ctx.im.store.run("UPDATE plugin_im_bindings SET thread_id = ? WHERE id = ?", threadId, w.binding("dm-owner").id);
+    const run = w.desktop(threadId, "long");
+    await expect.poll(() => w.ctx.agent.activeRuns().some(({ run }) => run.id === ios.get(threadId)!.run.id)).toBe(true);
+    ios.get(threadId)!.activity!("Bash · cat secret.txt");
+    await w.receive(group("g2", "next"));
+    await w.receive(group("g3", "/status"));
+    await w.receive(dm("d2", "/status"));
+    await expect.poll(() => w.to("dm-owner").join("\n"), { timeout: 5000 }).toMatch(/^Working: Running a command$/m);
+    await expect.poll(() => w.to("room").some(text => /Queued/.test(text)), { timeout: 5000 }).toBe(true);
+    await expect.poll(() => w.to("room").some(text => /^Working$/m.test(text)), { timeout: 5000 }).toBe(true);
+    expect(w.to("room").join("\n")).not.toMatch(/secret|Working:|command/);
+    finish();
+    await run;
+    await idle(w);
   });
 
   it("keeps the group's question on its card with the same buttons through a turn it does not see", async () => {

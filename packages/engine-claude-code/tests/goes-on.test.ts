@@ -1,5 +1,5 @@
 import { fakeProgram, fresh, settle } from "@tomradex/testkit";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Context } from "cordis";
 import fs from "node:fs";
 import path from "node:path";
@@ -222,3 +222,111 @@ it("holds a tool of its second turn until that turn's own run listens", async ()
   await pause(200);
   expect(logged()).not.toContainEqual({ hook: true });
 }, 15_000);
+
+describe("a message that comes while the CLI works on something of its own", () => {
+  /** A turn begun by a message, and each turn the CLI has for itself first, with what each said and was asked. */
+  const both = async (text: string, own: Partial<TurnIO> = {}) => {
+    const heard: { what: string | null; said: string[]; result: TurnResult }[] = [];
+    const mine: string[] = [];
+    const tools = (name: string) => ({ describe: () => [], execute: async () => name });
+    const called: unknown[] = [];
+    const call = async () => { called.push(await (ctx.mcp as unknown as { bindings: Map<string, { execute(name: string, args: unknown): Promise<unknown> }> }).bindings.get(runtime.token)!.execute("any", {})); };
+    const result = await turn(text, {
+      emit: (block) => { if (block.type === "text") mine.push(block.text); void call(); }, tools: tools("message"),
+      requestPermission: async () => { throw new Error("asked in the wrong run"); },
+      goesOn: async ({ what, within }) => {
+        expect(within).toBe(true);
+        const said: string[] = [];
+        // the app takes a moment to open the run, and to close it
+        await pause(50);
+        const result = await turn("", { emit: (block) => { if (block.type === "text") said.push(block.text); void call(); }, tools: tools("own"), requestPermission: async () => "Allow once", ...own }, { onward: true });
+        await pause(100);
+        heard.push({ what, said, result });
+        return true;
+      }
+    });
+    return { result, mine, heard, called };
+  };
+  const what = 'Background command "make test" completed (exit code 0)';
+
+  it.each([
+    ["was begun and kept", "IN_30", 200, 1], ["comes next", "IN_30 GAP", 100, 1], ["comes twice", "IN_30 NO_TOOL TWICE", 250, 2], ["comes twice, not begun yet", "IN_30 GAP NO_TOOL TWICE", 100, 2]
+  ])("is answered after that, each in a run of its own (its turn %s)", async (_when, first, after, times) => {
+    await turn(first, { goesOn: () => new Promise(() => {}) });
+    await pause(after);
+    const { result, mine, heard, called } = await both("and then?");
+    expect(result, result.error).toMatchObject({ stop: "end", metrics: { runtime: "warm" } });
+    expect(mine).toEqual(["waiting"]);
+    expect(heard.map((own) => own.said)).toEqual(Array(times).fill(["uploaded"]));
+    expect(heard[0]!.what).toBe(what);
+    for (const own of heard) expect(own.result).toMatchObject({ stop: "end", costUsd: expect.closeTo(0.02) });
+    expect(result.costUsd).toBeCloseTo(0.02);
+    expect(called).toEqual([...Array(times).fill("own"), "message"]);
+    expect(logged().filter((line) => line.spawn)).toHaveLength(1);
+    expect(logged().filter((line) => line.type === "user").at(-1)).toMatchObject({ priority: "later" });
+    // the process goes on as any other
+    expect((await turn("again")).metrics?.runtime).toBe("warm");
+  }, 15_000);
+
+  it("ends when the CLI answered it along with that after all", async () => {
+    await turn("IN_30 GAP NO_TOOL MERGES", { goesOn: () => new Promise(() => {}) });
+    await pause(100);
+    const { result, mine, heard } = await both("and then?");
+    expect(result.stop, result.error).toBe("end");
+    expect(heard[0]!.said).toEqual(["uploaded"]);
+    expect(mine).toEqual([]);
+  }, 15_000);
+
+  it("keeps its answer in its own run with an older CLI, which names it only once it is over", async () => {
+    const goesOn = vi.fn(async () => false);
+    for (const text of ["PLAIN", "and then?", "IN_30 GAP NO_TOOL"]) {
+      said = [];
+      expect((await turn(text, { goesOn: text.startsWith("IN") ? () => new Promise(() => {}) : goesOn })).stop).toBe("end");
+      expect(said).toEqual(["waiting"]);
+    }
+    await pause(100);
+    said = [];
+    // nothing tells the two apart in time: both show, and the run ends on its own answer
+    expect((await turn("and now?", { goesOn })).stop).toBe("end");
+    expect(said).toEqual(["uploaded", "waiting"]);
+    expect(goesOn).not.toHaveBeenCalled();
+    expect(logged().filter((line) => line.spawn)).toHaveLength(1);
+  }, 15_000);
+
+  it.each(["", "PLAIN"])("keeps its answer whole when a task ends in the middle of it (%s)", async (how) => {
+    const goesOn = vi.fn(async () => false);
+    const words: string[] = [];
+    const result = await turn(`ENDS_MEANWHILE ${how}`, { goesOn, emit: (block) => { if (block.type === "text") words.push(block.text); } });
+    expect(result.stop, result.error).toBe("end");
+    expect(words).toEqual(["one moment", "waiting"]);
+    expect(goesOn).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("goes unanswered, and nothing of that shows in its run, when no run may hear it or the message is stopped", async () => {
+    await turn("IN_30 NO_TOOL", { goesOn: () => new Promise(() => {}) });
+    await pause(200);
+    said = [];
+    expect((await turn("and then?", { goesOn: async () => false })).stop).toBe("error");
+    expect(runtime.alive).toBe(false);
+
+    runtime = undefined!;
+    await turn("IN_30 GAP NO_TOOL", { goesOn: () => new Promise(() => {}) });
+    await pause(100);
+    said = [];
+    const stop = new AbortController();
+    const result = await turn("and then?", { signal: stop.signal, goesOn: async () => { stop.abort(); return (await turn("", { signal: stop.signal }, { onward: true })).stop === "cancelled"; } });
+    expect(result.stop).toBe("cancelled");
+    expect(said).toEqual([]);
+    await vi.waitFor(() => expect(runtime.alive).toBe(false), { timeout: 5000 });
+  }, 20_000);
+
+  it("is still answered when the run of that is stopped by itself", async () => {
+    await turn("IN_30 GAP NO_TOOL", { goesOn: () => new Promise(() => {}) });
+    await pause(100);
+    const stop = new AbortController();
+    const { result, mine, heard } = await both("and then?", { signal: stop.signal, emit: () => stop.abort() });
+    expect(heard[0]!.result.stop).toBe("cancelled");
+    expect(result.stop, result.error).toBe("end");
+    expect(mine).toEqual(["waiting"]);
+  }, 15_000);
+});

@@ -251,7 +251,7 @@ export class Im extends Service {
   /** Direct chats told how to go to a project they named, per chat and project. */
   private readonly hinted = new Set<string>();
   /** What each running thread last said it was doing, for `/status`. */
-  private readonly activity = new Map<string, string>();
+  private readonly activity = new Map<string, { runId: string; doing: string }>();
   /** Per chat, the run its agent began by itself that was last found not to be the chat's. */
   private readonly apart = new Map<string, string>();
   /** Per running thread: when its turn last showed anything, whether it showed anything at all, and whether the chat was told it went quiet. */
@@ -1200,7 +1200,7 @@ export class Im extends Service {
         const queue = this.waiting(rows).filter(r => r !== row);
         const stalled = !!this.quiet.get(b.thread_id)?.told;
         for (const [i, q] of queue.entries()) {
-          if (!this.ahead.has(q.id)) this.ahead.set(q.id, this.activity.get(b.thread_id) ?? this.w("working"));
+          if (!this.ahead.has(q.id)) this.ahead.set(q.id, this.doing(b) ?? this.w("working"));
           this.receipt(b, q, `${this.w("queued", { n: i + 1 })}\n${stalled ? this.w("aheadStalled") : this.w("aheadDoing", { doing: this.ahead.get(q.id)! })}`,
             anchorOf(JSON.parse(q.event_json) as ImInbound));
         }
@@ -1231,7 +1231,7 @@ export class Im extends Service {
         const text = event.text.trim();
         const queue = this.waiting(rows).filter(r => r !== row);
         if (text === "/status") {
-          const doing = this.activity.get(b.thread_id);
+          const doing = this.doing(b);
           const asked = this.asked(b, detail);
           const lines = [this.w("currentProject", { project: this.home.projects.get(b.project_id)?.name ?? b.project_id }),
             asked ? this.w("waitingAnswer", { question: asked.question.text })
@@ -3009,6 +3009,12 @@ export class Im extends Service {
     else this.enqueue(b, `settled:${id}`, { text: `${head}\n${text}` }, { anchor: null });
   }
 
+  /** What the conversation's agent does now, for a chat that sees the run it does it in. */
+  private doing(b: Binding): string | undefined {
+    const now = this.activity.get(b.thread_id);
+    return now && this.visible(b, now.runId) ? now.doing : undefined;
+  }
+
   /** The progress message: what the turn is doing, a model retry, and the tools it has called. */
   private progressText(threadId: string, head: string): string {
     const turn = this.turns.get(threadId);
@@ -3034,7 +3040,7 @@ export class Im extends Service {
       if (runId && !this.visible(b, runId)) continue;
       const quiet = this.settings.routes.find(r => r.id === b.route_id)?.output === "final";
       const streaming = !quiet && this.streamMode(caps, this.connections.get(b.connection_id)?.session) !== "none";
-      if (event.type === "progress" && event.activity) this.activity.set(threadId, event.activity);
+      if (event.type === "progress" && event.activity) this.activity.set(threadId, { runId: event.runId, doing: event.activity });
       if (event.type === "progress" && event.retry !== undefined) {
         const turn = this.turns.get(threadId) ?? { tools: [], retry: null };
         turn.retry = event.retry ? { attempt: event.retry.attempt, ...(event.retry.max ? { max: event.retry.max } : {}) } : null;
@@ -3119,7 +3125,7 @@ export class Im extends Service {
     if (this.home.agent.thread(bound[0].project_id, threadId).pending) return;
     const engine = this.home.agent.engineOf(q.engine);
     const title = engine?.title ?? q.engine;
-    const doing = this.activity.get(threadId);
+    const doing = this.doing(bound[0]);
     const tried = this.home.agent.triedWith(q.engine);
     const other = q.heard ? undefined : (await this.headless()).find(v => v.id !== q.engine);
     const lines = [q.heard ? this.w("stalledDoing", { ago: this.ago(q.at), doing: doing ?? this.w("working") }) : this.w("stalledStart", { engine: title, ago: this.ago(q.at) })];
