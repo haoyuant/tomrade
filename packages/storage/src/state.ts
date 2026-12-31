@@ -662,6 +662,8 @@ export class ConflictMarkersError extends Error {
 }
 
 const MARKERS = /^(<{7}|={7}|>{7})( |$)/m;
+/** Both ends of a conflict git left: a line of `=` alone also underlines a heading. */
+export const hasMarkers = (text: string): boolean => /^<{7}( |\r?$)/m.test(text) && /^>{7}( |\r?$)/m.test(text);
 
 /** Relative paths under `.tomrade/` → contents; what both a folder and a git commit reduce to. */
 export type ArtifactFiles = Map<string, string>;

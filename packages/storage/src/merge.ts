@@ -42,6 +42,10 @@ export interface TableRule {
   fieldMap?: Record<string, string>;
   /** Columns that are consequences of other edits; taken from the side that won the row, never a conflict. */
   derived?: string[];
+  /** The column that tells which of two changed rows is the later one, for a table no log speaks for. */
+  clock?: string;
+  /** Columns taken from one side or the other, never some from each. */
+  together?: readonly string[];
 }
 
 export interface MergeState {
@@ -59,6 +63,8 @@ export interface ConflictNote {
   took: "ours" | "theirs";
   /** Why this side: "later", "device", "no-log" (fallback to theirs), "edited-over-delete". */
   reason: string;
+  /** Both rows as they met, null where a side had deleted it. */
+  rows: { ours: Row | null; theirs: Row | null };
 }
 
 export interface Renumbered {
@@ -137,6 +143,11 @@ const later = (table: string, row: Row, other: Row): boolean => {
 
 /** Which side wins one contested field. Later wins; a tie falls to the greater device id; silence falls to theirs. */
 function arbitrate(rule: TableRule, table: string, base: Row | undefined, row: Row, other: Row, field: string, input: MergeInput): { took: "ours" | "theirs"; reason: string } {
+  if (rule.clock) {
+    const [o, t] = [Number(row[rule.clock] ?? 0), Number(other[rule.clock] ?? 0)];
+    // Of the same moment, whichever: only both machines have to say the same.
+    return { took: (o === t ? JSON.stringify(row) > JSON.stringify(other) : o > t) ? "ours" : "theirs", reason: "later" };
+  }
   const entity = rule.entity;
   const id = rule.idColumn ? String(row[rule.idColumn]) : null;
   // No common state, and no log that speaks for the row: it is told by its own clock.
@@ -161,8 +172,21 @@ function mergeRow(table: string, rule: TableRule, base: Row | undefined, ours: R
   if (base && equal(theirs, base)) return ours;
   const out: Row = {};
   let winner: "ours" | "theirs" | null = null;
+  const unit = rule.together ?? [];
+  const one = (row: Row | undefined) => row && unit.map((c) => row[c] ?? null);
+  if (unit.length) {
+    const [b, o, t] = [one(base), one(ours), one(theirs)];
+    const contested = !same(o, t) && !(b && (same(o, b) || same(t, b)));
+    const verdict = contested ? arbitrate(rule, table, base, ours, theirs, unit[0]!, input) : null;
+    const from = verdict ? verdict.took : b && same(o, b) ? "theirs" : "ours";
+    for (const c of unit) out[c] = (from === "ours" ? ours : theirs)[c];
+    if (verdict) {
+      winner = verdict.took;
+      conflicts.push({ table, entity: rule.entity ?? null, entityId: rule.idColumn ? String(ours[rule.idColumn]) : keyOf(ours, rule.key), field: unit.join(","), ours: o, theirs: t, ...verdict, rows: { ours, theirs } });
+    }
+  }
   for (const c of columns) {
-    if (derived.has(c)) continue;
+    if (derived.has(c) || unit.includes(c)) continue;
     const b = base?.[c];
     const o = ours[c];
     const t = theirs[c];
@@ -179,7 +203,7 @@ function mergeRow(table: string, rule: TableRule, base: Row | undefined, ours: R
       out[c] = verdict.took === "ours" ? o : t;
       if (!winner) winner = verdict.took;
       if (rule.mode === "rows") {
-        conflicts.push({ table, entity: rule.entity ?? null, entityId: rule.idColumn ? String(ours[rule.idColumn]) : keyOf(ours, rule.key), field: c, ours: o, theirs: t, took: verdict.took, reason: verdict.reason });
+        conflicts.push({ table, entity: rule.entity ?? null, entityId: rule.idColumn ? String(ours[rule.idColumn]) : keyOf(ours, rule.key), field: c, ours: o, theirs: t, took: verdict.took, reason: verdict.reason, rows: { ours, theirs } });
       }
     }
   }
@@ -248,7 +272,7 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
         // deleted there, untouched here: the delete stands
       } else {
         out.push(o);
-        if (rule.mode === "rows") conflicts.push({ table, entity: rule.entity ?? null, entityId: rule.idColumn ? String(o[rule.idColumn]) : k, field: "*", ours: "edited", theirs: "deleted", took: "ours", reason: "edited-over-delete" });
+        if (rule.mode === "rows") conflicts.push({ table, entity: rule.entity ?? null, entityId: rule.idColumn ? String(o[rule.idColumn]) : k, field: "*", ours: "edited", theirs: "deleted", took: "ours", reason: "edited-over-delete", rows: { ours: o, theirs: null } });
       }
       continue;
     }
@@ -258,7 +282,7 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
         // deleted here, untouched there
       } else {
         out.push(t);
-        if (rule.mode === "rows") conflicts.push({ table, entity: rule.entity ?? null, entityId: rule.idColumn ? String(t[rule.idColumn]) : k, field: "*", ours: "deleted", theirs: "edited", took: "theirs", reason: "edited-over-delete" });
+        if (rule.mode === "rows") conflicts.push({ table, entity: rule.entity ?? null, entityId: rule.idColumn ? String(t[rule.idColumn]) : k, field: "*", ours: "deleted", theirs: "edited", took: "theirs", reason: "edited-over-delete", rows: { ours: null, theirs: t } });
       }
       continue;
     }

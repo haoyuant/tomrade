@@ -60,6 +60,7 @@ import {
   type Taking
 } from "./state.js";
 import { keptRows } from "./kept.js";
+import { belowArtifact, findCopies, putCopies, type CopySides, type CopyWriter } from "./copies.js";
 import { LocalDigests } from "./digests.js";
 import { agreed, decided, laterTicks, listOf, listedOnly, recordedIn, type Ticks } from "./ticks.js";
 import {
@@ -91,6 +92,14 @@ const COMMIT_PREFIX = "tomrade: ";
 /** Of a catalog entry, what says which plugin data travels. */
 type Travels = Pick<CatalogProject, "exports" | "awaiting" | "keptExports" | "ticks" | "visibility" | "git">;
 type Settled = Omit<Travels, "visibility" | "git">;
+
+/** A plugin's row as each machine had it when both had changed it; null where one had deleted it. */
+export interface ContestedRow {
+  namespace: string;
+  table: string;
+  ours: Record<string, unknown> | null;
+  theirs: Record<string, unknown> | null;
+}
 
 /** A part of the project that git keeps out of what is committed. */
 class LeftOutError extends Error {
@@ -145,6 +154,8 @@ declare module "cordis" {
     "app/started"(): void;
     /** A project the Hub named came back to this machine. */
     "storage/restored"(projectId: string): void;
+    /** Rows of a plugin's tables that two machines both changed, once the project is as the merge settled them. */
+    "storage/contested"(projectId: string, rows: ContestedRow[]): void;
   }
 }
 
@@ -225,6 +236,7 @@ export class Storage extends Service implements StorageReader {
   ready: Promise<void> = Promise.resolve();
 
   private registry = new Map<string, StorageProvider>();
+  private copyWriters = new Map<string, CopyWriter>();
   private connectedProviders = new Set<string>();
   private watchers = new Map<string, fs.FSWatcher>();
   private watchTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -683,6 +695,20 @@ export class Storage extends Service implements StorageReader {
         this.home.emit("storage/unregistered", provider.id);
       };
     }, `storage.register(${provider.id})`);
+  }
+
+  /** Has a plugin's rows written out as files beside them; the files stay when the plugin goes. */
+  writesCopies(writer: CopyWriter): () => void {
+    if (this.copyWriters.has(writer.id)) throw new Error(`copies of "${writer.id}" are already written`);
+    return this.ctx.effect(() => {
+      this.copyWriters.set(writer.id, writer);
+      return () => void this.copyWriters.delete(writer.id);
+    }, `storage.writesCopies(${writer.id})`);
+  }
+
+  /** A plugin wrote rows that travel with the project: nothing else tells, as only core writes are in the log. */
+  wrote(projectId: string): void {
+    this.schedule(projectId);
   }
 
   get(providerId: string): StorageProvider {
@@ -1642,6 +1668,7 @@ export class Storage extends Service implements StorageReader {
     const entry = this.mustEntry(projectId);
     const now = Date.now();
     const upTo = this.ownTop(projectId);
+    const copies = this.copiesToWrite(projectId, dir);
     const { state, files } = this.exportWithFiles(projectId, entry, now);
     const digest = state.manifest.snapshot!.digest;
     this.publishing.add(projectId);
@@ -1658,6 +1685,7 @@ export class Storage extends Service implements StorageReader {
       } else {
         refreshSupportFiles(dir, { mcpUrl: this.mcpUrl(projectId) });
       }
+      for (const { rel, error } of putCopies(dir, copies)) this.home.logger.warn(`storage: ${projectId}: ${rel} not written — ${errorMessage(error)}`);
       restoreLf(dir);
       // What was just written needs no reading back to tell the folder's digest.
       if (writing) this.folderSeen.set(dir, { stamp: artifactStamp(dir), digest });
@@ -2193,6 +2221,40 @@ export class Storage extends Service implements StorageReader {
   }
 
   private async refreshInTurn(projectId: string): Promise<void> {
+    await this.takeNews(projectId);
+    const dir = this.entry(projectId)?.dir;
+    if (dir && this.copyWriters.size && hasArtifact(dir) && !this.linkProblem(dir) && this.reads(projectId, dir)) this.eachWriter(projectId, (writer) => writer.look(projectId, findCopies(dir, writer)));
+  }
+
+  /** One plugin that fails keeps neither the others nor the project from being read and written. */
+  private eachWriter(projectId: string, run: (writer: CopyWriter) => void): void {
+    for (const writer of this.copyWriters.values()) {
+      try {
+        run(writer);
+      } catch (error) {
+        this.warn(projectId, error);
+      }
+    }
+  }
+
+  /** What the plugins want changed among their files, asked before the export: they may write rows of it. */
+  private copiesToWrite(projectId: string, dir: string): Map<string, string | null> {
+    const changes = new Map<string, string | null>();
+    if (!this.linkProblem(dir)) this.eachWriter(projectId, (writer) => writer.write(projectId, findCopies(dir, writer)).forEach((text, rel) => writer.owns(rel) && changes.set(rel, text)));
+    return changes;
+  }
+
+  /** The files of a plugin's rows at a commit. */
+  private async copiesAt(g: GitFolder, commit: string | null, writer: CopyWriter): Promise<Map<string, string>> {
+    const found = new Map<string, string>();
+    if (!commit) return found;
+    const top = belowArtifact("");
+    const rels = (await Promise.all(writer.under.map((rel) => g.listAt(commit, belowArtifact(rel))))).flat().filter((rel) => rel.startsWith(top) && writer.owns(rel.slice(top.length)));
+    for (const [rel, text] of await g.showMany(commit, rels.map((rel) => `./${rel}`))) if (text !== null) found.set(rel.slice(2 + top.length), text);
+    return found;
+  }
+
+  private async takeNews(projectId: string): Promise<void> {
     const entry = this.entry(projectId);
     if (!entry?.dir || !fs.existsSync(entry.dir)) return;
     // Before git too: what it brings would land in place of the link, or beside it, and leave the rest missing.
@@ -2338,7 +2400,10 @@ export class Storage extends Service implements StorageReader {
     // Their snapshot whole, not what git makes of the two: the folder reads at any moment, and what it holds is told by its digest.
     const has = forward || (await g.listAt(tip, ARTIFACT_DIR)).includes(`${ARTIFACT_DIR}/${MANIFEST}`);
     // In another spelling it is no part of what was read there, though some disks would put it in the same folder.
-    const landing = await g.plan(tip, forward, (rel) => (isSnapshotPath(folded(rel)) ? (has && isSnapshotPath(rel) ? "theirs" : "ours") : null));
+    // A plugin's copies are written anew from the merged rows; until then ours stand, not a mix of the two that nobody wrote.
+    const top = belowArtifact("");
+    const copy = (rel: string) => has && rel.startsWith(top) && [...this.copyWriters.values()].some((writer) => writer.owns(rel.slice(top.length)));
+    const landing = await g.plan(tip, forward, (rel) => (isSnapshotPath(folded(rel)) ? (has && isSnapshotPath(rel) ? "theirs" : "ours") : copy(rel) ? "ours" : null));
     const own = landing.changes.find((c) => c.kind === "link" && isOwnPath(c.path));
     if (own) throw new Error(STORAGE_WORDS(localeOf(this.home))("linkedRemote", { at: own.path, where: `origin/${branch}` }));
     return { landing, base };
@@ -2393,6 +2458,13 @@ export class Storage extends Service implements StorageReader {
       const bodies = await g.showMany(landing.theirs, (await g.listAt(landing.theirs, path.join(ARTIFACT_DIR, LOG_DIR))).filter((rel) => rel.endsWith(".jsonl")));
       for (const [rel, body] of bodies) if (body !== null) theirLogs.push({ device: path.basename(rel, ".jsonl"), ops: parseLog(body) });
     }
+    const sides = new Map<string, CopySides>();
+    if (theirs) {
+      for (const writer of this.copyWriters.values()) {
+        const [common, ours, others] = await Promise.all([baseCommit, landing.head, landing.theirs].map((commit) => this.copiesAt(g, commit, writer)));
+        sides.set(writer.id, { base: common!, ours: ours!, theirs: others! });
+      }
+    }
     if (!this.inStep(projectId)) return false;
     const land = () => this.orSay(projectId, branch, () => this.changing(projectId, g.dir, standsAt(g.dir, landing.head), () => g.land(landing)));
     // A remote with commits but no project (a README from "initialize this repository", say) has only its history joined.
@@ -2404,7 +2476,9 @@ export class Storage extends Service implements StorageReader {
       this.merging(projectId, entry, base, theirs, theirLogs, placed, true);
       const last = this.loadPublished(projectId);
       this.goBy(projectId, base, base && (base.manifest.snapshot?.digest ?? digestState(base)));
+      this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, sides.get(writer.id)!));
       await land().catch((error: unknown) => {
+        this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, null));
         // Nothing came of it: the folder holds what this machine last wrote, as before.
         const { digest } = this.folderDigest(g.dir);
         if (digest !== null && digest === entry.lastPublishedDigest) this.goBy(projectId, last, digest);
@@ -2490,7 +2564,8 @@ export class Storage extends Service implements StorageReader {
         } catch {
           // the table is not in this file; the rows merge by id
         }
-        rules[`${reg.namespace}/${table}`] = { key, mode: spec.export.appendOnly ? "append" : "rows" };
+        const { appendOnly, latest } = spec.export;
+        rules[`${reg.namespace}/${table}`] = { key, mode: appendOnly ? "append" : "rows", ...(latest ? { clock: latest.clock, derived: [latest.clock], together: latest.together } : {}) };
       }
     }
     // A plugin's table that one side does not have at all was not emptied there: it does not travel from there.
@@ -2592,6 +2667,12 @@ export class Storage extends Service implements StorageReader {
   /** What the merge decided against someone: one history row per contested field, by "ai:sync", stepped over by undo. */
   private noteConflicts(projectId: string, conflicts: ConflictNote[], renumbered: Renumbered[]): void {
     const now = Date.now();
+    const contested = new Map<string, ContestedRow>();
+    for (const c of conflicts) {
+      const slash = c.table.indexOf("/");
+      if (slash > 0) contested.set(`${c.table}\0${c.entityId}`, { namespace: c.table.slice(0, slash), table: c.table.slice(slash + 1), ...c.rows });
+    }
+    if (contested.size) this.home.emit("storage/contested", projectId, [...contested.values()]);
     for (const c of conflicts) {
       if (!c.entity) continue;
       const loser = c.took === "ours" ? c.theirs : c.ours;
