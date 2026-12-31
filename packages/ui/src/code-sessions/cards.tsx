@@ -4,6 +4,7 @@ import { outcomeLine } from "../lib/review";
 import { rangeLabel, spanLabel } from "../lib/sessionTime";
 import { askText, doingText } from "../lib/terminalSession";
 import { asksOnScreen, canAnswer, canTrust, choicesOf, rowStartedAt, sessionName, waitedSince, type BarStatus, type HereRow } from "./lists";
+import { tasksText } from "~/lib/sessionBar";
 import { useSay, type Say, type Words } from "./say";
 
 /** Three shapes, the session bar's, so the state reads without colour: a ring runs, a diamond waits, a tick ended. */
@@ -76,7 +77,8 @@ export function rowSaid(r: HereRow, status: BarStatus, say: Say, words: Words): 
   if (r.kind === "thread") {
     const wait = r.thread.wait;
     if (wait) return wait.text ?? say(wait.kind === "permission" ? "waitPermission" : "waitQuestion");
-    return r.session ? doingText(r.session, words) : null;
+    const turnOn = r.thread.running || r.session?.state === "running";
+    return tasksText({ tasks: r.thread.tasks, turnOn }, words) ?? (r.session ? doingText(r.session, words) : null);
   }
   const s = r.session;
   if (!s) return null;

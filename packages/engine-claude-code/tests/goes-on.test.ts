@@ -10,7 +10,7 @@ import { Tools } from "@tomradex/tools";
 import { Mcp } from "@tomradex/mcp";
 import { RuntimePool } from "@tomradex/engine-kit";
 import { Settings } from "@tomradex/settings";
-import { Agent, type TurnInput, type TurnIO, type TurnResult } from "@tomradex/agent";
+import { Agent, type AgentTask, type TurnInput, type TurnIO, type TurnResult } from "@tomradex/agent";
 
 const IDLE = 250;
 let dir: string;
@@ -91,6 +91,50 @@ it("shows in the conversation, as a run of its own, a turn that begins the momen
     expect(logged().filter((line) => line.spawn)).toHaveLength(1);
   } finally { await app.fiber.dispose(); }
 }, 20_000);
+
+it("tells of its subagents and background commands while they work, with what each does, and of none once they or the process end", async () => {
+  const told: AgentTask[][] = [];
+  const tasks = (list: AgentTask[]) => { told.push(list); };
+  const seen = () => told.map((list) => list.map((task) => `${task.kind}:${task.title}${task.doing ? ` (${task.doing})` : ""}`));
+  // one it waits for within its turn, whose own command is not listed
+  await turn("AWAITED", { tasks });
+  expect(seen()).toEqual([["agent:Review the code"], ["agent:Review the code (Running the tests)"], []]);
+
+  told.length = 0;
+  await turn("HANDED_OUT", { tasks });
+  // its turn is over and they go on: a watcher and a teammate are not listed
+  expect(seen().at(-1)).toEqual(["other:make test", "agent:Check the docs"]);
+  expect(told.at(-1)![1]!.startedAt).toBe(1234);
+  await vi.waitFor(() => expect(seen().at(-1)).toEqual(["other:make test", "agent:Check the docs (Reading README.md)"]), { timeout: 3000 });
+  expect(runtime.alive).toBe(true);
+  pool.evict("thread");
+  expect(told.at(-1)).toEqual([]);
+  const ended = told.length;
+  await pause(100);
+  expect(told).toHaveLength(ended);
+}, 15_000);
+
+it("lists a subagent's own command only once the subagent is not listed, and takes messages that leave words out", async () => {
+  const told: AgentTask[][] = [];
+  expect((await turn("NESTED", { tasks: (list: AgentTask[]) => { told.push(list); } })).stop).toBe("end");
+  expect(told[0]!.map((task) => [task.id, task.title])).toEqual([["a2", ""]]);
+  await vi.waitFor(() => expect(told.at(-1)!.map((task) => task.id)).toEqual(["b1"]), { timeout: 3000 });
+}, 15_000);
+
+it("does not list the background command of a subagent its turn waits for until that one ends", async () => {
+  const told: string[][] = [];
+  await turn("AWAITED LEAVES", { tasks: (list: AgentTask[]) => { told.push(list.map((task) => task.id)); } });
+  expect(told).toEqual([["a1"], ["a1"], ["a1"], ["b1"]]);
+}, 15_000);
+
+it("takes a subagent its turn waited for as gone when the turn is stopped", async () => {
+  const told: AgentTask[][] = [];
+  const stop = new AbortController();
+  const tasks = (list: AgentTask[]) => { told.push(list); if (list.length) stop.abort(); };
+  expect((await turn("AWAITED HANGS", { tasks, signal: stop.signal })).stop).toBe("cancelled");
+  expect(told.at(0)).toHaveLength(1);
+  expect(told.at(-1)).toEqual([]);
+}, 15_000);
 
 it("ends when nothing may run in the conversation, and leaves the turn to the person's message when that comes first", async () => {
   await turn("IN_50", { goesOn: async () => false });

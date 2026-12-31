@@ -37,6 +37,7 @@ export {
   type UserInput
 } from "./thread.js";
 export {
+  type AgentTask,
   type OpenDependency,
   type RetryState,
   type TurnInput,

@@ -16,9 +16,9 @@ import { askPanel, usePanelSession } from "~/lib/panelRequests";
 import { keys } from "~/lib/queries";
 import { LOOK_BACK } from "~/lib/paletteFilter";
 import { outcomeLine } from "~/lib/review";
-import { paletteSessionGroups, sessionBarRows, type BarRow } from "~/lib/sessionBar";
+import { paletteSessionGroups, rowDoing, sessionBarRows, type BarRow } from "~/lib/sessionBar";
 import { beginStarting, startWays } from "~/lib/startWays";
-import { askText, doingText } from "~/lib/terminalSession";
+import { askText } from "~/lib/terminalSession";
 import { useOpenTerminalWindow } from "~/lib/terminalWindow";
 import { errorSpec, useToast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
@@ -224,7 +224,7 @@ export function PaletteSessions({ projectId, items, search, run, shift, onStart,
   const pick = (r: BarRow) => run(() => (shift.current ? inCell(r) : here(r)));
 
   const name = (r: BarRow) => r.ticket ?? (r.title || t("agentPanel.newThread"));
-  const said = (r: BarRow) => (r.wait ? (r.ask ? askText(r.ask, t) : r.wait.text || t(ATTENTION_KEY[r.wait.kind])) : r.status === "done" ? (r.outcome ? outcomeLine(r.outcome, (key, vars) => t(`review.${key}`, vars)) : null) : doingText(r, t));
+  const said = (r: BarRow) => (r.wait ? (r.ask ? askText(r.ask, t) : r.wait.text || t(ATTENTION_KEY[r.wait.kind])) : r.status === "done" ? (r.outcome ? outcomeLine(r.outcome, (key, vars) => t(`review.${key}`, vars)) : null) : rowDoing(r, t));
   const agentName = (r: BarRow) => (r.agent ? (findEngine(engines, r.agent)?.title ?? r.agent) : null);
   const row = (r: BarRow) => (
     <Command.Item key={r.key} value={`${name(r)} ${r.title} ${agentName(r) ?? ""} ${said(r) ?? ""} ${r.key}`} keywords={r.status === "done" ? [LOOK_BACK, r.ticket ?? "", r.title] : undefined} className="palette-row" data-session={r.key} data-depth={r.depth || undefined} onSelect={() => pick(r)}>

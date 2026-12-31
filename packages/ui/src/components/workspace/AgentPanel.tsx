@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CardAction, FocusRef } from "@tomradex/agent";
+import type { AgentTask, CardAction, FocusRef } from "@tomradex/agent";
 import { Icon } from "~/components/icons";
 import { PetStage } from "./PetStage";
 import { SetupCard } from "./SetupCard";
@@ -24,6 +24,7 @@ import { readableError, useErrorToast, useToast } from "~/lib/toast";
 import { ReportDialog } from "~/components/dialogs/ReportDialog";
 import { isCancelKey, isCommitKey, isComposing } from "~/lib/keys";
 import { ImGroupShare, LiveReply, LiveWorkingLine, QueuedFiles, QueuedRow, type Queued } from "./agent-panel/blocks";
+import { TaskList } from "./agent-panel/TaskList";
 import { liveStore, useLive } from "./agent-panel/liveStore";
 import { GUIDE, GuideList, slashCommand, SlashMenu, STARTERS, type SlashCommand, type SlashContext, type Starter } from "./agent-panel/commands";
 import { Composer } from "./agent-panel/Composer";
@@ -52,6 +53,7 @@ import { swapPanels } from "~/lib/motion";
 /** What each kind of waiting is called in the queue line. */
 const QUEUE_KIND = { permission: "waitQueue.permission", question: "waitQueue.question", waiting: "waitQueue.waiting", stuck: "waitQueue.stuck", suspect: "waitQueue.suspect" } as const;
 
+const NO_TASKS: AgentTask[] = [];
 const MIN_W = 352;
 /** The most of the window it may be dragged to; the CSS max-width still keeps the board a column on narrower ones. */
 const MAX_SHARE = 0.6;
@@ -1077,6 +1079,7 @@ export function AgentPanel({
         {(accessories.data ?? []).map((accessory) => (
           <PetStage key={accessory.id} accessory={accessory} threadId={threadId} />
         ))}
+        <TaskList tasks={detail.data?.tasks ?? NO_TASKS} running={!!runningRun} />
         {threadId && queue.map((entry) => (
           <QueuedRow
             key={entry.id}

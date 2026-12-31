@@ -5,11 +5,13 @@ import { useEffect, useRef } from "react";
 import { invoke, subscribe } from "./api";
 import { useI18n, type MessageKey } from "./i18n";
 import { invalidateWorkspace, keys, useSaveSettings, useSettings } from "./queries";
+import { changesLists } from "./sessionBar";
 import { useToast } from "./toast";
 import { useErrorToast } from "~/lib/toast";
 import { catchUp, heldThrough, insertMessage, missedBefore, withHeld } from "./threadLive";
 
-export const useAgentThreads = (projectId: string) => useQuery({ queryKey: keys.agent.threads(projectId), queryFn: () => invoke("agent.threads", projectId) });
+// Read again whenever it comes back into view: outside a project nothing hears the events that change it.
+export const useAgentThreads = (projectId: string) => useQuery({ queryKey: keys.agent.threads(projectId), queryFn: () => invoke("agent.threads", projectId), staleTime: 0 });
 
 export function useUnarchiveThread(projectId: string) {
   const qc = useQueryClient();
@@ -285,9 +287,12 @@ export function useAgentEvents(
   const qc = useQueryClient();
   useEffect(() => {
     return subscribe("agent.event", (eventThreadId: string, event: AgentEvent) => {
+      // The thread lists say which conversations run or wait for a subagent; the event does not name its project, which may
+      // be one the person just left, whose list would still say so on their return.
+      if (changesLists(event)) void qc.invalidateQueries({ queryKey: keys.agent.threadsAll });
       if (eventThreadId !== threadId) {
-        // another conversation's list entry changes when a run starts or ends, or a message lands — not per streamed word
-        if (event.type === "run" || event.type === "done" || event.type === "message") void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId) });
+        // another conversation's list entry also changes when a message lands — not per streamed word
+        if (event.type === "message") void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId) });
         // a ticket's spend is read with its items
         if (event.type === "done" && event.run.costUsd) void qc.invalidateQueries({ queryKey: keys.items(projectId) });
         return;
@@ -312,6 +317,9 @@ export function useAgentEvents(
             return messages === d.messages ? d : { ...d, messages };
           });
           break;
+        case "tasks":
+          patch((d) => ({ ...d, tasks: event.tasks }));
+          break;
         case "card":
           patch((d) => ({ ...d, cards: [...d.cards.filter((c) => c.id !== event.card.id), event.card] }));
           break;
@@ -320,14 +328,11 @@ export function useAgentEvents(
           break;
         case "run":
           patch((d) => ({ ...d, runs: [...d.runs.filter((r) => r.id !== event.run.id), event.run] }));
-          // the thread list says which conversations are running
-          void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId), exact: true });
           break;
         case "done":
           onDelta(event.run.id, null);
           onProgress(null);
           void qc.invalidateQueries({ queryKey: key });
-          void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId) });
           if (event.run.changes > 0) invalidateWorkspace(qc, projectId);
           else if (event.run.costUsd) void qc.invalidateQueries({ queryKey: keys.items(projectId) });
           break;

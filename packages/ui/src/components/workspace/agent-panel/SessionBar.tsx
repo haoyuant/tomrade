@@ -10,10 +10,10 @@ import { clockLabel, timeAgo } from "~/lib/domain";
 import { useI18n } from "~/lib/i18n";
 import { keyLabel } from "~/lib/keybindings";
 import { outcomeLine } from "~/lib/review";
-import type { BarRow, BarStatus } from "~/lib/sessionBar";
+import { rowDoing, type BarRow, type BarStatus } from "~/lib/sessionBar";
 import { rangeLabel, spanLabel } from "~/lib/sessionTime";
 import type { Starting } from "~/lib/startWays";
-import { askText, doingText } from "~/lib/terminalSession";
+import { askText } from "~/lib/terminalSession";
 
 export type BarMode = "rail" | "cards";
 /** What a card answers with: a terminal session's permission prompt or a folder's trust, or an assistant question by one of its choices. */
@@ -31,8 +31,8 @@ export function StatusMark({ status, size = 10 }: { status: BarStatus; size?: nu
   return null;
 }
 
-/** An assistant conversation of its own can be put away or deleted here — not while its run goes, nor while it holds a permission prompt. */
-const actionable = (r: BarRow) => !!r.threadId && r.status !== "run" && r.wait?.kind !== "permission";
+/** An assistant conversation of its own can be put away or deleted here, which ends the subagents it waits for — not while its run goes, nor while it holds a permission prompt. */
+const actionable = (r: BarRow) => !!r.threadId && (r.status !== "run" || r.resting) && r.wait?.kind !== "permission";
 /** A terminal session not yet ended can be ended here: its pane closes; one in another terminal app only leaves the bar. */
 const endable = (r: BarRow) => r.where !== "panel" && !!r.sessionId && r.status !== "done";
 
@@ -130,7 +130,7 @@ export const SessionBar = memo(function SessionBar({ rows, starting, openKey, mo
   const agentName = (r: BarRow) => (r.agent ? (findEngine(engines, r.agent)?.title ?? r.agent) : null);
   const title = (r: BarRow) => r.title || t("agentPanel.newThread");
   const outcome = (r: BarRow) => (r.outcome ? outcomeLine(r.outcome, (key, vars) => t(`review.${key}`, vars)) : null);
-  const said = (r: BarRow) => (r.wait ? (r.ask ? askText(r.ask, t) : r.wait.text || t(ATTENTION_KEY[r.wait.kind])) : r.status === "done" ? outcome(r) : doingText(r, t));
+  const said = (r: BarRow) => (r.wait ? (r.ask ? askText(r.ask, t) : r.wait.text || t(ATTENTION_KEY[r.wait.kind])) : r.status === "done" ? outcome(r) : rowDoing(r, t));
   // what it is up to: continuing after a usage limit, else its state — an idle one says how long ago it moved
   const state = (r: BarRow) => (r.parkedUntil ? t("agentPanel.parkedUntil", { time: clockLabel(r.parkedUntil) }) : r.status === "idle" ? timeAgo(r.at) : statusWord(r.status));
   // a live terminal session's pane, its last lines as the pane shows them
