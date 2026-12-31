@@ -239,3 +239,131 @@ describe("two computers", () => {
     expect(commits()).toBe(before);
   });
 });
+
+describe("what one place cannot tell of", () => {
+  const TORN = "<<<<<<< HEAD\n- One\n=======\n- Two\n>>>>>>> t\n";
+  const titles = (m: Seat) => m.desk.decisions(m.id).map((entry) => entry.title);
+  const locked = (m: Seat) => path.join(m.dir(), ".tomrade/docs/decisions");
+
+  for (const [what, spoil] of Object.entries<(m: Seat) => void>({
+    "a note with a conflict in it": (m) => m.write("docs/decisions/0001-a.md", TORN),
+    "a note that is no text": (m) => fs.writeFileSync(path.join(locked(m), "0001-a.md"), Buffer.from([0x2d, 0x2d, 0x2d, 0x0a, 0xb9, 0xe6, 0x0a])),
+    "rules with a conflict in them": (m) => m.write("rules.md", TORN)
+  })) {
+    it(`takes nothing away where two machines become new ones and one meets ${what}`, async () => {
+      const { a, b, remote } = await pair((m) => {
+        m.write("rules.md", "- One\n- Two\n");
+        for (const name of ["a", "b"]) m.write(`docs/decisions/000${name === "a" ? 1 : 2}-${name}.md`, `---\ntitle: ${name}\n---\n\n${name}\n`);
+      }, { first: OLD });
+      const third = await machine("third");
+      await third.storage.attachRemote("git", { remote, branch: "main" });
+      await settle();
+      const c = third.on(a.id);
+      anew(c);
+      spoil(c);
+      await b.publish();
+      await c.publish();
+      for (const m of [b, c, b, c]) await m.sync();
+      for (const m of [b, c]) expect([m.told().text, titles(m)]).toEqual(["- One\n- Two", ["a", "b"]]);
+      expect(b.waiting().filter((item) => item.text?.includes("\ufffd"))).toEqual([]);
+    });
+  }
+
+  it("is not asked about on a branch from before there were entries", async () => {
+    const old = await machine("first", OLD);
+    const code = repository();
+    await old.storage.setFolder(old.id, code);
+    old.write("rules.md", "- One\n");
+    await old.publish();
+    commit(code, "before entries");
+    git(["branch", "old"], code);
+    const now = await machine("second");
+    await now.storage.attach(code);
+    await settle();
+    const m = now.on(old.id);
+    await m.refresh();
+    await m.setRules("- One\n- Two");
+    await m.decide("State", { said: "ok" });
+    await m.publish();
+    await m.refresh();
+    commit(code, "with entries");
+    git(["checkout", "-q", "old"], code);
+    await m.refresh();
+    expect([waits(m), m.told().text]).toEqual([[], "- One\n- Two"]);
+    git(["checkout", "-qf", "main"], code);
+    await m.refresh();
+    expect([waits(m), m.told().text, titles(m)]).toEqual([[], "- One\n- Two", ["State"]]);
+  });
+
+  it.skipIf(process.platform === "win32")("is not taken for deleted where the disk refused the file", async () => {
+    const m = await machine();
+    await m.decide("State", { said: "ok" });
+    await m.publish();
+    await m.refresh();
+    fs.chmodSync(locked(m), 0o555);
+    await m.decide("Stores", { said: "ok" }, { supersedes: "0001" });
+    await m.publish();
+    fs.chmodSync(locked(m), 0o755);
+    await m.refresh();
+    await m.publish();
+    expect([waits(m), m.notes()]).toEqual([[], ["0001-state.md", "0002-stores.md"]]);
+  });
+
+  it("is not taken for deleted in a folder that is chosen again without what it had", async () => {
+    const m = await machine();
+    const [x, y] = [repository(), repository()];
+    await m.storage.setFolder(m.id, x);
+    await m.setRules("- One");
+    await m.decide("State", { said: "ok" });
+    await m.publish();
+    await m.refresh();
+    await m.storage.setFolder(m.id, y);
+    await m.publish();
+    fs.rmSync(path.join(x, ".tomrade"), { recursive: true, force: true });
+    await m.storage.setFolder(m.id, x);
+    await m.publish();
+    await m.refresh();
+    expect([waits(m), m.read("rules.md"), m.notes()]).toEqual([[], "- One\n", ["0001-state.md"]]);
+  });
+});
+
+describe("a change met in a merge", () => {
+  it("is asked about where an older version put known words back", async () => {
+    const { a, b, remote } = await pair((m) => m.setRules("- One"));
+    await a.setRules("- One\n- Two");
+    await a.sync();
+    await b.sync();
+    const third = await machine("third", OLD);
+    await third.storage.attachRemote("git", { remote, branch: "main" });
+    await settle();
+    const c = third.on(a.id);
+    c.write("rules.md", "- One\n");
+    await c.publish();
+    a.items.create({ title: "Something", projectId: a.id, boardId: a.ctx.boards.defaultFor(a.id).id, by: "human" });
+    await a.publish();
+    for (const m of [c, a, b, a]) await m.sync();
+    expect(waits(a)).toEqual([["outside", "rules.md", "- One\n"]]);
+    await a.answer(a.waiting()[0]!.id, true);
+    for (const m of [a, b, c, a]) await m.sync();
+    expect([a.told().text, b.told().text, waits(a), waits(b), c.read("rules.md")]).toEqual(["- One", "- One", [], [], "- One\n"]);
+  });
+
+  it("goes to the decision it was made to, whichever has the file's name by then", async () => {
+    const { a, b, meet } = await pair();
+    await a.decide("State", { said: "ok" }, { decision: "Signals." });
+    await b.decide("State", { said: "ok" }, { decision: "Stores." });
+    // The name goes to the one whose id comes first, so the other's machine is where it changes hands.
+    const mine = a.desk.decisions(a.id)[0]!.id > b.desk.decisions(b.id)[0]!.id ? a : b;
+    const file = "docs/decisions/0001-state.md";
+    const written = mine.read(file)!;
+    const theirs = written.includes("Signals") ? "Stores" : "Signals";
+    mine.write(file, `${written}More.\n`);
+    await mine.refresh();
+    await meet();
+    for (const item of mine.waiting()) await mine.answer(item.id, true);
+    const bodies = mine.desk.decisions(mine.id).map((entry) => entry.body);
+    expect(bodies).toHaveLength(2);
+    expect(bodies.filter((body) => body.includes(theirs)).every((body) => !body.includes("More."))).toBe(true);
+    expect(bodies.filter((body) => body.includes("More."))).toHaveLength(1);
+  });
+});

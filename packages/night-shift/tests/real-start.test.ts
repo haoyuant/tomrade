@@ -285,10 +285,19 @@ it.skipIf(herdrUnsupported)("in terminal panes: what an agent says the person sa
   expect(await propose("Push over a second connection", { connection: "conn-9" })).toMatchObject({ added: false, waits: true });
   expect(await own(() => ctx.tools.execute("record_decision", { title: "Postgres", context: "c", decision: "d", userSaid: "yes" }, { by: "ai:fake-code", projectId: project.id }))).toMatchObject({ status: "proposed" });
   expect(ctx.memory.deliver({ projectId: project.id }, "ticket").map((section) => section.text)).toEqual(["", ""]);
+  // Closing its ticket, or taking another over a new connection, makes it nobody else.
+  await own(() => ctx.tools.execute("change_status", { id: first.key, status: "cancelled" }, { by: "ai:fake-code", projectId: project.id }));
+  expect(ctx.nightShift.current(project.id)).toBeTruthy();
+  expect(await own(() => propose("Closed my ticket"))).toMatchObject({ added: false, waits: true });
+  await ctx.tools.execute("claim_ticket", { key: t.ticket("Another").key }, { by: "ai:fake-code", projectId: project.id, connection: "conn-8" });
+  expect(await propose("Took another ticket", { connection: "conn-8" })).toMatchObject({ added: false, waits: true });
+  await own(() => ctx.tools.execute("change_status", { id: first.key, status: "doing" }, { by: "ai:fake-code", projectId: project.id }));
   // Once no run is going, a person's own terminal is taken at its word again.
   t.s.stop(project.id, t.s.current(project.id)!.id, true);
   await until(async () => (await t.s.tick(), !t.s.current(project.id)));
   expect(await propose("Small steps", { connection: "conn-9" })).toMatchObject({ added: true });
+  // The pane the run opened is still not theirs.
+  expect(await own(() => propose("Outlived the run"))).toMatchObject({ added: false, waits: true });
 });
 
 it.skipIf(herdrUnsupported)("in terminal panes: each ticket gets a pane, and a usage limit is waited out and the agent told to go on", { timeout: 60_000 }, async () => {

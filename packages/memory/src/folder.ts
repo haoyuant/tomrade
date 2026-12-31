@@ -1,6 +1,6 @@
 import type { CopySides, CopyWriter, FoundCopies } from "@tomradex/storage";
 import type { ProjectDb } from "@tomradex/db";
-import { copyId, editsInFolder, editsOfMerge, textHash, type Copies, type OutsideEdit } from "./copies.js";
+import { copyId, editsInFolder, editsOfMerge, hidden as hiddenIn, textHash, type Copies, type OutsideEdit } from "./copies.js";
 import { DECISIONS_DIR, fileOf, isNote, takeDecisions } from "./decisions.js";
 import type { Ledger, Side } from "./ledger.js";
 import { RULES_FILE, rulesFile, takeRules } from "./rules.js";
@@ -30,7 +30,9 @@ function filesOf<T extends Entry>(entries: readonly T[]): Map<string, T> {
   const taken = new Set<string>();
   for (const entry of entries.filter((other) => other.kind === "decision").sort((a, b) => (a.id < b.id ? -1 : 1))) {
     const name = fileOf(entry);
-    const own = taken.has(folded(name)) ? name.replace(/\.md$/, `-${hashOf(entry.id).slice(0, 8)}.md`) : name;
+    const suffix = hashOf(entry.id);
+    let own = name;
+    for (let length = 8; taken.has(folded(own)) && length <= suffix.length; length += 8) own = name.replace(/\.md$/, `-${suffix.slice(0, length)}.md`);
     taken.add(folded(own));
     files.set(`${NOTES}${own}`, entry);
   }
@@ -91,13 +93,9 @@ export class Folder implements CopyWriter {
     return this.deps.store.peek({ layer: "project", projectId }).entries;
   }
 
-  /** The files a project's entries are in, and which entry is in which. */
+  /** The files a project's entries are in. */
   files(projectId: string): Copies {
     return rendered(this.entries(projectId));
-  }
-
-  entryAt(projectId: string, rel: string): Entry | null {
-    return filesOf(this.entries(projectId)).get(rel) ?? null;
   }
 
   /** What was not taken in yet. The time is the same on every machine: two may do it before they hear of each other. */
@@ -156,14 +154,16 @@ export class Folder implements CopyWriter {
     const now = this.files(projectId);
     const known = this.known(projectId, now);
     const dir = this.deps.dir(projectId) ?? "";
-    const hidden = (rel: string) => there.unread.some((path) => rel === path || rel.startsWith(`${path}/`));
+    const hidden = (rel: string) => hiddenIn(there, rel);
     return ledger.transaction(() => {
+      // No snapshot lies there: what was in this folder once says nothing of files that are missing now.
+      if (!there.rows) for (const rel of ledger.placed(projectId, dir).keys()) if (!there.files.has(rel) && !hidden(rel)) ledger.place(projectId, dir, rel, null);
       const placed = ledger.placed(projectId, dir);
       let news = false;
       // A merge is done by now: the rows of both sides are in, with what each had written out.
-      for (const item of ledger.sided(projectId, "landing")) {
+      for (const [undoing, item] of (["landing", "undoing"] as const).flatMap((side) => ledger.sided(projectId, side).map((one) => [side === "undoing", one] as const))) {
         ledger.settle(projectId, item.id);
-        const stands = item.text === null ? now.has(item.about) : !known.has(copyId(item.about, item.text));
+        const stands = item.text === null ? now.has(item.about) : undoing ? now.get(item.about) !== item.text : !known.has(copyId(item.about, item.text));
         if (stands) news = this.wait(projectId, { path: item.about, text: item.text, was: item.was }, "merge") || news;
       }
       const own = ownOf(there);
@@ -180,11 +180,15 @@ export class Folder implements CopyWriter {
 
   private idOf(projectId: string, edit: Pick<OutsideEdit, "path" | "text">, side: Side): string {
     // One that has not landed is not the same as one that lies in the folder already.
-    return hashOf(JSON.stringify([projectId, side === "landing", edit.path, edit.text]));
+    return hashOf(JSON.stringify([projectId, side === "landing" || side === "undoing", edit.path, edit.text]));
   }
 
   private wait(projectId: string, edit: OutsideEdit, side: Side): boolean {
-    return this.deps.ledger.wait({ id: this.idOf(projectId, edit, side), projectId, why: "outside", about: edit.path, text: edit.text, was: edit.was, entry: null, supersedes: null, origin: null, at: Date.now() }, side);
+    const files = filesOf(this.entries(projectId));
+    const here = files.get(edit.path);
+    // Two decisions may have had one name, and only one of them has it now: it is the one whose words were changed.
+    const of = edit.path === RULES_FILE ? null : ((here?.body === edit.was ? here : [...files.values()].find((entry) => entry.body === edit.was)) ?? here)?.id ?? null;
+    return this.deps.ledger.wait({ id: this.idOf(projectId, edit, side), projectId, why: "outside", about: edit.path, text: edit.text, was: edit.was, of, entry: null, supersedes: null, origin: null, at: Date.now() }, side);
   }
 
   /** Looked at by the person, whatever they said: it is written anew, and no other machine asks about the same words again. */
@@ -203,29 +207,34 @@ export class Folder implements CopyWriter {
     const changes = new Map<string, string | null>();
     // Only a file Tomrade had there is its to take away.
     for (const rel of new Set([...now.keys(), ...ledger.placed(projectId, dir).keys(), ...elsewhere!.keys()])) {
-      if (lying!.has(rel) || there.unread.some((path) => rel === path || rel.startsWith(`${path}/`))) continue;
+      if (lying!.has(rel) || hiddenIn(there, rel)) continue;
       const found = there.files.get(rel);
       // What the other side of a merge changed is put where it was, until the person has looked at it.
       const text = elsewhere!.has(rel) ? elsewhere!.get(rel)! : (now.get(rel) ?? null);
       if (text === null ? found !== undefined && known.has(copyId(rel, found)) : found === undefined || textHash(found) !== textHash(text)) changes.set(rel, text);
     }
     knowCopies(this.deps.db(projectId), projectId, [...now].map(([rel, text]) => copyId(rel, text)));
-    // Storage puts them there right after; where it cannot, the file is as it was and in order all the same.
-    ledger.transaction(() => {
-      for (const [rel, text] of changes) if (!elsewhere!.has(rel)) ledger.place(projectId, dir, rel, text === null ? null : textHash(text));
-    });
     return changes;
+  }
+
+  wrote(projectId: string, landed: ReadonlyMap<string, string | null>): void {
+    const { ledger } = this.deps;
+    const dir = this.deps.dir(projectId) ?? "";
+    ledger.transaction(() => {
+      const elsewhere = new Set(ledger.sided(projectId, "merge").map((item) => item.about));
+      for (const [rel, text] of landed) if (!elsewhere.has(rel)) ledger.place(projectId, dir, rel, text === null ? null : textHash(text));
+    });
   }
 
   merging(projectId: string, sides: CopySides | null): void {
     const { ledger } = this.deps;
     this.gone.delete(projectId);
     ledger.transaction(() => {
-      for (const item of ledger.sided(projectId, "landing")) ledger.settle(projectId, item.id);
+      for (const item of [...ledger.sided(projectId, "landing"), ...ledger.sided(projectId, "undoing")]) ledger.settle(projectId, item.id);
       if (!sides) return;
       const known = this.known(projectId, this.files(projectId));
       const told = [sides.ours, sides.theirs].map((place) => ({ place, own: ownOf(place) }));
-      for (const edit of editsOfMerge(told, sides.base, known)) this.wait(projectId, edit, "landing");
+      for (const edit of editsOfMerge(told, sides.base, known)) this.wait(projectId, edit, edit.undone ? "undoing" : "landing");
     });
     if (sides) this.gone.set(projectId, goneSince(projectId, sides));
   }
@@ -247,14 +256,19 @@ export class Folder implements CopyWriter {
 
 /**
  * Where both machines took their files in before they heard of each other, the last common commit has files and no
- * rows, so rows alone cannot tell what one of them had done away with by then: the merge would bring it back.
+ * rows, so rows alone cannot tell what one of them had done away with by then: the merge would bring it back. Only what
+ * is gone from the files of that side as well was done away with there: a file it could not read was never taken in.
  */
 function goneSince(projectId: string, { base, ours, theirs }: CopySides): Entry[] {
   if (base.rows?.has(MARKS) !== false) return [];
-  const [here, there] = [ours, theirs].map((place) => (place.rows?.has(MARKS) ? new Set(entriesOf(place.rows.get(ENTRIES) ?? []).map((entry) => entry.id)) : null));
-  if (!here || !there) return [];
-  const rules = base.files.get(RULES_FILE);
-  const notes = new Map([...base.files].filter(([rel]) => rel !== RULES_FILE).map(([rel, text]) => [noteName(rel), text]));
-  const were = [...(rules === undefined ? [] : takeRules(projectId, rules, 0)), ...takeDecisions(projectId, notes, 0).entries];
-  return were.filter((entry) => here.has(entry.id) !== there.has(entry.id));
+  const sides = [ours, theirs].map((place) => {
+    const taken = new Set((place.rows?.get(MARKS) ?? []).map((row) => row.id));
+    const have = new Set([...entriesOf(place.rows?.get(ENTRIES) ?? []), ...takeRules(projectId, place.files.get(RULES_FILE) ?? "", 0)].map((entry) => entry.id));
+    return (entry: Entry, what: Taken, rel: string) => taken.has(what) && !have.has(entry.id) && !hiddenIn(place, rel) && (what === "rules" || !place.files.has(rel));
+  });
+  const were: [Entry, Taken, string][] = [
+    ...takeRules(projectId, base.files.get(RULES_FILE) ?? "", 0).map((entry): [Entry, Taken, string] => [entry, "rules", RULES_FILE]),
+    ...[...base.files].filter(([rel]) => rel !== RULES_FILE).flatMap(([rel, text]) => takeDecisions(projectId, new Map([[noteName(rel), text]]), 0).entries.map((entry): [Entry, Taken, string] => [entry, "decisions", rel]))
+  ];
+  return were.filter(([entry, what, rel]) => sides.some((left) => left(entry, what, rel))).map(([entry]) => entry);
 }

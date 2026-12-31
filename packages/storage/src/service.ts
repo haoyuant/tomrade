@@ -732,7 +732,12 @@ export class Storage extends Service implements StorageReader {
   private putCopiesIn(projectId: string, dir: string, copies: ReadonlyMap<string, string | null>): void {
     if (!copies.size) return;
     this.quiet(projectId);
-    for (const { rel, error } of putCopies(path.join(dir, ARTIFACT_DIR), copies)) this.home.logger.warn(`storage: ${projectId}: ${rel} not written — ${errorMessage(error)}`);
+    const landed = new Map(copies);
+    for (const { rel, error } of putCopies(path.join(dir, ARTIFACT_DIR), copies)) {
+      landed.delete(rel);
+      this.home.logger.warn(`storage: ${projectId}: ${rel} not written — ${errorMessage(error)}`);
+    }
+    this.eachWriter(projectId, (writer) => writer.wrote(projectId, new Map([...landed].filter(([rel]) => writer.owns(rel)))));
   }
 
   get(providerId: string): StorageProvider {
@@ -2276,8 +2281,12 @@ export class Storage extends Service implements StorageReader {
     const rels = (await Promise.all(writer.under.map((rel) => g.listAt(commit, belowArtifact(rel))))).flat().filter((rel) => rel.startsWith(top) && writer.owns(rel.slice(top.length)));
     const beside = snapshotFiles(writer).map(belowArtifact);
     for (const [rel, text] of await g.showMany(commit, [...rels, ...beside].map((rel) => `./${rel}`))) if (text !== null) found.set(rel.slice(2 + top.length), text);
+    // Decoded as well as it can be; what was no text is not to be taken for one.
+    const torn = [...found].filter(([rel, text]) => writer.owns(rel) && text.includes("\ufffd")).map(([rel]) => rel);
+    for (const rel of torn) found.delete(rel);
     try {
-      return placeOf(writer, found);
+      const place = placeOf(writer, found);
+      return { ...place, unread: [...place.unread, ...torn] };
     } catch {
       return noCopies(writer.under);
     }

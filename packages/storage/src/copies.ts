@@ -43,6 +43,8 @@ export interface CopyWriter {
   look(projectId: string, there: FoundCopies): void;
   /** Just before the project is written out. Gives only what is to change, null for a file to take away; rows written now go out with it. */
   write(projectId: string, there: FoundCopies): ReadonlyMap<string, string | null>;
+  /** What of it is there by now; one the disk refused is as it was. */
+  wrote(projectId: string, landed: ReadonlyMap<string, string | null>): void;
   /** Before a merge lands, which leaves our files as they are; null when nothing came of it. */
   merging(projectId: string, sides: CopySides | null): void;
 }

@@ -87,6 +87,15 @@ describe("a changed text taken over", () => {
     expect(rulesMerged("", "- One\n- Two\n- New", "- One\n- Two\n- Later")).toBe("- One\n- Two\n- New\n- Later");
   });
 
+  it("takes away the one under its own heading, where two say the same", () => {
+    const twins = "## Front\n\n- Run tests\n\n## Back\n\n- Run tests\n- Lint";
+    expect(rulesMerged(twins, "## Front\n\n- Run tests\n\n## Back\n\n- Lint", `${twins}\n- Later`)).toBe("## Front\n\n- Run tests\n\n## Back\n\n- Lint\n- Later");
+  });
+
+  it("keeps paragraphs apart that had nothing before them", () => {
+    expect(rulesMerged("Be nice.", "- Use tabs\n\nBe nice.", "Be nice.\n- Later")).toBe("- Use tabs\n\nBe nice.\n- Later");
+  });
+
   it("begins with no blank line where the first rule went", () => {
     expect(rulesMerged("- One\n\n- Two", "- Two", "- One\n\n- Two\n- Three")).toBe("- Two\n- Three");
   });

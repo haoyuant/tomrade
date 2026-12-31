@@ -951,7 +951,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         consequences: z.string().optional(),
         areas: z.array(z.string()).optional().describe('What it settles, e.g. ["state management", "routing"]'),
         status: z.enum(["proposed", "accepted", "superseded"]).optional(),
-        supersedes: z.string().optional().describe("The id of the decision this one replaces"),
+        supersedes: z.string().regex(/^\d{4}$/).optional().describe("The id of the decision this one replaces, such as 0004"),
         userSaid: z.string().trim().min(1).optional().describe("The user's own words agreeing to this decision, quoted"),
         projectId: z.string().optional()
       }),

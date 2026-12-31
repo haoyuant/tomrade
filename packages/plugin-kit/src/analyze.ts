@@ -49,7 +49,7 @@ const DB_MODULES = new Set(["sqlite", "better-sqlite3", "sqlite3"]);
 const NETWORK_GLOBALS = new Set(["fetch", "WebSocket", "XMLHttpRequest", "EventSource"]);
 
 const CORE_TABLES = ["items", "oplog", "oplog_undone", "projects", "boards", "views", "view_ranks", "fields", "field_options", "item_values", "labels", "item_labels", "item_relations", "deliveries", "plugin_migrations", "plugin_memory_entries", "plugin_memory_copies", "plugin_memory_marks"];
-const CORE_WRITE = new RegExp(`\\b(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO|UPDATE|DELETE\\s+FROM|DROP\\s+TABLE(?:\\s+IF\\s+EXISTS)?|ALTER\\s+TABLE)\\s+["\`]?(${CORE_TABLES.join("|")})\\b`, "i");
+const CORE_WRITE = new RegExp(`\\b(?:INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO|REPLACE\\s+INTO|UPDATE(?:\\s+OR\\s+\\w+)?|DELETE\\s+FROM|DROP\\s+TABLE(?:\\s+IF\\s+EXISTS)?|ALTER\\s+TABLE)\\s+(?:["\`'\\[]?main["\`'\\]]?\\s*\\.\\s*)?["\`'\\[]?(${CORE_TABLES.join("|")})\\b`, "i");
 
 /** Indicators that only make sense for code that means harm. */
 const MALICE: { rule: string; re: RegExp; message: string }[] = [

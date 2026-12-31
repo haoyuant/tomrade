@@ -130,6 +130,10 @@ describe("the static analyzer", () => {
     fs.writeFileSync(path.join(dir, "dist/face.html"), `<script src="https://cdn.example.com/x.js"></script><script>eval("1")</script>`);
     const result = analyzePackage(dir, parseManifest(JSON.parse(fs.readFileSync(path.join(dir, MANIFEST_FILE), "utf8"))));
     expect(result.observed.coreTableWrites).toEqual(["items"]);
+    for (const sql of ["REPLACE INTO items (id) VALUES ('x')", "UPDATE OR REPLACE items SET title = 'x'", "DELETE FROM main.items", "DELETE FROM [items]"]) {
+      const other = fixture("sql-forms", `export default { async apply(ctx) { await ctx.db.run(p, "${sql}"); } };`, { inject: ["db"] });
+      expect(analyzePackage(other, parseManifest(JSON.parse(fs.readFileSync(path.join(other, MANIFEST_FILE), "utf8")))).observed.coreTableWrites, sql).toEqual(["items"]);
+    }
     // What agents are told is no plugin's to write past the memory.
     const memory = fixture("memory-sql", `export default { async apply(ctx) { await ctx.db.run(p, "INSERT INTO plugin_memory_entries (id) VALUES ('x')"); } };`, { inject: ["db"] });
     expect(analyzePackage(memory, parseManifest(JSON.parse(fs.readFileSync(path.join(memory, MANIFEST_FILE), "utf8")))).observed.coreTableWrites).toEqual(["plugin_memory_entries"]);

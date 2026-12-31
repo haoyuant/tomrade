@@ -1,5 +1,6 @@
 import type { Migration, PluginTableSpec, ProjectDb } from "@tomradex/db";
 import { flawOf, inOrder, stored } from "./entry.js";
+import { hashOf } from "./split.js";
 import type { Change, CommitResult, Entry, Loaded, MemoryStore, Problem, Scope, Stored } from "./types.js";
 
 export const NAMESPACE = "memory";
@@ -88,15 +89,16 @@ export function readEntries(db: ProjectDb): { entries: Stored[]; unreadable: Pro
   const entries: Stored[] = [];
   const unreadable: Problem[] = [];
   for (const row of db.prepare("SELECT * FROM plugin_memory_entries").all() as Row[]) {
+    const rev = hashOf(JSON.stringify(row));
     let entry: Entry;
     try {
       entry = toEntry(row);
     } catch {
-      unreadable.push({ at: row.id, kind: row.kind, why: "its fields do not read" });
+      unreadable.push({ at: row.id, kind: row.kind, why: "its fields do not read", rev });
       continue;
     }
     const flaw = flawOf(entry);
-    if (flaw) unreadable.push({ at: row.id, kind: row.kind, why: flaw });
+    if (flaw) unreadable.push({ at: row.id, kind: row.kind, why: flaw, rev });
     else entries.push(stored(entry));
   }
   return { entries: inOrder(entries), unreadable };
@@ -104,11 +106,14 @@ export function readEntries(db: ProjectDb): { entries: Stored[]; unreadable: Pro
 
 export function commitEntries(db: ProjectDb, projectId: string, changes: readonly Change[]): CommitResult {
   return db.transaction(() => {
-    const now = new Map(readEntries(db).entries.map((entry) => [entry.id, entry]));
+    const { entries, unreadable } = readEntries(db);
+    const now = new Map(entries.map((entry) => [entry.id, entry]));
+    const flawed = new Map(unreadable.map(({ at, rev }) => [at, rev]));
     const taken = db.prepare("SELECT 1 FROM plugin_memory_entries WHERE id = ?");
     const stale = changes.flatMap((change) => {
       const id = change.op === "put" ? change.entry.id : change.id;
       const there = now.get(id) ?? null;
+      if (change.op === "remove" && flawed.get(id) === change.expected) return [];
       // One that is there but does not read is nobody's to write over.
       return (there?.rev ?? null) === change.expected && (there || !taken.get(id)) ? [] : [{ id, now: there }];
     });

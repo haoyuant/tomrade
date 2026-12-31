@@ -7,6 +7,7 @@ export interface Piece {
 }
 
 const ITEM = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+export const isItem = (body: string): boolean => ITEM.test(body);
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
 /**

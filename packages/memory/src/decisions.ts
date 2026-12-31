@@ -9,6 +9,8 @@ export const DECISIONS_DIR = "docs/decisions";
 // No separator: the name of a file, and never a way to another folder.
 const NOTE = /^(\d{4})-([^/\\\p{Cc}]+)\.md$/u;
 
+const NUMBER_MAX = 9999;
+
 export type DecisionStatus = "proposed" | "accepted" | "superseded";
 const STATUS: Record<DecisionStatus, Status> = { proposed: "proposed", accepted: "active", superseded: "superseded" };
 
@@ -83,7 +85,13 @@ export const decisionOf = (entry: Entry): Decision => ({
 });
 
 /** Past every note there is: `names` are the folder's files, those that do not read as well. */
-export const nextNumber = (names: Iterable<string>): string => String(Math.max(0, ...[...names].map((name) => Number(NOTE.exec(name)?.[1] ?? 0))) + 1).padStart(4, "0");
+export function nextNumber(names: Iterable<string>): string {
+  const taken = new Set([...names].map((name) => Number(NOTE.exec(name)?.[1] ?? 0)));
+  // One numbered 9999 by hand is not the end of them.
+  const last = [0, ...taken].sort((a, b) => b - a).find((number) => number < NUMBER_MAX && !taken.has(number + 1));
+  if (last === undefined) throw new Error("There is no number left for a decision note");
+  return String(last + 1).padStart(4, "0");
+}
 
 export function newNote(input: DecisionInput, names: Iterable<string>, now: Date): { name: string; text: string } {
   const number = nextNumber(names);

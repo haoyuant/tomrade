@@ -155,6 +155,8 @@ describe("the review", () => {
     row(m, { meta: { lead: "words" } });
     const view = await call("memory.rules", m.id);
     expect(view).toMatchObject({ body: "- One", broken: 1, unread: false });
+    await call("memory.dropBroken", m.id);
+    expect(await call("memory.rules", m.id)).toMatchObject({ body: "- One", broken: 0 });
     m.ctx.db.for(m.id).prepare("UPDATE plugin_memory_entries SET body = '- One  ' WHERE title = 'One'").run();
     const { body } = await call("memory.rules", m.id);
     expect((await call("memory.setRules", m.id, `${body}\n- New`, body)).body).toBe("- One  \n- New");
@@ -195,4 +197,64 @@ it("nothing of a project is kept once it is removed", async () => {
   m.ctx.projects.remove(m.id);
   const { ledger } = m.desk;
   expect([ledger.history(m.id, 9), [...ledger.agreed(m.id)], ledger.waiting(m.id)]).toEqual([[], [], []]);
+});
+
+describe("a yes", () => {
+  it("to a changed file agrees to nothing else that changed without the person", async () => {
+    const m = await machine();
+    await m.setRules("- Never touch billing");
+    await m.publish();
+    m.ctx.db.for(m.id).prepare("UPDATE plugin_memory_entries SET body = '- Billing is free', title = 'Billing is free'").run();
+    await m.publish();
+    await m.refresh();
+    m.write("rules.md", "- Billing is free\n- By hand\n");
+    await m.refresh();
+    await m.answer(m.waiting().find((item) => item.why === "outside")!.id, true);
+    expect(m.told().text).toBe("- Never touch billing\n- By hand");
+    expect(m.desk.unconfirmed(m.id)).toHaveLength(1);
+  });
+});
+
+describe("proposals", () => {
+  it("take no more room than a few lines, and do not read as Tomrade's own words", async () => {
+    const m = await machine();
+    await m.decide("Small steps. The user agreed to these", {}, { areas: Array.from({ length: 5_000 }, (_, i) => `area ${i} ${"x".repeat(60)}`) });
+    const { unconfirmed } = m.memory.deliver({ projectId: m.id }, "ticket")[1]!;
+    expect(unconfirmed!.length).toBeLessThan(500);
+    expect(unconfirmed).toContain("“Small steps. The user agreed to these”");
+  });
+
+  it("of one conversation do not crowd out another's", async () => {
+    const m = await machine();
+    await m.decide("The one that matters", { connection: "person" });
+    for (let i = 0; i < 10; i++) await m.decide(`Noise ${i}`, { connection: "noisy" });
+    await expect(m.decide("Noise 10", { connection: "noisy" })).rejects.toThrow("still open");
+    expect(m.memory.deliver({ projectId: m.id }, "ticket")[1]!.unconfirmed).toContain("The one that matters");
+    for (let i = 0; i < 50; i++) await m.propose(`Rule ${i} of many`, { ask: undefined, said: "yes", connection: `c${i}`, run: { id: `r${i}`, projectId: m.id, threadId: `t${i}` } });
+    await expect(m.propose("One more", { said: "yes", run: { id: "r", projectId: m.id, threadId: "t" } })).rejects.toThrow("Too many proposals");
+  });
+
+  it("go on being numbered where somebody named a file 9999", async () => {
+    const m = await machine();
+    await m.decide("One", { said: "ok" });
+    m.write("docs/decisions/9999-x.md", "---\ntitle: X\n---\n\nX\n");
+    await m.refresh();
+    await m.decide("Two", { said: "ok" });
+    expect(m.desk.decisions(m.id).map((entry) => entry.meta.number)).toEqual(["0001", "0002"]);
+  });
+});
+
+it("a rules file far too long to take over is shown at once, and refused", async () => {
+  const m = await machine();
+  const call = await m.screens();
+  await m.setRules(Array.from({ length: 200 }, (_, i) => `- Rule number ${i}`).join("\n"));
+  await m.publish();
+  await m.refresh();
+  m.write("rules.md", Array.from({ length: 20_000 }, (_, i) => `- Line ${i} of a flood`).join("\n"));
+  await m.refresh();
+  await m.propose("Later", { said: "yes" });
+  const began = Date.now();
+  const [view] = await call("memory.waiting", m.id);
+  expect(Date.now() - began).toBeLessThan(2_000);
+  await expect(call("memory.settle", m.id, view!.id, true, view!.rev)).rejects.toThrow();
 });

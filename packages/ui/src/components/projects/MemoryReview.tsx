@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { commonRun } from "@tomradex/domain";
 import type { WaitingView } from "@tomradex/memory";
 import { Spacer } from "~/components/ui/atoms";
 import { reportAction } from "~/lib/analytics";
@@ -16,17 +18,29 @@ function readable(item: WaitingView, text: string) {
   return body.startsWith(`# ${item.title}\n`) ? body.slice(item.title.length + 3).trim() : body;
 }
 
-/** A list of rules against the one that holds: what comes in, what goes, and the rest as it is. */
+/** Past this many pairs of lines nobody reads the difference, and working it out would hold the window up. */
+const COMPARED_MAX = 1_000_000;
+
+/** A list of rules against the one that holds: what comes in, what goes, each at its place, and the rest as it is. */
 export function RulesChange({ text, now }: { text: string; now: string }) {
   const { t } = useI18n();
   const [next, held] = [text.trim().split("\n"), now.trim().split("\n")];
-  const [has, had] = [new Set(next), new Set(held)];
-  return (
-    <div className="memory-text">
-      {held.filter((line) => !has.has(line)).map((line, at) => <del key={`-${at}`} aria-label={t("memory.lineGone", { line })}>{line}</del>)}
-      {next.map((line, at) => (had.has(line) ? <span key={at}>{line}</span> : <ins key={at} aria-label={t("memory.lineNew", { line })}>{line}</ins>))}
-    </div>
-  );
+  if (next.length * held.length > COMPARED_MAX) return <pre className="memory-text">{text}</pre>;
+  const lines: ReactNode[] = [];
+  let at = 0;
+  const gone = (to: number) => {
+    for (; at < to; at++) if (held[at]) lines.push(<del key={`-${at}`} aria-label={t("memory.lineGone", { line: held[at]! })}>{held[at]}</del>);
+  };
+  const kept = new Map(commonRun(held, next).map(([i, j]) => [j, i]));
+  next.forEach((line, j) => {
+    const i = kept.get(j);
+    if (i === undefined) return lines.push(line ? <ins key={j} aria-label={t("memory.lineNew", { line })}>{line}</ins> : <span key={j} />);
+    gone(i);
+    at = i + 1;
+    lines.push(<span key={j}>{line}</span>);
+  });
+  gone(held.length);
+  return <div className="memory-text">{lines}</div>;
 }
 
 /** What of the project's memory is not in force before the person says so. Nothing is shown when nothing waits. */

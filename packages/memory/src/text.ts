@@ -1,5 +1,5 @@
-/** Written, and drawn as nothing: controls, tags, marks that turn the direction. Left are those that join or shape the letter before them. */
-const UNSEEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\p{Bidi_Control}]|(?![\u200c\u200d\ufe0e\ufe0f])\p{Default_Ignorable_Code_Point}/gu;
+/** Written, and drawn as nothing: controls, tags, blanks, marks that turn the direction. Left is one that joins or shapes the letter before it. */
+const UNSEEN = /(?<=^|[\s\u200c\u200d])[\u200c\u200d\ufe0e\ufe0f]|(?<=[\ufe0e\ufe0f])[\u200c\ufe0e\ufe0f]|[\u2800\ufff9-\ufffb]|[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\p{Bidi_Control}]|(?![\u200c\u200d\ufe0e\ufe0f])\p{Default_Ignorable_Code_Point}/gu;
 
 /** Without what a person would not see and so could not agree to. */
 export const visible = (text: string): string => text.replace(/\r\n?/g, "\n").replace(UNSEEN, "");

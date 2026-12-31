@@ -23,6 +23,11 @@ export const useSettleMemory = (projectId: string) => {
   return useMutation({ mutationFn: ({ id, yes, rev }: { id: string; yes: boolean; rev: string }) => invoke("memory.settle", projectId, id, yes, rev), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
 };
 
+export const useDropBroken = (projectId: string) => {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: () => invoke("memory.dropBroken", projectId), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
+};
+
 /** What agents recorded lately, by the conversation it came from. */
 export const useMemoryRecorded = (projectId: string) => useQuery({ queryKey: keys.memory.recorded(projectId), queryFn: () => invoke("memory.recorded", projectId) });
 

@@ -46,6 +46,8 @@ export interface Problem {
   /** What it says it is, for what that is worth. */
   kind?: string;
   why: string;
+  /** As an entry's: one that has it can be removed, though not read. */
+  rev?: string;
 }
 
 export interface Loaded {

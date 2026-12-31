@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Spacer } from "~/components/ui/atoms";
 import { useI18n } from "~/lib/i18n";
-import { useRules, useSaveRules } from "~/lib/memory";
+import { useConfirm } from "~/lib/confirm";
+import { useDropBroken, useRules, useSaveRules } from "~/lib/memory";
 import { errorSpec, useToast } from "~/lib/toast";
 import { reportAction } from "~/lib/analytics";
 import { MemoryRecorded, MemoryWaiting, RulesChange } from "./MemoryReview";
@@ -12,6 +13,8 @@ export function RulesBlock({ projectId }: { projectId: string }) {
   const toast = useToast();
   const rules = useRules(projectId);
   const save = useSaveRules(projectId);
+  const drop = useDropBroken(projectId);
+  const confirm = useConfirm();
   const saved = rules.data?.body ?? "";
   const max = rules.data?.max ?? 0;
   // `seen` is what the person began to change, whatever comes in while they write.
@@ -42,7 +45,7 @@ export function RulesBlock({ projectId }: { projectId: string }) {
         maxLength={max || undefined}
         placeholder={t("projectRules.placeholder")}
         value={body}
-        onChange={(e) => setDraft({ body: e.target.value, seen: draft?.seen ?? saved })}
+        onChange={(e) => setDraft(e.target.value === (draft?.seen ?? saved) ? null : { body: e.target.value, seen: draft?.seen ?? saved })}
       />
       {moved && (
         <div className="stack-3" role="alert" data-testid="rules-moved">
@@ -71,7 +74,23 @@ export function RulesBlock({ projectId }: { projectId: string }) {
       </div>
       {rules.error && <p className="meta-txt dense" role="alert" data-testid="rules-unread">{errorSpec(rules.error).body}</p>}
       {rules.data?.unread && <p className="meta-txt dense" role="alert">{t("memory.unread")}</p>}
-      {!!rules.data?.broken && <p className="meta-txt dense" role="alert">{t("memory.broken", { n: rules.data.broken })}</p>}
+      {!!rules.data?.broken && (
+        <div className="row memory-actions" role="alert">
+          <p className="meta-txt dense">{t("memory.broken", { n: rules.data.broken })}</p>
+          <Spacer />
+          <button
+            type="button"
+            className="btn btn-ghost"
+            data-testid="drop-broken"
+            disabled={drop.isPending}
+            onClick={async () => {
+              if (await confirm({ body: t("memory.dropBrokenConfirm"), yes: t("common.remove") })) drop.mutate(undefined, { onError: (err) => toast(errorSpec(err)) });
+            }}
+          >
+            {t("common.remove")}
+          </button>
+        </div>
+      )}
       {!!rules.data?.secrets.length && <p className="meta-txt dense" role="alert">{t("memory.secrets", { titles: rules.data.secrets.join("; ") })}</p>}
       {rules.data?.file && <p className="meta-txt dense">{t("projectRules.where", { file: rules.data.file })}</p>}
       <p className="meta-txt dense">{t("projectRules.proposeNote")}</p>

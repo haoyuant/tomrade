@@ -41,6 +41,8 @@ export interface Waiting {
   text: string | null;
   /** For a file, what it was changed from: only the difference is taken over. */
   was: string | null;
+  /** For a file, the id of the entry it was: another may have its name by the time it is answered. */
+  of: string | null;
   /** What is to be written once the person agrees, less what is only known then. */
   entry: Entry | null;
   /** The decision number it replaces. */
@@ -49,8 +51,8 @@ export interface Waiting {
   at: number;
 }
 
-/** Where a changed file was seen: lying in the folder, on one side of a merge, or on one that has not landed yet. */
-export type Side = "file" | "merge" | "landing";
+/** Where a changed file was seen: lying in the folder, on one side of a merge, or on one that has not landed yet; `undoing` is a landing one with words some machine once wrote. */
+export type Side = "file" | "merge" | "landing" | "undoing";
 
 const TABLES = `
 CREATE TABLE IF NOT EXISTS waiting (
@@ -61,6 +63,7 @@ CREATE TABLE IF NOT EXISTS waiting (
   side        TEXT,
   text        TEXT,
   was         TEXT,
+  of_entry    TEXT,
   entry_json  TEXT,
   supersedes  TEXT,
   origin_json TEXT,
@@ -97,11 +100,11 @@ CREATE INDEX IF NOT EXISTS written_project ON written (project_id, seq);
 `;
 const VERSION = 1;
 
-interface WaitingRow { id: string; project_id: string; why: WaitReason; about: string; text: string | null; was: string | null; entry_json: string | null; supersedes: string | null; origin_json: string | null; at: number }
+interface WaitingRow { id: string; project_id: string; why: WaitReason; about: string; text: string | null; was: string | null; of_entry: string | null; entry_json: string | null; supersedes: string | null; origin_json: string | null; at: number }
 interface WrittenRow { seq: number; project_id: string; at: number; label: string; origin_json: string; changes_json: string; undone_at: number | null }
 
 const toWaiting = (r: WaitingRow): Waiting => ({
-  id: r.id, projectId: r.project_id, why: r.why, about: r.about, text: r.text, was: r.was, entry: r.entry_json ? (JSON.parse(r.entry_json) as Entry) : null,
+  id: r.id, projectId: r.project_id, why: r.why, about: r.about, text: r.text, was: r.was, of: r.of_entry, entry: r.entry_json ? (JSON.parse(r.entry_json) as Entry) : null,
   supersedes: r.supersedes, origin: r.origin_json ? (JSON.parse(r.origin_json) as Origin) : null, at: r.at
 });
 const toWritten = (r: WrittenRow): Written => ({
@@ -139,7 +142,7 @@ export class Ledger {
   // ── waiting for the person ─────────────────────────────────────────────────
 
   waiting(projectId: string): Waiting[] {
-    return (this.db.prepare("SELECT * FROM waiting WHERE project_id = ? AND side IS NOT 'landing' ORDER BY at, rowid").all(projectId) as WaitingRow[]).map(toWaiting);
+    return (this.db.prepare("SELECT * FROM waiting WHERE project_id = ? AND (side IS NULL OR side IN ('file', 'merge')) ORDER BY at, rowid").all(projectId) as WaitingRow[]).map(toWaiting);
   }
 
   oneWaiting(projectId: string, id: string): Waiting | null {
@@ -149,9 +152,9 @@ export class Ledger {
 
   /** The same thing waiting already, by its id, goes on waiting as it is, only that it lies in the folder by now. False when nothing changed. */
   wait(item: Waiting, side: Side | null = null): boolean {
-    return this.db.prepare(`INSERT INTO waiting (id, project_id, why, about, side, text, was, entry_json, supersedes, origin_json, run_id, session, at)
-      VALUES (@id, @projectId, @why, @about, @side, @text, @was, @entry, @supersedes, @origin, @runId, @session, @at) ON CONFLICT(id) DO UPDATE SET side = excluded.side WHERE waiting.side = 'merge' AND excluded.side = 'file'`)
-      .run({ id: item.id, projectId: item.projectId, why: item.why, about: item.about, side, text: item.text, was: item.was, entry: item.entry && JSON.stringify(item.entry), supersedes: item.supersedes, origin: item.origin && JSON.stringify(item.origin), runId: item.origin?.runId ?? null, session: item.origin?.session ?? null, at: item.at }).changes > 0;
+    return this.db.prepare(`INSERT INTO waiting (id, project_id, why, about, side, text, was, of_entry, entry_json, supersedes, origin_json, run_id, session, at)
+      VALUES (@id, @projectId, @why, @about, @side, @text, @was, @of, @entry, @supersedes, @origin, @runId, @session, @at) ON CONFLICT(id) DO UPDATE SET side = excluded.side WHERE waiting.side = 'merge' AND excluded.side = 'file'`)
+      .run({ id: item.id, projectId: item.projectId, why: item.why, about: item.about, side, text: item.text, was: item.was, of: item.of, entry: item.entry && JSON.stringify(item.entry), supersedes: item.supersedes, origin: item.origin && JSON.stringify(item.origin), runId: item.origin?.runId ?? null, session: item.origin?.session ?? null, at: item.at }).changes > 0;
   }
 
   settle(projectId: string, id: string): boolean {
@@ -171,6 +174,11 @@ export class Ledger {
   /** How many wait that came by one conversation, or, for null, by none that is known. */
   waitingOf(projectId: string, session: string | null): number {
     return (this.db.prepare("SELECT COUNT(*) AS n FROM waiting WHERE project_id = ? AND why IN ('ask', 'held') AND session IS ?").get(projectId, session) as { n: number }).n;
+  }
+
+  /** How many wait in a project that somebody proposed. */
+  proposals(projectId: string): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM waiting WHERE project_id = ? AND why IN ('ask', 'held')").get(projectId) as { n: number }).n;
   }
 
   /** The project is no longer on this computer. */

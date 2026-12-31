@@ -97,7 +97,7 @@ export interface RulesView {
   max: number;
   /** The file is there and cannot be read. */
   unread: boolean;
-  /** How many rules are kept that do not read. */
+  /** How many rules and decisions are kept that do not read. */
   broken: number;
   /** Rules that look as if they held a key. */
   secrets: string[];
@@ -147,6 +147,8 @@ declare module "@tomradex/ipc" {
     "memory.rules": (projectId: string) => RulesView;
     /** `seen`: the text the editor began from; other rules by now are not written over. */
     "memory.setRules": (projectId: string, body: string, seen: string) => RulesView;
+    /** Removes the rules and decisions that do not read. */
+    "memory.dropBroken": (projectId: string) => void;
     "memory.waiting": (projectId: string) => WaitingView[];
     /** `rev`: of the view the person answered. */
     "memory.settle": (projectId: string, id: string, yes: boolean, rev: string) => void;
@@ -170,7 +172,10 @@ const PROPOSALS_TOLD = 20;
 const desks = new WeakMap<Context, Keeper>();
 
 /** One decision in a line of its own: a title or an area is anybody's to write, and stands among Tomrade's own words. */
-const told = (d: Decision): string => `${d.id} ${clip(oneLine(d.title), 120)}${d.areas.length ? ` [${d.areas.map((area) => clip(oneLine(area), 40)).join(", ")}]` : ""}`;
+const AREAS_TOLD = 8;
+const told = (d: Decision): string => `${d.id} ${clip(oneLine(d.title), 120)}${d.areas.length ? ` [${d.areas.slice(0, AREAS_TOLD).map((area) => clip(oneLine(area), 40)).join(", ")}]` : ""}`;
+/** One nobody agreed to is quoted: its title must not read as Tomrade's own words. */
+const proposal = (d: Decision): string => told({ ...d, title: `“${clip(oneLine(d.title), 118)}”` });
 
 /** What only the person may do with a project's memory: for the app's own screens, and for tests that stand in for them. */
 export function deskOf(ctx: Context): Keeper {
@@ -258,12 +263,11 @@ export class Memory extends Service {
     const { entries, unreadable, unread } = this.keeper.now(projectId);
     const decisions = entries.filter((entry) => entry.kind === "decision").map(decisionOf);
     const having = (status: DecisionStatus) => decisions.filter((d) => d.status === status);
-    const listed = (some: Decision[]) => some.map(told).join("; ");
     const proposed = having("proposed");
-    const unconfirmed = listed(proposed.slice(-PROPOSALS_TOLD));
+    const unconfirmed = proposed.slice(-PROPOSALS_TOLD).map(proposal).join("; ");
     const unclear = unread.some((file) => file !== RULES_FILE) || unreadable.some(({ kind }) => kind === "decision");
     return {
-      kind: "decision", layer: "project", text: listed(having("accepted")), ...(unconfirmed ? { unconfirmed } : {}), stable: true,
+      kind: "decision", layer: "project", text: having("accepted").map(told).join("; "), ...(unconfirmed ? { unconfirmed } : {}), stable: true,
       omitted: Math.max(0, proposed.length - PROPOSALS_TOLD), ...(unclear ? { unread: true as const } : {})
     };
   }
@@ -394,13 +398,13 @@ export class Memory extends Service {
 
   private rulesView(projectId: string): RulesView {
     const dir = this.home.get("storage")?.artifactDirFor(projectId);
-    const { entries, unread, unreadable } = this.keeper.now(projectId);
+    const { entries, unread } = this.keeper.now(projectId);
     return {
       body: this.keeper.rulesAsWritten(projectId),
       file: dir ? `${dir}/${RULES_FILE}` : null,
       max: RULES_MAX_CHARS,
       unread: unread.includes(RULES_FILE),
-      broken: unreadable.filter(({ kind }) => kind === "rule").length,
+      broken: this.keeper.broken(projectId).length,
       secrets: entries.filter((entry) => entry.kind === "rule" && hasSecret(entry.body)).map((entry) => entry.title)
     };
   }
@@ -412,14 +416,14 @@ export class Memory extends Service {
     const view = (item: Omit<WaitingView, "rev">): WaitingView => {
       const said = {
         ...item, title: shown(item.title), areas: item.areas.map(shown), text: item.text === null ? null : shown(item.text), now: item.now === null ? null : shown(item.now),
-        said: item.said === null ? null : shown(item.said), supersedes: item.supersedes && { id: item.supersedes.id, title: item.supersedes.title && shown(item.supersedes.title) }
+        said: item.said === null ? null : shown(item.said), supersedes: item.supersedes && { id: shown(item.supersedes.id), title: item.supersedes.title && shown(item.supersedes.title) }
       };
       return { ...said, rev: hashOf(JSON.stringify([said.why, said.title, said.areas, said.supersedes, said.text, said.now])) };
     };
     const waiting = this.keeper.ledger.waiting(projectId).map((item): WaitingView => {
       const kind: Kind = item.entry?.kind ?? (item.about === RULES_FILE ? "rule" : "decision");
       const file = item.why === "outside" ? item.about : null;
-      const old = file ? this.keeper.entryAt(projectId, file) : item.why === "contested" ? entries.find((entry) => entry.id === item.entry?.id) : undefined;
+      const old = file ? this.keeper.changedBy(projectId, item) : item.why === "contested" ? entries.find((entry) => entry.id === item.entry?.id) : undefined;
       const isRules = file === RULES_FILE;
       return view({
         id: item.id, why: item.why, kind, title: item.entry?.title ?? old?.title ?? item.about, areas: item.entry?.areas ?? [], supersedes: replaced(item.supersedes),
@@ -449,7 +453,7 @@ export class Memory extends Service {
       const { session, by, said } = row.origin;
       if (row.undoneAt !== null || !session) continue;
       const view = views.get(session) ?? { session, by, at: row.at, entries: [] };
-      view.entries.push({ label: row.label, said });
+      view.entries.push({ label: shown(row.label), said: said === null ? null : shown(said) });
       views.set(session, view);
     }
     return [...views.values()];
@@ -462,6 +466,7 @@ export class Memory extends Service {
       await keeper.editRules(projectId, body, PERSON, seen);
       return this.rulesView(projectId);
     }));
+    ctx.ipc.handle("memory.dropBroken", (projectId) => this.inTurn(projectId, () => keeper.dropBroken(projectId)));
     ctx.ipc.handle("memory.waiting", (projectId) => this.waitingViews(projectId));
     ctx.ipc.handle("memory.settle", (projectId, id, yes, rev) => this.inTurn(projectId, () => this.answer(projectId, id, yes, rev)));
     ctx.ipc.handle("memory.recorded", (projectId) => this.recorded(projectId));

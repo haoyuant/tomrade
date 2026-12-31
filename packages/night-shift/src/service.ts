@@ -247,11 +247,24 @@ CREATE TABLE IF NOT EXISTS plugin_nightshift_rules (
   doc_json   TEXT NOT NULL
 );
 `
+  },
+  {
+    version: 3,
+    up: `
+CREATE TABLE IF NOT EXISTS plugin_nightshift_agents (
+  project_id TEXT NOT NULL,
+  thread_id  TEXT NOT NULL,
+  PRIMARY KEY (project_id, thread_id)
+);
+INSERT OR IGNORE INTO plugin_nightshift_agents (project_id, thread_id)
+  SELECT s.project_id, json_extract(t.value, '$.threadId') FROM plugin_nightshift_shifts s, json_each(s.doc_json, '$.tickets') t
+  WHERE json_extract(t.value, '$.threadId') IS NOT NULL;
+`
   }
 ];
 
 /** A shift runs on the machine it was started on: its agents and worktrees are here, and a second machine must not run it again. */
-export const TABLES = { plugin_nightshift_shifts: { project: "project_id", export: false }, plugin_nightshift_rules: { project: "project_id", export: { order: "project_id" } } } as const;
+export const TABLES = { plugin_nightshift_shifts: { project: "project_id", export: false }, plugin_nightshift_rules: { project: "project_id", export: { order: "project_id" } }, plugin_nightshift_agents: { project: "project_id", export: false } } as const;
 
 export const NightShiftConfig = z.preprocess(
   (value) => value ?? {},
@@ -422,6 +435,9 @@ export class NightShifts extends Service {
 
   private save(shift: NightShift): void {
     this.home.db.for(shift.projectId).prepare("INSERT INTO plugin_nightshift_shifts (id, project_id, status, doc_json, started_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, doc_json = excluded.doc_json").run(shift.id, shift.projectId, shift.status, JSON.stringify(shift), shift.startedAt);
+    // Kept past the run: its agents are not over with it.
+    const agent = this.home.db.for(shift.projectId).prepare("INSERT OR IGNORE INTO plugin_nightshift_agents (project_id, thread_id) VALUES (?, ?)");
+    for (const { threadId } of shift.tickets) if (threadId) agent.run(shift.projectId, threadId);
     this.home.emit("nightShift/changed", shift.projectId);
   }
 
@@ -810,13 +826,22 @@ export class NightShifts extends Service {
     return !!inv.run && this.home.agent.store.unpairedAsked(inv.run.projectId, inv.run.id);
   }
 
-  /** Whether a call comes from work this run set going, where nobody need be there to have said what it says they did. */
+  /**
+   * Whether a call comes from work an auto run set going, where nobody need be there to have said what it says they did.
+   * Told by the conversation and not by the ticket it holds now, which its agent can close or change, and also after
+   * the run: a pane it opened goes on.
+   */
   private unattended(projectId: string, call: Origin): boolean {
-    if (!this.going.has(projectId)) return false;
     if (call.run && this.home.agent.store.personSpokeIn(call.run.projectId, call.run.id)) return false;
-    const caller = this.home.codeLink.callerOf(projectId, call, null);
-    // Nothing tells who calls: it may be one of the run's own.
-    return !caller || !!this.running(projectId)?.tickets.some((ticket) => caller.working.includes(ticket.itemId));
+    const { sessions, threads, named } = this.home.codeLink.conversationOf(projectId, call);
+    if (threads.length) {
+      const started = this.home.db.for(projectId).prepare("SELECT 1 FROM plugin_nightshift_agents WHERE project_id = ? AND thread_id = ?");
+      if (threads.some((id) => started.get(projectId, id))) return true;
+    }
+    if (!this.going.has(projectId)) return false;
+    const working = this.home.codeLink.callerOf(projectId, call, null)?.working ?? [];
+    // Nothing but its own word tells who calls: it may be one of the run's own, over another connection.
+    return !named || !!this.running(projectId)?.tickets.some((ticket) => working.includes(ticket.itemId) || (!!ticket.sessionId && sessions.includes(ticket.sessionId)));
   }
 
   /** Whether a shift going anywhere wants the computer kept awake. */
@@ -1830,7 +1855,7 @@ export class NightShifts extends Service {
       return down?.state === "limited" ? patch(down) : failTicket(patch({}), ticket.itemId, { kind: "gate", text });
     };
     // With nobody there to ask, work does not begin without the rules it is to go by.
-    if (this.home.memory.deliver({ projectId: shift.projectId }, "ticket").some((section) => section.unread)) return refused(NIGHT_SHIFT_WORDS(this.locale())("rulesUnread"));
+    if (this.home.memory.deliver({ projectId: shift.projectId }, "ticket").some((section) => section.kind === "rule" && section.unread)) return refused(NIGHT_SHIFT_WORDS(this.locale())("rulesUnread"));
     try {
       const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, ...(ticket.switches?.length ? { remember: false as const } : {}), late: (late) => this.cameLate(shift, ticket, late) });
       if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, sessionId: result.threadId ? undefined : result.sessionId, branch: result.branch || ticket.branch, ...fields });

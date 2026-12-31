@@ -2067,6 +2067,15 @@ export class CodeLink extends Service implements CodeLinkReader {
     return { working: open(rows.flatMap((s) => s.itemIds)), started: [...known, ...rows].some((s) => s.threadId !== null), asked: !!announced, outside: this.readOutside(projectId, call, announced ? [announced] : []) };
   }
 
+  /** The conversation behind a call, its rows and threads over or not. `named`: Tomrade or its agent's hooks know it, and not only its own claim. */
+  conversationOf(projectId: string, call: Origin): { sessions: string[]; threads: string[]; named: boolean } {
+    if (call.run) return { sessions: [], threads: [call.run.threadId], named: true };
+    const bound = this.boundSession();
+    const known = [...(bound ? [bound] : []), ...(call.connection ? this.connections.connectedSessions(projectId, call.connection) : [])];
+    const rows = [...known, ...known.flatMap((s) => this.connections.conversationOf(s))];
+    return { sessions: [...new Set(rows.map((s) => s.id))], threads: [...new Set(rows.flatMap((s) => this.threadsOf(s).map((t) => t.threadId)))], named: rows.some((s) => s.threadId !== null || s.externalId !== null) };
+  }
+
   /** The session whose own token a call came in on, over or not. */
   private boundSession(): SessionView | null {
     const token = sessionContext.getStore() ?? endedContext.getStore();
