@@ -2217,10 +2217,28 @@ importers:
       '@tomradex/domain':
         specifier: workspace:*
         version: link:../domain
+      '@tomradex/hub':
+        specifier: workspace:*
+        version: link:../hub
+      '@tomradex/ipc':
+        specifier: workspace:*
+        version: link:../ipc
+      '@tomradex/oplog':
+        specifier: workspace:*
+        version: link:../oplog
+      '@tomradex/storage':
+        specifier: workspace:*
+        version: link:../storage
       cordis:
         specifier: 4.0.0-rc.8
         version: 4.0.0-rc.8(patch_hash=5de844fb499195456c966ac309be13a126ee4d9c63ddc1d5e5f234e55b600b2d)
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
     devDependencies:
+      '@tomradex/storage-git':
+        specifier: workspace:*
+        version: link:../storage-git
       '@tomradex/testkit':
         specifier: workspace:*
         version: link:../testkit

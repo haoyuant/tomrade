@@ -80,9 +80,11 @@ export const decisionOf = (entry: Entry): Decision => ({
   date: String(entry.meta.date ?? "")
 });
 
-/** The next note, numbered past every one there is: `names` are the folder's files, those that do not read as well. */
+/** Past every note there is: `names` are the folder's files, those that do not read as well. */
+export const nextNumber = (names: Iterable<string>): string => String(Math.max(0, ...[...names].map((name) => Number(NOTE.exec(name)?.[1] ?? 0))) + 1).padStart(4, "0");
+
 export function newNote(input: DecisionInput, names: Iterable<string>, now: Date): { name: string; text: string } {
-  const number = String(Math.max(0, ...[...names].map((name) => Number(NOTE.exec(name)?.[1] ?? 0))) + 1).padStart(4, "0");
+  const number = nextNumber(names);
   const areas = (input.areas ?? []).map((area) => area.trim()).filter(Boolean);
   const text = [
     "---",

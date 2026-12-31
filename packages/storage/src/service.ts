@@ -706,9 +706,22 @@ export class Storage extends Service implements StorageReader {
     }, `storage.writesCopies(${writer.id})`);
   }
 
-  /** A plugin wrote rows that travel with the project: nothing else tells, as only core writes are in the log. */
-  wrote(projectId: string): void {
+  /**
+   * A plugin wrote rows that travel with the project: nothing else tells, as only core writes are in the log. Its files
+   * are there when this settles; they are committed with the rows, on the usual schedule.
+   */
+  async wrote(projectId: string): Promise<void> {
     this.schedule(projectId);
+    await this.inTurn(projectId, async () => {
+      const dir = this.entry(projectId)?.dir;
+      if (dir && this.copyWriters.size && hasArtifact(dir) && this.reads(projectId, dir)) this.putCopiesIn(projectId, dir, this.copiesToWrite(projectId, dir));
+    });
+  }
+
+  private putCopiesIn(projectId: string, dir: string, copies: ReadonlyMap<string, string | null>): void {
+    if (!copies.size) return;
+    this.quiet(projectId);
+    for (const { rel, error } of putCopies(path.join(dir, ARTIFACT_DIR), copies)) this.home.logger.warn(`storage: ${projectId}: ${rel} not written — ${errorMessage(error)}`);
   }
 
   get(providerId: string): StorageProvider {
@@ -1685,7 +1698,7 @@ export class Storage extends Service implements StorageReader {
       } else {
         refreshSupportFiles(dir, { mcpUrl: this.mcpUrl(projectId) });
       }
-      for (const { rel, error } of putCopies(dir, copies)) this.home.logger.warn(`storage: ${projectId}: ${rel} not written — ${errorMessage(error)}`);
+      this.putCopiesIn(projectId, dir, copies);
       restoreLf(dir);
       // What was just written needs no reading back to tell the folder's digest.
       if (writing) this.folderSeen.set(dir, { stamp: artifactStamp(dir), digest });
@@ -2223,7 +2236,7 @@ export class Storage extends Service implements StorageReader {
   private async refreshInTurn(projectId: string): Promise<void> {
     await this.takeNews(projectId);
     const dir = this.entry(projectId)?.dir;
-    if (dir && this.copyWriters.size && hasArtifact(dir) && !this.linkProblem(dir) && this.reads(projectId, dir)) this.eachWriter(projectId, (writer) => writer.look(projectId, findCopies(dir, writer)));
+    if (dir && this.copyWriters.size && hasArtifact(dir) && !this.linkProblem(dir) && this.reads(projectId, dir)) this.eachWriter(projectId, (writer) => writer.look(projectId, findCopies(path.join(dir, ARTIFACT_DIR), writer)));
   }
 
   /** One plugin that fails keeps neither the others nor the project from being read and written. */
@@ -2240,7 +2253,7 @@ export class Storage extends Service implements StorageReader {
   /** What the plugins want changed among their files, asked before the export: they may write rows of it. */
   private copiesToWrite(projectId: string, dir: string): Map<string, string | null> {
     const changes = new Map<string, string | null>();
-    if (!this.linkProblem(dir)) this.eachWriter(projectId, (writer) => writer.write(projectId, findCopies(dir, writer)).forEach((text, rel) => writer.owns(rel) && changes.set(rel, text)));
+    if (!this.linkProblem(dir)) this.eachWriter(projectId, (writer) => writer.write(projectId, findCopies(path.join(dir, ARTIFACT_DIR), writer)).forEach((text, rel) => writer.owns(rel) && changes.set(rel, text)));
     return changes;
   }
 

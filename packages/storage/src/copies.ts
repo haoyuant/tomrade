@@ -40,11 +40,13 @@ export const belowArtifact = (rel: string): string => `${ARTIFACT_DIR}/${rel}`;
 
 const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-export function findCopies(dir: string, writer: Pick<CopyWriter, "under" | "owns">): FoundCopies {
+/** `artifactDir` is the project's `.tomrade`; a link that leads out of the project is not followed. */
+export function findCopies(artifactDir: string, writer: Pick<CopyWriter, "under" | "owns">): FoundCopies {
+  const dir = path.dirname(artifactDir);
   const files = new Map<string, string>();
   const unread: string[] = [];
   const read = (rel: string) => {
-    const at = path.join(dir, ARTIFACT_DIR, rel);
+    const at = path.join(artifactDir, rel);
     try {
       refuseLinksOut(dir, at);
       const text = strict.decode(fs.readFileSync(at));
@@ -55,7 +57,7 @@ export function findCopies(dir: string, writer: Pick<CopyWriter, "under" | "owns
     }
   };
   for (const rel of writer.under) {
-    const at = path.join(dir, ARTIFACT_DIR, rel);
+    const at = path.join(artifactDir, rel);
     try {
       if (!fs.statSync(at).isDirectory()) {
         if (writer.owns(rel)) read(rel);
@@ -72,10 +74,11 @@ export function findCopies(dir: string, writer: Pick<CopyWriter, "under" | "owns
 }
 
 /** Puts them in the folder; a link inside the project is followed, as the person made it. Gives those that could not be. */
-export function putCopies(dir: string, changes: ReadonlyMap<string, string | null>): { rel: string; error: unknown }[] {
+export function putCopies(artifactDir: string, changes: ReadonlyMap<string, string | null>): { rel: string; error: unknown }[] {
+  const dir = path.dirname(artifactDir);
   const failed: { rel: string; error: unknown }[] = [];
   for (const [rel, text] of changes) {
-    const at = path.join(dir, ARTIFACT_DIR, rel);
+    const at = path.join(artifactDir, rel);
     try {
       refuseLinksOut(dir, at);
       if (text === null) fs.rmSync(at, { force: true });

@@ -1,6 +1,6 @@
 import type { Migration, PluginTableSpec, ProjectDb } from "@tomradex/db";
 import { flawOf, inOrder, stored } from "./entry.js";
-import type { Change, CommitResult, Entry, MemoryStore, Problem, Scope, Stored } from "./types.js";
+import type { Change, CommitResult, Entry, Loaded, MemoryStore, Problem, Scope, Stored } from "./types.js";
 
 export const NAMESPACE = "memory";
 
@@ -41,7 +41,10 @@ CREATE TABLE IF NOT EXISTS plugin_memory_marks (
  * before there was this table, so no machine takes it in twice.
  */
 export const TABLES = {
-  plugin_memory_entries: { project: "project_id", export: { order: "id", always: true } },
+  plugin_memory_entries: {
+    project: "project_id",
+    export: { order: "id", always: true, latest: { clock: "updated_at", together: ["kind", "title", "body", "status", "areas_json", "confirmed"] } }
+  },
   plugin_memory_copies: { project: "project_id", export: { order: "id", always: true, appendOnly: true } },
   plugin_memory_marks: { project: "project_id", export: { order: "id", always: true, appendOnly: true } }
 } as const satisfies Record<string, PluginTableSpec>;
@@ -57,6 +60,16 @@ interface Row {
   confirmed: string | null;
   meta_json: string;
   updated_at: number;
+}
+
+/** A row as another machine or a merge has it; null where it is none. */
+export function entryOf(row: Record<string, unknown>): Entry | null {
+  try {
+    const entry = toEntry(row as unknown as Row);
+    return flawOf(entry) ? null : entry;
+  } catch {
+    return null;
+  }
 }
 
 const toEntry = (r: Row): Entry => ({
@@ -113,6 +126,21 @@ export function commitEntries(db: ProjectDb, projectId: string, changes: readonl
   });
 }
 
+/** What was taken in from the files that held it before there were entries. */
+export const TAKEN = ["rules", "decisions"] as const;
+export type Taken = (typeof TAKEN)[number];
+
+const column = (db: ProjectDb, table: "copies" | "marks") => db.prepare(`SELECT id FROM plugin_memory_${table}`).all().map((row) => (row as { id: string }).id);
+const add = (db: ProjectDb, table: "copies" | "marks", projectId: string, ids: readonly string[]) => {
+  const insert = db.prepare(`INSERT OR IGNORE INTO plugin_memory_${table} (id, project_id) VALUES (?, ?)`);
+  for (const id of ids) insert.run(id, projectId);
+};
+
+export const takenOf = (db: ProjectDb): Set<string> => new Set(column(db, "marks"));
+export const markTaken = (db: ProjectDb, projectId: string, taken: readonly Taken[]): void => add(db, "marks", projectId, taken);
+export const copiesOf = (db: ProjectDb): string[] => column(db, "copies");
+export const knowCopies = (db: ProjectDb, projectId: string, hashes: readonly string[]): void => add(db, "copies", projectId, hashes);
+
 /** The store Tomrade comes with: a project's entries are rows of the project, and travel, merge and go with it. */
 export class TableStore implements MemoryStore {
   readonly info = { id: "memory-tables", title: "Tomrade", layers: ["project"], remote: false } as const;
@@ -125,12 +153,20 @@ export class TableStore implements MemoryStore {
     return scope.projectId;
   }
 
-  async load(scope: Scope): Promise<{ entries: Stored[]; unreadable: Problem[] }> {
+  peek(scope: Scope): Loaded {
     return readEntries(this.dbOf(this.project(scope)));
   }
 
+  async load(scope: Scope): Promise<Loaded> {
+    return this.peek(scope);
+  }
+
   async commit(scope: Scope, changes: readonly Change[]): Promise<CommitResult> {
-    const projectId = this.project(scope);
+    return this.put(this.project(scope), changes);
+  }
+
+  /** `commit`, within the transaction the caller has open. */
+  put(projectId: string, changes: readonly Change[]): CommitResult {
     const result = commitEntries(this.dbOf(projectId), projectId, changes);
     if (result.ok && changes.length) this.changed(projectId);
     return result;

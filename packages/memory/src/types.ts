@@ -46,6 +46,11 @@ export interface Problem {
   why: string;
 }
 
+export interface Loaded {
+  entries: Stored[];
+  unreadable: Problem[];
+}
+
 /** `expected` is the `rev` the change was made on; null for an entry that is new. */
 export type Change = { op: "put"; entry: Entry; expected: string | null } | { op: "remove"; id: string; expected: string };
 
@@ -65,7 +70,9 @@ export interface MemoryStore {
     /** What is kept leaves this computer by this store's own doing. */
     remote: boolean;
   };
-  load(scope: Scope, signal?: AbortSignal): Promise<{ entries: Stored[]; unreadable: Problem[] }>;
+  load(scope: Scope, signal?: AbortSignal): Promise<Loaded>;
+  /** What `load` would give, for a store that need not wait for it. */
+  peek?(scope: Scope): Loaded;
   commit(scope: Scope, changes: readonly Change[], signal?: AbortSignal): Promise<CommitResult>;
   /** Tells of changes others made; its own commits may be told as well. */
   watch(scope: Scope, changed: () => void): () => void;

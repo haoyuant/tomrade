@@ -9,7 +9,8 @@ const TITLE_MAX = 120;
 /** The text a person edits: rules are kept without the white space around them. */
 export const tidy = (text: string): string => text.replace(/\r\n/g, "\n").trim();
 
-const titleOf = (body: string): string => {
+/** The words of a rule's first line, without what marks it. */
+export const titleOf = (body: string): string => {
   const line = body.split("\n").find((l) => l.trim()) ?? "";
   const said = line.replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s+/, "").replace(/^#+\s+/, "").trim();
   return said.length > TITLE_MAX ? `${said.slice(0, TITLE_MAX - 1)}…` : said;
@@ -58,8 +59,7 @@ export function rulesEdited(there: readonly Stored[], text: string, newId: () =>
     if (old.body === piece.body && old.order === order && leadOf(old) === lead) return;
     const { rev, ...entry } = old;
     const changed: Entry = { ...entry, ...said(piece), order, meta: { ...entry.meta, lead }, updatedAt: now };
-    if (old.body !== piece.body) changed.confirmed = contentHash(changed);
-    changes.push({ op: "put", entry: changed, expected: rev });
+    changes.push({ op: "put", entry: { ...changed, confirmed: contentHash(changed) }, expected: rev });
   });
   return changes;
 }
