@@ -86,8 +86,16 @@ async function project(backend: string | null) {
       expect((await bag.storage.statusFor(id)).state).toBe("synced");
     }
   };
+  /** The remote takes nothing while this runs. */
+  const refused = async (run: () => Promise<unknown>) => {
+    const hook = path.join(remote, "hooks", "pre-receive");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await run().catch(() => undefined);
+    fs.rmSync(hook);
+  };
   const pushed = () => git(["ls-tree", "-r", "--name-only", "main"], remote).split("\n").includes(BINDING);
-  return { a, id, remote, join, set, clear, rows, edit, early, agreed, pushed };
+  return { a, id, remote, join, set, clear, rows, edit, early, refused, agreed, pushed };
 }
 
 describe("a table that always travels", { timeout: spawnBudget(60_000) }, () => {
@@ -135,7 +143,7 @@ describe("a table that always travels", { timeout: spawnBudget(60_000) }, () => 
   });
 
   it("stays removed over two commits without it, the merge with the first of which was refused", async () => {
-    const { a, id, remote, join, clear, edit, early, agreed } = await project("github");
+    const { a, id, join, clear, edit, early, refused, agreed } = await project("github");
     const b = await join("known-b");
     early();
     const without = await join("known-w");
@@ -143,11 +151,7 @@ describe("a table that always travels", { timeout: spawnBudget(60_000) }, () => 
     await without.storage.publish(id);
     clear(a);
     edit(a, "Edited");
-    const hook = path.join(remote, "hooks", "pre-receive");
-    fs.mkdirSync(path.dirname(hook), { recursive: true });
-    fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    await a.storage.sync(id).catch(() => undefined);
-    fs.rmSync(hook);
+    await refused(() => a.storage.sync(id));
     edit(without, "Two");
     await without.storage.publish(id);
     await agreed([], a, b, without);
@@ -163,6 +167,72 @@ describe("a table that always travels", { timeout: spawnBudget(60_000) }, () => 
     edit(without, "Edited without it");
     await without.storage.publish(id);
     await agreed([], a, b, without);
+  });
+
+  it("stays removed over a rebuild before the removal was sent, and a commit without it after", async () => {
+    const { a, id, join, clear, edit, early, refused, agreed } = await project("github");
+    const b = await join("known-b");
+    early();
+    const without = await join("known-w");
+    await a.storage.sync(id);
+    await without.storage.sync(id);
+    clear(a);
+    edit(a, "Edited");
+    await refused(() => a.storage.publish(id));
+    await refused(() => a.storage.rebuild(id));
+    early();
+    await agreed([], a, b, without);
+  });
+
+  it.each([
+    ["an edit is written out meanwhile", false],
+    ["a commit without it is taken in meanwhile", true]
+  ])("stays removed where its plugin is switched off right after, and %s", async (_, foreign) => {
+    const { a, id, join, clear, edit, early, agreed } = await project("github");
+    const b = await join("known-b");
+    if (foreign) early();
+    clear(a);
+    await a.off();
+    edit(a, "Edited with the plugin off");
+    await a.storage.sync(id);
+    await a.on();
+    await agreed([], a, b);
+  });
+
+  it("goes back to unknown where it was set and taken back before the others had it", async () => {
+    const { a, id, join, set, clear, edit, early, refused, agreed } = await project("github");
+    early();
+    const without = await join("known-w");
+    set(without, "own");
+    await refused(() => without.storage.publish(id));
+    clear(without);
+    edit(without, "Edited");
+    await without.storage.publish(id);
+    await agreed(["github"], a, without);
+  });
+
+  it("is noted as removed by an earlier Tomrade that opened the same cache", async () => {
+    const { a, id, clear } = await project("github");
+    const triggers = a.dbFor(id).prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'tomrade_%'").get();
+    expect(triggers).toEqual({ n: 2 });
+    // In the file, so whoever deletes it sets them off; and they follow the table, not one that was renamed away.
+    a.dbFor(id).exec("ALTER TABLE plugin_files_remotes RENAME TO plugin_files_old; CREATE TABLE plugin_files_remotes AS SELECT * FROM plugin_files_old");
+    (a.storage as unknown as { watchKnown(projectId: string): void }).watchKnown(id);
+    a.dbFor(id).exec("DELETE FROM plugin_files_old");
+    expect(a.dbFor(id).prepare("SELECT state FROM tomrade_known WHERE key = ?").get(KEY)).toEqual({ state: "rows" });
+    clear(a);
+    expect(a.dbFor(id).prepare("SELECT state FROM tomrade_known WHERE key = ?").get(KEY)).toEqual({ state: "removed" });
+  });
+
+  it("does not fail a publish whose project is removed meanwhile", async () => {
+    const { a, id, edit } = await project("github");
+    const noted = a.storage as unknown as { pushDedicated(...args: unknown[]): Promise<boolean> };
+    noted.pushDedicated = async () => {
+      a.ctx.db.close(id);
+      return true;
+    };
+    edit(a, "Edited");
+    await expect(a.storage.publish(id)).resolves.toBeDefined();
   });
 
   it("may be set again elsewhere once its removal has arrived there", async () => {

@@ -1347,13 +1347,14 @@ export class Storage extends Service implements StorageReader {
     // Read only for a table not noted yet.
     let published: ProjectState | null | undefined;
     // What a cache from before there were notes tells of them: this is what it last had in common with the others.
-    watchKnown(db, this.alwaysTravel(), (key) => {
+    watchKnown(db, this.alwaysTravel(), (key, fresh) => {
       if (!entry || entry.withheld.includes(key)) return "unknown";
       const last = (published ??= this.loadPublished(projectId)) && rowsOf(published, key);
       if (!last) return "unknown";
       if (!last.length) return "empty";
       const here = hasRows(db, key);
-      return here ? "rows" : here === false && !entry.unimported.includes(key.split("/")[0]!) ? "removed" : "unknown";
+      // A table that a plugin only has by now was never emptied here.
+      return here ? "rows" : fresh && here === false && !entry.unimported.includes(key.split("/")[0]!) ? "removed" : "unknown";
     });
   }
 
@@ -1364,6 +1365,25 @@ export class Storage extends Service implements StorageReader {
     for (const key of this.alwaysTravel()) {
       const ns = key.split("/")[0]!;
       if (!only || only.includes(ns)) noteKnown(db, key, knownAfter(was.get(key), rowsOf(state, key), !!hasRows(db, key), loaded.has(ns)));
+    }
+  }
+
+  /** Notes what the others can have by now of the tables that always travel. */
+  private noteDelivered(projectId: string, sent: ProjectState): void {
+    const pool = this.ctx.db as Db;
+    if (!pool.has(projectId)) return; // removed meanwhile
+    const db = pool.for(projectId);
+    const known = knownOf(db);
+    const loaded = new Set(pool.registrations("project").map((r) => r.namespace));
+    for (const key of this.alwaysTravel()) {
+      const rows = rowsOf(sent, key);
+      const was = known.get(key) ?? "unknown";
+      // From now on, whoever sends a snapshot without the table has seen the removal.
+      if (rows?.length === 0 && was === "removed") noteKnown(db, key, "empty");
+      // With the plugin off they are what the folder had, not this cache's.
+      if (!rows?.length || !loaded.has(key.split("/")[0]!)) continue;
+      if (hasRows(db, key)) noteKnown(db, key, "rows");
+      else if (was === "unknown") noteKnown(db, key, "removed"); // while they were on their way
     }
   }
 
@@ -1666,7 +1686,6 @@ export class Storage extends Service implements StorageReader {
         writeArtifact(dir, state, { mcpUrl: this.mcpUrl(projectId), files });
         compactLog(dir, this.hub.deviceId, (state.manifest.logWindowDays ?? DEFAULT_LOG_WINDOW_DAYS) * DAY, now);
         this.savePublished(projectId, state, files);
-        for (const key of this.alwaysTravel()) if (rowsOf(state, key)?.length) noteKnown(this.db(projectId), key, "rows");
         // Written out, a table is known here, and to be emptied like any other.
         this.hub.catalog.patchProject(projectId, { lastPublishedDigest: digest, lastSyncAt: now, withheld: this.stillWithheld(entry, state) });
       } else {
@@ -1691,8 +1710,7 @@ export class Storage extends Service implements StorageReader {
       this.gitFailed.delete(projectId);
       if (delivered) {
         this.markSynced(projectId, upTo);
-        // From now on, whoever sends a snapshot without the table has seen the removal.
-        for (const [key, known] of knownOf(this.db(projectId))) if (known === "removed" && rowsOf(state, key)?.length === 0) noteKnown(this.db(projectId), key, "empty");
+        this.noteDelivered(projectId, state);
       }
     } finally {
       this.publishing.delete(projectId);
@@ -2971,6 +2989,8 @@ export class Storage extends Service implements StorageReader {
           }
         }
         this.noteTaken(projectId, known, state);
+        // An empty table in the folder may be this machine's own word, not sent yet.
+        for (const [key, was] of known) if (was === "removed" && rowsOf(state, key)?.length === 0 && !hasRows(db, key)) noteKnown(db, key, was);
         // Every machine's log, this one's included: history comes back without snapshots, as evidence.
         for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
         this.savePublished(projectId, state);

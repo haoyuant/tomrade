@@ -3,7 +3,7 @@ import type { ProjectState } from "./state.js";
 
 /**
  * What this machine knows of a plugin's table that always travels (`<namespace>/<table>`), noted in the cache beside its rows:
- * - `rows`: it has rows others have seen;
+ * - `rows`: it has rows, and others have had some of them;
  * - `removed`: the last of those was taken away here, and that has yet to reach the others;
  * - `empty`: a snapshot said that it has none;
  * - `unknown`: none of these. A table that is empty then says nothing: a snapshot may have come without it, or its plugin was off.
@@ -36,17 +36,31 @@ export function noteKnown(db: ProjectDb, key: string, state: Known): void {
   db.prepare("INSERT INTO tomrade_known (key, state) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state WHERE state <> excluded.state").run(key, state);
 }
 
-/** Notes from here on when the last row of one of these tables goes, by whatever SQL. `first` says what is known of one not noted yet. */
-export function watchKnown(db: ProjectDb, keys: string[], first: (key: string) => Known): void {
-  db.exec("CREATE TABLE IF NOT EXISTS tomrade_known (key TEXT PRIMARY KEY, state TEXT NOT NULL)");
+/**
+ * Notes from here on when the last row of one of these tables goes, by whatever SQL. The triggers stay in the file: an
+ * earlier Tomrade that opens it in between notes a removal too. `first` says what is known of a table not noted yet, and
+ * whether nothing was noted in this cache before.
+ */
+export function watchKnown(db: ProjectDb, keys: string[], first: (key: string, fresh: boolean) => Known): void {
+  const master = db.prepare("SELECT sql FROM sqlite_master WHERE type = ? AND name = ?");
+  const fresh = !master.get("table", "tomrade_known");
+  if (fresh) db.exec("CREATE TABLE tomrade_known (key TEXT PRIMARY KEY, state TEXT NOT NULL)");
   const noted = knownOf(db);
   for (const key of keys) {
-    if (!noted.has(key)) noteKnown(db, key, first(key));
+    if (!noted.has(key)) noteKnown(db, key, first(key, fresh));
     if (hasRows(db, key) === null) continue;
-    const [name, table] = [key.replaceAll('"', '""'), quoted(key)];
+    const table = quoted(key);
     const now = (state: Known, was: Known) => `BEGIN UPDATE tomrade_known SET state = '${state}' WHERE key = '${key.replaceAll("'", "''")}' AND state = '${was}'; END`;
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS "tomrade_emptied_${name}" AFTER DELETE ON main.${table} WHEN NOT EXISTS (SELECT 1 FROM ${table}) ${now("removed", "rows")}`);
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS "tomrade_filled_${name}" AFTER INSERT ON main.${table} ${now("rows", "removed")}`);
+    const triggers = { emptied: `AFTER DELETE ON ${table} WHEN NOT EXISTS (SELECT 1 FROM ${table}) ${now("removed", "rows")}`, filled: `AFTER INSERT ON ${table} ${now("rows", "removed")}` };
+    for (const [kind, body] of Object.entries(triggers)) {
+      const name = `tomrade_${kind}_${key}`;
+      const made = `CREATE TRIGGER "${name.replaceAll('"', '""')}" ${body}`;
+      const there = master.get("trigger", name) as { sql: string } | undefined;
+      // One that went along with a table renamed away watches the wrong one.
+      if (there?.sql === made) continue;
+      if (there) db.exec(`DROP TRIGGER "${name.replaceAll('"', '""')}"`);
+      db.exec(made);
+    }
   }
 }
 
@@ -55,5 +69,5 @@ export function knownAfter(was: Known | undefined, theirs: unknown[] | undefined
   if (theirs && !theirs.length) return "empty";
   if (here) return theirs || was === "rows" || was === "removed" ? "rows" : "unknown";
   // Not in the snapshot, or its rows went here before; with the plugin off, rows that came lie elsewhere.
-  return was === "removed" && loaded ? "removed" : "unknown";
+  return was === "removed" && (loaded || !theirs) ? "removed" : "unknown";
 }
