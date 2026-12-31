@@ -129,6 +129,9 @@ async function machine(codeLinkConfig: Record<string, unknown> = {}) {
   return { ...bag, codeLink: bag.ctx.codeLink, repo: row, checkout: repo.checkout, remote: repo.remote };
 }
 
+/** A scan that began now: `scan` alone hands back one already under way, which may be past what the test has just changed. */
+const scanAfresh = (codeLink: CodeLink, projectId: string) => codeLink["rescan"](projectId);
+
 describe("connecting a repository", () => {
   it("writes a plugin agent's own file when its engine registers a connector", () => {
     const dir = path.join(root, `plugin-${n++}`);
@@ -341,7 +344,7 @@ describe("connecting a repository", () => {
     const nested = path.join(around.checkout, "app");
     fs.renameSync(checkout, nested);
     await ctx.repos.setCheckout(repo.remote, nested);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     fs.rmSync(path.join(nested, ".git"), { recursive: true });
     const exclude = path.join(around.checkout, ".git", "info", "exclude");
     const state = () => [git(["for-each-ref"], around.checkout), git(["for-each-ref"], around.remote), fs.existsSync(exclude) && fs.readFileSync(exclude, "utf8"), fs.readdirSync(nested).sort()];
@@ -351,7 +354,7 @@ describe("connecting a repository", () => {
     await codeLink.autoConnectRepo(project.id, repo.id);
     expect(state()).toEqual(was);
     const migrated = vi.spyOn(ctx.github, "migrateHelper");
-    expect((await codeLink.scan(project.id)).skipped).toEqual([{ repoId: repo.id, reason: expect.stringContaining(nested) }]);
+    expect((await scanAfresh(codeLink, project.id)).skipped).toEqual([{ repoId: repo.id, reason: expect.stringContaining(nested) }]);
     expect(migrated).not.toHaveBeenCalled();
   });
 
@@ -3095,7 +3098,7 @@ describe("outside clients, told apart by their connection", () => {
     git(["push", "-q", "origin", branch], checkout);
     git(["checkout", "-q", "main"], checkout);
     await ctx.tools.execute("link_code", { prUrl: "https://github.com/acme/app/pull/41", scopeChecked: true }, a);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     const asked: string[] = [];
     codeLink.pulls = async (repo, number) => {
       asked.push(`${repo}#${number}`);
@@ -3154,7 +3157,7 @@ describe("outside clients, told apart by their connection", () => {
 
     // Once the person merges, the session left behind is over; the ticket is done as usual.
     await ctx.tools.execute("link_code", { key: first.key, prUrl: "https://github.com/acme/app/pull/31", prState: "merged" }, { by: "human", projectId: project.id });
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(codeLink.store.session(project.id, tracking.sessionId)?.state).toBe("ended");
     expect(codeLink.store.session(project.id, claimed.tracking.sessionId)?.state).toBe("running");
   });
@@ -3189,25 +3192,25 @@ describe("outside clients, told apart by their connection", () => {
     git(["checkout", "-q", "-b", branch, "main"], checkout);
     fs.writeFileSync(path.join(checkout, "half.ts"), "second half\n");
     git(["branch", `${branch}-a`, "main"], checkout);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
 
     await ctx.tools.execute("link_code", { key: item.key, branch, prUrl: "https://github.com/acme/plugins/pull/8" }, human);
     await ctx.tools.execute("link_code", { key: item.key, branch, prUrl: "https://github.com/acme/plugins/pull/8", prState: "merged" }, human);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, item.id)?.status).toBe("verifying");
     expect(codeLink.links(project.id, item.id).find((l) => l.repoId === plugins.id)?.prState).toBe("merged");
 
     git(["add", "-A"], checkout);
     git(["commit", "-q", "-m", `${item.key}: second half`], checkout);
     git(["push", "-q", "origin", branch], checkout);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(await ctx.tools.execute("link_code", { key: item.key, branch, prUrl: "https://github.com/acme/app/pull/9" }, human)).toMatchObject({ status: "verifying", prState: "open" });
     expect(codeLink.proposals(project.id, item.id).filter((p) => p.reason.includes("reopen"))).toEqual([]);
 
     git(["checkout", "-q", "main"], checkout);
     git(["merge", "-q", "--no-ff", "-m", `Merge ${branch}`, branch], checkout);
     git(["push", "-q", "origin", "main"], checkout);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, item.id)?.status).toBe("done");
   });
 
@@ -3240,8 +3243,8 @@ describe("outside clients, told apart by their connection", () => {
   it.skipIf(process.platform === "win32")("reads no worktree for uncommitted work while the project's work is all in one repository", async () => {
     const { codeLink, project, looked, working } = await watchedMachine();
     const many = Array.from({ length: 4 }, (_, i) => working(`One repository ${i}`));
-    await codeLink.scan(project.id);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
+    await scanAfresh(codeLink, project.id);
     expect(codeLink.links(project.id, many[0]!.item.id)).toHaveLength(1);
     expect(looked()).toEqual([]);
   });
@@ -3249,7 +3252,7 @@ describe("outside clients, told apart by their connection", () => {
   it.skipIf(process.platform === "win32")("reads only unsettled tickets' worktrees in a project of several repositories", async () => {
     const { codeLink, ctx, items, project, looked, working, merged } = await watchedMachine();
     const [open, done, early, cancelled, lent, borrower] = ["Open", "Done", "Said done before git agrees", "Cancelled", "Done, its branch linked elsewhere", "Linked to it"].map(working);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     ctx.repos.create({ projectId: project.id, remote: "git@github.com:acme/plugins.git" });
     for (const t of [done!, lent!]) codeLink.store.patchLink(project.id, codeLink.links(project.id, t.item.id)[0]!.id, { prState: "merged" });
     for (const t of [done!, lent!, early!]) items.update(project.id, t.item.id, { status: "done" }, "human");
@@ -3257,14 +3260,14 @@ describe("outside clients, told apart by their connection", () => {
     codeLink.store.upsertLink(project.id, { itemId: borrower!.item.id, repoId: codeLink.links(project.id, open!.item.id)[0]!.repoId, branch: lent!.branch }, { source: "mcp" });
     // The borrower's own worktree is clean: only the branch it was lent holds it.
     fs.rmSync(path.join(borrower!.dir, "half.ts"));
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(looked()).toEqual([open!, early!, lent!, borrower!].map((t) => t.name).sort());
 
     await merged(borrower!.item.key, borrower!.branch);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, borrower!.item.id)?.status).not.toBe("done");
     fs.rmSync(path.join(lent!.dir, "half.ts"));
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, borrower!.item.id)?.status).toBe("done");
   });
 
@@ -3272,11 +3275,11 @@ describe("outside clients, told apart by their connection", () => {
     const { codeLink, ctx, items, project, looked, working, merged } = await watchedMachine();
     const plugins = ctx.repos.create({ projectId: project.id, remote: "git@github.com:acme/plugins.git" });
     const { item, branch, name } = working("Spans two repositories");
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     await merged(item.key, branch);
     ctx.repos.remove(project.id, plugins.id);
     looked();
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(looked()).toEqual([name]);
     expect(items.get(project.id, item.id)?.status).not.toBe("done");
   });
@@ -3292,11 +3295,11 @@ describe("outside clients, told apart by their connection", () => {
     });
     git(["commit", "-q", "--allow-empty", "-m", "work"], beside!.dir);
     fs.rmSync(item!.dir, { recursive: true });
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, beside!.id)?.status).toBe("doing");
 
     await ctx.tools.execute("link_code", { key: item!.key, branch: item!.branch, prUrl: "https://github.com/acme/plugins/pull/8", prState: "merged" }, { by: "human", projectId: project.id });
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, item!.id)?.status).toBe("done");
   });
 
@@ -3539,7 +3542,7 @@ describe("one outside session working tickets in parallel", () => {
     expect(items.get(project.id, b.id)!.status).toBe("done");
     expect(items.get(project.id, a.id)!.status).toBe("verifying");
     await ctx.tools.execute("link_code", { key: a.key, prUrl: "https://github.com/acme/app/pull/41", prState: "merged" }, human);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, a.id)!.status).toBe("done");
     expect(items.get(project.id, b.id)!.status).toBe("done");
   });
@@ -3616,7 +3619,7 @@ describe("one outside session working tickets in parallel", () => {
     await ctx.tools.execute("link_code", { key: a.key, prUrl: "https://github.com/acme/app/pull/51", scopeChecked: true }, inv);
     await ctx.tools.execute("report_merge_blocked", { key: a.key, reason: "checks failed" }, inv);
     await ctx.tools.execute("link_code", { key: a.key, prUrl: "https://github.com/acme/app/pull/51", prState: "merged" }, { by: "human", projectId: project.id });
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, a.id)!.status).toBe("verifying");
     expect(codeLink.store.session(project.id, sa)).toMatchObject({ state: "idle", blocked: null });
     expect(codeLink.store.session(project.id, sb)!.state).toBe("running");
@@ -3628,7 +3631,7 @@ describe("one outside session working tickets in parallel", () => {
     await post({ hook_event_name: "SessionEnd", session_id: "cli-par", cwd: wb, reason: "exit" });
     expect(codeLink.store.session(project.id, sa)!.state).toBe("ended");
     expect(codeLink.store.session(project.id, sb)!.state).toBe("ended");
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, a.id)!.status).toBe("done");
     expect(items.get(project.id, b.id)).toMatchObject({ status: "verifying", body });
     expect(codeLink.links(project.id, b.id)).toMatchObject([{ branch: second.branch, prNumber: 52, prState: "open" }]);
@@ -3644,7 +3647,7 @@ describe("one outside session working tickets in parallel", () => {
 
     items.update(project.id, a.id, { status: "done" }, "human");
     items.update(project.id, b.id, { status: "cancelled" }, "human");
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, a.id)!.status).toBe("done");
     expect(items.get(project.id, b.id)!.status).toBe("cancelled");
     expect(codeLink.links(project.id, a.id)).toMatchObject([{ branch: first.branch, prNumber: 61 }]);
@@ -3746,7 +3749,7 @@ describe("the branch a claim suggested, when the work went elsewhere", () => {
     expect(codeLink.store.session(project.id, claimed.tracking.sessionId)?.branch).toBe(branch);
 
     squash(branch, `${item.key}: the work (#7)`);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(items.get(project.id, item.id)?.status).toBe("done");
   });
 
@@ -3756,7 +3759,7 @@ describe("the branch a claim suggested, when the work went elsewhere", () => {
     const a = { by: "ai:mcp" as const, projectId: project.id, connection: "conn-commits" };
     const first = (await ctx.tools.execute("claim_ticket", { key: committed.key }, a)) as Claimed;
     push(first.branch, "first.ts", `${committed.key}: started here`);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     await ctx.tools.execute("link_code", { branch: `tom-${committed.keyNum}/second`, scopeChecked: true }, a);
     expect(branches(codeLink, project.id, committed.id)).toEqual([first.branch, `tom-${committed.keyNum}/second`]);
     expect(codeLink.store.session(project.id, first.tracking.sessionId)?.branch).toBe(first.branch);
@@ -3790,7 +3793,7 @@ describe("the branch a claim suggested, when the work went elsewhere", () => {
     codeLink.store.upsertLink(project.id, { itemId: item.id, repoId: repo.id, branch, delivery: 1 }, { prNumber: 5, prUrl: "https://github.com/acme/app/pull/5", prState: "open", source: "mcp" });
     squash(branch, `${item.key}: the work (#5)`);
 
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(branches(codeLink, project.id, item.id)).toEqual([branch]);
     expect(codeLink.store.session(project.id, claimed.tracking.sessionId)?.branch).toBe(branch);
     expect(items.get(project.id, item.id)?.status).toBe("done");
@@ -3981,13 +3984,13 @@ describe("a developer's own Claude Code session", () => {
     fs.writeFileSync(path.join(checkout, "dark.ts"), "export {};\n");
     git(["add", "-A"], checkout);
     git(["commit", "-q", "-m", "dark mode"], checkout);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(codeLink.unlinked(project.id)).toMatchObject([{ branch: "tom-777/dark-mode-toggle", keyNum: 777 }]);
 
     const item = codeLink.adoptBranch(project.id, repo.id, "tom-777/dark-mode-toggle");
     expect(item.title).toBe("Dark mode toggle");
     expect(codeLink.unlinked(project.id)).toEqual([]);
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     expect(codeLink.links(project.id, item.id)[0]).toMatchObject({ branch: "tom-777/dark-mode-toggle", source: "manual", ahead: 1 });
     expect(ctx.items.get(project.id, item.id)!.status).toBe("doing");
   });
@@ -4007,7 +4010,7 @@ describe("the last hook event this machine heard from each agent", () => {
     const registrations = ctx.db.registrations("project");
     const digest = () => digestState(exportState(db, project.id, { registrations, exports: ["code_link"] }));
     // Setting the checkout started a scan that writes the exported repository state; joining it keeps that out of the comparison.
-    await codeLink.scan(project.id);
+    await scanAfresh(codeLink, project.id);
     const exported = digest();
     const writes = vi.spyOn(codeLink.store, "noteHookHeard");
     const post = (payload: Record<string, unknown>) => fetch(ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: "cli-h", cwd: checkout, ...payload }) });
@@ -4391,7 +4394,7 @@ describe("sync_git", () => {
   it("reads git at once when an agent calls it after a merge, instead of waiting for the timer", async () => {
     const { ctx, items, project, board, checkout } = await machine();
     try {
-      await ctx.codeLink.scan(project.id);
+      await scanAfresh(ctx.codeLink, project.id);
       const item = items.create({ projectId: project.id, boardId: board.id, title: "Merge me", status: "todo", by: "human" });
       const branch = `${item.key.toLowerCase()}/merge-me`;
       git(["checkout", "-q", "-b", branch], checkout);

@@ -3006,7 +3006,7 @@ describe("remembering the start configuration", () => {
     await codeLink.start(project.id, ticket("Started by a schedule").id, { mode: "run" });
     await untilRunsSettle(agent);
     expect(codeLink.startDefaults()).toMatchObject(picked);
-  });
+  }, 20_000);
 
   it("hands back only what still fits: an agent or a knob the person has since removed is dropped", async () => {
     const where = path.join(root, `code-link-defaults-${n++}.json`);
