@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
 import { declaredIn, heldBack, hold, looseButHeld, noted, settleHeld, type Held } from "./held.js";
-import { LITTER, WHOLE, land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
+import { LITTER, WHOLE, land, planLanding, refuseUnderWay, type Landing, type Sided } from "./landing.js";
 export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, type Landing } from "./landing.js";
 export type { Held, HeldEntry } from "./held.js";
 
@@ -556,8 +556,8 @@ export class GitFolder {
   }
 
   /** What it would do here to go on to a commit that has all of ours (`forward`), or to merge one. Throws where that would cost something only this computer has. */
-  plan(theirs: string, forward: boolean): Promise<Landing> {
-    return planLanding(this.git, this.dir, theirs, forward);
+  plan(theirs: string, forward: boolean, side?: Sided): Promise<Landing> {
+    return planLanding(this.git, this.dir, theirs, forward, side);
   }
 
   /**
@@ -610,6 +610,11 @@ export class GitFolder {
 
   async head(): Promise<string> {
     return (await this.git(["rev-parse", "--verify", "HEAD"], { cwd: this.dir })).stdout.trim();
+  }
+
+  /** Empty where nothing is committed yet. */
+  async headOrNone(): Promise<string> {
+    return (await this.git(["rev-parse", "-q", "--verify", "HEAD"], { cwd: this.dir, ok: true })).stdout.trim();
   }
 
   /** Whether `head` has all of `commit`, so that putting it there takes nothing back. */
@@ -711,6 +716,9 @@ export class GitFolder {
       for (const rel of list) out.set(rel, await this.show(commit, rel));
     };
     const ask = (list: string[]) => list.map((rel) => `${commit}:${rel.split(path.sep).join("/")}\n`).join("");
+    // The batch is asked a line for each, and one of these would take two.
+    await one(rels.filter((rel) => rel.includes("\n")));
+    rels = rels.filter((rel) => !out.has(rel));
     if (!rels.length) return out;
     const check = await this.git(["cat-file", "--batch-check"], { cwd: this.dir, ok: true, stdin: ask(rels) });
     const heads = check.stdout.split("\n");
@@ -750,10 +758,15 @@ export class GitFolder {
     return out;
   }
 
-  /** Files under a path at a commit. */
+  /** Files under these paths that git does not track, ignored or not. */
+  untracked(...rels: string[]): Promise<string[]> {
+    return this.paths(["ls-files", "-o", "-z", "--", ...rels]);
+  }
+
+  /** Files under a path at a commit, by the names they have on disk; a link or a repository there is none. */
   async listAt(commit: string, rel: string): Promise<string[]> {
-    const r = await this.git(["ls-tree", "-r", "--name-only", commit, "--", rel.split(path.sep).join("/")], { cwd: this.dir, ok: true });
-    return r.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+    const lines = await this.paths(["ls-tree", "-r", "-z", commit, "--", rel.split(path.sep).join("/")]);
+    return lines.filter((line) => line.startsWith("100")).map((line) => line.slice(line.indexOf("\t") + 1));
   }
 
   /** Everything a commit holds at or under the top-level names `named` says yes to, folders aside, and whether it is a link. */

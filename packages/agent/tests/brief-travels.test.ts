@@ -923,3 +923,21 @@ it("commits of the brief go out where only the conversations wait to be ticked",
   expect((await b.sync()).state).toBe("synced");
   expect(git(["show", `main:${plugins}${BRIEF}`], remote)).toContain("Shop: two.");
 }, spawnBudget(20_000));
+
+it("a brief unticked here while a teammate pushed is in the repository under neither name", async () => {
+  const a = await owner();
+  await a.tick("agent", "brief");
+  const remote = bareRemote();
+  await bind(a, remote);
+  const b = await mate(remote);
+  await b.tick("agent", "brief");
+  b.store.setBrief(b.id, "Shop: from the mate.");
+  await b.sync();
+  await a.tick("agent");
+  await a.sync();
+  const names = () => git(["ls-tree", "-r", "--name-only", "main", plugins], remote);
+  expect(names()).not.toMatch(/brief/);
+  await b.sync();
+  await a.sync();
+  expect(names()).not.toMatch(/brief/);
+}, spawnBudget(30_000));
