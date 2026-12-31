@@ -2005,11 +2005,7 @@ export class Storage extends Service implements StorageReader {
     const digest = base.manifest.snapshot?.digest ?? digestState(base);
     const patch: Partial<CatalogProject> = { lastPublishedDigest: digest, lastSyncAt: Date.now(), name: String(state.manifest.project.name ?? entry.name), keyPrefix: String(state.manifest.project.key_prefix ?? entry.keyPrefix) };
     patch.unimported = this.unimportedOf(state);
-    // A withheld table this snapshot carries is known here from now on.
-    if (entry.withheld.length) patch.withheld = entry.withheld.filter((key) => {
-      const [ns, table] = key.split("/");
-      return !state.plugins?.[ns]?.[table];
-    });
+    patch.withheld = this.stillWithheld(entry, state);
     // The folder's own log now holds every row of ours up to here.
     patch.lastLoggedSeq = this.lastSeq(projectId);
     this.nowTravels(projectId, { ...patch, ...placed }, taken.plugins);
@@ -2017,6 +2013,14 @@ export class Storage extends Service implements StorageReader {
     this.home.emit("projects/changed", projectId);
     this.notify(projectId);
     this.home.get("ipc")?.send("projects.changed");
+  }
+
+  /** A withheld table the snapshot carries is known here once that is taken in; the others go on being withheld. */
+  private stillWithheld(entry: CatalogProject, state: ProjectState): string[] {
+    return entry.withheld.filter((key) => {
+      const [ns, table] = key.split("/");
+      return !state.plugins?.[ns]?.[table];
+    });
   }
 
   /**
@@ -2720,7 +2724,7 @@ export class Storage extends Service implements StorageReader {
         this.rebuilding = null;
       }
       try {
-        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), ...travels }, theirs.plugins);
+        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), withheld: this.stillWithheld(this.mustEntry(projectId), state), ...travels }, theirs.plugins);
       } catch (error) {
         // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
         this.warn(projectId, error);

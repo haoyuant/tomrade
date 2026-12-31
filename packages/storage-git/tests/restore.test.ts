@@ -526,4 +526,61 @@ describe("what reaches the backup", () => {
     expect(bindingOf(b, a.project.id)).toEqual(["github"]);
     expect(b.hub.catalog.project(a.project.id)!.withheld).toEqual([]);
   });
+
+  /** A project with a binding, and a second machine that came to it by a backup short of that. */
+  async function heldBack(label: string) {
+    const a = await machine(`${label}-a`);
+    withFilesTable(a);
+    a.dbFor(a.project.id).prepare("INSERT INTO plugin_files_remotes (project_id, backend) VALUES (?, 'github')").run(a.project.id);
+    const item = a.items.create({ title: "Shared", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    const remote = bareRemote();
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    // As the old build left it: the file is in this machine's folder, only git was kept from it.
+    const dir = a.hub.catalog.project(a.project.id)!.dir!;
+    fs.writeFileSync(path.join(dir, ARTIFACT_DIR, ".gitignore"), "*.tmp\nfiles/\n");
+    git(["rm", "-r", "-q", "--cached", `${ARTIFACT_DIR}/plugins/files`], dir);
+    git(["commit", "-q", "-am", "as the old build pushed it"], dir);
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], dir);
+    const b = await machine(`${label}-b`);
+    withFilesTable(b);
+    names(b.hubDir, record(a.project.id, { remote: viaGit(remote) }));
+    await b.storage.attachAll();
+    const entryOfB = () => b.hub.catalog.project(a.project.id)!;
+    expect(entryOfB().withheld).toEqual(["files/plugin_files_remotes"]);
+    const pushed = () => git(["ls-tree", "-r", "--name-only", "main"], remote).split("\n");
+    return { a, b, id: a.project.id, item, entryOfB, pushed };
+  }
+
+  it.each([
+    ["with an edit", true],
+    ["with nothing else, so the digest is the one known here", false]
+  ])("rebuilds the cache from a folder that has the binding by now, and goes on writing it: it came %s", async (_, edited) => {
+    const { a, b, id, item, entryOfB, pushed } = await heldBack(`held-rebuild-${edited}`);
+    if (edited) a.items.update(id, item.id, { title: "Edited where the binding is" }, "human");
+    await a.storage.publish(id);
+    expect(pushed()).toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
+    // In the folder, but not read yet.
+    git(["pull", "-q", "--ff-only", "origin", "main"], entryOfB().dir!);
+    expect(bindingOf(b, id)).toEqual([]);
+
+    await b.storage.rebuild(id);
+    expect(bindingOf(b, id)).toEqual(["github"]);
+    expect(entryOfB().withheld).toEqual([]);
+    b.items.update(id, item.id, { title: "Edited after the rebuild" }, "human");
+    await b.storage.publish(id);
+    expect(fs.readFileSync(path.join(entryOfB().dir!, ARTIFACT_DIR, FILES_BINDING), "utf8")).toContain("github");
+    expect(pushed()).toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
+    await a.storage.sync(id);
+    expect(a.items.get(id, item.id)?.title).toBe("Edited after the rebuild");
+    expect(bindingOf(a, id)).toEqual(["github"]);
+  }, 20_000);
+
+  it("goes on withholding the binding after a rebuild from a folder still short of it", async () => {
+    const { b, id, item, entryOfB, pushed } = await heldBack("held-short");
+    await b.storage.rebuild(id);
+    expect(entryOfB().withheld).toEqual(["files/plugin_files_remotes"]);
+    b.items.update(id, item.id, { title: "Edited after the rebuild" }, "human");
+    await b.storage.publish(id);
+    expect(pushed()).not.toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
+  }, 20_000);
 });
