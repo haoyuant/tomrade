@@ -1710,7 +1710,7 @@ export class Im extends Service {
 
   /** Who may change what the agent does without asking: in a group, only someone paired with this computer. */
   private maySetMode(b: Binding, actorId: string): boolean {
-    return !this.isGroup(b) || this.paired(b, actorId);
+    return !this.isGroup(b) || this.pairedOn(b.connection_id, actorId);
   }
 
   /** Whether this conversation is a group: its people see whatever the bound thread says. */
@@ -1763,6 +1763,7 @@ export class Im extends Service {
       const item = this.startable(b.project_id, key.toUpperCase());
       if (!item) this.refuse(this.w("noTicket", { key }));
       let draft = await this.draftFor(item, `start:${b.id}:${item.id}:${row.id}`);
+      if (args.some(a => /^mode=/i.test(a)) && !this.maySetMode(b, actor)) this.refuse(this.w("onlyPairedMode"));
       if (args.length) draft = await this.withArgs(b.project_id, item, draft, args);
       // Named settings in a direct chat are the start itself; a group, or a bare /start, sees what will run first.
       if (args.length && !this.isGroup(b)) await this.startNow(b, row, actor, draft, reply);
@@ -1805,9 +1806,10 @@ export class Im extends Service {
     if (name === "engine") {
       if (!arg) {
         const views = (await this.home.agent.engineViews()).filter(v => v.ok && !v.terminalOnly);
+        const may = this.maySetMode(b, actor);
         this.choices(b, `engine:${row.id}`, actor, "engine",
-          [this.w("currentAssistant", { engine: engine?.title ?? thread.engine }), ...views.map(v => `- ${v.title} (${v.id})`), this.w("engineHint")].join("\n"),
-          views.filter(v => v.id !== thread.engine).map(v => ({ label: v.title, value: v.id })), reply);
+          [this.w("currentAssistant", { engine: engine?.title ?? thread.engine }), ...views.map(v => `- ${v.title} (${v.id})`), this.w(may ? "engineHint" : "onlyPairedEngine")].join("\n"),
+          may ? views.filter(v => v.id !== thread.engine).map(v => ({ label: v.title, value: v.id })) : [], reply);
         this.accept(row); return true;
       }
       await this.choose(b, row, actor, "engine", arg.trim(), reply); return true;
@@ -1924,6 +1926,7 @@ export class Im extends Service {
       if (kind.startsWith("start-set:")) {
         const knob = kind.slice("start-set:".length);
         const draft = given as StartDraft;
+        if (knob === "mode" && !this.maySetMode(b, actorId)) this.refuse(this.w("onlyPairedMode"));
         const chosen = picked?.trim() ?? "";
         if (!chosen) this.refuse(this.w("pickValue"));
         await this.startCard(b, actorId, await this.withArgs(projectId, item, draft, [`${knob}=${chosen}`]), reply, true);
@@ -1959,13 +1962,12 @@ export class Im extends Service {
       return;
     }
     if (kind === "engine") {
+      // an assistant starts in its own default mode, which may ask for less than the one it replaces
+      if (!this.maySetMode(b, actorId)) this.refuse(this.w("onlyPairedEngine"));
       const views = (await this.home.agent.engineViews()).filter(v => v.ok && !v.terminalOnly);
       const target = views.find(v => v.id === value || v.title.toLowerCase() === value.toLowerCase());
       if (!target) this.refuse(this.w("noAssistant", { value }));
       if (running) this.refuse(this.w("engineBusy"));
-      // another assistant starts in its own default mode, so this gives up the one that was picked
-      const picked = thread.permissionMode && thread.permissionMode !== this.home.agent.engineOf(thread.engine)?.permissionModes?.default;
-      if (picked && !this.maySetMode(b, actorId)) this.refuse(this.w("onlyPairedMode"));
       this.home.agent.setEngine(b.project_id, b.thread_id, target.id);
       done(this.w("assistantSet", { engine: target.title })); return;
     }
@@ -1975,7 +1977,9 @@ export class Im extends Service {
       if (!choice) this.refuse(this.w("noMode", { value }));
       const runs = this.home.agent.activeRuns().filter(r => r.thread.id === b.thread_id);
       // Work this chat does not see keeps its mode, and what it asks waits for whoever does see it.
-      const later = !(runs.length ? runs.every(r => this.visible(b, r.run.id)) : this.visible(b, null));
+      // One agent process does it all, and nothing says whose work it has in the background.
+      const own = !!runs.length && runs.every(r => this.visible(b, r.run.id)) && !this.home.agent.taskCounts(b.thread_id);
+      const later = !own && !this.visible(b, null);
       const { reached } = this.home.agent.changePermissionMode(b.project_id, b.thread_id, choice.value, { later });
       let from = later ? this.w("appliesNextTurn") : "";
       if (!later && runs.length) {
@@ -2095,6 +2099,7 @@ export class Im extends Service {
     const modes = general ? undefined : engine?.permissionModes;
     const methods = general ? this.methods(projectId) : [];
     const continuing = this.continuing(projectId, item.id);
+    const maySetMode = this.maySetMode(b, actorId);
     const { w } = this;
     const lines = [continuing ? w("startContinue", { key: item.key, title: item.title }) : w("startStart", { key: item.key, title: item.title }),
       `${w("agent")}: ${engine?.title ?? w("noAgentHere")}`];
@@ -2126,10 +2131,10 @@ export class Im extends Service {
       if (engines.length > 1) selects.push({ type: "select", token: set("engine"), placeholder: w("agent"), options: engines.slice(0, 24).map(e => ({ label: e.title, value: e.id })) });
       for (const p of picks) selects.push({ type: "select", token: set(p.key), placeholder: p.title,
         options: [{ label: w("defaultOption"), value: "default" }, ...p.choices.map(c => ({ label: c.label ?? c.value, value: c.value }))].slice(0, 24) });
-      if (modes) selects.push({ type: "select", token: set("mode"), placeholder: w("permissionMode"), options: modes.choices.slice(0, 24).map(c => ({ label: c.label, value: c.value })) });
+      if (modes && maySetMode) selects.push({ type: "select", token: set("mode"), placeholder: w("permissionMode"), options: modes.choices.slice(0, 24).map(c => ({ label: c.label, value: c.value })) });
       if (methods.length > 1) selects.push({ type: "select", token: set("playbook"), placeholder: w("method"), options: methods.slice(0, 24).map(m => ({ label: m.title, value: m.id })) });
     } else {
-      const knobs = ["engine=…", ...picks.map(p => `${p.key}=…`), ...(modes ? ["mode=…"] : []), ...(general ? ["playbook=…"] : [])].join(" ");
+      const knobs = ["engine=…", ...picks.map(p => `${p.key}=…`), ...(modes && maySetMode ? ["mode=…"] : []), ...(general ? ["playbook=…"] : [])].join(" ");
       lines.push(w("changeHint", { key: item.key, knobs }));
     }
     const content: ImContent = { text: lines.join("\n"), ...(selects.length ? { elements: selects } : {}),

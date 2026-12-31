@@ -268,6 +268,79 @@ it("keeps what is under way in its mode when one is picked for the next turn onl
   } finally { await t.done(); }
 });
 
+it("moves a turn to the background in the mode it had, not in one picked for the next turn", async () => {
+  const t = await setup();
+  const { agent } = t.ctx;
+  try {
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    const moved = async () => {
+      const { threadId } = await agent.toBackground(t.project.id, t.thread.id);
+      await expect.poll(() => t.turns.at(-1)!.threadId).toBe(threadId);
+      await t.idle();
+      expect(agent.store.thread(t.project.id, threadId)!.permissionMode).toBe(t.turns.at(-1)!.permissionMode);
+      return t.turns.at(-1)!.permissionMode;
+    };
+    let release!: () => void;
+    t.holding(new Promise((resolve) => { release = resolve; }));
+    await t.send();
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+    const moving = moved();
+    release();
+    expect(await moving).toBe("plan");
+    // with nothing going, the work begins there
+    expect(await moved()).toBe("default");
+  } finally { await t.done(); }
+});
+
+it("goes on in the mode it had when a wake-up or a lifted limit sets it going, and when a turn never got to the agent", async () => {
+  const t = await setup();
+  const { agent } = t.ctx;
+  const send = async (kind: string) => {
+    const { runId } = agent.send(t.project.id, t.thread.id, { kind: "text", text: kind }, { requestId: `${kind}:${Math.random()}`, source: { kind } });
+    await expect.poll(() => agent.store.run(t.project.id, runId)?.status).not.toBe("running");
+  };
+  try {
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    await t.send();
+    await t.idle();
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+    for (const kind of ["wakeup", "limit", "relay", "pr-feedback"]) { await send(kind); expect(t.turns.at(-1)).toMatchObject({ permissionMode: "plan" }); }
+    expect(t.turns).toHaveLength(5);
+
+    t.followed.length = 0;
+    const off = t.ctx.on("agent/prepare-turn", () => { throw new Error("no folder"); });
+    await send("person");
+    off();
+    expect(t.turns).toHaveLength(5);
+    expect(t.followed).toEqual(["plan"]);
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(t.turns.at(-1)).toMatchObject({ onward: true, permissionMode: "plan" });
+
+    // the same assistant picked again ends none of its work
+    agent.setEngine(t.project.id, t.thread.id, "coder");
+    expect(agent.modeUnderWay(agent.store.thread(t.project.id, t.thread.id)!)).toBe("plan");
+    await send("person");
+    expect(t.turns.at(-1)).toMatchObject({ permissionMode: "default" });
+  } finally { await t.done(); }
+});
+
+it("begins a turn of the agent's own in the mode picked while it was getting ready", async () => {
+  const t = await setup();
+  const { agent } = t.ctx;
+  try {
+    await t.send();
+    await t.idle();
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+    const workdir = agent.workdir.bind(agent);
+    vi.spyOn(agent, "workdir").mockImplementationOnce(async (...args) => { agent.setPermissionMode(t.project.id, t.thread.id, "plan"); return workdir(...args); });
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(t.turns.at(-1)).toMatchObject({ onward: true, permissionMode: "plan" });
+  } finally { await t.done(); }
+});
+
 it("keeps what the agent has going after its run ended, for the conversation and for the lists, until the agent says none is left", async () => {
   const { ctx, project, thread, tasks, send, idle, done } = await setup();
   try {

@@ -464,6 +464,24 @@ describe("starting a ticket from IM", () => {
     await w.said(/^Started/);
     expect(w.code.starts).toHaveLength(1);
   });
+
+  it("in a group, offers and takes a permission mode only from someone paired with this computer", async () => {
+    const w = await boot();
+    await w.receive(say("hi", "hello", { group: true }));
+    await w.said(/^re:hello$/);
+    await w.receive(say("own", `/start ${w.item.key} mode=auto`, { group: true }));
+    await w.said(/only someone paired with this computer can change the permission mode/);
+    await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));
+    const card = await w.said(/Everyone in this group will see/);
+    expect(select(card.content.elements, "Model")).toBeDefined();
+    expect(select(card.content.elements, "Permission mode")).toBeUndefined();
+
+    const settings = w.ctx.settings.get();
+    w.ctx.settings.set({ ...settings, im: { ...(settings.im as object), identities: [{ connectionId: "bot", tenantId: "team", actorId: "owner", pairedAt: 1 }] } });
+    await w.receive(say("paired", `/start ${w.item.key} mode=ask`, { group: true }));
+    await expect.poll(() => w.delivered.some(d => select(d.content.elements, "Permission mode"))).toBe(true);
+    await w.said(/Permission mode: Ask first/);
+  });
 });
 
 describe("a start offered in a message nobody asked for", () => {
