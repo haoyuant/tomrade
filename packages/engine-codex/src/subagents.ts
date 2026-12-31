@@ -15,7 +15,7 @@ interface Subagent { id: string; kind: "agent"; title: string; doing: string | n
 export class CodexSubagents {
   private known = new Map<string, Subagent>();
   private working = new Set<string>();
-  /** Threads in a turn of their own, also those not known yet: which comes first, that or the word of who they are, is not said. */
+  /** Threads now in a turn, known or not: Codex may say so before it says whose they are. */
   private active = new Set<string>();
 
   constructor(private session: string) {}

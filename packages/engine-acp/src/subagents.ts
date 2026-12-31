@@ -5,7 +5,7 @@ const SUBAGENT = "codebuddy.ai/isSubagent";
 const BACKGROUND = "codebuddy.ai/isBackground";
 const PARENT = "codebuddy.ai/parentToolCallId";
 /** Antigravity's tool for them, one call for several, named in the title alone; and Gemini CLI's, named in the call's id. */
-const INVOKE = /^Run(ning)? invoke_subagent\??$/;
+const INVOKE = /^(Run invoke_subagent\?|Running invoke_subagent)$/;
 const GEMINI = "invoke_agent";
 
 const brief = (text: unknown): string => {
