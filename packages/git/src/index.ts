@@ -433,8 +433,29 @@ export class GitFolder {
     const go: string[] = [];
     for (const p of files) if (!p.endsWith("/")) go.push(p);
       else if (await this.committedIn(path.join(top, p))) go.push(p.slice(0, -1));
+    if (!go.length) return;
+    const spelled = await this.asSpelled(top);
     // One that is gone by now is no error to it.
-    if (go.length) await this.git(["update-index", "--add", "--remove", "-z", "--stdin"], { cwd: top, stdin: go.map((p) => `${p}\0`).join("") });
+    await this.git(["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], { cwd: top, stdin: go.map((p) => `${spelled(p)}\0`).join("") });
+  }
+
+  /** On a disk that ignores case, a path with its folders as the index has them, as `add` spells it: else one folder would become two for everyone else. */
+  private async asSpelled(top: string): Promise<(rel: string) => string> {
+    if ((await this.git(["config", "--type=bool", "--get", "core.ignorecase"], { cwd: top, ok: true })).stdout.trim() !== "true") return (rel) => rel;
+    const folders = new Map<string, string>();
+    for (const p of (await this.git(["ls-files", "-z"], { cwd: top, maxBuffer: 512 * 1024 * 1024 })).stdout.split("\0"))
+      for (let end = p.lastIndexOf("/"); end > 0; end = p.lastIndexOf("/", end - 1)) {
+        const folder = p.slice(0, end);
+        if (folders.has(folder.toLowerCase())) break;
+        folders.set(folder.toLowerCase(), folder);
+      }
+    return (rel) => {
+      for (let end = rel.lastIndexOf("/"); end > 0; end = rel.lastIndexOf("/", end - 1)) {
+        const folder = folders.get(rel.slice(0, end).toLowerCase());
+        if (folder) return folder + rel.slice(end);
+      }
+      return rel;
+    };
   }
 
   /** Whether a folder is a repository with a commit, as git wants one it adds. */
@@ -466,7 +487,12 @@ export class GitFolder {
     const strays = pointers.filter((p) => !declared.has(p));
     if (!strays.length) return;
     // No repository there, only files that no commit took while the entry stood.
-    const bare = strays.filter((p) => fs.existsSync(path.join(this.dir, p)) && !fs.existsSync(path.join(this.dir, p, ".git")));
+    const bare = strays.filter((p) => {
+      const at = path.join(this.dir, p);
+      if (!fs.lstatSync(at, { throwIfNoEntry: false })?.isDirectory()) return false;
+      const inIt = fs.readdirSync(at);
+      return inIt.length > 0 && !inIt.includes(".git");
+    });
     if (bare.length) await hold(this.git, this.dir, bare.map((p) => `${p}/`));
     await this.git(["update-index", "--force-remove", "--", ...strays], { cwd: this.dir });
   }

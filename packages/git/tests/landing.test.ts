@@ -253,8 +253,8 @@ describe("taking a commit in", { timeout: spawnBudget(30_000) }, () => {
     expect(git(["status", "--porcelain"], r.dir)).toBe("");
   });
 
-  it("passes over what a system leaves about, an ignored file with the same in it, and a change of case", async () => {
-    const r = repo({ "d/a": "a", "Readme.md": "r" }, null, { d: "file", "README.md": "r", ".DS_Store": "theirs", same: "same" }, { "d/.DS_Store": "x", ".DS_Store": "y", same: "same" }, ".DS_Store\nsame\n");
+  it("passes over what a system leaves about, and a change of case", async () => {
+    const r = repo({ "d/a": "a", "Readme.md": "r" }, null, { d: "file", "README.md": "r", ".DS_Store": "theirs" }, { "d/.DS_Store": "x", ".DS_Store": "y" }, ".DS_Store\n");
     await r.g.land(await r.g.plan(r.theirs, true));
     expect(git(["status", "--porcelain"], r.dir)).toBe("");
     expect(git(["rev-parse", "HEAD"], r.dir)).toBe(r.theirs);

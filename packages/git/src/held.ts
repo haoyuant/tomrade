@@ -78,24 +78,27 @@ function writeNote(file: string, note: Note): void {
   fs.renameSync(`${file}.tmp`, file);
 }
 
-/** The note once what landed is accounted for: whatever a commit would take now and would not have before is asked about, by the folder that was left out whole where there is one. */
+/** The note once what landed is accounted for: whatever git left out before and a commit would take now is asked about, by the folder that was left out whole where there is one. */
 async function settled(git: Git, top: string, note: Note): Promise<Note> {
   if (!note.landing) return note;
   const before = new Set(note.landing.loose);
   const left = named(note.landing.left);
   const held = named([...note.asked, ...note.kept]);
-  const asked = [...note.asked];
+  const more = new Map<string, string>();
   for (const rel of await looseIn(git, top)) {
-    if (rel.endsWith("/") || before.has(rel) || under(held, rel) !== undefined) continue;
-    const entry = under(left, rel) ?? rel;
+    if (before.has(rel) || under(held, rel) !== undefined) continue;
+    const entry = under(left, rel);
+    // Not left out before: made since.
+    if (entry === undefined) continue;
     held.set(plain(entry), entry);
-    asked.push(entry);
+    more.set(plain(entry), entry);
   }
-  return { asked, kept: note.kept };
+  // A folder asked about as a whole takes in what was asked about of it.
+  return { asked: [...note.asked.filter((p) => under(more, p) === undefined), ...more.values()], kept: note.kept };
 }
 
-/** Before a commit from the remote lands: notes how things are, so that even cut short in between, the next commit knows. Gives what a commit would take as it is. */
-export async function beforeLanding(git: Git, dir: string): Promise<Set<string>> {
+/** Before a commit from the remote lands: notes how things are, so that even cut short in between, the next commit knows. */
+export async function beforeLanding(git: Git, dir: string): Promise<void> {
   const { note: file, top } = await whereabouts(git, dir);
   const note = await settled(git, top, readNote(file));
   const [status, index, loose] = await Promise.all([
@@ -107,7 +110,6 @@ export async function beforeLanding(git: Git, dir: string): Promise<Set<string>>
   // Git tells nothing of what lies in the folder of a repository's entry.
   const entries = list(index.stdout).flatMap((line) => (line.startsWith("160000 ") ? [`${line.slice(line.indexOf("\t") + 1)}/`] : []));
   writeNote(file, { ...note, landing: { left: [...entries, ...ignored], loose } });
-  return new Set(loose);
 }
 
 /** The note as it stands, with what last landed worked out: also called once something has landed, or could not. */

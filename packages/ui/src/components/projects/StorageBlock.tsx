@@ -328,7 +328,7 @@ function HeldFiles({ projectId, held: { asked, kept }, disabled }: { projectId: 
                 <span className="cfg-name num place-path" title={p}>
                   {p}
                 </span>
-                {p.endsWith("/") && <span className="meta-txt num place-path">{`${some.map((f) => f.slice(p.length)).join(", ")}${count > some.length ? ` … (${count})` : ""}`}</span>}
+                {some[0] !== p && <span className="meta-txt num place-path">{`${some.map((f) => f.slice(p.replace(/\/$/, "").length + 1)).join(", ")}${count > some.length ? ` … (${count})` : ""}`}</span>}
               </label>
             ))}
           </div>

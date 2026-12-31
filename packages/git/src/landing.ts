@@ -188,11 +188,12 @@ async function refuseInTheWay(git: Git, dir: string, { head, changes }: Landing)
     });
   };
 
-  const same = async (rel: string, stat: fs.Stats, { kind, was, oid }: Change): Promise<boolean> => {
+  const same = async (rel: string, stat: fs.Stats, { was }: Change): Promise<boolean> => {
     const link = stat.isSymbolicLink();
     if (!link && !stat.isFile()) return false;
     const here = (await git(link ? ["hash-object", "--stdin"] : ["hash-object", "--no-filters", "--", rel], { cwd: dir, ok: true, ...(link ? { stdin: fs.readlinkSync(path.join(dir, rel)) } : {}) })).stdout.trim();
-    return here === was || (here === oid && link === (kind === "link"));
+    // The very bytes the remote brings are no reason: tracked from then on, all that is later written into the file would be sent.
+    return here === was;
   };
   const holdsLoose = (rel: string): boolean =>
     fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).some((entry) => {
@@ -223,13 +224,10 @@ async function refuseInTheWay(git: Git, dir: string, { head, changes }: Landing)
 /** Puts a landing here, a merge without its commit: the caller has more to write before it is one. */
 export async function land(git: Git, dir: string, landing: Landing): Promise<void> {
   await refuseUnderWay(git, dir);
-  const loose = await beforeLanding(git, dir);
+  await beforeLanding(git, dir);
   try {
     // Looked at again: working on what was planned may have taken a while.
     await refuseInTheWay(git, dir, landing);
-    // Git refuses to write over what it neither knows nor ignores, even with the same: it is told of it first.
-    const same = landing.changes.filter((c) => (c.kind === "file" || c.kind === "link") && loose.has(c.path));
-    if (same.length) await git(["update-index", "--add", "-z", "--stdin"], { cwd: dir, stdin: same.map((c) => `${c.path}\0`).join("") });
     if (landing.forward || !landing.head) return void (await git(["merge", "-q", "--ff-only", landing.theirs], { cwd: dir }));
     const at = await gitDir(git, dir);
     await git(["-c", "submodule.recurse=false", "read-tree", "-m", "-u", landing.head, landing.tree], { cwd: dir });
