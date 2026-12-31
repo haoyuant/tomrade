@@ -57,7 +57,7 @@ const SLUG_TIMEOUT_MS = 8000;
  */
 export async function titleSlug(llm: LlmService | null, title: string, max = SLUG_MAX): Promise<string> {
   const trimmed = title.trim();
-  if (!trimmed) return FALLBACK_SLUG;
+  if (!trimmed) return slugify("");
   if (!hasCjk(trimmed)) return slugify(trimmed, max);
   if (llm) {
     // Start waits on this: a model that streams on (DeepSeek's JSON mode can pad to the limit) must not hold it.

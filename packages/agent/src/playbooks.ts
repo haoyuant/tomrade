@@ -35,10 +35,6 @@ export function missingPlaybookCapabilities(playbook: Pick<Playbook, "requires">
   return (playbook.requires ?? []).filter(capability => !capabilities.has(capability));
 }
 
-  const meta = parseYaml(match[1]) as Record<string, unknown> | null;
-  return { meta: meta ?? {}, body: raw.slice(match[0].length).trim() };
-};
-
 /**
  * `<dir>/<name>/SKILL.md` — the same file format Claude Code skills use.
  * Frontmatter: `name` → id, `description` → the when line, plus `title` and a

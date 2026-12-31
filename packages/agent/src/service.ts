@@ -12,7 +12,7 @@ import type {} from "@tomradex/oplog";
 import type {} from "@tomradex/storage";
 import type {} from "@tomradex/ipc";
 import { writeContext } from "@tomradex/write";
-import { languageName, type Author, type Item, type Patch, type UndoRunResult } from "@tomradex/domain";
+import { languageName, redactSecrets, type Author, type Item, type Patch, type UndoRunResult } from "@tomradex/domain";
 import type { LlmService } from "@tomradex/llm";
 import type { SettingsSection } from "@tomradex/settings";
 import { defineTool, requireProjectId, type RunHandle, type LedgerEntry, type ToolInvocation } from "@tomradex/tools";

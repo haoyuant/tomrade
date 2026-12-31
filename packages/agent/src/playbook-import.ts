@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { frontmatter } from "@tomradex/contracts";
 import { ORIGIN_FILE, VERSIONS_DIR, playbookRequirements, readOrigin, type PlaybookOrigin } from "./playbooks.js";
 
 /** One skill as read from its source: every file under its folder, by relative path. */

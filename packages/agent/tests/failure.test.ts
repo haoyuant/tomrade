@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DETAILS_MAX_CHARS, describeFailure, readableError, redactSecrets } from "@tomradex/agent";
+import { DETAILS_MAX_CHARS, describeFailure, readableError } from "@tomradex/agent";
+import { redactSecrets } from "@tomradex/domain";
 
 describe("describeFailure", () => {
   it("names each section and leaves the empty ones out", () => {
