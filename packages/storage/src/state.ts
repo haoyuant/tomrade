@@ -112,7 +112,7 @@ export interface ProjectState {
   tables: Record<string, Record<string, unknown>[]>;
   /** Exported plugin tables: namespace → table → rows. */
   plugins: Record<string, Record<string, Record<string, unknown>[]>>;
-  /** Tables (`<namespace>/<table>`) the manifest counts and these files lack for good: nothing here says what is in them. */
+  /** Tables (`<namespace>/<table>`) the manifest counts and these files do not have: nothing here says what is in them. */
   missing?: string[];
 }
 
@@ -445,7 +445,8 @@ function supportFiles(opts: { mcpUrl?: string | null }): Map<string, string> {
 export function hidesFromGit(dir: string): boolean {
   refuseLinkedArtifact(dir);
   const ignores = path.join(dir, ARTIFACT_DIR, GITIGNORE);
-  return fs.existsSync(path.join(dir, NEVER_COMMITTED.rel)) && fs.existsSync(ignores) && /^files\/\r?$/m.test(fs.readFileSync(ignores, "utf8"));
+  // Not one of the paths looked through above: a link or a device there would be read for as long as it goes on.
+  return fs.existsSync(path.join(dir, NEVER_COMMITTED.rel)) && !!fs.lstatSync(ignores, { throwIfNoEntry: false })?.isFile() && HID_FILES.test(fs.readFileSync(ignores, "utf8"));
 }
 
 /** Bring the support files up to date without touching the snapshot. Returns true when any changed. */
@@ -613,20 +614,27 @@ export const hasArtifact = (dir: string): boolean => fs.existsSync(path.join(dir
 
 /** The one table an unanchored `files/` in the `.gitignore` of early versions kept out of every repository. */
 const NEVER_COMMITTED = { ns: "files", table: "plugin_files_remotes", rel: path.join(ARTIFACT_DIR, PLUGINS_DIR, "files", "plugin_files_remotes.jsonl") };
+const HID_FILES = /^files\/\r?$/m;
+/** What those versions always wrote, rows or none. */
+const EARLY_TABLES = ["boards", "views", "items", "labels", "item_labels", "item_relations", "view_item_rank"].map((name) => path.join(ARTIFACT_DIR, STATE_DIR, `${name}.jsonl`));
 
 /**
- * The one way files may differ from what their manifest counts and still be all there is: `short` of the table that was
- * never committed, or with it `over`, left behind by a snapshot that does not count it.
+ * How files differ from what their manifest counts, as far as that one table can be the reason. `over`: without the rows
+ * in its file they match. `short`: they do not, so the manifest counts others, or something else is wrong too.
  */
 export interface Oddity {
   kind: "short" | "over";
-  /** What the manifest claims for its digest, and what the files' own is. */
+  /** What the manifest claims for its digest, and what the files' own is without that table. */
   claims: string;
-  is: string;
+  rest: string;
+  /** Whether that table's file is there. */
+  there: boolean;
+  /** Whether it is known to be the only one missing: the rule that kept it from git is there, and all that was written beside it. */
+  hidden: boolean;
 }
 
 export class TornArtifactError extends Error {
-  /** `odd` where nothing else is wrong, so that a commit can tell whether more is to come. */
+  /** `odd` where the files can be read as they are, so that a commit can tell whether more is to come. */
   constructor(
     public readonly dir: string,
     public readonly odd: Oddity | null = null
@@ -655,8 +663,10 @@ export interface ParseOptions {
   settled?: (odd: Oddity) => boolean;
 }
 
-/** For the files of a commit, which cannot be caught half written. */
-export const COMMITTED: ParseOptions = { settled: () => true };
+/** For the files of a commit, which cannot be caught half written. That something is missing does not say what, so the reason has to be there too. */
+export const COMMITTED = { settled: (odd: Oddity) => odd.kind === "over" || (!odd.there && odd.hidden) } satisfies ParseOptions;
+/** For a copy of a snapshot kept on this machine, which an early version may have noted with the digest claimed for a table it lacked. */
+export const KEPT = { settled: (odd: Oddity) => odd.kind === "short" && !odd.there } satisfies ParseOptions;
 
 /**
  * Parse an artifact from its files. A v2 manifest carries a digest of its
@@ -722,22 +732,26 @@ export function parseArtifact(raw: ArtifactFiles, where: string, opts: ParseOpti
     const { ns, table, rel } = NEVER_COMMITTED;
     const there = covered.has(rel);
     const others = new Map([...covered].filter(([name]) => name !== rel));
-    const odd: Oddity | null = !there ? { kind: "short", claims, is } : digestFiles(others) === claims ? { kind: "over", claims, is } : null;
-    if (!there && digestFiles(new Map([...others, [rel, ""]])) === claims) {
-      // Most often it was empty, and the digest says so.
-      (plugins[ns] ??= {})[table] = [];
-      covered.set(rel, "");
-    } else if (odd && opts.settled?.(odd)) {
-      if (there) {
-        delete plugins[ns]![table];
-        if (!Object.keys(plugins[ns]!).length) delete plugins[ns];
-        covered.delete(rel);
-      } else {
+    const rest = digestFiles(others);
+    const empty = digestFiles(new Map([...others, [rel, ""]])) === claims;
+    const hidden = HID_FILES.test(files.get(path.join(ARTIFACT_DIR, GITIGNORE)) ?? "") && EARLY_TABLES.every((name) => covered.has(name));
+    const odd: Oddity = { kind: empty || rest === claims ? "over" : "short", claims, rest, there, hidden };
+    // Most often it was empty, and the digest says so.
+    if ((empty && !there) || opts.settled?.(odd)) {
+      covered.delete(rel);
+      delete plugins[ns]?.[table];
+      if (empty) {
+        (plugins[ns] ??= {})[table] = [];
+        covered.set(rel, "");
+      } else if (plugins[ns] && !Object.keys(plugins[ns]).length) delete plugins[ns];
+      if (odd.kind === "short") {
         missing = [`${ns}/${table}`];
-        manifest.snapshot!.digest = is;
+        manifest.snapshot!.digest = rest;
       }
-    } else if (opts.verify === false) manifest.snapshot!.digest = is;
-    else throw new TornArtifactError(where, odd);
+    } else if (opts.verify === false) {
+      if (!there) missing = [`${ns}/${table}`];
+      manifest.snapshot!.digest = is;
+    } else throw new TornArtifactError(where, odd);
   }
   if (skipped.length && manifest.snapshot) {
     // The digest of what was taken: a copy of this state does not hold the rest.

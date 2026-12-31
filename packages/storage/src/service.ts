@@ -21,6 +21,7 @@ import { Restorer, fetchProject, type Adoption, type RestoreEntry, type RestoreS
 import {
   ARTIFACT_DIR,
   COMMITTED,
+  KEPT,
   ConflictMarkersError,
   artifactStamp,
   columnsOf,
@@ -95,7 +96,7 @@ const union = (...lists: (string[] | null)[]): string[] => [...new Set(lists.fla
 /** The ticks a person gave; the others are told by the lists themselves. */
 const given = (ticks: Ticks): Ticks => Object.fromEntries(Object.entries(ticks).filter(([, tick]) => tick.at > 0));
 
-const sameOddity = (a: Oddity, b: Oddity | null | undefined): boolean => a.kind === b?.kind && a.claims === b.claims && a.is === b.is;
+const sameOddity = (a: Oddity, b: Oddity | null | undefined): boolean => a.kind === b?.kind && a.claims === b.claims && a.rest === b.rest;
 
 /** SQLite's word that the file itself is damaged, not that something is in its way. */
 const isBroken = (error: unknown): boolean => /^SQLITE_(NOTADB|CORRUPT)/.test(String((error as { code?: unknown }).code));
@@ -1450,7 +1451,7 @@ export class Storage extends Service implements StorageReader {
     if (!dir) return this.publishedMem.get(projectId) ?? null;
     try {
       // Written here, so whole; but an earlier version kept what the folder's manifest claimed for a table it lacked.
-      return readArtifact(dir, this.entry(projectId)?.withheld.length ? COMMITTED : {});
+      return readArtifact(dir, this.entry(projectId)?.withheld.length ? KEPT : {});
     } catch {
       return null;
     }
@@ -1481,7 +1482,7 @@ export class Storage extends Service implements StorageReader {
   private leftIn(projectId: string, dir: string): ProjectState | null {
     try {
       const kept = this.leftDir(projectId, dir);
-      return kept ? readArtifact(kept) : null;
+      return kept ? readArtifact(kept, KEPT) : null;
     } catch {
       return null; // cut short, or from another build
     }
@@ -1583,7 +1584,8 @@ export class Storage extends Service implements StorageReader {
     this.publishing.add(projectId);
     this.quiet(projectId, 3_000);
     try {
-      const writing = digest !== entry.lastPublishedDigest || !hasArtifact(dir) || this.manifestChanged(dir, state);
+      // After a merge the files are git's, joined line by line, whatever their manifest says.
+      const writing = reason === "merge" || digest !== entry.lastPublishedDigest || !hasArtifact(dir) || this.manifestChanged(dir, state);
       if (writing) {
         writeArtifact(dir, state, { mcpUrl: this.mcpUrl(projectId), files });
         compactLog(dir, this.hub.deviceId, (state.manifest.logWindowDays ?? DEFAULT_LOG_WINDOW_DAYS) * DAY, now);
@@ -1859,8 +1861,9 @@ export class Storage extends Service implements StorageReader {
 
   /**
    * A folder whose files differ from its manifest may be still arriving, and is then left alone. One that is just what
-   * was committed is not: nothing more is to come, and it is read as it is from here on. To be asked before a folder is
-   * read wherever there is a wait anyway.
+   * was committed is not: nothing more is to come, and where the commit shows what it lacks, it is read as it is from
+   * here on. A file of that table beside it, which git was kept from, is nobody's word for what the snapshot counts.
+   * To be asked before a folder is read wherever there is a wait anyway.
    */
   private async settleFolder(dir: string): Promise<void> {
     if (!hasArtifact(dir) || !this.folderDigest(dir).problem) return;
@@ -1873,11 +1876,14 @@ export class Storage extends Service implements StorageReader {
     };
     const { odd } = read(() => readArtifact(dir));
     if (!odd) return;
-    const files = await this.git(dir).filesAt("HEAD", ARTIFACT_DIR).catch(() => null);
+    // Only what is here: the folder may be one just picked, and its git is not to fetch what it lacks.
+    const g = new GitFolder((args, opts) => this.runGit(args, { ...opts, env: { ...opts?.env, GIT_NO_LAZY_FETCH: "1" } }), dir);
+    const files = await g.filesAt("HEAD", ARTIFACT_DIR).catch(() => null);
     if (!files) return;
     const head = read(() => parseArtifact(files, "HEAD"));
     // A file left over was perhaps never committed: the snapshot that does not count it was.
-    if (sameOddity(odd, head.odd) || (odd.kind === "over" && head.state?.manifest.snapshot?.digest === odd.claims)) this.settledAs.set(dir, odd);
+    const same = head.odd ? COMMITTED.settled(head.odd) && sameOddity(odd, head.odd) : odd.kind === "over" && head.state?.manifest.snapshot?.digest === odd.claims;
+    if (same) this.settledAs.set(dir, odd);
   }
 
   /** Read the folder; a torn or conflicted artifact is reported as a status, not thrown. */
@@ -2133,12 +2139,13 @@ export class Storage extends Service implements StorageReader {
             recorder?.step("merging");
             // Before the commit below, which would conclude a merge the person is still at.
             await this.orSay(projectId, remote.branch, () => g.refuseUnderWay());
-            // What an early version kept from git goes into that commit too, rather than lie beside what comes in.
-            if (hidesFromGit(entry.dir)) refreshSupportFiles(entry.dir, { mcpUrl: this.mcpUrl(projectId) });
             // Taken in and committed first: what changed in the folder, or our own snapshot written while nothing was committed here, would stand in a fast-forward's way.
             this.absorbFolder(projectId);
             const now = this.mustEntry(projectId);
-            if (counts.ahead === 0 && this.folderDigest(entry.dir).digest === now.lastPublishedDigest && (await g.commit(`${COMMIT_PREFIX}catch-up`))) counts.ahead = 1;
+            const taken = this.folderDigest(entry.dir).digest === now.lastPublishedDigest;
+            // What an early version kept from git goes into that commit too, rather than lie beside what comes in.
+            if ((taken || counts.ahead > 0) && hidesFromGit(entry.dir)) refreshSupportFiles(entry.dir, { mcpUrl: this.mcpUrl(projectId) });
+            if (counts.ahead === 0 && taken && (await g.commit(`${COMMIT_PREFIX}catch-up`))) counts.ahead = 1;
             if (counts.ahead > 0) {
               await this.mergeRemote(projectId, now, g, remote.branch);
               return;
@@ -2835,6 +2842,10 @@ export class Storage extends Service implements StorageReader {
       const old = pool.setAside(projectId);
       this.unwatch(projectId);
       const unkept = new Set(staying.lost);
+      const keptHere = (key: string) => {
+        const [ns, table] = key.split("/") as [string, string];
+        return !unkept.has(ns) && !!staying.plugins[ns]?.[table];
+      };
       this.rebuilding = projectId;
       try {
         const db = pool.open(projectId);
@@ -2890,7 +2901,7 @@ export class Storage extends Service implements StorageReader {
         this.rebuilding = null;
       }
       try {
-        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), withheld: union(this.stillWithheld(this.mustEntry(projectId), state), readable ? [] : (state.missing ?? [])), ...travels }, theirs.plugins);
+        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), withheld: union(this.stillWithheld(this.mustEntry(projectId), state), (state.missing ?? []).filter((key) => !keptHere(key))), ...travels }, theirs.plugins);
       } catch (error) {
         // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
         this.warn(projectId, error);

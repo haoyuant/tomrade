@@ -705,11 +705,15 @@ export class GitFolder {
     return (await this.git(args, { cwd: this.dir, ok: true })).stdout.split("\0").filter(Boolean);
   }
 
-  /** The artifact's files at a commit, shaped like a folder's. */
+  /** The artifact's files at a commit, shaped like a folder's, with its `.gitignore`. One that cannot be read fails it: without that it would pass for deleted. */
   async filesAt(commit: string, dir: string): Promise<Map<string, string>> {
     const files = new Map<string, string>();
-    const rels = (await this.listAt(commit, dir)).filter((rel) => rel.endsWith(".jsonl") || rel.endsWith("project.json"));
-    for (const [rel, body] of await this.showMany(commit, rels)) if (body !== null) files.set(rel.split("/").join(path.sep), body);
+    const rels = (await this.listAt(commit, dir)).filter((rel) => rel.endsWith(".jsonl") || rel.endsWith("project.json") || rel === `${dir}/.gitignore`);
+    // `./`: listed from this folder, which need not be the repository's top.
+    for (const [rel, body] of await this.showMany(commit, rels.map((rel) => `./${rel}`))) {
+      if (body === null) throw new Error(`${rel} at ${commit} could not be read`);
+      files.set(rel.slice(2).split("/").join(path.sep), body);
+    }
     return files;
   }
 
