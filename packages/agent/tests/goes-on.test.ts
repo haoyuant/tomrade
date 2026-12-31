@@ -361,6 +361,7 @@ it("copies what an engine says and puts it in shape, and tells the window though
     expect(kept).toHaveLength(100);
     expect(kept[0]).toEqual({ id: "a", kind: "other", title: "a", doing: expect.stringMatching(/^x{199}…$/), startedAt: expect.any(Number) });
   } finally { await done(); }
+});
 
 /** A turn whose agent does something for itself before it reads the message. */
 async function within() {
@@ -420,6 +421,8 @@ it("hears what the agent does before it reads a message as a run of its own, and
     expect(t.steered).toEqual(["Quickly"]);
     expect(t.said()).toEqual([["message", "Where is it?"], ["own", "A background task is over, and Coder goes on: the tests passed"], ["own", "Uploaded."], ["message", "Quickly"], ["message", "Here you are."]]);
     expect(t.events).toEqual(["own runs", "own runs", "own done", "message runs", "message done"]);
+    // the last says how things stand
+    expect(t.ctx.agent.thread(t.project.id, t.thread.id).runs.map((run) => run.id)).toEqual([t.own().id, t.runId]);
     expect(t.ctx.agent.store.beforeOnward(t.project.id, t.own().id)).toEqual([t.runId]);
     expect(t.dropped).toEqual([]);
   } finally { await t.done(); }

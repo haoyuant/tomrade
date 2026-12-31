@@ -622,8 +622,18 @@ export class AgentStore {
     return { id, threadId, seq, role, block, runId, at };
   }
 
+  /** The conversation's runs as they began, but one the agent began while another waited for it before that other: the last says how things stand. */
   runs(projectId: string, threadId: string): RunView[] {
-    return (this.db(projectId).prepare("SELECT * FROM plugin_agent_runs WHERE thread_id = ? ORDER BY started_at ASC").all(threadId) as RunRow[]).map(this.toRun);
+    const db = this.db(projectId);
+    const rows = db.prepare("SELECT * FROM plugin_agent_runs WHERE thread_id = ? ORDER BY started_at ASC").all(threadId) as RunRow[];
+    const apart = new Set(db.prepare(`SELECT id FROM plugin_agent_runs r WHERE thread_id = ? ${NOT_WITHIN}`).pluck().all(threadId) as string[]);
+    const ordered: RunRow[] = [];
+    let waits = 0;
+    for (const row of rows) {
+      if (!apart.has(row.id)) ordered.splice(waits++, 0, row);
+      else { waits = ordered.length; ordered.push(row); }
+    }
+    return ordered.map(this.toRun);
   }
 
   run(projectId: string, id: string): RunView | null {
