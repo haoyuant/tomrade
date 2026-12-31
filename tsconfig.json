@@ -167,6 +167,9 @@
       "path": "./packages/attention"
     },
     {
+      "path": "./packages/memory"
+    },
+    {
       "path": "./packages/roles"
     },
     {
