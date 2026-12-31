@@ -1302,6 +1302,50 @@ describe("ctx.storage", () => {
       expect(db().prepare("SELECT id, mood FROM plugin_talk_lines").all()).toEqual([{ id: "t2", mood: "glad" }]);
     });
 
+    it("keeps a change where an earlier version wrote the folder again without a column it does not know", async () => {
+      const { ctx, storage, project, dir, db, off } = await talking();
+      off();
+      const plain = { version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" };
+      ctx.db.migrate("talk", [plain, { version: 2, up: "ALTER TABLE plugin_talk_lines ADD COLUMN mood TEXT NOT NULL DEFAULT 'calm'" }], {
+        tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+      });
+      db().prepare("UPDATE plugin_talk_lines SET mood = 'glad'").run();
+      await storage.publish(project.id);
+      db().prepare("UPDATE plugin_talk_lines SET body = 'two, changed' WHERE id = 't2'").run();
+      left(dir, (rows) => rows.map(({ mood: _, ...r }) => r));
+      await storage.rebuild(project.id);
+      expect(db().prepare("SELECT body, mood FROM plugin_talk_lines WHERE id = 't2'").all()).toEqual([{ body: "two, changed", mood: "glad" }]);
+    });
+
+    it("takes the defaults of added columns as SQLite does, however they are written", async () => {
+      const { ctx, storage, project, dir, db, off } = await talking();
+      off();
+      const plain = { version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" };
+      const added = ['a TEXT NOT NULL DEFAULT ""', "b INTEGER DEFAULT '7'", "c TEXT DEFAULT 5", "d INTEGER DEFAULT (1 + 1)", "e TEXT DEFAULT bare"];
+      ctx.db.migrate("talk", [plain, { version: 2, up: added.map((c) => `ALTER TABLE plugin_talk_lines ADD COLUMN ${c}`).join("; ") }], {
+        tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+      });
+      db().prepare("UPDATE plugin_talk_lines SET body = 'two, changed' WHERE id = 't2'").run();
+      db().prepare("INSERT INTO plugin_talk_lines (id, project_id, body) VALUES ('t3', ?, 'three')").run(project.id);
+      left(dir, (rows) => rows.filter((r) => r.id !== "t1"));
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+      const defaults = { a: "", b: 7, c: "5", d: 2, e: "bare" };
+      expect(db().prepare("SELECT id, body, a, b, c, d, e FROM plugin_talk_lines ORDER BY id").all()).toEqual([{ id: "t2", body: "two, changed", ...defaults }, { id: "t3", body: "three", ...defaults }]);
+    });
+
+    it("takes nothing along that hangs on a changed row", async () => {
+      const { ctx, storage, project } = await machine({ cacheDir: tmp("cache") });
+      ctx.db.migrate("tree", [{ version: 1, up: "CREATE TABLE plugin_tree_a (id TEXT PRIMARY KEY, name TEXT); CREATE TABLE plugin_tree_b (id TEXT PRIMARY KEY, a_id TEXT NOT NULL REFERENCES plugin_tree_a(id) ON DELETE CASCADE)" }], {
+        tables: { plugin_tree_a: { project: { via: "id", table: "plugin_tree_a" }, export: { order: "id" } }, plugin_tree_b: { project: { via: "a_id", table: "plugin_tree_a" }, export: { order: "id" } } }
+      });
+      const db = () => ctx.db.for(project.id);
+      db().exec("INSERT INTO plugin_tree_a VALUES ('a1', 'one'); INSERT INTO plugin_tree_b VALUES ('b1', 'a1')");
+      await storage.setExports(project.id, ["tree"]);
+      db().prepare("UPDATE plugin_tree_a SET name = 'one, changed'").run();
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+      expect(db().prepare("SELECT a.name, b.id FROM plugin_tree_a a JOIN plugin_tree_b b ON b.a_id = a.id").all()).toEqual([{ name: "one, changed", id: "b1" }]);
+    });
+
     it("says so and keeps the old cache when that cannot be read", async () => {
       const { ctx, storage, project, db, lines } = await talking();
       db().exec("DROP TABLE plugin_talk_lines; CREATE VIEW plugin_talk_lines AS SELECT 1 AS rowid, id, id AS project_id, abs(-9223372036854775807 - 1) AS body FROM projects");
