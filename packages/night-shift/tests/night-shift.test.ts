@@ -2489,6 +2489,19 @@ describe("what an agent finds along the way", () => {
     }
   });
 
+  it("only files it for a guest of a group chat, whatever the model says", async () => {
+    const t = await scene();
+    try {
+      t.llm.triageReply = { decision: "now", why: "It stops the export working" };
+      vi.spyOn(t.f.ctx.agent.store, "guestAsked").mockReturnValue(true);
+      const run = { id: "run", projectId: t.f.project.id, threadId: "thread" } as never;
+      const told = await t.f.ctx.tools.execute("report_finding", { from: t.a.key, ...finding }, { by: "ai:test", projectId: t.f.project.id, run });
+      expect(told).toMatchObject({ outcome: "later" });
+    } finally {
+      await t.f.ctx.fiber.dispose();
+    }
+  });
+
   it("files it, and a clear yes joins the run with where it came from", async () => {
     const t = await scene();
     try {
@@ -3818,6 +3831,22 @@ describe("a ticket that stopped goes back in the queue", () => {
       const applied = applyEdit(stored, { add: [], remove: [], nodes: {}, retry: [a.id] }, 5);
       expect(applied.shift.tickets.find((x) => x.itemId === a.id)).toMatchObject({ state: "running" });
       expect(applied.steps).toMatchObject([{ kind: "edit-refused", why: { kind: "edit-late" } }]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("changes nothing for a guest of a group chat until the person says so", async () => {
+    const t = await boot();
+    try {
+      await going(t);
+      const other = t.make("Asked for in a group");
+      vi.spyOn(t.ctx.agent.store, "guestAsked").mockReturnValue(true);
+      const run = { id: "run", projectId: t.project.id, threadId: "thread" } as never;
+      const inv = { by: "ai:test" as const, projectId: t.project.id, run, ask: async () => "Change it" };
+      expect(await t.ctx.tools.execute("edit_night_shift", { add: [other.key] }, inv)).toMatchObject({ changed: false, awaiting: "the person" });
+      expect(ticketOf(t, other.id)).toBeUndefined();
+      expect(t.s.proposal(t.project.id)).not.toBeNull();
     } finally {
       await t.ctx.fiber.dispose();
     }

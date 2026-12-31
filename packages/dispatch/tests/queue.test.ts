@@ -36,7 +36,7 @@ it("a ticket sent to another machine is taken there, started as its own Start wo
   expect(a.code.starts).toEqual([]);
 
   await b.queue.tick();
-  expect(b.code.starts).toEqual([{ projectId, itemId: ticket.id, opts: { mode: "run", engine: "claude-code", permissionMode: "acceptEdits", source: { dispatch: sent.id, device: "mac-a" } } }]);
+  expect(b.code.starts).toEqual([{ projectId, itemId: ticket.id, opts: { mode: "run", remember: false, engine: "claude-code", permissionMode: "acceptEdits", source: { dispatch: sent.id, device: "mac-a" } } }]);
   expect(states(b)).toEqual([`${ticket.key}:running`]);
   expect(b.s.recent()).toMatchObject([{ from: "mac-a", key: ticket.key, accepted: true, permissionMode: "acceptEdits" }]);
   await a.queue.tick();
@@ -359,7 +359,7 @@ it("sent with a role, it is worked the way the role says on the machine that tak
   expect(sent.wish).toEqual({ role: role.id });
   await b.queue.tick();
   // The role's first agent that is ready there, and the lower of the role's limit and that machine's own.
-  expect(b.code.starts).toEqual([{ projectId, itemId: ticket.id, opts: { mode: "run", engine: "codex", permissionMode: "read-only", role: role.id, source: { dispatch: sent.id, device: "mac-a" } } }]);
+  expect(b.code.starts).toEqual([{ projectId, itemId: ticket.id, opts: { mode: "run", remember: false, engine: "codex", permissionMode: "read-only", role: role.id, source: { dispatch: sent.id, device: "mac-a" } } }]);
   expect(b.s.recent()).toMatchObject([{ accepted: true, permissionMode: "read-only" }]);
   [...b.code.sessions.values()][0]!.state = "idle";
   await b.queue.tick();
@@ -368,7 +368,7 @@ it("sent with a role, it is worked the way the role says on the machine that tak
   b.engines[1] = { ...CODEX, ok: false };
   const second = await a.queue.send({ projectId, itemId: ticket.id, to: "win-b", role: role.id });
   await b.queue.tick();
-  expect(b.code.starts[1]!.opts).toEqual({ mode: "run", engine: "claude-code", permissionMode: "default", role: role.id, source: { dispatch: second.id, device: "mac-a" } });
+  expect(b.code.starts[1]!.opts).toEqual({ mode: "run", remember: false, engine: "claude-code", permissionMode: "default", role: role.id, source: { dispatch: second.id, device: "mac-a" } });
   [...b.code.sessions.values()][1]!.state = "idle";
   await b.queue.tick();
 

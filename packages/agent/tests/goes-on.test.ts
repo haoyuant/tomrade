@@ -634,13 +634,37 @@ it("tells whether a guest asked for what a run does: in it, said into it, or bef
     expect(guest(await ask("woken", { kind: "wakeup" }))).toBe(true);
     const again = await ask("again", { kind: "person" });
     expect(guest(again)).toBe(false);
-    // What was asked since is not what that one goes on with.
     expect(guest(onward)).toBe(true);
+    expect(guest(mine)).toBe(false);
+    // Whose work these go on with, nothing says: a guest's, as soon as one has spoken.
+    expect(guest(await ask("woken later", { kind: "wakeup" }))).toBe(true);
+    expect(guest(await ask("sent back", { kind: "change-review", auto: "true" }))).toBe(true);
     expect(guest(await ask("passed on", { kind: "relay" }))).toBe(false);
     expect(guest(await ask("passed on for them", { kind: "relay", guest: "true" }))).toBe(true);
     store.recordSteer(t.project.id, t.thread.id, again, "person", "said", true);
     expect(guest(again)).toBe(true);
     // Paired between a try and the next: the same message still.
     expect(t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "theirs" }, { requestId: "theirs", source: { kind: "person" } }).runId).toBe(theirs);
+  } finally { await t.done(); }
+});
+
+it("holds what it begins to what a listener gives the conversation first, and moves a guest's work on as theirs", async () => {
+  const t = await setup();
+  try {
+    const { agent } = t.ctx;
+    const heard: boolean[] = [];
+    t.ctx.on("agent/before-send", (thread, asked) => {
+      heard.push(!!asked?.guest);
+      if (asked?.guest && !thread.permissionMode) agent.changePermissionMode(t.project.id, thread.id, "plan", { later: true });
+    });
+    agent.send(t.project.id, t.thread.id, { kind: "text", text: "mine" }, { requestId: "mine", source: { kind: "person" } });
+    await t.idle();
+    agent.send(t.project.id, t.thread.id, { kind: "text", text: "theirs" }, { requestId: "theirs", source: { kind: "person", guest: "true" } });
+    await t.idle();
+    expect(heard).toEqual([false, true]);
+    expect(t.turns.map((turn) => turn.permissionMode)).toEqual(["default", "plan"]);
+    const { runId } = await agent.toBackground(t.project.id, t.thread.id);
+    await t.idle();
+    expect(agent.store.guestAsked(t.project.id, runId)).toBe(true);
   } finally { await t.done(); }
 });

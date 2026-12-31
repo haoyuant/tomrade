@@ -616,6 +616,11 @@ describe("starting a ticket from IM", () => {
     await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));
     const card = await w.said(/Agent: Away can't run here now\. Someone paired with this computer can pick another/);
     expect(card.content.actions ?? []).toEqual([]);
+    // One that runs here, but not this kind of work, is no more use.
+    looser(w);
+    w.code.forGuest = { engine: "loose", ready: false };
+    await w.receive(say("again", `/start ${w.item.key}`, { group: true }));
+    await w.said(/Agent: Loose can't run here now/);
   });
 });
 

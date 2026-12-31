@@ -249,6 +249,8 @@ export class Im extends Service {
   private readonly progressAt = new Map<string, number>();
   private readonly progressTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly typingAt = new Map<string, number>();
+  /** What replaces a conversation a guest archived, by its id. */
+  private readonly guestArchived = new Map<string, ThreadSummary>();
   /** The conversations `/sessions` last listed per binding, so `/switch N` means what the person saw. */
   private readonly listed = new Map<string, string[]>();
   /** Direct chats told how to go to a project they named, per chat and project. */
@@ -814,7 +816,7 @@ export class Im extends Service {
     const route = this.settings.routes.find(r => r.id === b.route_id);
     // A ticket's topic gets one named after its ticket instead.
     if (b.thread_id || !route || this.topicOf(b)) return b;
-    this.retarget(b, this.openThread(route).id, 0);
+    this.retarget(b, this.openThread(route, { like: this.likeHere(b, event.actor.id) }).id, 0);
     return this.store.binding(b.id)!;
   }
 
@@ -864,7 +866,10 @@ export class Im extends Service {
     if (event.kind === "action" && !b) throw new Error("Invalid or expired IM action");
     if (!b) {
       if (!this.home.projects.get(route!.projectId) || !this.home.db.has(route!.projectId)) throw new Error("IM target project is unavailable");
-      const th = this.openThread(route!);
+      // A thread opened in a group is in the group: a guest gets there what they have in the group.
+      const { topicId, ...room } = event.address;
+      const group = topicId ? this.store.binding(hash([c.id, room, this.routeHash(route!)])) : undefined;
+      const th = this.openThread(route!, { like: group && this.likeHere(group, event.actor.id) });
       this.store.run("INSERT INTO plugin_im_bindings (id, route_id, route_hash, connection_id, address_json, project_id, thread_id, actor_id, created_at, grp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         bindingId, route!.id, this.routeHash(route!), c.id, JSON.stringify(event.address), route!.projectId, th.id, event.actor.id, Date.now(),
         event.kind === "message" ? (event.activation === "dm" ? 0 : 1) : null);
@@ -1667,7 +1672,7 @@ export class Im extends Service {
       this.listed.delete(b.id);
       return this.store.binding(b.id)!;
     }
-    const target = home ?? this.openThread(this.settings.routes.find(r => r.id === b.route_id)!);
+    const target = home ?? this.openThread(this.settings.routes.find(r => r.id === b.route_id)!, { like: this.guestArchived.get(b.thread_id) });
     const cursor = target === back ? this.home.agent.thread(b.project_id, target.id).messages.at(-1)?.seq ?? 0 : 0;
     const item = left?.itemId ? this.items()?.get(b.project_id, left.itemId) : null;
     const { w } = this;
@@ -1722,11 +1727,25 @@ export class Im extends Service {
     return !this.isGroup(b) || this.pairedOn(b.connection_id, actorId);
   }
 
-  /** What a guest's next conversation goes on with: the group's own, not that of a ticket it follows. */
+  /**
+   * What a guest's next conversation goes on with: the chat's own, else that of the group the topic is in. Never that
+   * of a ticket's session shown or followed there, which runs as its ticket was given to; with neither, the route decides.
+   */
   private likeHere(b: Binding, actorId: string): ThreadSummary | undefined {
-    if (this.maySetMode(b, actorId)) return undefined;
-    const { store } = this.home.agent;
-    return (b.home_thread ? store.thread(b.project_id, b.home_thread) : null) ?? (b.thread_id ? store.thread(b.project_id, b.thread_id) : null) ?? undefined;
+    return this.maySetMode(b, actorId) ? undefined : this.ownOf(b);
+  }
+
+  private ownOf(b: Binding): ThreadSummary | undefined {
+    const at = (id: string | null | undefined) => (id ? this.home.agent.store.thread(b.project_id, id) ?? undefined : undefined);
+    const bound = at(b.thread_id);
+    // A topic nobody has written in yet only holds its group's place.
+    const topic = this.topicOf(b);
+    const holds = topic?.own === 0;
+    const own = at(b.home_thread) ?? (bound && !bound.itemId && !holds ? bound : undefined);
+    if (own) return own;
+    const { topicId, ...room } = JSON.parse(b.address_json) as ImAddress;
+    const group = topic ? this.store.binding(topic.parent_id) : topicId ? this.store.binding(hash([b.connection_id, room, b.route_hash])) : undefined;
+    return group && this.ownOf(group);
   }
 
   /** Whether two conversations run with the same assistant in the same permission mode. */
@@ -1825,6 +1844,8 @@ export class Im extends Service {
     if (name === "archive") {
       if (this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id)) this.refuse(this.w("stopBeforeArchive"));
       const like = this.likeHere(b, actor);
+      // Another chat on the same conversation finds it gone, and goes on like it too.
+      if (like) this.guestArchived.set(b.thread_id, like);
       this.home.agent.archiveThread(b.project_id, b.thread_id);
       const th = this.openThread(this.settings.routes.find(r => r.id === b.route_id)!, { like });
       this.rebind(b, th.id, 0, actor, rebound => {

@@ -223,4 +223,15 @@ it("holds a guest's start to the stricter of the role's limit and what this mach
   expect((await start("Narrow", { guest: true })).turn.permissionMode).toBe("plan");
   t.ctx.roles.save(t.projectId, { id: IMPLEMENTER, title: "Implementer", engines: [], permission: "full" });
   expect((await start("Wide", { guest: true })).turn.permissionMode).toBe("acceptEdits");
+  // A conversation there already, whose agent asks by default, is not loosened by a role that allows all.
+  t.ctx.agent.engine({ id: "careful", title: "Careful", author: "ai:careful", capabilities: ["backlog", "code"], available: async () => ({ ok: true }), turn: async () => ({ stop: "end" as const }),
+    permissionModes: { default: "default", choices: ["default", "bypassPermissions"].map((value) => ({ value, label: value })) } });
+  const item = t.ticket("There");
+  t.ctx.roles.save(t.projectId, { id: IMPLEMENTER, title: "Implementer", engines: [], permission: null });
+  const first = await t.codeLink.start(t.projectId, item.id, { mode: "run", engine: "careful", remember: false });
+  await expect.poll(() => t.ctx.agent.activeRuns().length).toBe(0);
+  t.ctx.roles.save(t.projectId, { id: IMPLEMENTER, title: "Implementer", engines: [], permission: "full" });
+  expect(await t.codeLink.start(t.projectId, item.id, { mode: "run", guest: true })).toMatchObject({ ok: true, continued: true });
+  await expect.poll(() => t.ctx.agent.activeRuns().length).toBe(0);
+  expect(t.ctx.agent.store.thread(t.projectId, first.ok ? first.threadId! : "")?.permissionMode).toBeNull();
 });

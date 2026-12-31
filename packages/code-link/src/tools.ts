@@ -106,12 +106,11 @@ export interface ToolHost {
   /** A link with an open pull request was handed over, again perhaps: a merge on the person's word is for the commit it is at now. */
   pullHandedOver(projectId: string, link: CodeLinkView): void;
   /** On the person's word: the ticket's pull request through gh, or its branch here without a remote; a conflict goes back to its session by itself. */
-  land(projectId: string, itemId: string): Promise<MergeLocalResult & { resolving?: boolean }>;
+  land(projectId: string, itemId: string, opts: { guest?: boolean }): Promise<MergeLocalResult & { resolving?: boolean }>;
   /** How tickets asked for in this conversation run, or that the person has to pick. */
   startConfigFor(projectId: string, threadId: string): Promise<StartConfig>;
   /** Start several tickets headless with one configuration. */
   startTickets(projectId: string, request: StartBatchRequest): Promise<StartBatchEntry[]>;
-  holdForGuest(projectId: string, itemId: string): void;
   /** A merge refused for a conflict: the ticket's session is sent back to bring its branch up to date. */
   resolveMerge(projectId: string, itemId: string, requestedBy: string, how: {}, opts: { guest?: boolean }): Promise<StartBatchEntry>;
 }
@@ -361,7 +360,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
           return { started: [], ...(problems.length ? { problems } : {}), note: `A card in the conversation asks the user whether to start ${keys}; nothing runs until they say so. Say what the ticket is about in a line and end your turn.` };
         }
         const goesWith = agent.store.guestAsked(inv.run.projectId, inv.run.id) ? { guest: true }
-          : { engine: config.engine, ...(config.options ? { options: config.options } : {}), ...(config.permissionMode ? { permissionMode: config.permissionMode } : {}) };
+          : { engine: config.engine, ...(config.options ? { options: config.options } : {}), ...(config.permissionMode ? { permissionMode: config.permissionMode } : {}), remember: false as const };
         const results = await host.startTickets(projectId, { itemIds: items.map((i) => i.id), requestedBy: inv.run.threadId, ...goesWith, ...(task ? { task } : {}), ...(args.allowBlocked ? { allowBlocked: true } : {}), ...(args.autoMerge ? { autoMerge: true } : {}) });
         const card: StartBatchCard = {
           tickets: items.map((i) => ({ itemId: i.id, key: i.key, title: i.title })),
@@ -416,7 +415,6 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         if (thread?.itemId) throw new Error("message_ticket: a ticket's own session cannot direct another ticket's");
         if (!agent.store.personSpokeIn(projectId, inv.run.id)) throw new Error("message_ticket: nobody asked for this: only the user's own words are passed on, in the turn they said them");
         const guest = agent.store.guestAsked(inv.run.projectId, inv.run.id);
-        if (guest) host.holdForGuest(projectId, item.id);
         const result = await host.tell(projectId, item, args.message, { threadId: inv.run.threadId, title: thread?.title || null, guest });
         if (result.state === "refused") return { key: item.key, state: "not delivered", why: result.why };
         if (result.state === "unsure") return { key: item.key, state: "unsure", why: "It was typed into the ticket's terminal, but not seen to go in: ask the user to look there, and do not send it again." };
@@ -438,7 +436,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         if (!inv.run) throw new Error("merge_ticket: only a conversation in Tomrade can merge on the user's word");
         const item = ctx.items.getByKey(projectId, args.key.toUpperCase());
         if (!item) throw new Error(`merge_ticket: no ticket ${args.key} in this project`);
-        const result = await host.land(projectId, item.id);
+        const result = await host.land(projectId, item.id, { guest: !!ctx.get("agent")?.store.guestAsked(inv.run.projectId, inv.run.id) });
         const next =
           result.merged ? undefined
           : result.resolving ? "the branch conflicted with the default branch, so the ticket's session is bringing it up to date by itself, and Tomrade merges once it hands over: say so in one line and end your turn"

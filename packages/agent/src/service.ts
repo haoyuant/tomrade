@@ -1740,7 +1740,10 @@ export class Agent extends Service implements AgentReader {
     if (mode) this.store.touchThread(projectId, child.id, { permissionMode: mode });
     this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: w("movedToBackground", { title }), threadFor: child.id }, null);
     const opener = backgroundOpener(thread.title, handoffRecap(this.store.messages(projectId, threadId)));
-    const { runId } = this.send(projectId, child.id, { kind: "text", text: opener });
+    // Whoever asked for the work asked for it there too.
+    const last = rc?.run.id ?? this.store.runs(projectId, threadId).at(-1)?.id;
+    const guest = !!last && this.store.guestAsked(projectId, last);
+    const { runId } = this.send(projectId, child.id, { kind: "text", text: opener }, { requestId: `background:${child.id}`, source: { kind: "start", ...(guest ? { guest: "true" } : {}) } });
     return { threadId: child.id, runId };
   }
 
@@ -1924,7 +1927,7 @@ export class Agent extends Service implements AgentReader {
     const record: RecordInput = (runId, how) => {
       if (delivery) this.store.recordInput(projectId, delivery.requestId, threadId, fingerprint, runId, how ? { ...delivery.source, ...how } : delivery.source);
     };
-    const thread = this.store.thread(projectId, threadId);
+    let thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error(`unknown thread ${threadId}`);
     if (thread.archived && !this.activeByThread.has(threadId)) throw new Error(this.words()("archivedReadOnly"));
     // Two machines on one conversation would each resume the other's session: this one goes on only once it took over.
@@ -1953,8 +1956,10 @@ export class Agent extends Service implements AgentReader {
     if (!engine) throw new Error("No engine installed — enable one in the Plugins sheet");
     if (engine.terminal?.mode === "only") throw new Error(`${engine.title} runs only in a terminal — start the ticket "In a terminal", or pick another engine`);
     // Another plugin may hold the thread's session elsewhere (its CLI resuming it in a terminal): a second process on it is refused.
-    const refused = this.ctx.bail("agent/before-send", thread);
+    const refused = this.ctx.bail("agent/before-send", thread, { guest: !!delivery?.source?.guest });
     if (refused) throw new Error(refused);
+    // What was asked first may have given it a permission mode.
+    thread = this.store.thread(projectId, threadId)!;
     const waiting = this.store.pending(projectId, threadId);
     if (waiting?.kind === "switch") {
       const answered = this.answerSwitch(thread, waiting, input, record);

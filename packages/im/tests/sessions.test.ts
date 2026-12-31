@@ -337,7 +337,8 @@ describe("IM sessions and options", () => {
         if (mode) w.ctx.agent.setPermissionMode(w.project.id, th.id, mode);
         return th;
       };
-      const [same, looser, another] = [make("Same", "test"), make("Freer", "test", "auto"), make("Elsewhere", "loose", "strict")];
+      w.ctx.agent.engine({ id: "twin", title: "Twin", author: "ai:test", available: async () => ({ ok: true }), turn: async () => ({ stop: "end" as const }), permissionModes: { default: "ask", choices: [{ value: "ask", label: "Ask first" }] } });
+      const [same, looser, another] = [make("Same", "test"), make("Freer", "test", "auto"), make("Elsewhere", "twin")];
       const numbered = async (id: string, title: string) => {
         const before = w.delivered.length;
         await w.receive(mate(id, "/sessions"));
@@ -364,6 +365,27 @@ describe("IM sessions and options", () => {
       await w.receive(say("list", "/sessions", { group: true }));
       await w.receive(say("w3", `/switch ${m} confirm`, { group: true }));
       await expect.poll(() => w.bound("room")).toBe(looser.id);
+    });
+
+    it("has in a thread of the group what the group has, and leaves it so where another chat's conversation is archived", async () => {
+      const w = await group();
+      const at = (id: string, text: string, topicId: string, actor = "mate"): ImInbound => ({ ...say(id, text, { group: true, actor }), address: { tenantId: "team", conversationId: "room", topicId } } as ImInbound);
+      const threadIn = (topicId: string) => w.ctx.agent.store.thread(w.project.id, w.ctx.im.store.bindings().find(b => JSON.parse(b.address_json).topicId === topicId)!.thread_id)!;
+      await w.receive(at("t1", "in a thread", "one"));
+      await w.said(/^re:in a thread$/);
+      expect(threadIn("one")).toMatchObject({ permissionMode: "ask", options: { model: "deep" } });
+      await w.receive(at("t2", "mine", "two", "owner"));
+      await w.said(/^re:mine$/);
+      expect(threadIn("two")).toMatchObject({ permissionMode: "auto" });
+      // A second thread on the group's own conversation, put away there.
+      await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
+      const shared = w.bound("room");
+      w.ctx.im.store.run("UPDATE plugin_im_bindings SET thread_id = ? WHERE id = ?", shared, w.ctx.im.store.bindings().find(b => JSON.parse(b.address_json).topicId === "one")!.id);
+      await w.receive(at("t3", "/archive", "one"));
+      await expect.poll(() => threadIn("one").id).not.toBe(shared);
+      const main = () => w.ctx.im.store.bindings().find(b => !JSON.parse(b.address_json).topicId && JSON.parse(b.address_json).conversationId === "room")!.thread_id;
+      await expect.poll(main).not.toBe(shared);
+      expect(w.ctx.agent.store.thread(w.project.id, main())).toMatchObject({ permissionMode: "ask", options: { model: "deep" } });
     });
 
     it("is marked in what the agent was asked, and someone paired is not", async () => {

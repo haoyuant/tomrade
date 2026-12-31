@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { DeviceView, DevicesInfo } from "@tomradex/hub-cloud";
 import { Tools } from "@tomradex/tools";
 import { account, cleanup, machine, type Account } from "./world.js";
@@ -126,4 +126,15 @@ it("leaves whether this machine accepts work to the person", async () => {
   expect(a.ctx.tools.list().map((t) => t.name).filter((name) => /device|dispatch/.test(name)).sort()).toEqual(["cancel_dispatch", "dispatch_ticket", "list_devices"]);
   // Sending from here turned nothing on here.
   expect(a.s.policy().accept).toBe(false);
+});
+
+it("sends nothing for a guest of a group chat, and does not ask them", async () => {
+  const { a, ticket, questions } = await desk([device("win-b", { name: "Tower" })]);
+  const run = { id: "run", projectId: a.project.id, threadId: "thread" } as never;
+  const read = a.ctx.get.bind(a.ctx);
+  vi.spyOn(a.ctx, "get").mockImplementation(((name: string) => (name === "agent" ? { store: { guestAsked: () => true } } : read(name as never))) as never);
+  const ask = async (text: string) => (questions.push(text), "Send");
+  expect(await a.ctx.tools.execute("dispatch_ticket", { key: ticket.key, to: "Tower" }, { by, projectId: a.project.id, run, ask })).toMatchObject({ sent: false, why: expect.stringMatching(/only someone paired/) });
+  expect(questions).toEqual([]);
+  expect(a.queue.list()).toEqual([]);
 });

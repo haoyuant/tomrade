@@ -435,18 +435,19 @@ export class AgentStore {
 
   /**
    * Whether a guest (someone in a group chat who is not paired with this computer) asked for what this run does: in what
-   * began it or was said into it, or, for a run nobody asked for there, in what the conversation was last asked.
+   * began it or was said into it. One nobody asked for there (a wake-up, a background task that ended, findings sent
+   * back) goes on from earlier work and does not say whose, so it is a guest's wherever one has spoken before.
    */
   guestAsked(projectId: string, runId: string): boolean {
     const db = this.db(projectId);
-    const asked = `json_extract(source_json, '$.via') IS NULL AND COALESCE(json_extract(source_json, '$.kind'), '') NOT IN ('onward', 'wakeup', 'limit', 'relay', 'pr-feedback', 'hold')`;
-    const guest = "COALESCE(json_extract(source_json, '$.guest'), '') = 'true' AS guest";
-    const own = db.prepare(`SELECT ${guest}, ${asked} AS asked FROM plugin_agent_inputs WHERE run_id = ?`).all(runId) as { guest: number; asked: number }[];
+    const asked = `json_extract(source_json, '$.via') IS NULL AND json_extract(source_json, '$.auto') IS NULL AND COALESCE(json_extract(source_json, '$.kind'), '') NOT IN ('onward', 'wakeup', 'limit', 'pr-feedback', 'hold')`;
+    const guest = "COALESCE(json_extract(source_json, '$.guest'), '') = 'true'";
+    const own = db.prepare(`SELECT ${guest} AS guest, ${asked} AS asked FROM plugin_agent_inputs WHERE run_id = ?`).all(runId) as { guest: number; asked: number }[];
     if (own.some((input) => input.guest)) return true;
     if (own.some((input) => input.asked)) return false;
     // What was asked after it began is for a later run.
-    return !!db.prepare(`SELECT ${guest} FROM plugin_agent_inputs WHERE thread_id = (SELECT thread_id FROM plugin_agent_runs WHERE id = @runId)
-      AND rowid < COALESCE((SELECT MIN(rowid) FROM plugin_agent_inputs WHERE run_id = @runId), 9223372036854775807) AND ${asked} ORDER BY rowid DESC LIMIT 1`).pluck().get({ runId });
+    return !!db.prepare(`SELECT 1 FROM plugin_agent_inputs WHERE thread_id = (SELECT thread_id FROM plugin_agent_runs WHERE id = @runId)
+      AND rowid < COALESCE((SELECT MIN(rowid) FROM plugin_agent_inputs WHERE run_id = @runId), 9223372036854775807) AND ${guest} LIMIT 1`).pluck().get({ runId });
   }
 
   /** Whether the person wrote what started the run, or into it while it went; a permission pressed is no word of theirs. */

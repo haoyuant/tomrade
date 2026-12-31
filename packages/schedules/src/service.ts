@@ -441,7 +441,7 @@ export class Schedules extends Service {
           });
           run.itemIds.push(item.id);
           if (!spec.start) continue;
-          if (spec.workType === "general") {
+          if (spec.workType === "general" && !(opts.guest && this.home.get("codeLink"))) {
             run.threadId = (await this.home.agent.startGeneral(projectId, item.id, {})).threadId;
           } else {
             const codeLink = this.home.get("codeLink");
