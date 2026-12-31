@@ -1317,20 +1317,19 @@ export class Storage extends Service implements StorageReader {
       awaiting: entry.awaiting,
       ticks: entry.ticks,
       repo: entry.git === "dedicated" ? "dedicated" : undefined,
-      withhold: this.unknownHere(projectId, entry),
+      // One with rows is known, wherever they are from: it goes out like any other.
+      withhold: entry.withheld.filter((key) => !this.hasRows(projectId, key)),
       carry: this.carried(projectId, entry, registrations)
     };
   }
 
-  /** The withheld tables that are empty here. One with rows is known, wherever they are from: it goes out like any other. */
-  private unknownHere(projectId: string, entry: CatalogProject): string[] {
-    return entry.withheld.filter((key) => {
-      try {
-        return !this.db(projectId).prepare(`SELECT 1 FROM "${key.split("/")[1]!.replaceAll('"', '""')}" LIMIT 1`).get();
-      } catch {
-        return true; // no such table here, or it cannot be read
-      }
-    });
+  /** Whether a table (`<namespace>/<table>`) has rows here; null where there is no such table, or it cannot be read. */
+  private hasRows(projectId: string, key: string): boolean | null {
+    try {
+      return !!this.db(projectId).prepare(`SELECT 1 FROM "${key.split("/")[1]!.replaceAll('"', '""')}" LIMIT 1`).get();
+    } catch {
+      return null;
+    }
   }
 
   private exportFor(projectId: string, entry: CatalogProject, at = Date.now()): ProjectState {
@@ -2105,8 +2104,9 @@ export class Storage extends Service implements StorageReader {
    * Replace the cache with `state`. `base` is what the folder holds — the state
    * itself after a plain import, the folder's older snapshot after a merge — and
    * becomes what the next refresh compares the folder against. `placed` is recorded with it, in the same write.
+   * `emptied` names tables known to be empty here, though the folder lacks them.
    */
-  private importInto(projectId: string, entry: CatalogProject, state: ProjectState, base: ProjectState, placed: Partial<CatalogProject> & Settled): void {
+  private importInto(projectId: string, entry: CatalogProject, state: ProjectState, base: ProjectState, placed: Partial<CatalogProject> & Settled, emptied: string[] = []): void {
     const registrations = (this.ctx.db as Db).registrations("project");
     // What a public remote must not get, or was unticked, is not taken from it either, whatever its manifest lists: this machine's copy stands.
     const kept = (ns: string, table: string) => (placed.ticks[ns]?.on !== false && this.allowedExports([ns], entry.visibility).length > 0) || !this.declared(ns) || this.declared(ns)!.always.includes(table);
@@ -2126,7 +2126,7 @@ export class Storage extends Service implements StorageReader {
     const digest = base.manifest.snapshot?.digest ?? digestState(base);
     const patch: Partial<CatalogProject> = { lastPublishedDigest: digest, lastSyncAt: Date.now(), name: String(state.manifest.project.name ?? entry.name), keyPrefix: String(state.manifest.project.key_prefix ?? entry.keyPrefix) };
     patch.unimported = this.unimportedOf(state);
-    patch.withheld = union(this.stillWithheld(entry, state), this.lackedBy(base));
+    patch.withheld = union(this.stillWithheld(entry, state), this.lackedBy(projectId, base).filter((key) => !emptied.includes(key)));
     // The folder's own log now holds every row of ours up to here.
     patch.lastLoggedSeq = this.lastSeq(projectId);
     this.nowTravels(projectId, { ...patch, ...placed }, taken.plugins);
@@ -2136,11 +2136,16 @@ export class Storage extends Service implements StorageReader {
     this.home.get("ipc")?.send("projects.changed");
   }
 
-  /** What a snapshot short of a table says nothing of: that one, and any other that always travels and is not there. */
-  private lackedBy(state: ProjectState): string[] {
-    if (!state.missing) return [];
-    const always = Object.entries(this.hub.catalog.declared()).flatMap(([ns, said]) => said.always.filter((table) => !state.plugins[ns]?.[table]).map((table) => `${ns}/${table}`));
-    return union(state.missing, always);
+  /** The tables that always travel, are not in a snapshot just taken in, and are empty here: it says nothing of them, so nobody knows that they are empty. */
+  private lackedBy(projectId: string, state: ProjectState): string[] {
+    const always = Object.entries(this.hub.catalog.declared()).flatMap(([ns, said]) => said.always.filter((table) => !state.plugins?.[ns]?.[table]).map((table) => `${ns}/${table}`));
+    return union(state.missing ?? [], always).filter((key) => !this.hasRows(projectId, key));
+  }
+
+  /** The tables one of these states had rows of and this machine, which knew them, has none of by now. */
+  private emptiedSince(projectId: string, entry: CatalogProject, states: (ProjectState | null)[]): string[] {
+    const had = states.flatMap((state) => Object.entries(state?.plugins ?? {}).flatMap(([ns, byTable]) => Object.keys(byTable).filter((table) => byTable[table]!.length).map((table) => `${ns}/${table}`)));
+    return had.filter((key) => !entry.withheld.includes(key) && this.hasRows(projectId, key) === false);
   }
 
   /** A withheld table the snapshot carries is known here once that is taken in; the others go on being withheld. */
@@ -2191,7 +2196,12 @@ export class Storage extends Service implements StorageReader {
             const now = this.mustEntry(projectId);
             const taken = this.folderDigest(entry.dir).digest === now.lastPublishedDigest;
             // What an early version kept from git goes into that commit too, rather than lie beside what comes in.
-            if ((taken || counts.ahead > 0) && hidesFromGit(entry.dir)) refreshSupportFiles(entry.dir, { mcpUrl: this.mcpUrl(projectId) });
+            if ((taken || counts.ahead > 0) && hidesFromGit(entry.dir)) {
+              refreshSupportFiles(entry.dir, { mcpUrl: this.mcpUrl(projectId) });
+              // With a manifest that counts it: without that rule, nothing would show any more why the two differ.
+              const whole = taken ? this.readFolder(entry.dir).state : null;
+              if (whole?.plugins.files?.plugin_files_remotes) writeArtifact(entry.dir, whole, { mcpUrl: this.mcpUrl(projectId) });
+            }
             if (counts.ahead === 0 && taken && (await g.commit(`${COMMIT_PREFIX}catch-up`))) counts.ahead = 1;
             if (counts.ahead > 0) {
               await this.mergeRemote(projectId, now, g, remote.branch);
@@ -2363,9 +2373,10 @@ export class Storage extends Service implements StorageReader {
     const { base: common, ...sides } = withSameLabels({ base: base ? this.toMergeState(moving(both(base))) : null, ours: this.toMergeState(ours), theirs: this.toMergeState(moving(theirs)) });
     const result = mergeStates({ base: whole ? common : commonState(common, sides.ours, sides.theirs, rules), ...sides, logs: { ours: ourOps, theirs: theirOps }, rules });
     const merged = this.fromMergeState(result.merged, ours, theirs);
+    const emptied = this.emptiedSince(projectId, entry, [last, this.loadPublished(projectId)]);
     // Recording the merge as the base would make the folder's older snapshot
     // read, on the next refresh, as theirs having deleted every row we added.
-    this.importInto(projectId, entry, merged, asRead, placed);
+    this.importInto(projectId, entry, merged, asRead, placed, emptied);
     this.noteConflicts(projectId, result.conflicts, result.renumbered);
     this.noteAttention(projectId, result.attention);
     return merged;
@@ -2805,7 +2816,7 @@ export class Storage extends Service implements StorageReader {
       lastPublishedDigest: digest,
       lastSyncAt: Date.now(),
       unimported: this.unimportedOf(state),
-      withheld: this.lackedBy(state)
+      withheld: this.lackedBy(projectId, state)
     });
     this.importForeignLogs(projectId, dir);
     this.savePublished(projectId, state);
@@ -2947,7 +2958,7 @@ export class Storage extends Service implements StorageReader {
         this.rebuilding = null;
       }
       try {
-        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), withheld: union(this.stillWithheld(this.mustEntry(projectId), state), this.lackedBy(state)), ...travels }, theirs.plugins);
+        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), withheld: union(this.stillWithheld(this.mustEntry(projectId), state), this.lackedBy(projectId, state)), ...travels }, theirs.plugins);
       } catch (error) {
         // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
         this.warn(projectId, error);
