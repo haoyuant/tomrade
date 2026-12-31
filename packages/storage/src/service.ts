@@ -20,6 +20,7 @@ import { CORE_RULES, commonState, evidenceAttention, mergeStates, withSameLabels
 import { Restorer, fetchProject, type Adoption, type RestoreEntry, type RestoreSummary } from "./restore.js";
 import {
   ARTIFACT_DIR,
+  COMMITTED,
   ConflictMarkersError,
   artifactStamp,
   columnsOf,
@@ -44,6 +45,7 @@ import {
   projectInManifest,
   readArtifact,
   readPart,
+  hidesFromGit,
   refreshSupportFiles,
   refuseLinkedArtifact,
   restoreLf,
@@ -52,6 +54,7 @@ import {
   type ExportOptions,
   type ProjectManifest,
   type ProjectState,
+  type Oddity,
   type Taking
 } from "./state.js";
 import { keptRows } from "./kept.js";
@@ -91,6 +94,8 @@ const union = (...lists: (string[] | null)[]): string[] => [...new Set(lists.fla
 
 /** The ticks a person gave; the others are told by the lists themselves. */
 const given = (ticks: Ticks): Ticks => Object.fromEntries(Object.entries(ticks).filter(([, tick]) => tick.at > 0));
+
+const sameOddity = (a: Oddity, b: Oddity | null | undefined): boolean => a.kind === b?.kind && a.claims === b.claims && a.is === b.is;
 
 /** SQLite's word that the file itself is damaged, not that something is in its way. */
 const isBroken = (error: unknown): boolean => /^SQLITE_(NOTADB|CORRUPT)/.test(String((error as { code?: unknown }).code));
@@ -244,7 +249,9 @@ export class Storage extends Service implements StorageReader {
   /** Each folder's logs as last taken in, so another machine's history is read once it moves, and only then. */
   private logsSeen = new Map<string, string>();
   /** A folder's digest as status last read it, kept while its files are the ones it read. */
-  private folderSeen = new Map<string, { stamp: string; verify: boolean; digest: string | null }>();
+  private folderSeen = new Map<string, { stamp: string; digest: string | null }>();
+  /** How a folder's files differ from its manifest where its last commit's do too; see `settleFolder`. */
+  private settledAs = new Map<string, Oddity>();
   /** The local digest as status last computed it, kept row by row. */
   private digests = new LocalDigests();
   /** The last reason a project's folder was not read or written, so the log says it once rather than on every try. */
@@ -377,7 +384,10 @@ export class Storage extends Service implements StorageReader {
       });
     });
 
-    for (const entry of this.hub.catalog.projects()) this.holdLogged(entry);
+    for (const entry of this.hub.catalog.projects()) {
+      this.holdLogged(entry);
+      this.holdPublished(entry);
+    }
     this.ready = this.untilStarted().then(() => (this.closing ? undefined : this.reconcileAll("boot")));
     // Destinations register just after this service; let them arrive before anything is judged missing.
     let restoreBoot: ReturnType<typeof setTimeout> | null = null;
@@ -871,7 +881,7 @@ export class Storage extends Service implements StorageReader {
 
   /** What was last shared; a copy cut short must not read as nothing, the folder itself still has it. */
   private lastShared(projectId: string, dir: string | null): ProjectState | null {
-    return this.loadPublished(projectId) ?? (dir ? this.readFolder(dir, this.verifies(projectId)).state : null);
+    return this.loadPublished(projectId) ?? (dir ? this.readFolder(dir).state : null);
   }
 
   /**
@@ -1216,6 +1226,18 @@ export class Storage extends Service implements StorageReader {
     }
   }
 
+  /** An earlier version noted what a manifest claimed for files that lacked a table; with the table there it would read as nothing new. */
+  private holdPublished(entry: CatalogProject): void {
+    if (!entry.withheld.length) return;
+    const published = this.loadPublished(entry.id);
+    if (!published?.missing) return;
+    try {
+      this.hub.catalog.patchProject(entry.id, { lastPublishedDigest: published.manifest.snapshot!.digest });
+    } catch (error) {
+      this.warn(entry.id, error);
+    }
+  }
+
   private lastSeq(projectId: string): number {
     return (this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog").get() as { m: number | null }).m ?? 0;
   }
@@ -1427,7 +1449,8 @@ export class Storage extends Service implements StorageReader {
     const dir = this.publishedDir(projectId);
     if (!dir) return this.publishedMem.get(projectId) ?? null;
     try {
-      return readArtifact(dir, { verify: this.verifies(projectId) });
+      // Written here, so whole; but an earlier version kept what the folder's manifest claimed for a table it lacked.
+      return readArtifact(dir, this.entry(projectId)?.withheld.length ? COMMITTED : {});
     } catch {
       return null;
     }
@@ -1537,13 +1560,14 @@ export class Storage extends Service implements StorageReader {
     // mid-sync, conflicted, from a newer build — is left as it is: written over,
     // another machine would take our snapshot for its own work undone.
     if (hasArtifact(dir) && reason !== "merge") {
+      await this.settleFolder(dir);
       // Read again only when a file there changed since this machine last read or wrote it.
-      const { digest: onDisk, problem } = this.folderDigest(dir, this.verifies(projectId));
+      const { digest: onDisk, problem } = this.folderDigest(dir);
       if (problem) return this.gaveUp(projectId, "not written", problem);
       if (onDisk !== null && onDisk !== first.lastPublishedDigest) {
         await this.refreshInTurn(projectId);
         // A pull during the refresh may have brought in what this build cannot read.
-        const after = hasArtifact(dir) ? this.readFolder(dir, this.verifies(projectId)).problem : undefined;
+        const after = hasArtifact(dir) ? this.readFolder(dir).problem : undefined;
         if (after) return this.gaveUp(projectId, "not written", after);
       }
     }
@@ -1570,7 +1594,7 @@ export class Storage extends Service implements StorageReader {
       }
       restoreLf(dir);
       // What was just written needs no reading back to tell the folder's digest.
-      if (writing) this.folderSeen.set(dir, { stamp: artifactStamp(dir), verify: this.verifies(projectId), digest });
+      if (writing) this.folderSeen.set(dir, { stamp: artifactStamp(dir), digest });
       const counts = Object.entries(state.tables).filter(([, rows]) => rows.length);
       const summary = `${COMMIT_PREFIX}${reason} — ${counts.map(([t, rows]) => `${rows.length} ${t}`).join(", ") || "empty project"}`;
       // The folder is where the project is shared unless a remote is; then only a push counts.
@@ -1834,17 +1858,32 @@ export class Storage extends Service implements StorageReader {
   // ── reading the folder back ──────────────────────────────────────────────────
 
   /**
-   * While a table is withheld the folder's digest counts a file git never
-   * carried, so its snapshot is read without the check until one that does arrives.
+   * A folder whose files differ from its manifest may be still arriving, and is then left alone. One that is just what
+   * was committed is not: nothing more is to come, and it is read as it is from here on. To be asked before a folder is
+   * read wherever there is a wait anyway.
    */
-  private verifies(projectId: string): boolean {
-    return !this.entry(projectId)?.withheld.length;
+  private async settleFolder(dir: string): Promise<void> {
+    if (!hasArtifact(dir) || !this.folderDigest(dir).problem) return;
+    const read = (of: () => ProjectState | null) => {
+      try {
+        return { state: of(), odd: null };
+      } catch (error) {
+        return { state: null, odd: error instanceof TornArtifactError ? error.odd : null };
+      }
+    };
+    const { odd } = read(() => readArtifact(dir));
+    if (!odd) return;
+    const files = await this.git(dir).filesAt("HEAD", ARTIFACT_DIR).catch(() => null);
+    if (!files) return;
+    const head = read(() => parseArtifact(files, "HEAD"));
+    // A file left over was perhaps never committed: the snapshot that does not count it was.
+    if (sameOddity(odd, head.odd) || (odd.kind === "over" && head.state?.manifest.snapshot?.digest === odd.claims)) this.settledAs.set(dir, odd);
   }
 
   /** Read the folder; a torn or conflicted artifact is reported as a status, not thrown. */
-  private readFolder(dir: string, verify = true): { state: ProjectState | null; problem?: { state: SyncState; detail: string } } {
+  private readFolder(dir: string): { state: ProjectState | null; problem?: { state: SyncState; detail: string } } {
     try {
-      const state = readArtifact(dir, { verify });
+      const state = this.readSettled(dir);
       this.torn.delete(dir);
       return { state };
     } catch (error) {
@@ -1874,7 +1913,7 @@ export class Storage extends Service implements StorageReader {
    * The folder's digest for status, which asks on every change to the project: read and verified
    * again only once a file there changed. A problem is never kept, so a torn folder is judged anew.
    */
-  private folderDigest(dir: string, verify: boolean): { digest: string | null; problem?: { state: SyncState; detail: string } } {
+  private folderDigest(dir: string): { digest: string | null; problem?: { state: SyncState; detail: string } } {
     let stamp: string;
     try {
       stamp = artifactStamp(dir);
@@ -1883,14 +1922,14 @@ export class Storage extends Service implements StorageReader {
       return { digest: null, problem: { state: "error", detail: this.why(error) } };
     }
     const seen = this.folderSeen.get(dir);
-    if (seen && seen.stamp === stamp && seen.verify === verify) return { digest: seen.digest };
-    const { state, problem } = this.readFolder(dir, verify);
+    if (seen && seen.stamp === stamp) return { digest: seen.digest };
+    const { state, problem } = this.readFolder(dir);
     if (problem) {
       this.folderSeen.delete(dir);
       return { digest: null, problem };
     }
     const digest = state ? (state.manifest.snapshot?.digest ?? digestState(state)) : null;
-    this.folderSeen.set(dir, { stamp, verify, digest });
+    this.folderSeen.set(dir, { stamp, digest });
     return { digest };
   }
 
@@ -1992,10 +2031,10 @@ export class Storage extends Service implements StorageReader {
     const entry = this.mustEntry(projectId);
     if (!entry.dir) return;
     // The folder unchanged since it was last read, and holding what was published: nothing to take, nothing to parse.
-    const known = this.folderDigest(entry.dir, this.verifies(projectId));
+    const known = this.folderDigest(entry.dir);
     // The state as published, but another machine's log may have moved (a merge's notes, say): its history comes in all the same.
     if (!known.problem && known.digest !== null && known.digest === entry.lastPublishedDigest) return this.takeForeignLogs(projectId, entry.dir);
-    const { state, problem } = this.readFolder(entry.dir, this.verifies(projectId));
+    const { state, problem } = this.readFolder(entry.dir);
     if (problem) this.gaveUp(projectId, "not read", problem);
     if (!state) return;
     if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
@@ -2077,6 +2116,7 @@ export class Storage extends Service implements StorageReader {
     // Before git too: what it brings would land in place of the link, or beside it, and leave the rest missing.
     const linked = this.linkProblem(entry.dir);
     if (linked) return void this.gaveUp(projectId, "not read", linked);
+    await this.settleFolder(entry.dir);
     const own = entry.git === "dedicated" && entry.remote ? await this.ownBy(entry, entry.dir) : null;
     if (own) {
       const remote = await this.remoteOf(entry);
@@ -2093,10 +2133,12 @@ export class Storage extends Service implements StorageReader {
             recorder?.step("merging");
             // Before the commit below, which would conclude a merge the person is still at.
             await this.orSay(projectId, remote.branch, () => g.refuseUnderWay());
+            // What an early version kept from git goes into that commit too, rather than lie beside what comes in.
+            if (hidesFromGit(entry.dir)) refreshSupportFiles(entry.dir, { mcpUrl: this.mcpUrl(projectId) });
             // Taken in and committed first: what changed in the folder, or our own snapshot written while nothing was committed here, would stand in a fast-forward's way.
             this.absorbFolder(projectId);
             const now = this.mustEntry(projectId);
-            if (counts.ahead === 0 && this.folderDigest(entry.dir, this.verifies(projectId)).digest === now.lastPublishedDigest && (await g.commit(`${COMMIT_PREFIX}catch-up`))) counts.ahead = 1;
+            if (counts.ahead === 0 && this.folderDigest(entry.dir).digest === now.lastPublishedDigest && (await g.commit(`${COMMIT_PREFIX}catch-up`))) counts.ahead = 1;
             if (counts.ahead > 0) {
               await this.mergeRemote(projectId, now, g, remote.branch);
               return;
@@ -2112,8 +2154,9 @@ export class Storage extends Service implements StorageReader {
   // ── merging ──────────────────────────────────────────────────────────────────
 
   /** Goes on to where the remote is, which has all of ours. */
-  private goOn(projectId: string, g: GitFolder, branch: string): Promise<void> {
-    return this.orSay(projectId, branch, async () => g.land((await this.incoming(g, branch, true)).landing));
+  private async goOn(projectId: string, g: GitFolder, branch: string): Promise<void> {
+    await this.orSay(projectId, branch, async () => g.land((await this.incoming(g, branch, true)).landing));
+    await this.settleFolder(this.mustEntry(projectId).dir!);
   }
 
   /**
@@ -2164,9 +2207,8 @@ export class Storage extends Service implements StorageReader {
     const { landing, base: baseCommit } = await this.orSay(projectId, branch, () => this.incoming(g, branch, false));
     const tip = landing.theirs;
     const land = () => this.orSay(projectId, branch, () => g.land(landing));
-    const verify = this.verifies(projectId);
-    const base = baseCommit ? parseArtifact(await g.filesAt(baseCommit, ARTIFACT_DIR), `${baseCommit}`, { verify }) : null;
-    const theirs = parseArtifact(await g.filesAt(tip, ARTIFACT_DIR), `origin/${branch}`, { verify });
+    const base = baseCommit ? parseArtifact(await g.filesAt(baseCommit, ARTIFACT_DIR), `${baseCommit}`, { ...COMMITTED, verify: false }) : null;
+    const theirs = parseArtifact(await g.filesAt(tip, ARTIFACT_DIR), `origin/${branch}`, COMMITTED);
     if (!theirs) {
       // The remote has commits but no project — a README from "initialize this
       // repository", say. Join the histories, keep their files, carry ours over.
@@ -2351,8 +2393,10 @@ export class Storage extends Service implements StorageReader {
     const plugins: ProjectState["plugins"] = {};
     for (const [name, rows] of Object.entries(merged.tables)) {
       const slash = name.indexOf("/");
+      const [ns, table] = [name.slice(0, slash), name.slice(slash + 1)];
       if (slash < 0) tables[name] = rows;
-      else (plugins[name.slice(0, slash)] ??= {})[name.slice(slash + 1)] = rows;
+      // One neither side has is not empty: nothing is known of it.
+      else if (ours.plugins[ns]?.[table] || theirs.plugins?.[ns]?.[table]) (plugins[ns] ??= {})[table] = rows;
     }
     const state: ProjectState = { manifest: { ...ours.manifest, project: merged.project }, tables, plugins };
     state.manifest.snapshot = { digest: digestState(state), at: Date.now(), checkpoint: { ...(theirs.manifest.snapshot?.checkpoint ?? {}), ...(ours.manifest.snapshot?.checkpoint ?? {}) } };
@@ -2419,7 +2463,8 @@ export class Storage extends Service implements StorageReader {
       }
     }
 
-    const { digest: onDisk, problem } = this.folderDigest(entry.dir, this.verifies(projectId));
+    await this.settleFolder(entry.dir);
+    const { digest: onDisk, problem } = this.folderDigest(entry.dir);
     if (problem) {
       // Files of a merge not finished match no manifest, and restoring them from git gives the same ones again.
       const merge = this.torn.has(entry.dir) ? await this.mergeUnderWay(entry) : null;
@@ -2462,6 +2507,7 @@ export class Storage extends Service implements StorageReader {
       if (entry.git === "shared" && entry.remote) this.forgetRemote(projectId);
       return this.info(projectId);
     }
+    await this.settleFolder(dir);
     const { state: there, problem } = hasArtifact(dir) ? this.readFolder(dir) : { state: null };
     if (problem) throw new Error(problem.detail);
     if (there && projectIdOf(there) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(there));
@@ -2657,9 +2703,13 @@ export class Storage extends Service implements StorageReader {
     return this.hub.catalog.projects().some((p) => p.id.toLowerCase() === projectId.toLowerCase());
   }
 
-  private readHere(dir: string, opts?: { verify: boolean }): ProjectState | null {
+  private readSettled(dir: string): ProjectState | null {
+    return readArtifact(dir, { settled: (odd) => sameOddity(odd, this.settledAs.get(dir)) });
+  }
+
+  private readHere(dir: string): ProjectState | null {
     try {
-      return readArtifact(dir, opts);
+      return this.readSettled(dir);
     } catch (error) {
       throw error instanceof LinkedPathError ? new Error(this.why(error)) : error;
     }
@@ -2668,6 +2718,7 @@ export class Storage extends Service implements StorageReader {
   /** Open a folder holding a project this machine does not know; `read` is the folder's state when the caller already has it. */
   async attach(rawDir: string, read?: ProjectState): Promise<string> {
     const dir = path.resolve(rawDir);
+    if (!read) await this.settleFolder(dir);
     const state = read ?? this.readHere(dir);
     if (!state) throw new Error(`${dir} holds no Tomrade project`);
     const projectId = projectIdOf(state);
@@ -2696,7 +2747,8 @@ export class Storage extends Service implements StorageReader {
       ...this.settled({ exports: [], awaiting: [], keptExports: null, ticks: {}, visibility: null, git }, state, () => null),
       lastPublishedDigest: digest,
       lastSyncAt: Date.now(),
-      unimported: this.unimportedOf(state)
+      unimported: this.unimportedOf(state),
+      withheld: state.missing ?? []
     });
     this.importForeignLogs(projectId, dir);
     this.savePublished(projectId, state);
@@ -2718,14 +2770,13 @@ export class Storage extends Service implements StorageReader {
     if (!hubDir) throw new HubUnconfiguredError();
     const staging = path.join(hubDir, "projects", `.attaching-${Date.now().toString(36)}`);
     try {
-      const read = await fetchProject(this.runGit, target, staging);
-      const { state } = read;
+      const state = await fetchProject(this.runGit, target, staging);
       const projectId = projectIdOf(state);
       if (this.onThisMachine(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
       const name = cleanRemote(target.url).replace(/\.git$/, "").split(/[/:]/).filter(Boolean).pop() ?? "project";
       const dir = this.folderFor(name);
       fs.renameSync(staging, dir);
-      await this.adopt(projectId, dir, { provider: providerId, config }, { found: false, ...read });
+      await this.adopt(projectId, dir, { provider: providerId, config }, { found: false, state });
       this.restorer.adopted(projectId);
       return projectId;
     } finally {
@@ -2753,7 +2804,8 @@ export class Storage extends Service implements StorageReader {
       const pool = this.ctx.db as Db;
       const readable = this.opens(projectId);
       this.refuseOffReadable(projectId);
-      const folder = this.readFolder(dir, this.verifies(projectId));
+      await this.settleFolder(dir);
+      const folder = this.readFolder(dir);
       // Our rows past the snapshot's checkpoint for this device are what it does not reflect yet.
       if (readable && this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0)) {
         let why: string | null = null;
@@ -2766,7 +2818,7 @@ export class Storage extends Service implements StorageReader {
         const current = this.mustEntry(projectId);
         if (this.localDigest(projectId, current) !== current.lastPublishedDigest) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
       }
-      const { state, whole } = this.readForRebuild(projectId, dir);
+      const state = this.readHere(dir);
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
       // It may have gone off while the above was written; from here to the end nothing waits.
@@ -2838,7 +2890,7 @@ export class Storage extends Service implements StorageReader {
         this.rebuilding = null;
       }
       try {
-        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), ...(whole ? { withheld: this.stillWithheld(this.mustEntry(projectId), state) } : {}), ...travels }, theirs.plugins);
+        this.nowTravels(projectId, { lastPublishedDigest: state.manifest.snapshot?.digest ?? digestState(state), lastSyncAt: Date.now(), lastLoggedSeq: this.lastSeq(projectId), unimported: this.unimportedOf(state), withheld: union(this.stillWithheld(this.mustEntry(projectId), state), readable ? [] : (state.missing ?? [])), ...travels }, theirs.plugins);
       } catch (error) {
         // The new cache is in use whatever the catalog could write; `holdLogged` puts its count right on the next start.
         this.warn(projectId, error);
@@ -2855,16 +2907,6 @@ export class Storage extends Service implements StorageReader {
       const status = await this.statusFor(projectId);
       return partly ? { ...status, unkept: { plugins: [...unkept].sort(), at, ...(readable ? {} : { unread: true as const }) } } : status;
     });
-  }
-
-  /** The folder for a rebuild. While a table is withheld one that is not `whole` will do, but it may have only a part of that table: it stays withheld. */
-  private readForRebuild(projectId: string, dir: string): { state: ProjectState | null; whole: boolean } {
-    try {
-      return { state: this.readHere(dir), whole: true };
-    } catch (error) {
-      if (!(error instanceof TornArtifactError) || this.verifies(projectId)) throw error;
-      return { state: this.readHere(dir, { verify: false }), whole: false };
-    }
   }
 
   /** A folder's state for a rebuild, less a brief that was unticked or must not travel to its remote: as on any read, this machine's stands. */
@@ -2975,6 +3017,7 @@ export class Storage extends Service implements StorageReader {
     if (!record) throw new Error(`Project ${projectId} is already on this machine, or no longer in the Hub`);
     if (record.remote) throw new Error(`${record.name} comes back from its remote; retry instead of choosing a folder`);
     const dir = path.resolve(rawDir);
+    await this.settleFolder(dir);
     const state = this.readHere(dir);
     if (!state) throw new Error(`${dir} holds no Tomrade project`);
     if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state), { expected: record.name, found: String(state.manifest.project.name ?? projectIdOf(state)) });
@@ -3008,18 +3051,12 @@ export class Storage extends Service implements StorageReader {
 
   /**
    * Open a folder holding a project the Hub names, bound to the remote it came
-   * back from. Nothing is written to the remote: a clone short of a file the
-   * old `.gitignore` kept out gets it back beside it (an empty table) or has
-   * that table withheld here (rows unknown).
+   * back from. Nothing is written to the remote, nor to the clone.
    */
   private async adopt(projectId: string, dir: string, remote: RemoteRef | null, how: Adoption): Promise<void> {
     const pool = this.ctx.db as Db;
     // A cache left by an attempt that died halfway; the folder is the truth.
     if (pool.has(projectId) && !this.entry(projectId)) pool.remove(projectId);
-    for (const [rel, body] of how.fill ?? []) {
-      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-      fs.writeFileSync(path.join(dir, rel), body, "utf8");
-    }
     try {
       await this.attach(dir, how.state);
     } catch (error) {
@@ -3031,7 +3068,6 @@ export class Storage extends Service implements StorageReader {
     const own = !!remote && (!how.found || this.entry(projectId)?.git === "dedicated");
     if (own) await this.mark(projectId, dir, remote);
     const patch: Partial<CatalogProject> = remote ? { remote, ...(own ? { git: "dedicated" } : {}) } : {};
-    if (how.withheld?.length) patch.withheld = how.withheld;
     if (Object.keys(patch).length) this.hub.catalog.patchProject(projectId, patch);
     if (own) {
       // Taken for a person's own checkout until the mark, it held back what may join in the project's. A quit asks nobody, so who can read it is asked first.
