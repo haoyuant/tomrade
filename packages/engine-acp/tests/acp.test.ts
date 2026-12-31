@@ -94,7 +94,7 @@ describe("an ACP agent as an engine", () => {
     return { io, blocks, deltas, progress };
   };
 
-  it("tells which subagents a turn waits for, and of none once it is over, however it ends", async () => {
+  it("tells which subagents a turn waits for, and of none once it is over, also when one is left working or the turn is stopped", async () => {
     const engine = createAcpEngine(ctx, spec());
     const turn = async (text: string, stop?: AbortController) => {
       const told: string[][] = [];

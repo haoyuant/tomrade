@@ -136,7 +136,7 @@ it("steers a running turn with turn/steer and records the message where Codex ad
   } finally { await ctx.fiber.dispose(); await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 }); }
 }, 30_000);
 
-it("tells which subagents a turn has at work, and of none once it is over, however it ends", async () => {
+it("tells which subagents a turn has at work, and of none once it is over, also when one is left working or the turn is stopped", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-codex-subagents-"));
   const bin = fakeProgram(path.join(dir, "codex"), `#!/bin/sh\nexec '${process.execPath}' '${path.resolve("packages/engine-codex/tests/fake-app-server.mjs")}'\n`);
   const ctx = new Context();

@@ -54,3 +54,26 @@ it("hears no other thread, nor the conversation's own turns", () => {
   expect(s.read("turn/started", { threadId: "main", turn: { id: "t" } })).toBe(false);
   expect(s.list()).toEqual([]);
 });
+
+it("does not list one that was closed while it worked, one only sent a message, or one reopened with nothing to do", () => {
+  const s = new CodexSubagents("main");
+  s.read(...call("spawnAgent", { a: { status: "running", message: null } }, "Review the code"));
+  // Codex says here how it was before it was closed
+  expect(s.read(...call("closeAgent", { a: { status: "running", message: null } }))).toBe(true);
+  expect(s.read(...call("closeAgent", { a: { status: "running", message: null } }))).toBe(false);
+  expect(s.read(...call("resumeAgent", { a: { status: "pendingInit", message: null } }))).toBe(false);
+  expect(s.read(...item("main", { type: "subAgentActivity", id: "1", kind: "interacted", agentThreadId: "a", agentPath: "/root/review" }))).toBe(false);
+  expect(s.list()).toEqual([]);
+  expect(s.read("turn/started", { threadId: "a", turn: { id: "t" } })).toBe(true);
+  expect(titles(s)).toEqual(["Review the code"]);
+});
+
+it("takes a message out of shape for no news", () => {
+  const s = new CodexSubagents("main");
+  s.read("thread/started", { thread: { id: "a", parentThreadId: "main" } });
+  const odd = { toString: null };
+  expect(s.read(...item("main", { type: "collabAgentToolCall", tool: "wait", receiverThreadIds: 5 }))).toBe(false);
+  expect(s.read(...item("main", { type: "subAgentActivity", kind: "started", agentThreadId: "b", agentPath: odd }))).toBe(false);
+  expect(s.read(...item("a", { type: "fileChange", changes: [null] }))).toBe(false);
+  expect(s.list()).toHaveLength(1);
+});

@@ -22,8 +22,12 @@ export class CodexSubagents {
     return [...this.working].map((id) => ({ ...this.known.get(id)! }));
   }
 
-  /** Whether the message changed the list. */
+  /** Whether the message changed the list. One it cannot read changes nothing: a throw here would end Codex's connection. */
   read(method: string, params: Json): boolean {
+    try { return this.take(method, params); } catch { return false; }
+  }
+
+  private take(method: string, params: Json): boolean {
     if (method === "thread/started") {
       const thread = params.thread ?? {};
       return this.ours(thread.parentThreadId) ? this.began(thread.id, brief(thread.agentNickname) || brief(thread.agentRole)) : false;
@@ -33,7 +37,10 @@ export class CodexSubagents {
     const item = method === "item/started" || method === "item/completed" ? params.item : undefined;
     if (item?.type === "collabAgentToolCall") return this.called(item);
     if (item?.type === "subAgentActivity") {
-      if (item.kind === "started" || item.kind === "interacted") return this.began(item.agentThreadId, brief(String(item.agentPath ?? "").split("/").at(-1)));
+      const title = brief(String(item.agentPath ?? "").split("/").at(-1));
+      if (item.kind === "started") return this.began(item.agentThreadId, title);
+      // a message may only wait for it; one that wakes it begins a turn of its own
+      if (item.kind === "interacted") return this.met(item.agentThreadId, title);
       return this.ended(item.agentThreadId);
     }
     if (id === this.session) return false;
@@ -66,21 +73,30 @@ export class CodexSubagents {
     for (const id of new Set<string>([...(item.receiverThreadIds ?? []), ...Object.keys(states)])) {
       const status = states[id]?.status;
       const title = item.tool === "spawnAgent" ? brief(item.prompt) : "";
-      if (WORKING.has(status)) changed = this.began(id, title) || changed;
+      // said of how it was before it was closed, or of one reopened with nothing to do yet
+      if (item.tool === "closeAgent") changed = this.ended(id) || changed;
+      else if (item.tool === "resumeAgent") changed = this.met(id) || changed;
+      else if (WORKING.has(status)) changed = this.began(id, title) || changed;
       else if (status) changed = this.ended(id) || changed;
     }
     return changed;
   }
 
-  private began(id: unknown, title = ""): boolean {
+  /** Whether one in the list got its name. */
+  private met(id: unknown, title = ""): boolean {
     if (typeof id !== "string" || !id || id === this.session) return false;
     const one = this.known.get(id);
-    const named = !!title && !one?.title;
     if (!one) this.known.set(id, { id, kind: "agent", title, doing: null, startedAt: Date.now() });
-    else if (named) one.title = title;
-    if (this.working.has(id)) return named;
-    if (one) { one.startedAt = Date.now(); one.doing = null; }
-    this.working.add(id);
+    else if (title && !one.title) { one.title = title; return this.working.has(id); }
+    return false;
+  }
+
+  private began(id: unknown, title = ""): boolean {
+    const named = this.met(id, title);
+    const one = this.known.get(id as string);
+    if (!one || this.working.has(one.id)) return named;
+    one.startedAt = Date.now(); one.doing = null;
+    this.working.add(one.id);
     return true;
   }
 

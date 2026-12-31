@@ -50,18 +50,17 @@ it("keeps one CodeBuddy left in the background until its team says it is done, t
   expect(s.list()).toEqual([]);
 });
 
-// Read in the agents' own code (Cursor CLI 2026.10.22, Gemini CLI 0.65.0, Hermes's acp_adapter), not recorded from a real run.
-it("lists the subagents of Cursor, Gemini CLI and Hermes from the tool each has for them until the call ends", () => {
-  const s = new Subagents("main", (id) => id.split("__")[1] ? id.split("__")[0] : undefined);
+// Read in the agents' own code (Cursor CLI 2026.10.22, Gemini CLI 0.65.0), not recorded from a real run.
+it("lists the subagents of Cursor and Gemini CLI from the tool each has for them until the call ends", () => {
+  const s = new Subagents((id) => id.split("__")[1] ? id.split("__")[0] : undefined);
   const start = (toolCallId: string, more: Json) => s.read({ sessionUpdate: "tool_call", toolCallId, status: "in_progress", kind: "other", ...more });
   expect(start("c", { title: "Task: Check the docs", status: "pending", rawInput: { _toolName: "task", prompt: "Read", description: "Check the docs" } })).toBe(true);
   expect(start("invoke_agent__call_1", { title: "Generalist Agent", content: [], kind: "think" })).toBe(true);
-  expect(start("tc-1", { title: "delegate_task: Review the code", content: [] })).toBe(true);
-  expect(titles(s)).toEqual(["Check the docs", "Generalist Agent", "Review the code"]);
+  expect(titles(s)).toEqual(["Check the docs", "Generalist Agent"]);
   expect(start("read_file__call_2", { title: "a.txt" })).toBe(false);
   expect(start("d", { title: "Update todos", rawInput: { _toolName: "updateTodos", todos: [] } })).toBe(false);
-  expect(start("tc-2", { title: "terminal: grep delegate_task: x" })).toBe(false);
-  for (const id of ["c", "invoke_agent__call_1", "tc-1"]) expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed" })).toBe(true);
+  expect(start("e", { title: "delegate_task: Review the code", content: [] })).toBe(false);
+  for (const id of ["c", "invoke_agent__call_1"]) expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed" })).toBe(true);
   expect(s.list()).toEqual([]);
 });
 
@@ -76,41 +75,31 @@ it("takes no other call for a subagent, and drops one whose start failed", () =>
   expect(s.clear()).toBe(false);
 });
 
-// As Antigravity 1.6.6 sends them.
-const MAIN = "0ca8971c-0b80-460e-9df4-a31a1adc5074";
-const X = "d65c2851-4ad9-44f9-89e8-9e98853ec01a";
-const Y = "6c01d0bf-90eb-428f-8d66-946b6c9bd902";
-const invoke = (id: string, Role: string, status: string) => ({ sessionUpdate: "tool_call_update", toolCallId: id, name: "invoke_subagent", title: "Run invoke_subagent", kind: "other", status, rawInput: { Role, Prompt: "Run it", TypeName: "self" } });
-const runs = (child: string, toolSummary: string) => ({ sessionUpdate: "tool_call", toolCallId: `${child}:call_1`, name: "run_command", title: "sleep 8", kind: "execute", status: "pending", rawInput: { CommandLine: "sleep 8", toolSummary } });
-const tells = (child: string, Recipient = MAIN, status = "completed") => ({ sessionUpdate: "tool_call_update", toolCallId: `${child}:call_2`, name: "send_message", title: "Run send_message", status, rawInput: { Message: "ok", Recipient } });
-
-it("keeps the one Antigravity started until it reports to the conversation, and again if it goes on after", () => {
-  const s = new Subagents(MAIN);
-  for (const status of ["in_progress", "pending", "in_progress", "completed"]) s.read(invoke("a", "Review the code", status));
-  expect(s.list()).toMatchObject([{ id: "a", title: "Review the code", doing: null }]);
-  expect(s.read(runs(X, "Sleep and echo"))).toBe(true);
-  expect(s.list()).toMatchObject([{ title: "Review the code", doing: "Sleep and echo" }]);
-  expect([s.read(tells(X, Y)), s.read(tells(X, MAIN, "pending"))]).toEqual([false, false]);
-  expect(s.read(tells(X))).toBe(true);
-  expect(s.list()).toEqual([]);
-  expect(s.read(runs(X, "Sleep and echo"))).toBe(true);
-  expect(titles(s)).toEqual(["Review the code"]);
-  expect(s.read(tells(X))).toBe(true);
-  // one started later is its own
-  s.read(invoke("b", "Check the docs", "completed"));
-  s.read(invoke("c", "Check the docs", "in_progress"));
-  expect(titles(s)).toEqual(["Check the docs"]);
+// As Antigravity's ACP server (agy_acp_server.par) sends them: one call for both, which ends at once, and no word of when they are done.
+it("keeps those Antigravity started for the rest of the turn, unless they were not let start", () => {
+  const s = new Subagents();
+  const both = [{ Model: "inherit", Prompt: "Run it", Role: "Review login", TypeName: "self" }, { Prompt: "Run it", TypeName: "self" }];
+  const start = (toolCallId: string) => s.read({ sessionUpdate: "tool_call", toolCallId, title: "Run invoke_subagent?", kind: "other", status: "pending", rawInput: { Subagents: both } });
+  expect(start("a")).toBe(true);
+  expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: "a", title: "Running invoke_subagent", kind: "other", status: "in_progress", rawInput: {} })).toBe(false);
+  expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed", rawOutput: "Parallel subagent launch" })).toBe(false);
+  s.read({ sessionUpdate: "tool_call", toolCallId: "x", title: "sleep 12; echo one", kind: "execute", status: "pending", rawInput: { CommandLine: "sleep 12; echo one" } });
+  expect(s.list()).toMatchObject([{ id: "a/0", title: "Review login", doing: null }, { id: "a/1", title: "subagent" }]);
+  start("b");
+  expect(s.list()).toHaveLength(4);
+  expect(s.read({ sessionUpdate: "tool_call_update", toolCallId: "b", status: "failed" })).toBe(true);
+  expect(s.list().map((one) => one.id)).toEqual(["a/0", "a/1"]);
+  expect(s.clear()).toBe(true);
 });
 
-it("names none of several Antigravity started at once, and keeps them until as many have reported", () => {
-  const s = new Subagents(MAIN);
-  for (const [id, role] of [["a", "Review the code"], ["b", "Check the docs"]] as const) for (const status of ["in_progress", "completed"]) s.read(invoke(id, role, status));
-  expect([s.read(runs(X, "one")), s.read(runs(Y, "two")), s.read(tells(X))]).toEqual([false, false, false]);
-  expect(s.list()).toMatchObject([{ title: "Review the code", doing: null }, { title: "Check the docs", doing: null }]);
-  expect(s.read(tells(Y))).toBe(true);
+it("takes a message out of shape for no news", () => {
+  const s = new Subagents();
+  const odd = { toString: null };
+  for (const update of [
+    { _meta: { "codebuddy.ai/teamUpdate": { members: [null] } } },
+    { sessionUpdate: "tool_call", toolCallId: "a", title: odd, rawInput: { Subagents: [null] } },
+    { sessionUpdate: "tool_call", toolCallId: "b", title: odd, rawInput: null, _meta: null },
+    { sessionUpdate: "tool_call", toolCallId: 5 }
+  ]) expect(s.read(update)).toBe(false);
   expect(s.list()).toEqual([]);
-  // a word more from one of them does not end another started since
-  s.read(invoke("c", "Fix it", "in_progress"));
-  expect([s.read(runs(X, "more")), s.read(tells(X))]).toEqual([false, false]);
-  expect(titles(s)).toEqual(["Fix it"]);
 });

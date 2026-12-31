@@ -464,7 +464,7 @@ export class AcpRuntime implements Runtime {
       // Known once it is open. `/steer` is a line of text; `session/steer` takes the blocks a prompt does.
       if (this.agent.steer === "method" && this.seesImages()) io.steersMedia?.();
       const blocks = this.prompt(input, io);
-      subagents = new Subagents(this.session, (id) => this.nameOf(id));
+      subagents = new Subagents((id) => this.nameOf(id));
       prompted = true;
       const prompting = this.conn!.request("session/prompt", { sessionId: this.session, prompt: blocks }, 0);
       if (this.agent.steer) io.steerTo?.(forward);
