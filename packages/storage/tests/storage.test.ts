@@ -1352,6 +1352,48 @@ describe("ctx.storage", () => {
       expect(tree()).toEqual([{ a: "one, changed", id: "b1", b: "leaf" }, { a: "one, changed", id: "b2", b: "leaf, changed" }]);
     });
 
+    /** A plugin's one table `plugin_wood_rows`, ticked, with what it held when the folder was written last. */
+    async function wood(columns: string, first: string) {
+      const bag = await machine({ cacheDir: tmp("cache") });
+      const { ctx, storage, project, dir } = bag;
+      ctx.db.migrate("wood", [{ version: 1, up: `CREATE TABLE plugin_wood_rows (${columns})` }], {
+        tables: { plugin_wood_rows: { project: { via: "id", table: "plugin_wood_rows" }, export: { order: "id" } } }
+      });
+      const db = () => ctx.db.for(project.id);
+      db().exec(first);
+      await storage.setExports(project.id, ["wood"]);
+      const rows = () => db().prepare("SELECT * FROM plugin_wood_rows ORDER BY id").all();
+      const add = (row: Record<string, unknown>) => {
+        const state = readArtifact(dir)!;
+        const theirs = { ...state, plugins: { ...state.plugins, wood: { plugin_wood_rows: [...state.plugins!.wood!.plugin_wood_rows!, row] } } } as typeof state;
+        writeArtifact(dir, { ...theirs, manifest: { ...state.manifest, snapshot: { ...state.manifest.snapshot!, digest: digestState(theirs) } } });
+      };
+      return { storage, project, db, rows, add };
+    }
+    const HANGING = "id TEXT PRIMARY KEY, up TEXT REFERENCES plugin_wood_rows(id) ON DELETE CASCADE, name TEXT";
+
+    it("keeps rows that hang on others of their own table", async () => {
+      const { storage, project, db, rows } = await wood(HANGING, "INSERT INTO plugin_wood_rows VALUES ('p', NULL, 'p'), ('q', 'p', 'q')");
+      db().exec("UPDATE plugin_wood_rows SET name = 'q, changed' WHERE id = 'q'; INSERT INTO plugin_wood_rows VALUES ('a', 'p', 'a')");
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+      expect(rows()).toEqual([{ id: "a", up: "p", name: "a" }, { id: "p", up: null, name: "p" }, { id: "q", up: "p", name: "q, changed" }]);
+    });
+
+    it("keeps one both sides added under a row changed here", async () => {
+      const { storage, project, db, rows, add } = await wood(HANGING, "INSERT INTO plugin_wood_rows VALUES ('p', NULL, 'p')");
+      db().exec("UPDATE plugin_wood_rows SET name = 'p, changed'; INSERT INTO plugin_wood_rows VALUES ('q', 'p', 'q')");
+      add({ id: "q", up: "p", name: "q" });
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+      expect(rows()).toEqual([{ id: "p", up: null, name: "p, changed" }, { id: "q", up: "p", name: "q" }]);
+    });
+
+    it("keeps rows that say the same where nothing tells them apart", async () => {
+      const { storage, project, db, rows } = await wood("id TEXT, name TEXT", "INSERT INTO plugin_wood_rows VALUES ('a', 'x'), ('a', 'x'), ('b', 'x')");
+      db().exec("INSERT INTO plugin_wood_rows VALUES ('b', 'x')");
+      await storage.rebuild(project.id);
+      expect(rows()).toEqual(["a", "a", "b", "b"].map((id) => ({ id, name: "x" })));
+    });
+
     it("says so and keeps the old cache when that cannot be read", async () => {
       const { ctx, storage, project, db, lines } = await talking();
       db().exec("DROP TABLE plugin_talk_lines; CREATE VIEW plugin_talk_lines AS SELECT 1 AS rowid, id, id AS project_id, abs(-9223372036854775807 - 1) AS body FROM projects");

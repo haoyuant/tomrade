@@ -38,28 +38,40 @@ export function keptRows(db: Queryable, table: string, here: Row[], folder: Row[
   };
   const whole = (row: Row): Row => Object.fromEntries(columns.map((c) => [c.name, c.name in row ? row[c.name] : missing(c)]));
   const key = columns.filter((c) => c.pk > 0).map((c) => c.name);
-  const keyOf = (row: Row) => JSON.stringify((key.length ? key : columns.map((c) => c.name)).map((c) => row[c]));
   const same = (a: Row, b: Row, names: string[]) => JSON.stringify(names.map((c) => a[c])) === JSON.stringify(names.map((c) => b[c]));
   const all = columns.map((c) => c.name);
+  /** For the rows of one side. Where no key tells them apart a row is known by all it says, and by how many said so before it. */
+  const keys = () => {
+    const seen = new Map<string, number>();
+    return (row: Row): string => {
+      if (key.length && key.every((c) => row[c] !== null)) return JSON.stringify(key.map((c) => row[c]));
+      const said = JSON.stringify(all.map((c) => row[c]));
+      const nth = (seen.get(said) ?? 0) + 1;
+      seen.set(said, nth);
+      return `${nth} ${said}`;
+    };
+  };
 
-  const last = new Map(before.map((row) => whole(row)).map((row) => [keyOf(row), row]));
+  const [ofLast, ofTheirs, ofOurs] = [keys(), keys(), keys()];
+  const last = new Map(before.map((row) => whole(row)).map((row) => [ofLast(row), row]));
   const theirs = new Map<string, { row: Row; news: boolean }>();
   for (const given of folder) {
     const row = whole(given);
-    const was = last.get(keyOf(row));
+    const k = ofTheirs(row);
+    const was = last.get(k);
     // An earlier version writes a row without the columns it does not know; that alone is no change.
-    theirs.set(keyOf(row), { row, news: !was || !same(row, was, all.filter((c) => c in given)) });
+    theirs.set(k, { row, news: !was || !same(row, was, all.filter((c) => c in given)) });
   }
   const ours: Row[] = [];
   const replaced: Row[] = [];
   for (const given of here) {
     const row = whole(given);
-    const k = keyOf(row);
+    const k = ofOurs(row);
     const was = last.get(k);
-    if (was && same(row, was, all)) continue;
     const other = theirs.get(k);
-    if (other) replaced.push(other.news ? row : other.row);
-    if (other?.news) continue;
+    if (other?.news) replaced.push(row);
+    if (other?.news || (was && same(row, was, all))) continue;
+    if (other) replaced.push(other.row);
     ours.push(row);
     theirs.delete(k);
   }

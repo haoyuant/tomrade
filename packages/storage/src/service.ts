@@ -2688,6 +2688,8 @@ export class Storage extends Service implements StorageReader {
             } catch (error) {
               this.warn(projectId, error);
             }
+            // Out again, all of them: one left in would go with the row it hangs on when that is replaced.
+            importPlugins(db, { [namespace]: Object.fromEntries(replaced.map(([table]) => [table, []])) }, registrations, () => "replace");
             importPlugins(db, { [namespace]: { ...folder, ...Object.fromEntries(kept.map(([table, k]) => [table, k.rows])) } }, registrations, () => "replace");
             // A column the new tables lack is left out by the import.
             if (Object.entries(tables).some(([table, rows]) => rows[0] && Object.keys(rows[0]).some((c) => !columnsOf(db, table).includes(c)))) unkept.add(namespace);
