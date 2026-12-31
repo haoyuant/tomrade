@@ -40,7 +40,7 @@ export interface RebuildResult extends StorageStatus {
 export interface SetupCheck {
   /** What a push of the project's folder would send, from the folder or from its git history, beside what Tomrade can answer for: other names, and the data of plugins that are not loaded. */
   others: string[];
-  /** The folder's git history holds data meant for the project's people only, ticked now or not: a push sends history too. */
+  /** The folder's git history holds data meant for the project's people only, ticked now or not (what travels by itself only once unticked): a push sends history too. */
   heldPrivate: boolean;
   /** The branch asked about, in the repository the project's data is in: `free` only when that is private just now and has no such branch. Null when none was asked about. */
   branch: "free" | "taken" | "public" | "unknown" | null;
@@ -72,7 +72,7 @@ export interface StorageInfo {
   /** Those the folder carries because someone else ticked them, and nothing of this machine's goes with: a person here has not. */
   awaiting: string[];
   /** `private`: declared for the people the project is shared with only, so it never travels to a public remote. */
-  exportable: { namespace: string; tables: string[]; private: boolean }[];
+  exportable: { namespace: string; tables: string[]; private: boolean; /** Travels only once a person ticked it. */ asks: boolean }[];
   /** The folder is a repository that nothing says is the project's own: the person can say so, and it is then committed and pushed whole. */
   claimable: boolean;
   /** Who can read the dedicated repository's remote, as its provider last said; null without a remote or before it was asked. */

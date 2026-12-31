@@ -170,6 +170,7 @@ const run = async () => {
   await press(`document.querySelector('.places-set-up')`);
   check("one repository for both is suggested, and named after the project", (await until(`!!document.querySelector('.setup-places__plan[data-plan="one"] input')?.checked`)) && (await $(`document.querySelector('#setupRepo')?.value`)) === "harbor-tomrade");
   check("conversations stay behind unless switched on", (await $(`document.querySelector('.setup-conversations')?.getAttribute('aria-checked')`)) === "false");
+  check("the brief, which goes along unasked, is named", (await text(".setup-places")).includes("“Project brief” is pushed too") && !(await text(".setup-places")).includes("earlier versions"), await text(".setup-places"));
   await shot("settings-03-setup");
   await typeInto("#setupRepo", "mine-already");
   await until(`!document.querySelector('.setup-submit').disabled`);
@@ -187,6 +188,7 @@ const run = async () => {
   check("the project's data is on main", tree("harbor-tomrade", "main").includes(".tomrade/project.json"), tree("harbor-tomrade", "main"));
   check("the files are on a branch of their own", tree("harbor-tomrade", "files").includes("plan.md") && !tree("harbor-tomrade", "files").some((f) => f.startsWith(".tomrade/")), tree("harbor-tomrade", "files"));
   check("no conversation went up", !(ctx.hub.catalog.project(harbor.id)?.exports ?? []).includes("agent") && !tree("harbor-tomrade", "main").some((f) => f.startsWith(".tomrade/plugins/agent/")));
+  check("and the brief goes on travelling", (ctx.hub.catalog.project(harbor.id)?.exports ?? []).includes("brief"), ctx.hub.catalog.project(harbor.id)?.exports);
   await ctx.storage.rebuild(harbor.id);
   check("nothing is left to look at", (await until(`(${badge}) === ''`)) && !(await $(`!!document.querySelector('[data-testid="places-unset"]')`)));
   await shot("settings-05-synced");

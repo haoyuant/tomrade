@@ -44,10 +44,10 @@ function stateOf(t: (key: MessageKey) => string): Record<SyncState, { label: str
 }
 
 /** Plugin namespaces the user would recognise by another name. */
-const NAMESPACE_LABEL: Partial<Record<string, MessageKey>> = { agent: "storageBlock.exportAgent", code_link: "storageBlock.exportCodeLink" };
+const NAMESPACE_LABEL: Partial<Record<string, MessageKey>> = { agent: "storageBlock.exportAgent", brief: "storageBlock.exportBrief", code_link: "storageBlock.exportCodeLink" };
 /** A namespace nobody named yet still reads as words, not an identifier. */
 const humanize = (namespace: string) => namespace.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
-const useNamespaceLabel = () => {
+export const useNamespaceLabel = () => {
   const { t } = useI18n();
   return (namespace: string) => {
     const key = NAMESPACE_LABEL[namespace];
@@ -118,6 +118,9 @@ export function StorageBlock({ projectId, choosing }: { projectId: string; choos
   const privateTicked = privates.filter((e) => info.data!.exports.includes(e.namespace));
 
   const shared = git === "shared";
+  /** Of what waits, what starts by itself once the project has it; nothing private does in a person's checkout. */
+  const joins = (info.data?.awaiting ?? []).filter((ns) => !shared && privates.some((e) => e.namespace === ns && !e.asks));
+  const asked = (info.data?.awaiting ?? []).filter((ns) => !joins.includes(ns));
   const bound = git === "dedicated" ? (info.data?.remote ?? null) : null;
   const place = dataPlace(info.data, status.data?.state);
   // Without a remote there is nothing to be in step with but the folder, so that waits under More until it needs a look.
@@ -207,11 +210,15 @@ export function StorageBlock({ projectId, choosing }: { projectId: string; choos
             <p className="meta-txt dense" style={{ marginTop: "var(--space-2)" }}>
               {shared ? t("storageBlock.travelsNoteShared") : t("storageBlock.travelsNote")}
             </p>
-            {info.data!.awaiting.length > 0 && !closed && (
-              <p className="meta-txt dense stg-awaiting-note" style={{ marginTop: "var(--space-2)" }}>
-                {t("storageBlock.travelsAwaitingNote", { what: info.data!.awaiting.map(labelOf).join(", ") })}
-              </p>
-            )}
+            {!closed &&
+              ([["storageBlock.travelsAwaitingNote", asked], ["storageBlock.travelsJoinsNote", joins]] as const).map(
+                ([note, waiting]) =>
+                  waiting.length > 0 && (
+                    <p key={note} className="meta-txt dense stg-awaiting-note" style={{ marginTop: "var(--space-2)" }}>
+                      {t(note, { what: waiting.map(labelOf).join(", ") })}
+                    </p>
+                  )
+              )}
             {closed && privates.length > 0 ? (
               <p className="meta-txt dense stg-private-note" data-visibility="public" style={{ marginTop: "var(--space-2)" }}>
                 {t("storageBlock.travelsPublicNote", { what: privates.map((e) => labelOf(e.namespace)).join(", ") })}
@@ -460,6 +467,7 @@ function RemoteSection({
                       <span className="cfg-name">{t("storageBlock.includePrivate", { what: labelOf(entry.namespace) })}</span>
                     </label>
                     <p className="meta-txt dense">{t("storageBlock.includePrivateNote")}</p>
+                    {!entry.asks && info!.git === "dedicated" && info!.exports.includes(entry.namespace) && <p className="meta-txt dense">{t("storageBlock.includeEarlier")}</p>}
                   </div>
                 ))}
                 {check.heldPrivate && <p className="meta-txt dense cli-warn">{t("places.conversationsEarlier")}</p>}

@@ -129,7 +129,7 @@ export class LocalDigests {
     const written = touched(db.handle);
     if (!written.size) return;
     const stale = kept.parts.filter((k) => k.part.reads.some((t) => written.has(t)));
-    const rows = new Map(stale.map((k) => [k, written.get(k.part.table)]));
+    const rows = new Map(stale.map((k) => [k, written.get(k.part.from ?? k.part.table)]));
     written.clear();
     for (const [k, own] of rows) this.reread(projectId, db, k, own);
     if (stale.length) kept.digest = this.digestOf(kept.parts);
@@ -146,7 +146,7 @@ export class LocalDigests {
       return;
     }
     const scope = k.part.scope ? ` WHERE ${k.part.scope}` : "";
-    const order = (db.prepare(`SELECT rowid AS r FROM ${k.part.table}${scope} ORDER BY ${k.part.order}`).all(...(k.part.scope ? [{ projectId }] : [])) as { r: number }[]).map((x) => x.r);
+    const order = (db.prepare(`SELECT rowid AS r FROM ${k.part.from ?? k.part.table}${scope} ORDER BY ${k.part.order}`).all(...(k.part.scope ? [{ projectId }] : [])) as { r: number }[]).map((x) => x.r);
     k.body = undefined;
     const missing = order.filter((id) => own?.has(id) || !k.byRow.has(id));
     if (missing.length) for (const r of linesOf(readPart(db, projectId, k.part, missing))) k.byRow.set(r.rowid!, { row: r.row, line: r.line });

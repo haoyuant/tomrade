@@ -291,10 +291,45 @@ export const TABLES = {
   plugin_agent_ledger: { project: { via: "run_id", table: "plugin_agent_runs" }, export: { order: "run_id, seq", appendOnly: true, private: true } },
   plugin_agent_cards: { project: { via: "thread_id", table: "plugin_agent_threads" }, export: false },
   plugin_agent_pending: { project: { via: "thread_id", table: "plugin_agent_threads" }, export: false },
-  plugin_agent_briefs: { project: "project_id", export: { order: "project_id" } },
+  // where the brief was until it got a namespace of its own, `brief`
+  plugin_agent_briefs: { project: "project_id", export: false },
   // this machine's clock continues a parked thread; another machine would continue it twice
   plugin_agent_inputs: { project: { via: "thread_id", table: "plugin_agent_threads" }, export: false },
   plugin_agent_parked: { project: { via: "thread_id", table: "plugin_agent_threads" }, export: false }
+} as const;
+
+/** The brief describes the project, not a conversation, so whether it travels is a choice of its own. */
+export const BRIEF_MIGRATIONS = [
+  {
+    version: 1,
+    up: `
+CREATE TABLE plugin_brief_texts (
+  project_id TEXT PRIMARY KEY,
+  body       TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE plugin_brief_kept (
+  project_id TEXT PRIMARY KEY,
+  body       TEXT NOT NULL,
+  previous   TEXT
+);
+INSERT INTO plugin_brief_kept (project_id, body, previous) SELECT project_id, body, previous_body FROM plugin_agent_briefs;
+CREATE TRIGGER plugin_brief_kept_insert AFTER INSERT ON plugin_brief_texts BEGIN
+  UPDATE plugin_brief_kept SET previous = body, body = NEW.body WHERE project_id = NEW.project_id AND body <> NEW.body;
+  INSERT INTO plugin_brief_kept (project_id, body) SELECT NEW.project_id, NEW.body WHERE NOT EXISTS (SELECT 1 FROM plugin_brief_kept WHERE project_id = NEW.project_id);
+END;
+CREATE TRIGGER plugin_brief_kept_update AFTER UPDATE ON plugin_brief_texts BEGIN
+  UPDATE plugin_brief_kept SET previous = body, body = NEW.body WHERE project_id = NEW.project_id AND body <> NEW.body;
+END;
+INSERT INTO plugin_brief_texts (project_id, body, updated_at) SELECT project_id, body, updated_at FROM plugin_agent_briefs;
+`
+  }
+];
+
+export const BRIEF_TABLES = {
+  plugin_brief_texts: { project: "project_id", export: { order: "project_id", private: true, byDefault: true } },
+  // the one before the last change, whoever made it: what was taken out of a brief is not sent after it
+  plugin_brief_kept: { project: "project_id", export: false }
 } as const;
 
 /** Threads live in their project's file, so every read and write names the project first. */
@@ -799,24 +834,22 @@ export class AgentStore {
   }
 
   briefView(projectId: string): { body: string; updatedAt: number; previous: string | null } | null {
-    const row = this.db(projectId).prepare("SELECT body, updated_at, previous_body FROM plugin_agent_briefs WHERE project_id = ?").get(projectId) as { body: string; updated_at: number; previous_body: string | null } | undefined;
-    return row ? { body: row.body, updatedAt: row.updated_at, previous: row.previous_body } : null;
+    const row = this.db(projectId).prepare("SELECT t.body, t.updated_at, k.previous FROM plugin_brief_texts t LEFT JOIN plugin_brief_kept k ON k.project_id = t.project_id WHERE t.project_id = ?").get(projectId) as { body: string; updated_at: number; previous: string | null } | undefined;
+    return row ? { body: row.body, updatedAt: row.updated_at, previous: row.previous } : null;
   }
 
-  /** The body it replaces is kept as the previous one; writing the same text again keeps nothing new. */
+  /** The body it replaces is kept as the previous one, by the table's own triggers; writing the same text again keeps nothing new. */
   setBrief(projectId: string, body: string): void {
     this.db(projectId)
-      .prepare(
-        "INSERT INTO plugin_agent_briefs (project_id, body, updated_at, previous_body) VALUES (?, ?, ?, NULL) ON CONFLICT(project_id) DO UPDATE SET previous_body = CASE WHEN plugin_agent_briefs.body = excluded.body THEN plugin_agent_briefs.previous_body ELSE plugin_agent_briefs.body END, body = excluded.body, updated_at = excluded.updated_at"
-      )
+      .prepare("INSERT INTO plugin_brief_texts (project_id, body, updated_at) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at")
       .run(projectId, body, Date.now());
   }
 
   /** The previous body back as the current one; what it replaces becomes the previous. False when there is none. */
   restoreBrief(projectId: string): boolean {
-    const view = this.briefView(projectId);
-    if (!view || view.previous === null) return false;
-    this.db(projectId).prepare("UPDATE plugin_agent_briefs SET body = ?, previous_body = ?, updated_at = ? WHERE project_id = ?").run(view.previous, view.body, Date.now(), projectId);
+    const previous = this.briefView(projectId)?.previous ?? null;
+    if (previous === null) return false;
+    this.setBrief(projectId, previous);
     return true;
   }
 

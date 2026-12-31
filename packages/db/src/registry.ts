@@ -24,8 +24,11 @@ export interface PluginTableSpec {
    * with — conversations, say: their namespace starts unticked in a new
    * project, and never travels to a remote known to be public. Not for
    * `always` tables.
+   * `byDefault`, on a `private` table, is for rows about the project itself:
+   * their namespace starts ticked and joins what a teammate ticked, and is
+   * still kept off a remote known to be public.
    */
-  export: { order: string; appendOnly?: boolean; always?: boolean; private?: boolean } | false;
+  export: { order: string; appendOnly?: boolean; always?: boolean; private?: boolean; byDefault?: boolean } | false;
   /**
    * Rows that are no sign of anyone having used the project, as an SQL condition over the table's columns: a
    * first-run sample whose rows all match still counts as untouched, and makes way for an account's projects.

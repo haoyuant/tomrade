@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CORE_SCHEMA_VERSION, seedDefaultViews, type PluginRegistration, type Queryable } from "@tomradex/db";
-import { isName, ticksFor, type Ticks } from "./ticks.js";
+import { isName, listOf, recordedIn, ticksFor, type Ticks } from "./ticks.js";
 import { NewerSchemaError } from "./types.js";
 import { isProjectId, refusedId, writeFileAtomic } from "@tomradex/contracts";
 
@@ -128,6 +128,62 @@ export const projectInManifest = (text: string): string | null => {
   }
 };
 
+/**
+ * Plugin tables that got a namespace of their own. A Tomrade from before knows only where they were (`ns`, `table`): what it
+ * wrote there is taken in as if it stood in the new place, and a copy is written there while both namespaces travel.
+ */
+export const MOVED = [{ ns: "agent", table: "plugin_agent_briefs", to: "brief", as: "plugin_brief_texts", key: "project_id", text: "body", later: "updated_at", columns: ["project_id", "body", "updated_at"], blank: ["previous_body"] }] as const;
+
+/** The namespace that has to travel too for this table to go: the one its rows moved to. */
+export const movedTo = (ns: string, table: string): string | undefined => MOVED.find((m) => m.ns === ns && m.table === table)?.to;
+
+/**
+ * A state as this Tomrade means it, whichever wrote it: what an earlier one left where a table was stands in the table's
+ * new place. This one writes both alike, so where they differ the old copy was changed by an earlier one since `last`, the
+ * last state in common, or it came with rows of its own, over which the project's stand. For taking in only; what the folder
+ * holds is told by the state as read.
+ */
+export function broughtForward(state: ProjectState, last: ProjectState | null = null): ProjectState {
+  let { manifest, plugins } = state;
+  for (const { ns, table, to, as, key, text, later: at, columns } of MOVED) {
+    // The project's own rows only: one of another project, or with nothing to read in it, stands for neither copy.
+    const own = (rows?: Record<string, unknown>[]) => rows?.filter((row) => row && row[key] === projectIdOf(state) && typeof row[text] === "string");
+    const old = own(plugins?.[ns]?.[table]);
+    const now = own(plugins?.[to]?.[as]);
+    if (now && now.length !== plugins[to]![as]!.length) plugins = { ...plugins, [to]: { ...plugins[to], [as]: now } };
+    const listed = listOf(manifest);
+    if (!(now || (old && listed.includes(ns))) || recordedIn(manifest)?.[to]?.on === false) continue;
+    // A Tomrade that does not know the namespace leaves it off its list, but its file is there: nobody unticked it.
+    if (!listed.includes(to)) manifest = { ...manifest, exports: [...listed, to].sort() };
+    // No brief is ever deleted: an empty copy is what a merge of an earlier Tomrade left where it had none to compare with.
+    if (!old?.length) continue;
+    const texts = (rows: Record<string, unknown>[] = []) => JSON.stringify(rows.map((row) => row?.[text]));
+    const time = (rows: Record<string, unknown>[]) => rows.reduce((top, row) => Math.max(top, Number(row?.[at]) || 0), 0);
+    if (now?.length && texts(now) !== texts(old)) {
+      const before = last?.plugins?.[ns]?.[table];
+      const beside = last?.plugins?.[to]?.[as] ?? before;
+      const later = time(old) > time(now);
+      // Two that differed then already mean what they meant then.
+      const since = last && !(texts(before) === texts(old) && texts(beside) === texts(now));
+      if (!(since ? before && texts(before) !== texts(old) && (later || texts(beside) === texts(now)) : later)) continue;
+    } else if (now?.length) continue;
+    plugins = { ...plugins, [to]: { ...plugins[to], [as]: old.map((row) => pick(row, columns)) } };
+  }
+  return { ...state, manifest, plugins };
+}
+
+/** Whether a state has a text of the project's own in a table that moved, wherever it was written; one that was emptied is none. */
+export function hasMoved(state: ProjectState | null, moved: (typeof MOVED)[number]): boolean {
+  const rows = state ? broughtForward(state).plugins?.[moved.to]?.[moved.as] : undefined;
+  return !!rows?.some((row) => String(row[moved.text]).trim());
+}
+
+/** A state brought forward, for taking in: an emptied text is no reason to give up the one here, where what is here does not travel (`exports`). */
+export function lessEmptied(state: ProjectState, exports: string[]): ProjectState {
+  const emptied = MOVED.filter((m) => !exports.includes(m.to) && state.plugins?.[m.to]?.[m.as] && !hasMoved(state, m)).map((m) => m.to as string);
+  return emptied.length ? { ...state, plugins: Object.fromEntries(Object.entries(state.plugins).filter(([ns]) => !emptied.includes(ns))) } : state;
+}
+
 /** Rows in declared column order, so `JSON.stringify` is canonical. */
 function pick(row: Record<string, unknown>, columns: readonly string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -167,6 +223,10 @@ export interface ExportOptions {
 export interface StatePart {
   file: string;
   table: string;
+  /** The table its rows are read from, where that is another. */
+  from?: string;
+  /** Of its columns, those that table does not have: written empty. */
+  blank?: readonly string[];
   /** Set for a plugin's table. */
   namespace?: string;
   /** Every table a write to which can change this file's rows. */
@@ -222,6 +282,10 @@ export function stateParts(db: Queryable, projectId: string, opts: ExportOptions
       });
     }
   }
+  for (const { ns, table, to, as, columns, blank } of MOVED) {
+    const now = parts.find((p) => p.namespace === to && p.table === as);
+    if (now && exports.includes(ns)) parts.push({ ...now, file: path.join(ARTIFACT_DIR, PLUGINS_DIR, ns, `${table}.jsonl`), namespace: ns, table, from: as, columns: [...columns, ...blank], blank });
+  }
   return parts;
 }
 
@@ -234,9 +298,11 @@ export interface PartRow {
 /** A part's rows in file order; with `only`, just the rows of those rowids, in no order. */
 export function readPart(db: Queryable, projectId: string, part: StatePart, only?: number[]): PartRow[] {
   const id = part.rowid ? "rowid AS tomrade_rowid, " : "";
+  const table = part.from ?? part.table;
+  const columns = part.columns.map((c) => (part.blank?.includes(c) ? `NULL AS ${c}` : c)).join(", ");
   const sql = only
-    ? `SELECT ${id}${part.columns.join(", ")} FROM ${part.table} WHERE rowid IN (SELECT value FROM json_each(@only))`
-    : `SELECT ${id}${part.columns.join(", ")} FROM ${part.table}${part.scope ? ` WHERE ${part.scope}` : ""} ORDER BY ${part.order}`;
+    ? `SELECT ${id}${columns} FROM ${table} WHERE rowid IN (SELECT value FROM json_each(@only))`
+    : `SELECT ${id}${columns} FROM ${table}${part.scope ? ` WHERE ${part.scope}` : ""} ORDER BY ${part.order}`;
   const params = only ? { only: JSON.stringify(only) } : part.scope ? { projectId } : null;
   const rows = (params ? db.prepare(sql).all(params) : db.prepare(sql).all()) as Record<string, unknown>[];
   return rows.map((r) => ({ rowid: part.rowid ? (r.tomrade_rowid as number) : null, row: pick(r, part.columns) }));

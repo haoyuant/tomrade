@@ -13,6 +13,7 @@ import { useToast } from "~/lib/toast";
 import { ConnectionPanel, message } from "./destination";
 import { PLACE_WORDS } from "./PlacesBlock";
 import { usePushCheck } from "./PushCheck";
+import { useNamespaceLabel } from "./StorageBlock";
 
 /** The one host that can make a repository for the person; another would be another plan in the list. */
 const HOST = "github";
@@ -45,6 +46,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
 }) {
   const { t } = useI18n();
   const toast = useToast();
+  const labelOf = useNamespaceLabel();
   const info = useStorageInfo(project.id).data;
   const files = useFilesInfo(project.id).data;
   const providers = useStorageProviders();
@@ -115,7 +117,9 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
   const makes = plan === "one" || plan === "single" ? 1 : plan === "two" ? 2 : 0;
   const pushes = makes > 0 || plan === "beside";
   const connected = !provider?.connection || !!connection?.connected;
-  const privates = info.exportable.filter((e) => e.private).map((e) => e.namespace);
+  const privates = info.exportable.filter((e) => e.private && e.asks).map((e) => e.namespace);
+  /** What goes without being asked about: said, since a person may not expect it. */
+  const along = info.exportable.filter((e) => e.private && !e.asks && info.exports.includes(e.namespace)).map((e) => labelOf(e.namespace));
   const counts = tree.data ? syncFileCounts(tree.data, policy.data) : null;
   const what = (kind: PlaceKind) => t(PLACE_WORDS[kind].name);
   const words: Record<SetupPlan, [title: string, note: string]> = {
@@ -208,6 +212,7 @@ export function SetupFace({ project, fresh = false, onLeave, onOwn }: {
   const will = [
     makes ? t(makes === 1 ? "places.willCreateOne" : "places.willCreateTwo") : null,
     pushes && hasData ? t("places.willPushData") : null,
+    ...(pushes && hasData ? along.map((what) => t(info.git === "dedicated" ? "places.willPushAlongEarlier" : "places.willPushAlong", { what })) : []),
     pushes && hasFiles ? filesLine : null,
     plan === "local" ? t("places.willNothing") : null
   ].filter((line) => line !== null);

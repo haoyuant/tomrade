@@ -1809,6 +1809,7 @@ export const ja: PartialMessages = {
     travelsNote: "この一覧のプラグインデータはフォルダに書き込まれ、プロジェクトとマージされます。チェックしていないデータはこのマシンのキャッシュにのみ残ります。",
     travelsNoteShared: "コードリポジトリ内ではデフォルトで何も移動しません — 長い会話は数 MB になり、チームメイトがクローンすることになるためです。",
     exportAgent: "会話履歴",
+    exportBrief: "プロジェクトの概要",
     travelsPrivateNote: "「{{what}}」はプロジェクトと一緒に移動します。リポジトリを読める人は誰でも読めます。Tomrade が公開リポジトリにプッシュすることはありません。",
     travelsPublicNote: "このリポジトリは公開されているため、「{{what}}」はこのマシンに残ります。以前にプッシュしたものはリポジトリの履歴に残っています。",
     includePrivate: "「{{what}}」を含める",

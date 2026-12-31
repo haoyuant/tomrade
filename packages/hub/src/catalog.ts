@@ -76,8 +76,8 @@ const CatalogFile = z.object({
   projects: z.array(CatalogProject).default([]),
   /** Keyed by the normalized remote URL, so two projects sharing a repository share one checkout. */
   repos: z.record(z.string(), CatalogRepo).default({}),
-  /** What each plugin last said of its tables, for when it is off: whether its data is private, which tables travel once ticked, and which always do. */
-  declared: z.record(z.string(), z.object({ private: z.boolean(), ticked: z.array(z.string()), always: z.array(z.string()) })).default({})
+  /** What each plugin last said of its tables, for when it is off: whether its data is private, and travels by default all the same, which tables travel once ticked, and which always do. */
+  declared: z.record(z.string(), z.object({ private: z.boolean(), byDefault: z.boolean().optional(), ticked: z.array(z.string()), always: z.array(z.string()) })).default({})
 });
 type Declared = z.infer<typeof CatalogFile>["declared"];
 

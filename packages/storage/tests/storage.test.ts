@@ -1819,7 +1819,7 @@ describe("ctx.storage", () => {
     ctx.db.for(project.id).prepare("INSERT INTO plugin_pin_binding (project_id, url) VALUES (?, 'git@example.com:docs.git')").run(project.id);
     let info = await storage.info(project.id);
     // The binding is not a choice, so it is not listed.
-    expect(info.exportable).toEqual([{ namespace: "demo", tables: ["plugin_demo_notes"], private: false }]);
+    expect(info.exportable).toEqual([{ namespace: "demo", tables: ["plugin_demo_notes"], private: false, asks: false }]);
     info = await storage.setExports(project.id, ["demo", "unknown", "pin"]);
     expect(info.exports).toEqual(["demo"]);
     expect(JSON.parse(read(dir, "project.json")).exports).toEqual(["demo"]);

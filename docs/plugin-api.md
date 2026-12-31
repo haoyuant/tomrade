@@ -1794,7 +1794,9 @@ declared** in `tables` — the registry refuses a namespace that does not say:
   has to be ticked on each machine before that machine's rows travel,
   and is kept off while the project's remote is known to
   be public (a provider's `visibility` says so), and this machine's rows are
-  never replaced by what such a remote holds.
+  never replaced by what such a remote holds. With `byDefault: true` beside it,
+  for rows about the project itself such as its brief, the namespace starts
+  ticked and joins what a teammate ticked, and is still kept off a public remote.
 - `scope: "hub"` (on the call) for tables that belong to no project: they live in
   `hub.db`, need no `project`, and export to the Hub folder's `plugins/`.
 

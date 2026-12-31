@@ -1861,6 +1861,7 @@ export const zhHant: PartialMessages = {
     travelsNote: "清單中勾選的外掛資料會寫進資料夾並隨專案合併；未勾選的只留在本機快取裡。",
     travelsNoteShared: "在程式碼儲存庫裡預設不帶任何外掛資料——一段很長的對話可能有好幾 MB，同事複製程式碼時也會一起拉下來。",
     exportAgent: "對話記錄",
+    exportBrief: "專案簡介",
     travelsPrivateNote: "「{{what}}」會隨專案一起同步：能讀取這個儲存庫的人都看得到。Tomrade 從不把它推送到公開儲存庫。",
     travelsPublicNote: "這個儲存庫是公開的，所以「{{what}}」只留在這台電腦上。之前推送過的內容仍在儲存庫的歷史記錄裡。",
     includePrivate: "包含「{{what}}」",
