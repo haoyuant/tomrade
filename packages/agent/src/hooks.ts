@@ -17,7 +17,7 @@ declare module "cordis" {
     "agent/before-switch-offer"(thread: ThreadSummary): true | void;
     /** Awaited just before a run's engine starts and once it is through, before the run settles: the folder as it is at each end. */
     "agent/run-boundary"(run: RunView, thread: ThreadSummary, phase: "before" | "after", cwd?: string): Promise<void> | void;
-    /** A run began driving a thread. */
+    /** A run began driving a thread, or goes on after one the agent began within it. */
     "agent/run-started"(run: RunView, thread: ThreadSummary): void;
     /** A run settled, however it stopped; `run.stop` says how. */
     "agent/run-ended"(run: RunView, thread: ThreadSummary): void;
