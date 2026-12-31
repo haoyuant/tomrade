@@ -44,6 +44,9 @@ export const storageBlock = {
     includePrivateNote: "It travels with the project to this repository, where anyone who can read the repository can read it. A public repository never gets it.",
     includeEarlier: "Earlier versions in this folder's git history go with it, unless the repository is public.",
     exportCodeLink: "Code links",
+    exportFiles: "Where the project's files are kept",
+    exportOutside: "Tickets from outside",
+    exportRoles: "Roles",
 
     syncing: "Syncing…",
     syncNow: "Sync now",
@@ -125,6 +128,9 @@ export const storageBlock = {
     includePrivateNote: "它会随项目同步到这个仓库，能读取这个仓库的人都能看到。公开仓库永远不会收到它。",
     includeEarlier: "这个文件夹的 git 历史里以前的版本也会一起过去，公开仓库除外。",
     exportCodeLink: "代码关联",
+    exportFiles: "项目文件的存放位置",
+    exportOutside: "外部来的工单",
+    exportRoles: "角色",
 
     syncing: "同步中…",
     syncNow: "立即同步",

@@ -252,6 +252,8 @@ export class Im extends Service {
   private readonly hinted = new Set<string>();
   /** What each running thread last said it was doing, for `/status`. */
   private readonly activity = new Map<string, string>();
+  /** Per chat, the run its agent began by itself that was last found not to be the chat's. */
+  private readonly apart = new Map<string, string>();
   /** Per running thread: when its turn last showed anything, whether it showed anything at all, and whether the chat was told it went quiet. */
   private readonly quiet = new Map<string, { runId: string; engine: string; at: number; heard: boolean; told: boolean }>();
   /** What the turn ahead was doing when a queued message was first acknowledged, so its receipt does not change with every tool call. */
@@ -1212,7 +1214,7 @@ export class Im extends Service {
       }
       const replay = this.home.agent.store.inputReceipt(b.project_id, `im:${row.id}`);
       if (replay) {
-        this.store.run("UPDATE plugin_im_inbox SET state = 'accepted', run_id = ? WHERE id = ?", replay.run_id, row.id); return;
+        this.took(b, row, replay.run_id); return;
       }
       // Withdrawals and edits are handled as they arrive and never queued; an old row is only settled.
       if (event.kind === "retract" || event.kind === "edit") { this.accept(row); return; }
@@ -1230,8 +1232,9 @@ export class Im extends Service {
         const queue = this.waiting(rows).filter(r => r !== row);
         if (text === "/status") {
           const doing = this.activity.get(b.thread_id);
+          const asked = this.asked(b, detail);
           const lines = [this.w("currentProject", { project: this.home.projects.get(b.project_id)?.name ?? b.project_id }),
-            detail.pending ? this.w("waitingAnswer", { question: detail.pending.question.text })
+            asked ? this.w("waitingAnswer", { question: asked.question.text })
             : busy ? (doing ? this.w("workingOn", { doing: activityText(this.w, doing) }) : this.w("working")) : this.w("noTask")];
           if (queue.length) lines.push(this.w("waitingCount", { n: queue.length }));
           this.enqueue(b, `status:${row.id}`, { text: lines.join("\n") }, reply);
@@ -1261,6 +1264,7 @@ export class Im extends Service {
         if (steer !== null && running) {
           const engine = this.home.agent.engineOf(running.thread.engine);
           if (engine?.steering && await this.home.agent.steer(b.project_id, b.thread_id, `im:${row.id}`, steer)) {
+            this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, `im:${row.id}`);
             this.react(b, event.messageId, "received");
             if (!this.capsOf(b)?.reactions) this.enqueue(b, `steered:${row.id}`, { text: this.w("steered") }, reply);
             this.accept(row); return;
@@ -1342,8 +1346,7 @@ export class Im extends Service {
         this.replace(b, `queued:${row.id}`, { text: this.w("runningNow") });
       }
       if (input.kind === "answer") this.store.run("UPDATE plugin_im_actions SET consumed = 1 WHERE binding_id = ? AND question_id = ?", b.id, input.questionId);
-      this.store.run("UPDATE plugin_im_inbox SET state = 'accepted', run_id = ? WHERE id = ?", runId, row.id);
-      this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
+      this.took(b, row, runId);
     } catch (e) {
       if (this.stopped) return;
       // No silent retries of rejected input or stale decisions.
@@ -1362,21 +1365,49 @@ export class Im extends Service {
     } finally { this.processing.delete(b.thread_id); }
   }
 
+  /** What was written here went to this run, which is the conversation's from now on. An offer turned down begins none: it names an earlier one, maybe the desktop's. */
+  private took(b: Binding, row: Inbox, runId: string) {
+    const ours = !this.home.agent.store.inputReceipt(b.project_id, `im:${row.id}`)?.declined || this.visible(b, runId);
+    this.store.run("UPDATE plugin_im_inbox SET state = 'accepted', run_id = ? WHERE id = ?", ours ? runId : null, row.id);
+    if (ours) this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
+  }
+
   /**
    * Whether a turn shows in this IM conversation. Its own turns always do. A
    * direct chat also shows turns started on the desktop unless the route says
    * not to; a group shows them only when the desktop shared that turn.
    */
   private visible(b: Binding, runId: string | null): boolean {
-    if (runId && (this.store.get("SELECT 1 FROM plugin_im_runs WHERE binding_id = ? AND run_id = ?", b.id, runId)
-      || this.store.get("SELECT 1 FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ?", b.id, runId))) return true;
+    if (runId && this.owns(b, runId)) return true;
     if (this.isGroup(b)) return false;
     return this.settings.routes.find(r => r.id === b.route_id)?.desktopTurns !== false;
+  }
+
+  /**
+   * A run the agent began by itself may be about anything done in its thread, and nothing says what: it is this
+   * conversation's only while all that was said there before it was, so a group never hears of work the desktop kept to itself.
+   */
+  private owns(b: Binding, runId: string): boolean {
+    if (this.store.get("SELECT 1 FROM plugin_im_runs WHERE binding_id = ? AND run_id = ?", b.id, runId)
+      || this.store.get("SELECT 1 FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ?", b.id, runId)) return true;
+    // asked again for every piece of text
+    if (this.apart.get(b.id) === runId) return false;
+    const before = this.home.agent.store.beforeOnward(b.project_id, runId);
+    if (!before) return false;
+    if (!before.length || this.store.get(`SELECT 1 FROM json_each(?) WHERE value NOT IN (SELECT run_id FROM plugin_im_runs WHERE binding_id = ?)
+      AND value NOT IN (SELECT run_id FROM plugin_im_inbox WHERE binding_id = ? AND run_id IS NOT NULL) LIMIT 1`, JSON.stringify(before), b.id, b.id)) {
+      this.apart.set(b.id, runId);
+      return false;
+    }
+    this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
+    return true;
   }
 
   /** The first sight of a turn after the desktop chose to share its next one with this group. */
   private claimShared(b: Binding, runId: string) {
     if (!b.share_next || this.store.get("SELECT 1 FROM plugin_im_inbox WHERE binding_id = ? AND run_id = ?", b.id, runId)) return;
+    // The desktop shares what it sends next, not what the agent goes on with meanwhile.
+    if (this.home.agent.store.inputReceipt(b.project_id, `onward:${runId}`)) return;
     this.store.db.transaction(() => {
       this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, runId);
       this.store.run("UPDATE plugin_im_bindings SET share_next = 0 WHERE id = ?", b.id);
@@ -1415,7 +1446,8 @@ export class Im extends Service {
   remind(n: ImReminder): boolean {
     if (!n.threadId || (n.kind !== "permission" && n.kind !== "question" && n.kind !== "stuck" && n.kind !== "suspect") || !this.home.db.has(n.projectId)) return false;
     const detail = this.home.agent.thread(n.projectId, n.threadId);
-    const runId = detail.runs.at(-1)?.id ?? null;
+    const pending = n.kind === "stuck" || n.kind === "suspect" ? null : detail.pending;
+    const runId = pending ? this.askedIn(detail) : detail.runs.at(-1)?.id ?? null;
     const bound = this.store.bindings().filter(b => b.thread_id === n.threadId && this.authorizedBinding(b));
     if (bound.some(b => !this.isGroup(b) && this.visible(b, runId))) return false;
     // Whoever started the IM conversation or watches its ticket, or everyone who paired with the desktop for a thread only the desktop knows.
@@ -1425,7 +1457,6 @@ export class Im extends Service {
     const known = [...bound, ...watching];
     const people = known.length ? known.map(b => [b.connection_id, b.actor_id] as const)
       : this.settings.identities.map(i => [i.connectionId, i.actorId] as const);
-    const pending = n.kind === "stuck" || n.kind === "suspect" ? null : detail.pending;
     let reached = false;
     for (const [connectionId, actorId] of new Map(people.map(p => [p.join("\u0000"), p])).values()) {
       const dm = this.directChat(connectionId, actorId);
@@ -1533,9 +1564,14 @@ export class Im extends Service {
       : typeof answer === "string" && (pending.accepts === "text" || pending.question.freeText || options.includes(answer));
     if (!valid) this.refuse(this.w("invalidAnswer"));
     const event = JSON.parse(row.event_json) as ImInbound;
-    this.home.agent.send(projectId, a.thread_id, { kind: "answer", questionId, value: answer as string | string[] }, { requestId: `im:${row.id}`, source: {
+    const asked = this.askedIn(this.home.agent.thread(projectId, a.thread_id));
+    const { runId } = this.home.agent.send(projectId, a.thread_id, { kind: "answer", questionId, value: answer as string | string[] }, { requestId: `im:${row.id}`, source: {
       kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId, actor: actorId, event: event.eventId
     } });
+    // A chat that was asked hears what comes of the answer, though it was given here.
+    for (const chat of this.store.bindings()) if (asked && chat.project_id === projectId && chat.thread_id === a.thread_id && this.owns(chat, asked)) {
+      this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", chat.id, runId);
+    }
     this.store.run("UPDATE plugin_im_actions SET consumed = 1, retired = 1 WHERE binding_id = ? AND question_id = ?", b.id, a.question_id);
     const said = Array.isArray(answer) ? answer.join(", ") : String(answer);
     this.enqueue(b, `remind-answered:${row.id}`, { text: this.w("answered", { said }) }, { anchor: null });
@@ -2444,7 +2480,7 @@ export class Im extends Service {
         if (message.role === "agent" && message.block.type === "card" && this.visible(b, message.runId)) this.offerCheckouts(b, message.block, id);
         this.store.run("UPDATE plugin_im_bindings SET cursor = ? WHERE id = ?", message.seq, b.id);
       }
-      this.pending(b, this.visible(b, detail.runs.at(-1)?.id ?? null) ? detail.pending : null);
+      this.pending(b, this.asked(b, detail));
       this.releaseHeld(b, detail);
       // Settles a progress message whose `done` event was missed, e.g. across a restart; never posts a new one.
       for (const run of detail.runs.filter(r => r.status !== "running")) {
@@ -2497,10 +2533,23 @@ export class Im extends Service {
     }
   }
 
+  /** The run that asked the question that waits: a later one leaves it waiting, and may show elsewhere. */
+  private askedIn(detail: { pending: PendingView | null; messages: { runId: string | null; block: Block }[] }): string | null {
+    return detail.messages.find(m => m.block.type === "question" && m.block.id === detail.pending?.question.id)?.runId ?? null;
+  }
+
+  /** The question that waits, where the run that asked it shows. */
+  private asked(b: Binding, detail: { pending: PendingView | null; messages: { runId: string | null; block: Block }[] }): PendingView | null {
+    return detail.pending && this.visible(b, this.askedIn(detail)) ? detail.pending : null;
+  }
+
   private pending(b: Binding, pending: PendingView | null) {
     const runId = this.home.agent.store.runs(b.project_id, b.thread_id).at(-1)?.id ?? null;
     const previous = this.store.all<Action>("SELECT * FROM plugin_im_actions WHERE binding_id = ? AND retired = 0 AND question_id NOT LIKE 'cmd:%' AND question_id NOT LIKE 'remind:%'", b.id);
-    for (const a of previous) if (a.question_id !== pending?.question.id || a.thread_id !== b.thread_id || a.run_id !== runId || a.expires_at < Date.now()) {
+    for (const a of previous) if (a.question_id === pending?.question.id && a.thread_id === b.thread_id && a.expires_at >= Date.now() && (a.run_id === runId || a.actor_id === b.actor_id)) {
+      // it waits through the runs that come meanwhile, on the same card; someone else who wrote since gets it anew
+      if (a.run_id !== runId) this.store.run("UPDATE plugin_im_actions SET run_id = ? WHERE token = ?", runId, a.token);
+    } else {
       this.store.run("UPDATE plugin_im_actions SET consumed = 1, retired = 1 WHERE token = ?", a.token);
       const id = `question:${b.id}:${a.question_id}`;
       const row = this.store.get<Outbox>("SELECT * FROM plugin_im_outbox WHERE id = ?", id);
@@ -2976,7 +3025,7 @@ export class Im extends Service {
     if (this.stopped) return;
     if (event.type === "done") queueMicrotask(() => this.turns.delete(threadId));
     this.heard(threadId, event);
-    if (event.type !== "delta" && event.type !== "progress") this.dirty.add(threadId);
+    if (event.type !== "delta" && event.type !== "progress" && event.type !== "tasks") this.dirty.add(threadId);
     const runId = event.type === "progress" || event.type === "delta" ? event.runId : event.type === "done" ? event.run.id : event.type === "message" ? event.message.runId : null;
     for (const b of this.store.bindings().filter(b => b.thread_id === threadId && this.authorizedBinding(b))) {
       const caps = this.capsOf(b);

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
-import type { ThreadSummary } from "@tomradex/agent";
+import type { AgentEvent, ThreadSummary } from "@tomradex/agent";
 import type { SessionView } from "@tomradex/code-link";
-import { barModeFor, barOpenKeyOf, barPrefsOf, barShown, DONE_SHOWN_FOR_MS, paletteSessionGroups, sessionBarRows, THREAD_DONE_AFTER_MS } from "../src/lib/sessionBar";
+import { barModeFor, barOpenKeyOf, barPrefsOf, barShown, changesLists, DONE_SHOWN_FOR_MS, paletteSessionGroups, rowDoing, sessionBarRows, tasksText, THREAD_DONE_AFTER_MS } from "../src/lib/sessionBar";
 import type { AttentionEntry } from "../src/lib/attention";
 
 const thread = (id: string, over: Partial<ThreadSummary> = {}): ThreadSummary => ({
@@ -211,4 +211,25 @@ it("marks as open what the panel shows: the session looked back on, nothing for 
   expect(barOpenKeyOf({ ...open, review: { focus: { threadId: "t-old" } } })).toBe("thread:t-old");
   expect(barOpenKeyOf({ ...open, review: { focus: null } })).toBeNull();
   expect(barOpenKeyOf({ sessionId: "s-live", threadId: "t-live", review: null })).toBe("session:s-live");
+});
+
+it("shows a conversation that waits for its subagents as running, and says so; one with only a command left stays idle", () => {
+  const w = (key: string, vars: { n: number }) => `${key.replace("sessionBar.", "")} ${vars.n}`;
+  const said = (r: Parameters<typeof rowDoing>[0]) => rowDoing(r, w as Parameters<typeof rowDoing>[1]);
+  const out = rows({ threads: [
+    thread("waits", { tasks: { agents: 2, others: 1 }, createdAt: 9 }),
+    thread("both", { running: true, tasks: { agents: 1, others: 0 }, createdAt: 8 }),
+    thread("server", { tasks: { agents: 0, others: 1 } }),
+    thread("asks", { tasks: { agents: 1, others: 0 } })
+  ], attention: [waiting("thread:asks", 7)] });
+  expect(out.map((r) => [r.threadId, r.status, r.resting, said(r)])).toEqual([
+    ["asks", "wait", false, "agentsAwaitedOne 1"], ["waits", "run", true, "agentsAwaited 2"], ["both", "run", false, "agentsWorkOne 1"], ["server", "idle", false, "tasksLeftOne 1"]
+  ]);
+  // a run with only a command beside it says what the run does
+  expect(tasksText({ tasks: { agents: 0, others: 1 }, turnOn: true }, w)).toBeNull();
+});
+
+it("reads the lists again when a run or a subagent begins or ends, not on its steps", () => {
+  const tasks = (changed: boolean): AgentEvent => ({ type: "tasks", tasks: [], changed });
+  expect([{ type: "run" } as AgentEvent, { type: "done" } as AgentEvent, tasks(true), tasks(false), { type: "delta", runId: "r", text: "hi" } as AgentEvent].map(changesLists)).toEqual([true, true, true, false, false]);
 });

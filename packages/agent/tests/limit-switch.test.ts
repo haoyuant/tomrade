@@ -213,6 +213,20 @@ describe("the person agrees", () => {
 });
 
 describe("the person declines", () => {
+  it("the receipt says that the word began nothing, and only then", async () => {
+    const t = await boot();
+    try {
+      const { agent } = t.ctx;
+      const say = (requestId: string, text: string) => agent.send(t.project.id, t.thread.id, { kind: "text", text }, { requestId, source: { kind: "person" } }).runId;
+      const first = say("one", "Start");
+      await t.settled(1);
+      await t.asked();
+      expect(say("two", "Stay here")).toBe(first);
+      expect(agent.store.inputReceipt(t.project.id, "one")).toMatchObject({ run_id: first, declined: 0 });
+      expect(agent.store.inputReceipt(t.project.id, "two")).toMatchObject({ run_id: first, declined: 1 });
+    } finally { await t.ctx.fiber.dispose(); }
+  });
+
   it("out of balance, it stops where it is and is not asked again", async () => {
     const t = await boot();
     try {

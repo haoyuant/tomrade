@@ -520,6 +520,7 @@ function apply(ctx: Context, config: Config) {
           ticketTitle: item?.title ?? null,
           parentId: th.parentId,
           running: running.has(th.id),
+          tasks: agent.taskCounts(th.id),
           ticketDone: false,
           wait: kind ? { kind, text: clip(asked?.question.text), since: before?.kind === kind ? before.since : now, questionId: asked?.question.id ?? null, options: asked && !asked.question.multiple && asked.question.options?.length ? asked.question.options : null } : null,
           createdAt: th.createdAt,
@@ -1555,7 +1556,7 @@ function apply(ctx: Context, config: Config) {
     const broken = command ? await contract(ctx, "repos")?.brokenFolder(where) : null;
     if (broken) return post(win, { type: "toast", text: words()(broken.kind === "worktree" ? "worktreeBroken" : "checkoutBroken", { dir: broken.dir }) });
     // it goes on in this cell: nothing starts it again in the app by itself
-    if (command && talk?.threadId) ctx.get("agent")?.hold(projectId, talk.threadId);
+    if (command && talk?.threadId) ctx.get("agent")?.hold(projectId, talk.threadId, { terminal: true });
     const row: StartingTerminal = { id, title: path.basename(where) || where, cwd: where, pane: null, startedAt: Date.now() };
     const starting = pending.get(projectId) ?? new Map<string, StartingTerminal>();
     pending.set(projectId, starting.set(id, row));
@@ -2043,10 +2044,10 @@ function apply(ctx: Context, config: Config) {
     win.standing = now;
     refreshSoon(projectId, urgent);
   });
-  // A question asked or answered, a run beginning or ending: what a conversation's card shows. Not each message or
+  // A question asked or answered, a run or a subagent beginning or ending: what a conversation's card shows. Not each message or
   // streamed word. The event names only the thread: a conversation no window lists yet comes in with its run's start.
   ctx.on("agent/event", (threadId, event) => {
-    if (event.type !== "pending" && event.type !== "done") return;
+    if (event.type !== "pending" && event.type !== "done" && !(event.type === "tasks" && event.changed)) return;
     const projectId = [...threadsOf].find(([, rows]) => rows.some((t) => t.id === threadId))?.[0];
     if (projectId) threadsChanged(projectId);
   });

@@ -51,6 +51,7 @@ import {
   type ProjectState,
   type Taking
 } from "./state.js";
+import { keptRows } from "./kept.js";
 import { LocalDigests } from "./digests.js";
 import { agreed, decided, laterTicks, listOf, listedOnly, recordedIn, type Ticks } from "./ticks.js";
 import {
@@ -87,13 +88,6 @@ const union = (...lists: (string[] | null)[]): string[] => [...new Set(lists.fla
 
 /** The ticks a person gave; the others are told by the lists themselves. */
 const given = (ticks: Ticks): Ticks => Object.fromEntries(Object.entries(ticks).filter(([, tick]) => tick.at > 0));
-
-/** The rows that are not among `others` just as they are. */
-const without = (rows: Record<string, unknown>[], others: Record<string, unknown>[] = []): Record<string, unknown>[] => {
-  const keyOf = (row: Record<string, unknown>) => JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)));
-  const known = new Set(others.map(keyOf));
-  return rows.filter((row) => !known.has(keyOf(row)));
-};
 
 /** SQLite's word that the file itself is damaged, not that something is in its way. */
 const isBroken = (error: unknown): boolean => /^SQLITE_(NOTADB|CORRUPT)/.test(String((error as { code?: unknown }).code));
@@ -2633,7 +2627,9 @@ export class Storage extends Service implements StorageReader {
    * `snapshotMaxMs` — so writes it lacks are published first, and a folder that
    * cannot take them refuses the rebuild rather than lose them. A cache that
    * lost rows without an op for it is what the rebuild is for: nothing is
-   * published then, and only the window's undo goes. One that cannot be opened
+   * published then, and only the window's undo goes. What plugins write is in no
+   * log: what they added or changed since is put back (`staying`), and written
+   * out after. One that cannot be opened
    * has nothing to publish from either; it is kept, and said to be.
    */
   async rebuild(projectId: string): Promise<RebuildResult> {
@@ -2667,7 +2663,7 @@ export class Storage extends Service implements StorageReader {
       const before = last && broughtForward(last);
       const travels = this.settled(this.mustEntry(projectId), state, () => last);
       const theirs = this.lessRefused(lessEmptied(broughtForward(state, last), travels.exports), travels, this.mustEntry(projectId).visibility);
-      const staying = this.staying(projectId, theirs, before);
+      const staying = this.staying(projectId, theirs);
       const was = this.mustEntry(projectId).unimported;
       const unloaded = this.unimportedOf(state);
       const missing = unloaded.filter((ns) => !was.includes(ns));
@@ -2679,18 +2675,28 @@ export class Storage extends Service implements StorageReader {
       try {
         const db = pool.open(projectId);
         const registrations = pool.registrations("project");
-        importState(db, theirs, { registrations });
+        const given = theirs.plugins ?? {};
+        importState(db, theirs, { registrations: registrations.filter((r) => !staying.plugins[r.namespace]) });
         for (const [namespace, tables] of Object.entries(staying.plugins)) {
+          const folder = given[namespace] ?? {};
           try {
-            importPlugins(db, { [namespace]: tables }, registrations, () => "add");
-            // What changed in the folder and was not taken in here yet is newer than the row this cache had.
-            const news = Object.keys(tables).map((table) => [table, without(theirs.plugins?.[namespace]?.[table] ?? [], before?.plugins?.[namespace]?.[table])]);
-            importPlugins(db, { [namespace]: Object.fromEntries(news) }, registrations, () => "add");
+            const kept = Object.entries(tables).map(([table, rows]) => [table, keptRows(db, table, rows, folder[table], before?.plugins?.[namespace]?.[table])] as const);
+            const replaced = kept.filter(([, k]) => k.replaced.length).map(([table, k]) => [table, k.replaced]);
+            // On their own they may lack a row they hang on; what a plugin makes of them is worth no more than a try.
+            try {
+              if (replaced.length) importPlugins(db, { [namespace]: Object.fromEntries(replaced) }, registrations, () => "replace");
+            } catch (error) {
+              this.warn(projectId, error);
+            }
+            // Out again, all of them: one left in would go with the row it hangs on when that is replaced.
+            importPlugins(db, { [namespace]: Object.fromEntries(replaced.map(([table]) => [table, []])) }, registrations, () => "replace");
+            importPlugins(db, { [namespace]: { ...folder, ...Object.fromEntries(kept.map(([table, k]) => [table, k.rows])) } }, registrations, () => "replace");
             // A column the new tables lack is left out by the import.
             if (Object.entries(tables).some(([table, rows]) => rows[0] && Object.keys(rows[0]).some((c) => !columnsOf(db, table).includes(c)))) unkept.add(namespace);
           } catch (error) {
             unkept.add(namespace);
             this.warn(projectId, error);
+            importPlugins(db, { [namespace]: folder }, registrations, () => "replace");
           }
         }
         // Every machine's log, this one's included: history comes back without snapshots, as evidence.
@@ -2774,31 +2780,27 @@ export class Storage extends Service implements StorageReader {
   }
 
   /**
-   * Plugin data only this cache holds, for a rebuild to put back: what is not ticked here, less the rows the folder gave
-   * (`published`) and still has the table of, and what is ticked but not in the folder, or changed since. Each table is
-   * read on its own, since the cache may be damaged; `lost` names the plugins with rows that cannot be read, or that are
-   * switched off, so nothing here knows their tables. All of them when the cache is not open.
+   * The plugin data in this cache that can be written out, ticked or not, for a rebuild to put back what of it the folder
+   * lacks (`keptRows`). A row gone from here is not told from one lost, so the folder's comes back. Each table is read on
+   * its own, since the cache may be damaged; `lost` names the plugins with rows that cannot be read, or that are switched
+   * off, so nothing here knows their tables. When the cache is not open, all of them the folder does not have.
    */
-  private staying(projectId: string, state: ProjectState, published: ProjectState | null): { plugins: Record<string, Record<string, Record<string, unknown>[]>>; lost: string[] } {
+  private staying(projectId: string, state: ProjectState): { plugins: Record<string, Record<string, Record<string, unknown>[]>>; lost: string[] } {
     const pool = this.ctx.db as Db;
     const registrations = pool.registrations("project");
     const plugins: Record<string, Record<string, Record<string, unknown>[]>> = {};
     const listed = listOf(state.manifest);
     const ticked = this.mustEntry(projectId).exports;
-    // A change of the brief is in no log, so one not written out yet is told by its text alone.
-    const unlogged = (ns: string) => MOVED.some((m) => m.to === ns);
-    const exports = this.exportable().map((e) => e.namespace).filter((ns) => !ticked.includes(ns) || !listed.includes(ns) || unlogged(ns));
-    if (!pool.has(projectId)) return { plugins, lost: exports };
+    if (!pool.has(projectId)) return { plugins, lost: this.exportable().map((e) => e.namespace).filter((ns) => !ticked.includes(ns) || !listed.includes(ns)) };
     const db = this.db(projectId);
     const lost = new Set<string>();
-    for (const part of stateParts(db, projectId, { registrations, exports })) {
+    // Tables that always travel are among them, though nobody ticks those.
+    for (const part of stateParts(db, projectId, { registrations, exports: registrations.map((r) => r.namespace) })) {
       // The copy for earlier Tomrades has nothing of its own.
-      if (!part.namespace || part.from || !exports.includes(part.namespace)) continue;
-      const there = state.plugins?.[part.namespace]?.[part.table];
-      if (there && ticked.includes(part.namespace) && !unlogged(part.namespace)) continue;
+      if (!part.namespace || part.from) continue;
       try {
         const rows = readPart(db, projectId, part).map((r) => r.row);
-        (plugins[part.namespace] ??= {})[part.table] = !there ? rows : without(rows, published?.plugins?.[part.namespace]?.[part.table]);
+        (plugins[part.namespace] ??= {})[part.table] = rows;
       } catch {
         lost.add(part.namespace);
       }

@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { fresh } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Settings } from "@tomradex/settings";
-import { Agent, type TurnInput, type TurnIO } from "@tomradex/agent";
+import { Agent, type AgentEvent, type AgentTask, type TurnInput, type TurnIO } from "@tomradex/agent";
 
 async function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-goes-on-"));
@@ -36,6 +36,7 @@ async function setup() {
   const send = async (text = "Release it") => { const { runId } = ctx.agent.send(project.id, thread.id, { kind: "text", text }); await expect.poll(() => turns.length).toBeGreaterThan(0); return runId; };
   return {
     ctx, project, thread, turns, released, followed, idle, send,
+    tasks: (tasks: AgentTask[]) => io.tasks!(tasks),
     goesOn: (what: string | null = null, still = () => true) => io.goesOn!({ what, still }),
     holding: (until: Promise<void> | undefined) => { hold = until; },
     said: () => ctx.agent.store.messages(project.id, thread.id).map((m) => [m.role, "text" in m.block ? m.block.text : m.block.type]),
@@ -54,6 +55,42 @@ it("opens a run that says what set the agent going, and leaves a question to the
     expect(t.turns.map((turn) => !!turn.onward)).toEqual([false, true]);
     expect(t.said()).toEqual([["user", "Release it"], ["agent", "Waiting for the tests."], ["system", "A background task is over, and Coder goes on: the tests passed"], ["agent", "Uploaded."]]);
     expect(t.ctx.agent.store.pending(t.project.id, t.thread.id)?.question.id).toBe("q");
+  } finally { await t.done(); }
+});
+
+it("knows what came before one of its own: runs something else began, words said into them, and stays in a terminal", async () => {
+  const t = await setup();
+  try {
+    const first = await t.send();
+    await t.idle();
+    for (let i = 0; i < 2; i++) { expect(await t.goesOn()).toBe(true); await t.idle(); }
+    const second = await t.send("And now?");
+    await t.idle();
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    const { store } = t.ctx.agent;
+    const before = () => store.runs(t.project.id, t.thread.id).map((run) => store.beforeOnward(t.project.id, run.id)?.toSorted() ?? null);
+    const both = [first, second].sort();
+    expect(before()).toEqual([null, [first], [first], null, both]);
+
+    for (const kind of ["wakeup", "limit"]) { t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "Go on" }, { requestId: kind, source: { kind } }); await t.idle(); }
+    t.ctx.agent.cancelWaiting(t.project.id, t.thread.id);
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(before().at(-1)).toEqual(both);
+
+    store.recordSteer(t.project.id, t.thread.id, second, "relay", "said");
+    t.ctx.agent.hold(t.project.id, t.thread.id, { terminal: true });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await t.send("Back again");
+    await t.idle();
+    // the clock was set back since
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try { expect(await t.goesOn()).toBe(true); } finally { now.mockRestore(); }
+    await t.idle();
+    const last = store.beforeOnward(t.project.id, store.runs(t.project.id, t.thread.id)[0]!.id)!;
+    expect(last).toHaveLength(5);
+    expect(last).toEqual(expect.arrayContaining([...both, "said", expect.stringMatching(/^hold:/)]));
   } finally { await t.done(); }
 });
 
@@ -168,7 +205,7 @@ it("rests after twenty runs of its own in a row, saying so, until someone writes
     expect(await t.goesOn()).toBe(false);
     expect(t.said().at(-1)).toEqual(["system", expect.stringContaining("went on by itself 20 times in a row")]);
     // a word into a run of its own counts as much as one that begins a run
-    t.ctx.agent.store.recordPersonInput(t.project.id, t.thread.id, t.ctx.agent.store.runs(t.project.id, t.thread.id)[0]!.id);
+    t.ctx.agent.store.recordSteer(t.project.id, t.thread.id, t.ctx.agent.store.runs(t.project.id, t.thread.id)[0]!.id, "person", "steer");
     expect(await t.goesOn()).toBe(true);
     await t.idle();
   } finally { await t.done(); }
@@ -195,4 +232,133 @@ it("tells the engine a mode picked with no turn on", async () => {
     t.ctx.agent.setPermissionMode(t.project.id, t.thread.id, "plan");
     expect(t.followed).toEqual(["plan"]);
   } finally { await t.done(); }
+});
+
+it("keeps what the agent has going after its run ended, for the conversation and for the lists, until the agent says none is left", async () => {
+  const { ctx, project, thread, tasks, send, idle, done } = await setup();
+  try {
+    const heard: AgentEvent[] = [];
+    ctx.on("agent/event", (id, event) => { if (id === thread.id && event.type === "tasks") heard.push(event); });
+    await send();
+    await idle();
+    const review: AgentTask = { id: "a1", kind: "agent", title: "Review the code", doing: null, startedAt: 5 };
+    const upload: AgentTask = { id: "b1", kind: "other", title: "make upload", doing: null, startedAt: 6 };
+    tasks([review, upload]);
+    tasks([{ ...review, doing: "Reading a.ts" }, upload]);
+    expect(ctx.agent.thread(project.id, thread.id).tasks).toEqual([{ ...review, doing: "Reading a.ts" }, upload]);
+    expect(ctx.agent.taskCounts(thread.id)).toEqual({ agents: 1, others: 1 });
+    // a listener that fails does not reach the engine
+    const off = ctx.on("agent/event", (_id, event) => { if (event.type === "tasks") throw new Error("listener"); });
+    expect(() => tasks([])).not.toThrow();
+    off();
+    tasks([]);
+    expect(ctx.agent.thread(project.id, thread.id).tasks).toEqual([]);
+    expect(ctx.agent.taskCounts(thread.id)).toBeUndefined();
+    // a step within a task is not news for the lists, and nothing left is said once
+    expect(heard.map((event) => event.type === "tasks" && [event.tasks.length, event.changed])).toEqual([[2, true], [2, false], [0, true]]);
+  } finally { await done(); }
+});
+
+it("forgets what an engine left listed once the conversation is over for it, though the engine says nothing", async () => {
+  const { ctx, project, thread, tasks, send, idle, done } = await setup();
+  try {
+    const review: AgentTask = { id: "a1", kind: "agent", title: "Review the code", doing: null, startedAt: 5 };
+    const { agent } = ctx;
+    const heard: number[] = [];
+    ctx.on("agent/event", (_id, event) => { if (event.type === "tasks") heard.push(event.tasks.length); });
+    await send();
+    await idle();
+    const over = [
+      () => agent.hold(project.id, thread.id),
+      () => agent.archiveThread(project.id, thread.id),
+      () => agent.releaseRuntime(project.id, thread.id),
+      () => agent.setEngine(project.id, thread.id, "other"),
+      () => ctx.emit("db/closed", project.id),
+      () => agent.deleteThread(project.id, thread.id)
+    ];
+    for (const [at, end] of over.entries()) {
+      if (at > 1) {
+        if (at === 2) agent.unarchiveThread(project.id, thread.id);
+        if (at === 4) agent.setEngine(project.id, thread.id, "coder");
+        await send();
+        await idle();
+      }
+      tasks([review]);
+      expect(agent.taskCounts(thread.id), String(at)).toEqual({ agents: 1, others: 0 });
+      end();
+      expect(agent.taskCounts(thread.id), String(at)).toBeUndefined();
+      expect(heard.at(-1)).toBe(0);
+      // a stop ends the work, not the engine's say
+      if (!at) continue;
+      tasks([review]);
+      expect(agent.taskCounts(thread.id), String(at)).toBeUndefined();
+    }
+  } finally { await done(); }
+});
+
+it("forgets what an engine left listed when the engine is removed", async () => {
+  const { ctx, project, done } = await setup();
+  try {
+    let io!: TurnIO;
+    const remove = ctx.agent.engine({ id: "guest", title: "Guest", author: "ai:guest", available: async () => ({ ok: true }), async turn(_input, given) { io = given; return { stop: "end" }; } });
+    const { id } = ctx.agent.newThread(project.id, "guest");
+    ctx.agent.send(project.id, id, { kind: "text", text: "Go" });
+    await expect.poll(() => !!io && !ctx.agent.activeRuns().length).toBe(true);
+    io.tasks!([{ id: "a1", kind: "agent", title: "Review", doing: null, startedAt: 5 }]);
+    // it cannot end its work, so a stop leaves it listed
+    ctx.agent.hold(project.id, id);
+    expect(ctx.agent.taskCounts(id)).toEqual({ agents: 1, others: 0 });
+    remove();
+    expect(ctx.agent.taskCounts(id)).toBeUndefined();
+  } finally { await done(); }
+});
+
+it("lists what a stand-in for a missing engine has going, and ends that one's work; one that fails at it stops nothing", async () => {
+  const { ctx, project, done } = await setup();
+  try {
+    const task: AgentTask = { id: "a1", kind: "agent", title: "Review", doing: null, startedAt: 5 };
+    const remove = ctx.agent.engine({ id: "gone", title: "Gone", author: "ai:gone", available: async () => ({ ok: true }), turn: async () => ({ stop: "end" }) });
+    const { id } = ctx.agent.newThread(project.id, "gone");
+    remove();
+    const heard: string[] = [];
+    const failing = (what: string) => () => { heard.push(what); throw new Error("boom"); };
+    for (const name of ["coder", "other"]) Object.assign(ctx.agent.engineOf(name)!, {
+      release: failing("release"), follow: failing("follow"),
+      turn: async (_input: TurnInput, io: TurnIO) => { io.tasks!([task]); return { stop: "end" }; }
+    });
+    ctx.agent.store.touchThread(project.id, id, { permissionMode: "plan" });
+    const { runId } = ctx.agent.send(project.id, id, { kind: "text", text: "Go" });
+    await expect.poll(() => ctx.agent.activeRuns().length).toBe(0);
+    expect(ctx.agent.store.run(project.id, runId)).toMatchObject({ status: "done" });
+    expect(ctx.agent.taskCounts(id)).toEqual({ agents: 1, others: 0 });
+    expect(ctx.agent.archiveThread(project.id, id)).toBe(true);
+    expect(heard).toEqual(["follow", "release"]);
+    expect(ctx.agent.taskCounts(id)).toBeUndefined();
+  } finally { await done(); }
+});
+
+it("copies what an engine says and puts it in shape, and tells the window though a listener fails", async () => {
+  const { ctx, project, thread, tasks, send, idle, done } = await setup();
+  try {
+    await send();
+    await idle();
+    const sent: [number, boolean][] = [];
+    (ctx as unknown as { provide(name: string, value: unknown): void }).provide("ipc", {
+      handle: () => () => {}, send: (_name: string, _id: string, event: AgentEvent) => { if (event.type === "tasks") sent.push([event.tasks.length, event.changed]); }
+    });
+    ctx.on("agent/event", (_id, event) => { if (event.type === "tasks") throw new Error("listener"); });
+    const same: AgentTask[] = [];
+    for (const id of ["a", "b"]) { same.push({ id, kind: "agent", title: id, doing: null, startedAt: 1 }); tasks(same); }
+    same.length = 0;
+    tasks(same);
+    expect(sent).toEqual([[1, true], [2, true], [0, true]]);
+
+    const odd = (value: unknown) => tasks(value as AgentTask[]);
+    for (const value of [undefined, null, [null], [{}], "x"]) expect(() => odd(value)).not.toThrow();
+    expect(ctx.agent.taskCounts(thread.id)).toBeUndefined();
+    odd([{ id: "a", kind: "robot", title: { x: 1 }, doing: "x".repeat(5000) }, ...Array.from({ length: 500 }, (_, i) => ({ id: `n${i}` }))]);
+    const kept = ctx.agent.thread(project.id, thread.id).tasks!;
+    expect(kept).toHaveLength(100);
+    expect(kept[0]).toEqual({ id: "a", kind: "other", title: "a", doing: expect.stringMatching(/^x{199}…$/), startedAt: expect.any(Number) });
+  } finally { await done(); }
 });
