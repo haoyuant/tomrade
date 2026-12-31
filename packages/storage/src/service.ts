@@ -989,6 +989,18 @@ export class Storage extends Service implements StorageReader {
     });
   }
 
+  /**
+   * What an earlier Tomrade unticked, where there is nothing in common to tell it by, is told by what was here: for data no
+   * plugin here reads only, as this may as well be a tick given since, which stands.
+   */
+  private unreadHere(projectId: string): ProjectState | null {
+    const last = this.loadPublished(projectId);
+    if (!last) return null;
+    const { exports, ticks, ...manifest } = last.manifest;
+    const unread = (ns: string) => !this.loaded(ns);
+    return { ...last, plugins: {}, manifest: { ...manifest, exports: (exports ?? []).filter(unread), ...(ticks ? { ticks: Object.fromEntries(Object.entries(ticks).filter(([ns]) => unread(ns))) } : {}) } };
+  }
+
   /** What travels once the folder the project is in was read again: what it lists, less what a person unticked since. */
   private settled(entry: Travels, theirs: ProjectState, base: () => ProjectState | null): Settled {
     const { ticks, lists } = this.agreedWith(entry, broughtForward(theirs).manifest, base);
@@ -2193,7 +2205,7 @@ export class Storage extends Service implements StorageReader {
     if (onDisk === entry.lastPublishedDigest) return this.takeForeignLogs(projectId, entry.dir);
     const local = this.localDigest(projectId, entry);
     const base = this.loadCommon(projectId);
-    const travels = this.settled(entry, state, () => base ?? this.loadPublished(projectId));
+    const travels = this.settled(entry, state, () => base ?? this.unreadHere(projectId));
     // Of what only others ticked, the digest does not tell whether it changed here.
     if (local === entry.lastPublishedDigest && !(base && travels.awaiting.length)) {
       this.importInto(projectId, entry, state, state, travels);
@@ -2484,8 +2496,7 @@ export class Storage extends Service implements StorageReader {
     // A remote with commits but no project (a README from "initialize this repository", say) has only its history joined.
     if (!theirs) await land();
     else {
-      const settled = () => [this.mustEntry(projectId), this.settled(this.mustEntry(projectId), theirs, () => base ?? this.loadPublished(projectId))] as const;
-      // With nothing in common, what an earlier Tomrade unticked is told by what was here.
+      const settled = () => [this.mustEntry(projectId), this.settled(this.mustEntry(projectId), theirs, () => base ?? this.unreadHere(projectId))] as const;
       const [entry, placed] = settled();
       // What cannot be made one is told before anything is changed.
       this.merging(projectId, entry, base, theirs, theirLogs, placed, true);
@@ -2593,7 +2604,7 @@ export class Storage extends Service implements StorageReader {
         const moved = MOVED.find((m) => (m.ns === ns && m.table === table) || (m.to === ns && m.as === table));
         // A plugin that was switched off left its tables here.
         const key = moved ? [moved.key] : isHere.get(table) ? primaryKeyOf(db, table) : ["id"];
-        const rows = mergeUnread(before?.plugins[ns]?.[table], ours.plugins[ns]?.[table], there.plugins[ns]?.[table], key);
+        const rows = mergeUnread(before?.plugins[ns]?.[table], ours.plugins[ns]?.[table], there.plugins[ns]?.[table], key, whole);
         if (rows) result.merged.tables[`${ns}/${table}`] = rows;
       }
     }

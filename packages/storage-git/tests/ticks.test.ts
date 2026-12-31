@@ -2049,6 +2049,7 @@ describe("a folder something else changed, not read here yet", () => {
       const a = await owner();
       const remote = bareRemote();
       await bind(a, remote);
+      await a.unload(talkPlugin);
       madeAnew(remote, "talk");
       a.ticket("Here");
       await cuts["with the remote's news in the folder and not here yet"](a);
@@ -2694,7 +2695,7 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
     expect(readArtifact(a.dir())!.plugins.loose!.plugin_loose_all!.map((r) => r.body).sort()).toEqual(["1", "2", "3", "4"]);
   }, spawnBudget(30_000));
 
-  it.each(["switched off", "never here", "on"] as const)("is not sent once somebody unticked it with an earlier Tomrade and made the history anew, the plugin %s", async (which) => {
+  it.each(["switched off", "never here"] as const)("is not sent once somebody unticked it with an earlier Tomrade and made the history anew, the plugin %s", async (which) => {
     const a = await owner();
     const remote = bareRemote();
     await bind(a, remote);
@@ -2714,6 +2715,30 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
     expect((await a.storage.statusFor(a.id)).state).toBe("synced");
     expect(pushed(remote)).not.toContain(ns);
   }, spawnBudget(30_000));
+
+  it("leaves a tick of a plugin that runs here, given since the history was made anew", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await a.tick("notes");
+    await bind(a, remote);
+    madeAnew(remote, "talk");
+    fs.renameSync(remote, `${remote}.away`);
+    await a.tick("notes", "talk");
+    fs.renameSync(`${remote}.away`, remote);
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect(await a.ticked()).toEqual(["notes", "talk"]);
+    expect(pushed(remote)).toEqual(["notes", "talk"]);
+  }, spawnBudget(30_000));
+
+  it("has the rows of both where a folder with a copy is chosen", async () => {
+    const a = await owner();
+    put(a.dir(), [x, row("w", "here")]);
+    await a.storage.publish(a.id);
+    const copy = copyOf(a.dir());
+    put(copy, [row("x", "there"), z]);
+    await a.storage.setFolder(a.id, copy);
+    expect(pins(copy)).toEqual([x, z, row("w", "here")]);
+  }, spawnBudget(20_000));
 
   it("is not sent once a teammate unticked it, though it was changed here", async () => {
     const a = await owner();
