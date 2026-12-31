@@ -328,7 +328,17 @@ export class Storage extends Service implements StorageReader {
     });
     this.home.on("db/opened", (projectId) => this.takeInLate(projectId));
     // A destination switched on late may be the one a waiting project needs.
-    this.home.on("storage/registered", (providerId) => this.requeue((e) => e.state === "needs-provider" && e.provider?.id === providerId));
+    this.home.on("storage/registered", (providerId) => {
+      this.requeue((e) => e.state === "needs-provider" && e.provider?.id === providerId);
+      for (const entry of this.hub.catalog.projects()) {
+        if (entry.remote?.provider !== providerId) continue;
+        const waited = this.lastState.get(entry.id) === "offline" ? this.reconcile(entry.id).catch((error) => this.warn(entry.id, error)) : Promise.resolve();
+        void waited.then(() => this.notify(entry.id));
+      }
+    });
+    this.home.on("storage/unregistered", (providerId) => {
+      for (const entry of this.hub.catalog.projects()) if (entry.remote?.provider === providerId) this.notify(entry.id);
+    });
 
     if (this.config.reconcileMs > 0) {
       // A pass slower than the interval is not joined by another: their turns would pile up, and a write's publish would wait behind them all.
@@ -510,7 +520,11 @@ export class Storage extends Service implements StorageReader {
    * wait for the turn it holds.
    */
   private inTurn<T>(projectId: string, work: () => Promise<T>): Promise<T> {
-    const turn = (this.turns.get(projectId) ?? Promise.resolve()).then(() => this.recorded(projectId, work));
+    const turn = (this.turns.get(projectId) ?? Promise.resolve()).then(async () => {
+      // First of all: the work may be what takes the project off that remote.
+      await bestEffort(this.keepPublic(projectId), this.home.logger, `keeping which remote of ${projectId} is public`);
+      return this.recorded(projectId, work);
+    });
     const done = turn.then(
       () => undefined,
       () => undefined
@@ -1030,7 +1044,7 @@ export class Storage extends Service implements StorageReader {
     if (!entry?.remote || entry.git !== "dedicated" || !this.has(entry.remote.provider)) return;
     if (!force && this.recent(entry.visibilityAt)) return;
     const asked = ++this.asks;
-    const visibility = await this.askVisibility(projectId, entry.remote);
+    const visibility = await this.askVisibility(projectId, entry.remote, asked);
     if (!visibility || !this.latest(projectId, asked)) return;
     // Bound to another meanwhile, of which this says nothing.
     if (JSON.stringify(this.mustEntry(projectId).remote) !== JSON.stringify(entry.remote)) return;
@@ -1061,18 +1075,46 @@ export class Storage extends Service implements StorageReader {
     return visibility !== null && visibilityAt === null;
   }
 
-  private async askVisibility(projectId: string, remote: RemoteRef): Promise<RemoteVisibility | null> {
+  private async askVisibility(projectId: string, remote: RemoteRef, asked: number): Promise<RemoteVisibility | null> {
     const provider = this.get(remote.provider);
-    if (!provider.visibility) return "unknown";
     try {
-      return await Promise.race([
-        provider.visibility(provider.configSchema.parse(remote.config)),
+      const url = await this.urlOf(remote);
+      const said = await Promise.race<RemoteVisibility>([
+        provider.visibility?.(provider.configSchema.parse(remote.config)) ?? "unknown",
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error("no answer in 10 s")), 10_000).unref?.())
       ]);
+      return url ? await this.recallPublic(projectId, url, said, asked) : said;
     } catch (error) {
       this.home.logger.warn(`storage: could not tell who can read the remote of ${projectId} — ${errorMessage(error)}`);
       return null;
     }
+  }
+
+  /** Keeps which repositories a host said are public, for when it is not a host that is asked. */
+  private async recallPublic(projectId: string, url: string, said: RemoteVisibility, asked: number): Promise<RemoteVisibility> {
+    const { dir, publicRemotes } = this.mustEntry(projectId);
+    if (!dir) return said;
+    const same: string[] = [];
+    for (const each of publicRemotes) if (await this.reaches(this.git(dir), each, url, true)) same.push(each);
+    if (said === "unknown") return same.length ? "public" : said;
+    // One that comes too late may still say a repository is public, never that it no longer is.
+    if (said === "public" || this.latest(projectId, asked)) {
+      const others = this.mustEntry(projectId).publicRemotes.filter((each) => !same.includes(each));
+      this.hub.catalog.patchProject(projectId, { publicRemotes: said === "public" ? union(others, [cleanRemote(url)]) : others });
+    }
+    return said;
+  }
+
+  /** An earlier version kept that the remote is public, not which one that was: told without the host, which may not answer. */
+  private async keepPublic(projectId: string): Promise<void> {
+    const unkept = () => {
+      const entry = this.entry(projectId);
+      return entry?.remote && entry.visibility === "public" && !entry.publicRemotes.length ? entry : null;
+    };
+    const entry = unkept();
+    if (!entry) return;
+    const url = (await this.urlOf(entry.remote)) ?? (entry.git === "dedicated" && entry.dir && shownRemote((await this.git(entry.dir).ownership()).origin[0] ?? ""));
+    if (url && unkept()) this.hub.catalog.patchProject(projectId, { publicRemotes: [cleanRemote(url)] });
   }
 
   /** A public remote has its `private` namespaces unticked. `asked` is the question this answers. */
@@ -1743,7 +1785,7 @@ export class Storage extends Service implements StorageReader {
     await g.commit(summary);
     this.pushFailed.delete(projectId);
     const remote = await this.remoteOf(entry);
-    if (!remote) return true;
+    if (!remote) return !entry.remote; // its plugin is off: the commit waits
     recorder?.locate({ remote: remote.url, branch: remote.branch });
     const probe = await this.askRemote(entry.dir!, remote.branch, "act", recorder);
     if (probe === "offline") return false; // the commit waits
@@ -1854,7 +1896,7 @@ export class Storage extends Service implements StorageReader {
     await g.refuseUnderWay();
     const committed = await g.commit(summary);
     const remote = await this.remoteOf(entry);
-    if (!remote) return true;
+    if (!remote) return !entry.remote;
     // Against the last-known remote tip; without one, assume there is something to push.
     const counts = await g.aheadBehind(remote.branch);
     if (!committed && counts?.ahead === 0) return true;
@@ -2631,6 +2673,7 @@ export class Storage extends Service implements StorageReader {
       try {
         if (!(await this.ownBy(entry, entry.dir))) return this.remember(projectId, { state: "error", location, detail: await this.notOwn(entry, entry.dir), lastSyncAt: entry.lastSyncAt });
         const remote = await this.remoteOf(entry);
+        if (!remote && entry.remote) transport = { state: "offline", detail: STORAGE_WORDS(localeOf(this.home))("remoteOff", { provider: entry.remote.provider }) };
         if (remote) {
           location = `${shownRemote(remote.url).replace(/^https?:\/\//, "").replace(/\.git$/, "")} · ${remote.branch}`;
           const g = this.git(entry.dir);
@@ -2693,7 +2736,7 @@ export class Storage extends Service implements StorageReader {
     };
     if (entry.dir && path.resolve(entry.dir) === dir && !this.lost(entry) && (entry.git !== "dedicated" || (await own()))) {
       // Chosen again: it is the person's own code, so the project's remote is no longer where it goes.
-      if (entry.git === "shared" && entry.remote) this.forgetRemote(projectId);
+      if (entry.git === "shared" && entry.remote) await this.inTurn(projectId, async () => this.forgetRemote(projectId));
       return this.info(projectId);
     }
     await this.settleFolder(dir);
@@ -2879,6 +2922,7 @@ export class Storage extends Service implements StorageReader {
 
   /** That a host has answered is kept: connected again, it is asked first. */
   private forgetRemote(projectId: string): void {
+    this.answered.set(projectId, ++this.asks);
     this.hub.catalog.patchProject(projectId, { remote: null, visibility: this.mustEntry(projectId).visibility && "unknown", visibilityAt: null });
     this.lastState.delete(projectId);
     this.pushFailed.delete(projectId);
