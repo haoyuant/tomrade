@@ -18,6 +18,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{at}} is a link. It could lead out of the project's folder, so Tomrade does not follow it, and neither reads nor writes the project's data until a real file or folder is in its place. If you made the link, move what it leads to back here instead; if it came with a repository, restore .tomrade from git as it was before. Then choose Sync now.",
     linkedRemote:
       "{{at}} is a link in {{where}}. It could lead out of the project's folder on this computer, so Tomrade takes nothing from the remote until it is gone. Ask whoever pushed it to remove it there, then choose Sync now.",
+    leftOut:
+      "{{at}} is part of this project, but on this computer git ignores it or it was kept from being committed, so nobody else could read the project. Tomrade takes nothing from the remote until that is settled. Take it out of the ignore rules, or have it committed or untick what it belongs to under Project settings → Storage & sync, then choose Sync now.",
     overFiles:
       "{{at}} in {{where}} would take the place of files that only this computer has, so Tomrade takes nothing from the remote for now. Move yours out of the project's folder, or ask whoever pushed it to remove it there, then choose Sync now.",
     unreadableName:
@@ -34,6 +36,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "There is no git repository in this folder any more, so nothing is committed or pushed. Forget the remote under Remote, then set it again, or choose this folder again to go on without one.",
     providerOff:
       "The plugin that connects this project's remote ({{provider}}) is off, and without it Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. Turn the plugin on again.",
+    remoteOff:
+      "The plugin that connects this project's remote ({{provider}}) is off, so nothing is pushed or taken in. What you change is kept on this computer, and goes there once the plugin is on again.",
     unclaimedRepository:
       "Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. If it is, confirm it under Folder: Tomrade then commits and pushes everything in the folder. If it is your own code, choose this folder again: Tomrade then writes only .tomrade, and your own git carries it.",
     otherOrigin:
@@ -66,6 +70,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{at}} 是一个链接，可能指向项目文件夹以外的地方，所以 Tomrade 不会跟着它走，也不读取或写入这个项目的数据，直到这里换回真正的文件或文件夹。如果链接是你自己做的，请把它指向的内容移回这里；如果是随仓库来的，请用 git 把 .tomrade 恢复到之前的样子。然后点“立即同步”。",
     linkedRemote:
       "{{where}} 里的 {{at}} 是一个链接，可能指向这台电脑上项目文件夹以外的地方，所以在它去掉之前，Tomrade 不会读取远端的任何内容。请让推送它的人在远端删掉它，然后点“立即同步”。",
+    leftOut:
+      "{{at}} 是这个项目的一部分，但在这台电脑上它被 git 忽略了，或者被留着没有提交，别人因此读不了这个项目。这件事解决之前，Tomrade 不会读取远端的任何内容。请把它从忽略规则里去掉，或在“项目设置 → 存放与同步”里提交它、取消勾选它所属的内容，然后点“立即同步”。",
     overFiles:
       "{{where}} 里的 {{at}} 会覆盖只存在于这台电脑上的文件，所以 Tomrade 暂时不会读取远端的任何内容。请把你这边的文件移出项目文件夹，或让推送它的人在远端删掉它，然后点“立即同步”。",
     unreadableName:
@@ -82,6 +88,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "这个文件夹里已经没有 git 仓库了，所以不会提交也不会推送。请在“远端”处先忘记远端，再重新设置；不需要远端的话，请重新选择这个文件夹。",
     providerOff:
       "连接这个项目远端的插件（{{provider}}）没有启用，Tomrade 因此无法确定这个文件夹里的仓库是不是项目专用的，所以不在这里提交也不推送。请重新启用这个插件。",
+    remoteOff:
+      "连接这个项目远端的插件（{{provider}}）没有启用，所以现在既不推送，也不接收远端的内容。你的修改会留在这台电脑上，重新启用插件后再推送。",
     unclaimedRepository:
       "Tomrade 无法确定这个文件夹里的仓库是不是这个项目专用的，所以不在这里提交也不推送。如果是，请在“文件夹”处确认：之后 Tomrade 会提交并推送这个文件夹里的所有内容。如果这是你自己的代码，请重新选择这个文件夹：之后 Tomrade 只写入 .tomrade，由你自己的 git 带走。",
     otherOrigin:

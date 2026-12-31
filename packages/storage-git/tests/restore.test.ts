@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
 import { ARTIFACT_DIR, ForeignProjectError, Storage, artifactFilesOf, digestFiles, digestState, readArtifact, readHubManifest, writeArtifact, writeHubManifest, type HubProject } from "@tomradex/storage";
@@ -766,6 +766,35 @@ describe("what reaches the backup", () => {
     const work = path.join(root, `fresh-${n++}`);
     git(["clone", "-q", "--branch", "main", remote, work], root);
     expect(readArtifact(work)!.plugins.files).toEqual({ plugin_files_remotes: [{ project_id: id, backend: bindingOf(a, id)[0] }] });
+  }, 30_000);
+
+  it("goes on where Tomrade was stopped with an early version's commit in the folder, and somebody committed that merge", async () => {
+    const { a, b, id, remote } = await heldBack("held-stopped");
+    b.hub.catalog.patchProject(id, { withheld: [] });
+    b.dbFor(id).prepare("INSERT INTO plugin_files_remotes (project_id, backend) VALUES (?, 'github')").run(id);
+    b.items.create({ title: "From the mate", projectId: id, boardId: a.board.id, by: "human" });
+    await publishedEarly(b, id);
+    a.items.create({ title: "Not pushed", projectId: id, boardId: a.board.id, by: "human" });
+    fs.renameSync(remote, `${remote}.away`);
+    await a.storage.publish(id).catch(() => undefined);
+    fs.renameSync(`${remote}.away`, remote);
+    const dir = a.hub.catalog.project(id)!.dir!;
+    const folder = Object.getPrototypeOf((a.storage as unknown as { git(dir: string): object }).git(dir)) as { land(...args: unknown[]): Promise<void> };
+    const land = folder.land;
+    const spy = vi.spyOn(folder, "land").mockImplementation(async function (this: unknown, ...args) {
+      await land.apply(this, args);
+      throw new Error("cut off");
+    });
+    await expect(a.storage.sync(id)).rejects.toThrow("cut off");
+    spy.mockRestore();
+    git(["add", "-A"], dir);
+    git(["-c", "user.name=O", "-c", "user.email=o@localhost", "commit", "-q", "-m", "by hand"], dir);
+    for (const bag of [a, b, a, b]) await bag.storage.sync(id);
+    for (const bag of [a, b]) {
+      expect((await bag.storage.statusFor(id)).state).toBe("synced");
+      expect(bindingOf(bag, id)).toEqual(["github"]);
+      expect(bag.items.list({ projectId: id }).map((i) => i.title).sort()).toEqual(["From the mate", "Not pushed", "Shared"]);
+    }
   }, 30_000);
 
   it.each([

@@ -52,6 +52,8 @@ export interface Landing {
   tree: string;
   forward: boolean;
   changes: Change[];
+  /** What `side` alone takes away, as the index has it: git goes on tracking it, so that one written again is committed though a rule ignores it by then. */
+  tracked: string[];
 }
 
 /** Listings of a whole repository. */
@@ -63,31 +65,36 @@ const list = (stdout: string): string[] => stdout.split("\0").filter(Boolean);
 /** What bytes that are not UTF-8 are read as. */
 const UNREADABLE = "\uFFFD";
 
-export async function planLanding(git: Git, dir: string, commit: string, forward: boolean): Promise<Landing> {
+/** Whose version of a path a merge has, or lacks, whatever git would make of the two. Null leaves it to git. */
+export type Sided = (rel: string) => "ours" | "theirs" | null;
+
+export async function planLanding(git: Git, dir: string, commit: string, forward: boolean, side?: Sided): Promise<Landing> {
   const oid = async (rev: string) => {
     const r = await git(["rev-parse", "-q", "--verify", rev], { cwd: dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;
   };
   const [theirs, head] = await Promise.all([oid(`${commit}^{commit}`), oid("HEAD^{commit}")]);
   if (!theirs) throw new Error(`${commit} is not there`);
-  const tree = forward || !head ? (await oid(`${theirs}^{tree}`))! : await mergedTree(git, dir, head, theirs);
+  const tree = forward || !head ? (await oid(`${theirs}^{tree}`))! : await mergedTree(git, dir, head, theirs, side);
   const from = head ?? (await git(["hash-object", "-t", "tree", "--stdin"], { cwd: dir, stdin: "" })).stdout.trim();
   // A pushed `.gitmodules`, or the person's settings, could keep a repository's entry out of the list.
   const raw = list((await git(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", from, tree], { cwd: dir, ...WHOLE })).stdout);
   const changes: Change[] = [];
+  const tracked: string[] = [];
   for (let i = 0; i + 1 < raw.length; i += 2) {
-    const [, mode, was, now] = raw[i]!.split(" ") as [string, string, string, string];
+    const [before, mode, was, now] = raw[i]!.split(" ") as [string, string, string, string];
+    if (mode === "000000" && side?.(raw[i + 1]!) === "theirs") tracked.push(`${before.slice(1)} ${was}\t${raw[i + 1]}\0`);
     changes.push({ path: raw[i + 1]!, kind: mode === "000000" ? "gone" : mode === "120000" ? "link" : mode === "160000" ? "repository" : "file", was, oid: now });
   }
   const odd = changes.find((c) => c.path.includes(UNREADABLE));
   if (odd) throw new UnreadableNameError(odd.path);
-  const landing = { theirs, head, tree, forward, changes };
+  const landing = { theirs, head, tree, forward, changes, tracked };
   await refuseInTheWay(git, dir, landing);
   return landing;
 }
 
 /** The merge of two commits as git makes it; where it cannot settle a path, ours stands, or theirs where we have none. */
-async function mergedTree(git: Git, dir: string, head: string, theirs: string): Promise<string> {
+async function mergedTree(git: Git, dir: string, head: string, theirs: string, side?: Sided): Promise<string> {
   // Files of ours are not moved after a folder they renamed: that would be a path neither side has.
   const answer = git(["-c", "merge.directoryRenames=false", "merge-tree", "--write-tree", "-z", "--no-messages", "--allow-unrelated-histories", head, theirs], { cwd: dir, ...WHOLE });
   const { stdout, clean } = await answer.then((r) => ({ stdout: r.stdout, clean: true }), (error) => {
@@ -98,12 +105,23 @@ async function mergedTree(git: Git, dir: string, head: string, theirs: string): 
   });
   const [tree, ...stages] = list(stdout);
   if (!tree || !/^[0-9a-f]+$/.test(tree) || (!clean && !stages.length)) throw new Error("git merge-tree gave no tree");
-  if (clean) return tree;
+  if (clean && !side) return tree;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-merge-"));
   const env = { GIT_INDEX_FILE: path.join(scratch, "index") };
   try {
     await git(["read-tree", tree], { cwd: dir, env });
-    await settle(git, dir, stages, env);
+    if (stages.length) await settle(git, dir, stages, env);
+    if (side) {
+      const paths = async (args: string[], from?: "ours" | "theirs") => list((await git(args, { cwd: dir, env, ...WHOLE })).stdout).filter((line) => {
+        const whose = side(line.slice(line.indexOf("\t") + 1));
+        return from ? whose === from : whose !== null;
+      });
+      const [merged, ours, others] = await Promise.all([paths(["ls-files", "-s", "-z"]), paths(["ls-tree", "-r", "-z", head], "ours"), paths(["ls-tree", "-r", "-z", theirs], "theirs")]);
+      const none = "0".repeat(tree.length);
+      // Of theirs, files alone: a link or a repository there is not what reads as one.
+      const stdin = [...merged.map((line) => `0 ${none}${line.slice(line.indexOf("\t"))}\0`), ...[...ours, ...others.filter((line) => line.startsWith("100"))].map((line) => `${line}\0`)].join("");
+      if (stdin) await git(["update-index", "-z", "--index-info"], { cwd: dir, env, stdin });
+    }
     return (await git(["write-tree"], { cwd: dir, env })).stdout.trim();
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -231,6 +249,7 @@ export async function land(git: Git, dir: string, landing: Landing): Promise<voi
     if (landing.forward || !landing.head) return void (await git(["merge", "-q", "--ff-only", landing.theirs], { cwd: dir }));
     const at = await gitDir(git, dir);
     await git(["-c", "submodule.recurse=false", "read-tree", "-m", "-u", landing.head, landing.tree], { cwd: dir });
+    if (landing.tracked.length) await git(["update-index", "-z", "--index-info"], { cwd: dir, stdin: landing.tracked.join("") });
     // Last: with only this done, the next commit would take back all of theirs.
     fs.writeFileSync(path.join(at, "MERGE_HEAD"), `${landing.theirs}\n`);
   } finally {

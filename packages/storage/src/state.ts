@@ -548,6 +548,12 @@ export function isOwnPath(rel: string): boolean {
   return top === ARTIFACT_DIR && (name === undefined || OWN.includes(name));
 }
 
+/** Whether a path is of the snapshot, which only means something whole; the logs and the rest git can merge. */
+export function isSnapshotPath(rel: string): boolean {
+  const [top, name] = rel.split("/");
+  return top === ARTIFACT_DIR && (name === MANIFEST || name === STATE_DIR || name === PLUGINS_DIR);
+}
+
 /**
  * Write the snapshot: every file through a temporary name and a rename, the
  * manifest last, so a reader never sees a manifest describing files that are
