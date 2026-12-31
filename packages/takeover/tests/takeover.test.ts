@@ -118,6 +118,40 @@ describe("taking over a repository", () => {
     expect(() => takeover.apply(project.id, draft.id, [ticked.id])).toThrow("out of date");
   });
 
+  it("sees what is there now, and what it wrote, though a scan was already under way", async () => {
+    const { ctx, takeover, project, checkout } = await machine();
+    await ctx.codeLink.rescan(project.id);
+    const scans = (ctx.codeLink as unknown as { scans: { inFlight: Map<string, Promise<unknown>>; doScan(projectId: string): Promise<unknown> } }).scans;
+    /** A scan that has read everything, over once somebody asked for one. */
+    const underway = async () => {
+      const doScan = scans.doScan.bind(scans);
+      const [hasRead, ended] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      scans.doScan = async (projectId) => {
+        scans.doScan = doScan;
+        const summary = await doScan(projectId);
+        hasRead.resolve();
+        await ended.promise;
+        return summary;
+      };
+      void ctx.codeLink.scan(project.id);
+      await hasRead.promise;
+      setTimeout(ended.resolve, 50);
+    };
+    await underway();
+    branches(checkout, ["fix/c"]);
+    const draft = await takeover.scan(project.id, { sessions: false, model: null });
+    expect.soft(draft.entries.map((e) => e.branch)).toEqual(["fix/c"]);
+
+    await ctx.codeLink.rescan(project.id);
+    const again = await takeover.scan(project.id, { sessions: false, model: null });
+    await underway();
+    takeover.apply(project.id, again.id, again.entries.map((e) => e.id));
+    while (scans.inFlight.size) await Promise.allSettled(scans.inFlight.values());
+    await settle();
+    while (scans.inFlight.size) await Promise.allSettled(scans.inFlight.values());
+    expect.soft(ctx.codeLink.links(project.id)).toMatchObject([{ branch: "fix/c", ahead: 1 }]);
+  });
+
   it("leaves out a branch a ticket already holds", async () => {
     const { takeover, project, checkout, items, board } = await machine();
     const ticket = items.create({ projectId: project.id, boardId: board.id, title: "Held", status: "todo", by: "human" });

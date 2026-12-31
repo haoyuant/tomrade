@@ -712,7 +712,7 @@ describe("starting a ticket", () => {
     await ctx.repos.setCheckout(repo.remote, repo.checkout);
     const item = ticket("Stuck on git");
     // A step that never answers, as git waiting on a credential window does.
-    codeLink.scan = () => new Promise(() => {});
+    codeLink.rescan = () => new Promise(() => {});
     await expect(codeLink.start(project.id, item.id, { mode: "run" })).rejects.toThrow(`Starting ${item.key} took longer than 1 seconds`);
   });
 
@@ -721,11 +721,11 @@ describe("starting a ticket", () => {
     const { codeLink, ctx, project, ticket } = await machine(repo, { startTimeoutMs: 50 });
     await ctx.repos.setCheckout(repo.remote, repo.checkout);
     const item = ticket("Slow git");
-    const scan = codeLink.scan.bind(codeLink);
+    const rescan = codeLink.rescan.bind(codeLink);
     let answer = () => {};
-    codeLink.scan = async (projectId) => {
+    codeLink.rescan = async (projectId) => {
       await new Promise<void>((resolve) => { answer = resolve; });
-      return scan(projectId);
+      return rescan(projectId);
     };
     const late = new Promise((resolve) => {
       void expect(codeLink.start(project.id, item.id, { mode: "run", late: resolve })).rejects.toThrow("took longer").then(() => answer());

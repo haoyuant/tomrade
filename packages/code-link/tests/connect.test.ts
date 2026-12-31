@@ -130,7 +130,7 @@ async function machine(codeLinkConfig: Record<string, unknown> = {}) {
 }
 
 /** A scan that began now: `scan` alone hands back one already under way, which may be past what the test has just changed. */
-const scanAfresh = (codeLink: CodeLink, projectId: string) => codeLink["rescan"](projectId);
+const scanAfresh = (codeLink: CodeLink, projectId: string) => codeLink.rescan(projectId);
 
 describe("connecting a repository", () => {
   it("writes a plugin agent's own file when its engine registers a connector", () => {
