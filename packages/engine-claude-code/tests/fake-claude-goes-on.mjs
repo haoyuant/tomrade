@@ -16,8 +16,10 @@ const users = [];
 const merged = new Set();
 const answers = new Map();
 const ask = (request) => new Promise((resolve) => { const id = 'ask-' + Math.random(); answers.set(id, resolve); send({ type: 'control_request', request_id: id, request }); });
-const stamp = (uuid) => (uuid ? { user_message_uuid: uuid, user_message_uuids: [uuid] } : {});
-const init = (uuid) => system('init', { model: 'fixed-model', tools: [], mcp_servers: [], ...(uuid ? { user_message_uuids: [uuid] } : {}) });
+// an older one names nothing (PLAIN): neither what a turn answers nor what set it going
+let plain = false;
+const stamp = (uuid) => (uuid && !plain ? { user_message_uuid: uuid, user_message_uuids: [uuid] } : {});
+const init = (uuid) => system('init', { model: 'fixed-model', tools: [], mcp_servers: [], ...(uuid && !plain ? { user_message_uuids: [uuid] } : {}) });
 const tasks = (...list) => system('background_tasks_changed', { tasks: list.map(([task_id, extra]) => ({ task_id, task_type: 'local_bash', description: 'make test', ...extra })) });
 const said = (text, uuid) => send({ type: 'assistant', parent_tool_use_id: null, ...stamp(uuid),
   message: { id: 'm-' + Math.random(), role: 'assistant', content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 1 } } });
@@ -25,7 +27,7 @@ const result = (text, uuid) => {
   n++;
   send({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: n * 0.02, duration_ms: 1, duration_api_ms: 1, num_turns: 1,
     usage: { input_tokens: 10, output_tokens: 3 }, modelUsage: { m: { inputTokens: 10 * n, outputTokens: 3 * n, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: n * 0.02, contextWindow: 200000, maxOutputTokens: 8192 } },
-    permission_denials: [], ...(uuid ? stamp(uuid) : { origin: { kind: 'task-notification', producer: 'session-task' } }) });
+    permission_denials: [], ...(uuid || plain ? stamp(uuid) : { origin: { kind: 'task-notification', producer: 'session-task' } }) });
 };
 const over = () => { system('task_notification', { task_id: 'b1', status: 'completed', output_file: '', summary: 'Background command "make test" completed (exit code 0)' }); tasks(); };
 async function own(tool) {
@@ -46,7 +48,9 @@ async function own(tool) {
 async function run(m) {
   if (merged.has(m.uuid)) return;
   const prompt = typeof m.message.content === 'string' ? m.message.content : m.message.content[0].text;
+  if (prompt.includes('PLAIN')) plain = true;
   init(m.uuid);
+  if (prompt.includes('ENDS_MEANWHILE')) { said('one moment', m.uuid); over(); }
   merges = prompt.includes('MERGES');
   const later = /IN_(\d+)/.exec(prompt);
   if (prompt.includes('WATCHER')) tasks(['w1', { ambient: true }]);

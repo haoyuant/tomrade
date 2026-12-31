@@ -371,6 +371,7 @@ async function within() {
   const steered: string[] = [];
   const dropped: string[] = [];
   let end: TurnResult = { stop: "end" };
+  let hang = false;
   ctx.agent.engine({
     id: "coder", title: "Coder", author: "ai:coder", steering: "forward", available: async () => ({ ok: true }), release: ({ threadId }) => void dropped.push(threadId),
     async turn(input, io) {
@@ -381,7 +382,8 @@ async function within() {
         io.emit({ type: "text", text: "Uploaded." });
         return end;
       }
-      await io.goesOn!({ what: "the tests passed", still: () => true, within: true });
+      await io.goesOn!({ what: "the tests passed", still: () => true, within: true }).catch(() => false);
+      if (hang) await stopped;
       if (io.signal.aborted) return { stop: "cancelled" };
       io.steerTo!(async (steer) => { steered.push(steer.text); io.steered!(steer.id); return true; });
       io.emit({ type: "text", text: "Here you are." });
@@ -399,7 +401,7 @@ async function within() {
   await expect.poll(() => ctx.agent.activeRuns().length).toBe(2);
   const own = () => ctx.agent.store.runs(project.id, thread.id).find((run) => run.id !== runId)!;
   return {
-    ctx, project, thread, runId, own, steered, dropped, events, release: () => release(), ends: (result: TurnResult) => { end = result; },
+    ctx, project, thread, runId, own, steered, dropped, events, release: () => release(), ends: (result: TurnResult) => { end = result; }, hangs: () => { hang = true; },
     idle: () => expect.poll(() => ctx.agent.activeRuns().length).toBe(0),
     said: () => ctx.agent.store.messages(project.id, thread.id).map((m) => [m.runId === runId || !m.runId ? "message" : "own", "text" in m.block ? m.block.text : m.block.type]),
     done: async () => { await ctx.fiber.dispose(); fs.rmSync(root, { recursive: true, force: true }); }
@@ -423,6 +425,23 @@ it("hears what the agent does before it reads a message as a run of its own, and
   } finally { await t.done(); }
 });
 
+it("leaves the conversation interrupted when the app closes before the message is answered, though what came first was done", async () => {
+  const t = await within();
+  try {
+    const { store } = t.ctx.agent;
+    t.hangs();
+    t.release();
+    await expect.poll(() => t.own().status).toBe("done");
+    const held = () => [store.interruptedRun(t.project.id, t.thread.id)?.id, store.interruptedThreads(t.project.id).map((thread) => thread.id)];
+    store.interruptRun(t.project.id, t.runId, "Interrupted.", () => "");
+    expect(held()).toEqual([t.runId, [t.thread.id]]);
+    store.dismissInterrupted(t.project.id, t.thread.id);
+    expect(held()).toEqual([undefined, []]);
+    t.ctx.agent.cancel(t.runId);
+    await t.idle();
+  } finally { await t.done(); }
+});
+
 it.each(["message", "own"])("stops both when either is stopped (the %s one)", async (which) => {
   const t = await within();
   try {
@@ -440,6 +459,8 @@ it.each(["message", "own"])("stops both when either is stopped (the %s one)", as
 it("goes on to the message when what came first failed on a limit, and waits for no limit then", async () => {
   const t = await within();
   try {
+    // whoever listens to the end of the first and fails holds nothing up
+    t.ctx.on("agent/run-ended", (run) => { if (run.id !== t.runId) throw new Error("a listener failed"); });
     t.ends({ stop: "error", error: "usage limit reached", limit: { until: Date.now() + 60_000 } });
     t.release();
     await t.idle();

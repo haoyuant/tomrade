@@ -1984,12 +1984,17 @@ export class Agent extends Service implements AgentReader {
     const stop = () => own.abort.abort();
     rc.abort.signal.addEventListener("abort", stop, { once: true });
     rc.clock.hold();
-    await this.drive(own, { kind: "text", text: "" }, { onward: true });
-    rc.abort.signal.removeEventListener("abort", stop);
-    if (this.activeByThread.get(rc.threadId) !== rc || rc.abort.signal.aborted) return true;
-    rc.clock.run();
-    // the end of the other said that nothing runs here
-    this.ctx.emit("agent/run-started", rc.run, thread);
+    try {
+      await this.drive(own, { kind: "text", text: "" }, { onward: true });
+    } finally {
+      rc.abort.signal.removeEventListener("abort", stop);
+      if (this.activeByThread.get(rc.threadId) === rc && !rc.abort.signal.aborted) {
+        rc.clock.run();
+        // the end of the other said that nothing runs here
+        this.broadcast(rc.threadId, { type: "run", run: rc.run });
+        this.ctx.emit("agent/run-started", rc.run, thread);
+      }
+    }
     return true;
   }
 

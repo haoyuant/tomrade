@@ -27,6 +27,9 @@ function gated() {
     turn: (async (input, io) => {
       const text = input.input.kind === "text" ? input.input.text : "";
       // Says nothing at all until released, like an engine waiting on a sign-in.
+      // The agent does something for itself first, and is as silent then.
+      if (text.startsWith("hush after")) await io.goesOn!({ what: null, still: () => true, within: true });
+      if (input.onward) { await new Promise(r => setTimeout(r, 30)); return { stop: "end" }; }
       if (text.startsWith("hush")) await new Promise<void>(r => { release = r; });
       if (text.startsWith("long")) {
         let done = false;
@@ -134,6 +137,14 @@ describe("IM while a turn runs", () => {
     expect(w.delivered.filter(d => d.operationId.startsWith("stalled:"))).toHaveLength(1);
     w.release();
     await expect.poll(() => w.said("done:second")).toBe(true);
+  });
+
+  it("says so too of a turn that waited for something the agent did for itself first", async () => {
+    const w = await boot({ stallMs: 150 });
+    await w.receive(message("a", "hush after"));
+    await expect.poll(() => w.said(/^Gated hasn't answered yet/), { timeout: 4000 }).toBe(true);
+    w.release();
+    await expect.poll(() => w.said("done:hush after")).toBe(true);
   });
 
   it("steers the running turn with /steer and with a reply to its progress message", async () => {

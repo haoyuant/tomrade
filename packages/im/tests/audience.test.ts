@@ -533,6 +533,27 @@ describe("what the agent goes on with by itself after background work", () => {
     expect(w.to("room").some(text => text.startsWith("Which one"))).toBe(before === "none");
   });
 
+  it("says nothing in the group of what the agent does meanwhile in a run only the direct chat sees", async () => {
+    const w = await boot();
+    await w.receive(dm("d1", "hello"));
+    await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:hello");
+    const threadId = await fromRoom(w);
+    w.ctx.im.store.run("UPDATE plugin_im_bindings SET thread_id = ? WHERE id = ?", threadId, w.binding("dm-owner").id);
+    const run = w.desktop(threadId, "long");
+    await expect.poll(() => w.ctx.agent.activeRuns().some(({ run }) => run.id === ios.get(threadId)!.run.id)).toBe(true);
+    ios.get(threadId)!.activity!("Bash · cat secret.txt");
+    await w.receive(group("g2", "next"));
+    await w.receive(group("g3", "/status"));
+    await w.receive(dm("d2", "/status"));
+    await expect.poll(() => w.to("dm-owner").join("\n"), { timeout: 5000 }).toMatch(/^Working: Running a command$/m);
+    await expect.poll(() => w.to("room").some(text => /Queued/.test(text)), { timeout: 5000 }).toBe(true);
+    await expect.poll(() => w.to("room").some(text => /^Working$/m.test(text)), { timeout: 5000 }).toBe(true);
+    expect(w.to("room").join("\n")).not.toMatch(/secret|Working:|command/);
+    finish();
+    await run;
+    await idle(w);
+  });
+
   it("keeps the group's question on its card with the same buttons through a turn it does not see", async () => {
     const w = await boot();
     const threadId = await fromRoom(w);
