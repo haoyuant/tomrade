@@ -1991,6 +1991,60 @@ describe("a folder something else changed, not read here yet", () => {
       expect(titles(a).sort()).toEqual(["From a", "From b"]);
     }, spawnBudget(40_000));
 
+    it.each(["on its way there, with nothing in the folder yet", "while git put the files in place", "with the remote's news in the folder and not here yet", "with the folder half written", "with the folder written and not committed"] as const)("%s, still has what no plugin here reads", async (when) => {
+      const { a, b, remote, offline } = await behind();
+      const pins = (m: { dir(): string }) => readArtifact(m.dir())!.plugins.maps?.plugin_maps_pins;
+      const rows = [{ id: "x", body: "x" }, { id: "y", body: "y" }];
+      edit(a.dir(), (state) => void (state.plugins.maps = { plugin_maps_pins: rows }));
+      await offline(() => a.storage.publish(a.id));
+      await cuts[when](a);
+      await offline(async () => {
+        a.ticket("Since");
+        await a.storage.reconcile(a.id).catch(() => undefined);
+        await a.storage.publish(a.id).catch(() => undefined);
+        expect(pins(a)).toEqual(rows);
+      });
+      await a.sync();
+      await b.sync();
+      for (const m of [a, b]) {
+        expect(pins(m)).toEqual(rows);
+        expect(titles(m).sort()).toEqual(["From the mate", "Not pushed yet", "Since"]);
+      }
+      expect(pushed(remote)).toContain("maps");
+    }, spawnBudget(40_000));
+
+    it("with the news here and not written yet, still has what no plugin here reads once somebody changes the folder", async () => {
+      const { a, offline } = await behind();
+      const rows = [{ id: "x", body: "x" }];
+      edit(a.dir(), (state) => void (state.plugins.maps = { plugin_maps_pins: rows }));
+      await offline(() => a.storage.publish(a.id));
+      await expect(afterLanding(a, "headOrNone", () => Promise.reject(CUT))).rejects.toThrow("cut off");
+      expect(titles(a)).toContain("From the mate");
+      expect(readArtifact(a.dir())!.plugins.maps).toBeUndefined();
+      edit(a.dir(), (state) => page(state, "by hand"));
+      await a.sync();
+      expect(readArtifact(a.dir())!.plugins.maps?.plugin_maps_pins).toEqual(rows);
+      expect(a.noted()).toContain("by hand");
+    }, spawnBudget(30_000));
+
+    it("with nothing in common but the project, still has what the remote lacks", async () => {
+      const a = await owner();
+      const remote = bareRemote();
+      await bind(a, remote);
+      const start = git([...someone, "commit-tree", git(["rev-parse", "HEAD^{tree}"], a.dir()), "-m", "remade"], a.dir());
+      git(["push", "-q", "--force", remote, `${start}:refs/heads/main`], a.dir());
+      const b = await mate(remote);
+      b.ticket("From the mate");
+      await b.sync();
+      a.ticket("Here");
+      fs.renameSync(remote, `${remote}.away`);
+      await a.storage.publish(a.id);
+      fs.renameSync(`${remote}.away`, remote);
+      await cuts["with the remote's news in the folder and not here yet"](a);
+      await a.sync();
+      expect(titles(a).sort()).toEqual(["From the mate", "Here"]);
+    }, spawnBudget(30_000));
+
     it("is not joined before the folder has it, where somebody begins a merge there just then", async () => {
       const { a, remote } = await behind();
       a.ticket("More from here");
@@ -2499,4 +2553,139 @@ describe("a folder something else changed, not read here yet", () => {
     expect(titles(a)).toEqual(["Not pushed yet"]);
     expect(pushed(remote)).toContain("notes");
   }, spawnBudget(20_000));
+});
+
+describe("data of a plugin that does not run here, not pushed yet when a teammate's news comes in", () => {
+  type Rows = Record<string, unknown>[];
+  const TABLE = "plugin_maps_pins";
+  const pins = (dir: string) => readArtifact(dir)!.plugins.maps?.[TABLE];
+  const put = (dir: string, rows: Rows | null) =>
+    edit(dir, (state) => {
+      if (rows) state.plugins.maps = { [TABLE]: rows };
+      else delete state.plugins.maps;
+    });
+  const row = (id: string, body = id) => ({ id, body });
+  /** Two machines without the plugin; `both` is what they had of it before, `here` and `there` what each made of it since. */
+  async function apart(both: Rows | null, here: Rows | null, there: Rows | null | undefined) {
+    const a = await owner();
+    const remote = bareRemote();
+    if (both) {
+      put(a.dir(), both);
+      await a.storage.publish(a.id);
+    }
+    await bind(a, remote);
+    const b = await mate(remote);
+    if (there !== undefined) put(b.dir(), there);
+    b.ticket("From the mate");
+    await b.sync();
+    put(a.dir(), here);
+    await a.storage.refresh(a.id).catch(() => undefined);
+    return { a, b, remote };
+  }
+  const together = async ({ a, b }: Awaited<ReturnType<typeof apart>>, rows: Rows | undefined) => {
+    for (const m of [a, b, a]) await m.sync();
+    for (const m of [a, b]) {
+      expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+      expect(pins(m.dir())).toEqual(rows);
+      expect(m.items.list({ projectId: m.id }).map((i) => i.title)).toContain("From the mate");
+    }
+  };
+  const [x, y, z] = [row("x"), row("y"), row("z")];
+  const [p, q, r] = [{ from: "p", to: "q" }, { from: "q", to: "r" }, { from: "r", to: "p" }];
+
+  it.each([
+    ["is kept where the others have none", null, [x, y], undefined, [x, y]],
+    ["is kept where only this machine changed it", [x], [row("x", "here"), y], undefined, [row("x", "here"), y]],
+    ["is the others' where only they changed it", [x, y], [x, y], [row("x", "there"), z], [row("x", "there"), z]],
+    ["goes where only the others took it out", [x], [x], null, undefined],
+    ["is kept where the others took it out and it was changed here", [x], [x, y], null, [x, y]],
+    ["has the rows of both where both changed it", [x], [x, y], [row("x", "there"), z], [row("x", "there"), y, z]],
+    ["has the rows of both where they have no id", [p], [p, q], [p, r], [p, q, r]],
+    ["has the one row of each where they have no id", null, [q], [r], [q, r]]
+  ] as [string, Rows | null, Rows | null, Rows | null | undefined, Rows | undefined][])("%s", async (_, both, here, there, expected) => {
+    await together(await apart(both, here, there), expected);
+  }, spawnBudget(30_000));
+
+  it("is not sent once a teammate unticked it, though it was changed here", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const word = (on: boolean) => (state: ProjectState) => {
+      state.manifest.ticks = { ...state.manifest.ticks, maps: { on, at: Date.now() } };
+      state.manifest.exports = [...(state.manifest.exports ?? []).filter((ns) => ns !== "maps"), ...(on ? ["maps"] : [])].sort();
+      if (on) state.plugins.maps = { [TABLE]: [x] };
+      else delete state.plugins.maps;
+    };
+    edit(a.dir(), word(true));
+    await a.sync();
+    const b = await mate(remote);
+    edit(b.dir(), word(false));
+    await b.sync();
+    expect(pushed(remote)).not.toContain("maps");
+    put(a.dir(), [x, row("y", "only here")]);
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+    expect(pushed(remote)).not.toContain("maps");
+    expect(everPushed(remote)).not.toContain("only here");
+  }, spawnBudget(30_000));
+
+  it.each([["a plugin that was switched off", "both"], ["the project's brief", "both"], ["the project's brief", "this machine"]] as const)("has one row, by the key of %s, where %s changed it", async (which, who) => {
+    const marks = {
+      name: "marks",
+      inject: ["db"],
+      apply(ctx: Context) {
+        ctx.db.migrate("marks", [{ version: 1, up: "CREATE TABLE plugin_marks_all (slug TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], { tables: { plugin_marks_all: { project: "project_id", export: { order: "slug" } } } });
+      }
+    };
+    const a = await owner();
+    const [ns, table, line] =
+      which === "the project's brief"
+        ? (["brief", "plugin_brief_texts", (body: string) => ({ project_id: a.id, body, updated_at: 1 })] as const)
+        : (["marks", "plugin_marks_all", (body: string) => ({ slug: "s", project_id: a.id, body })] as const);
+    const remote = bareRemote();
+    await bind(a, remote);
+    if (ns === "marks") {
+      await a.load(marks);
+      await a.unload(marks);
+    }
+    const write = (dir: string, body: string) =>
+      edit(dir, (state) => {
+        state.plugins[ns] = { [table]: [line(body)] };
+        state.manifest.exports = [...new Set([...(state.manifest.exports ?? []), ns])].sort();
+      });
+    write(a.dir(), "first");
+    await a.sync();
+    const b = await mate(remote);
+    if (who === "both") write(b.dir(), "there");
+    else b.ticket("From the mate");
+    await b.sync();
+    write(a.dir(), "here");
+    for (const m of [a, b, a]) await m.sync();
+    for (const m of [a, b]) {
+      expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+      const rows = readArtifact(m.dir())!.plugins[ns]![table]!;
+      expect(rows).toHaveLength(1);
+      if (who !== "both") expect(rows[0]!.body).toBe("here");
+    }
+  }, spawnBudget(30_000));
+
+  it("is what was written here before the plugin was switched off, and is there once it is on again", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    b.note("theirs");
+    b.ticket("From the mate");
+    await b.sync();
+    fs.renameSync(remote, `${remote}.away`);
+    a.note("mine");
+    await a.storage.publish(a.id).catch(() => undefined);
+    await a.unload(notesPlugin);
+    fs.renameSync(`${remote}.away`, remote);
+    await a.sync();
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+    await a.load(notesPlugin);
+    await b.sync();
+    for (const m of [a, b]) expect(m.noted()).toEqual(["mine", "p1", "theirs"]);
+  }, spawnBudget(30_000));
 });

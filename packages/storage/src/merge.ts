@@ -115,6 +115,14 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === 
 const byKey = (rows: Row[], key: string[]): Map<string, Row> => new Map(rows.map((r) => [keyOf(r, key), r]));
 const sortedKeys = (...maps: Map<string, Row>[]): string[] => [...new Set(maps.flatMap((m) => [...m.keys()]))].sort();
 
+export const sameRows = (a: Row[], b: Row[]): boolean => same(a, b);
+
+/** For a table no plugin here can tell the key of: `id` where that names one row on every side, else the row as a whole. */
+export function unreadRule(sides: Row[][]): TableRule {
+  const named = sides.every((rows) => rows.every((r) => r.id != null) && new Set(rows.map((r) => r.id)).size === rows.length);
+  return named ? { key: ["id"], mode: "rows" } : { key: [...new Set(sides.flat().flatMap((r) => Object.keys(r)))].sort(), mode: "set" };
+}
+
 /** The latest moment a side's log touched one field of one entity; null when the log says nothing. */
 function lastTouch(log: LogOp[], entity: string, entityId: string, field: string): { at: number; device: string } | null {
   let best: { at: number; device: string } | null = null;

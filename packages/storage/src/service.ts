@@ -16,7 +16,7 @@ import type {} from "./channels.js";
 import { GitFolder, GitMissingError, GitTooOldError, InTheWayError, SyncRecorder, UnderWayError, UnreadableNameError, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type Held, type Landing, type PushResult, type SyncTrace } from "@tomradex/git";
 import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, parseHubManifest, readHubManifest, sameHubProject, usableProjects, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
-import { CORE_RULES, commonState, evidenceAttention, mergeStates, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeResult, type MergeState, type Renumbered, type TableRule } from "./merge.js";
+import { CORE_RULES, commonState, evidenceAttention, mergeStates, sameRows, unreadRule, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeResult, type MergeState, type Renumbered, type TableRule } from "./merge.js";
 import { Restorer, fetchProject, type Adoption, type RestoreEntry, type RestoreSummary } from "./restore.js";
 import {
   ARTIFACT_DIR,
@@ -247,6 +247,7 @@ export class Storage extends Service implements StorageReader {
   private lastStatus = new Map<string, StorageStatus>();
   /** Base snapshots for projects whose cache is in memory (tests). */
   private publishedMem = new Map<string, ProjectState>();
+  private commonMem = new Map<string, ProjectState | null>();
   private carries = new Map<string, { key: string; plugins: ProjectState["plugins"] | undefined }>();
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private hubWriteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1312,7 +1313,7 @@ export class Storage extends Service implements StorageReader {
   /** An earlier version noted what a manifest claimed for files that lacked a table; with the table there it would read as nothing new. */
   private holdPublished(entry: CatalogProject): void {
     if (!entry.withheld.length) return;
-    const published = this.loadPublished(entry.id);
+    const published = this.loadCommon(entry.id);
     if (!published?.missing) return;
     try {
       this.hub.catalog.patchProject(entry.id, { lastPublishedDigest: published.manifest.snapshot!.digest });
@@ -1522,13 +1523,18 @@ export class Storage extends Service implements StorageReader {
     importPlugins(this.db(projectId), Object.fromEntries(rows), (this.ctx.db as Db).registrations("project"), (ns, table) => how(ns, table)!);
   }
 
-  /** The base for a three-way merge: what this machine last wrote to or read from the folder. */
+  /** The project as this machine last wrote it or took it in. For plugins that do not run here, the only copy of what it has. */
   private publishedDir(projectId: string): string | null {
     const file = (this.ctx.db as Db).pathFor(projectId);
     return file === ":memory:" ? null : path.join(path.dirname(file), "published");
   }
 
   private savePublished(projectId: string, state: ProjectState, files?: Map<string, Buffer>): void {
+    this.writePublished(projectId, state, files);
+    this.setCommon(projectId, undefined);
+  }
+
+  private writePublished(projectId: string, state: ProjectState, files?: Map<string, Buffer>): void {
     this.carries.delete(projectId);
     const dir = this.publishedDir(projectId);
     if (!dir) {
@@ -1539,16 +1545,37 @@ export class Storage extends Service implements StorageReader {
     writeArtifact(dir, state, { files });
   }
 
-  private forgetPublished(projectId: string): void {
-    this.carries.delete(projectId);
-    this.publishedMem.delete(projectId);
-    const dir = this.publishedDir(projectId);
-    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  private commonDir(projectId: string): string | null {
+    const published = this.publishedDir(projectId);
+    return published && path.join(path.dirname(published), "common");
+  }
+
+  /** The base for a merge with the folder, where it is not the published copy; null for nothing in common, undefined for that copy again. */
+  private setCommon(projectId: string, state: ProjectState | null | undefined): void {
+    const dir = this.commonDir(projectId);
+    if (!dir) {
+      if (state === undefined) this.commonMem.delete(projectId);
+      else this.commonMem.set(projectId, state);
+      return;
+    }
+    if (!state) fs.rmSync(dir, { recursive: true, force: true });
+    if (state) writeArtifact(dir, state);
+    else if (state === null) fs.mkdirSync(dir, { recursive: true });
+  }
+
+  /** The base for a three-way merge: what the folder and this machine last had in common. */
+  private loadCommon(projectId: string): ProjectState | null {
+    const dir = this.commonDir(projectId);
+    if (dir ? !fs.existsSync(dir) : !this.commonMem.has(projectId)) return this.loadPublished(projectId);
+    return dir ? this.readKept(projectId, dir) : this.commonMem.get(projectId)!;
   }
 
   loadPublished(projectId: string): ProjectState | null {
     const dir = this.publishedDir(projectId);
-    if (!dir) return this.publishedMem.get(projectId) ?? null;
+    return dir ? this.readKept(projectId, dir) : (this.publishedMem.get(projectId) ?? null);
+  }
+
+  private readKept(projectId: string, dir: string): ProjectState | null {
     try {
       // Written here, so whole; but an earlier version kept what the folder's manifest claimed for a table it lacked.
       return readArtifact(dir, this.entry(projectId)?.withheld.length ? KEPT : {});
@@ -1569,7 +1596,8 @@ export class Storage extends Service implements StorageReader {
     try {
       const kept = this.leftDir(projectId, entry.dir)!;
       fs.rmSync(kept, { recursive: true, force: true });
-      fs.cpSync(published, kept, { recursive: true });
+      const common = this.commonDir(projectId)!;
+      fs.cpSync(fs.existsSync(common) ? common : published, kept, { recursive: true });
       const all = fs.readdirSync(path.dirname(kept)).map((name) => path.join(path.dirname(kept), name));
       const age = new Map(all.map((each) => [each, fs.statSync(each).mtimeMs]));
       for (const old of all.sort((a, b) => age.get(b)! - age.get(a)!).slice(LEFT_KEPT)) fs.rmSync(old, { recursive: true, force: true });
@@ -1594,7 +1622,7 @@ export class Storage extends Service implements StorageReader {
    * for what the logs cover (see `commonState`), and null for nothing at all.
    */
   private baseFor(projectId: string, before: CatalogProject, left: ProjectState | null, state: ProjectState, logs: DeviceLog[]): { base: ProjectState | null; whole: boolean } {
-    const published = this.loadPublished(projectId);
+    const published = this.loadCommon(projectId);
     // Told by the rows, not by the digest a manifest claims for them.
     const held = digestState(state);
     const same = [left, published].find((of) => of && digestState(of) === held);
@@ -2158,7 +2186,7 @@ export class Storage extends Service implements StorageReader {
     const onDisk = state.manifest.snapshot?.digest ?? digestState(state);
     if (onDisk === entry.lastPublishedDigest) return this.takeForeignLogs(projectId, entry.dir);
     const local = this.localDigest(projectId, entry);
-    const base = this.loadPublished(projectId);
+    const base = this.loadCommon(projectId);
     const travels = this.settled(entry, state, () => base);
     // Of what only others ticked, the digest does not tell whether it changed here.
     if (local === entry.lastPublishedDigest && !(base && travels.awaiting.length)) {
@@ -2182,7 +2210,7 @@ export class Storage extends Service implements StorageReader {
     // What a public remote must not get, or was unticked, is not taken from it either, whatever its manifest lists: this machine's copy stands.
     const kept = (ns: string, table: string) => (placed.ticks[ns]?.on !== false && this.allowedExports([ns], entry.visibility).length > 0) || !this.declared(ns) || this.declared(ns)!.always.includes(table);
     // A merge's sides were brought forward before it.
-    const { plugins } = base === state ? lessEmptied(broughtForward(state, this.loadPublished(projectId)), placed.exports) : state;
+    const { plugins } = base === state ? lessEmptied(broughtForward(state, this.loadCommon(projectId)), placed.exports) : state;
     const taken = { ...state, plugins: Object.fromEntries(Object.entries(plugins ?? {}).map(([ns, byTable]) => [ns, Object.fromEntries(Object.entries(byTable).filter(([table]) => kept(ns, table)))])) };
     const always = (ns: string) => registrations.some((r) => r.namespace === ns && Object.values(r.tables).some((t) => t.export && t.export.always));
     // A merge has this machine's rows in it already.
@@ -2193,7 +2221,7 @@ export class Storage extends Service implements StorageReader {
       if (entry.dir) this.importForeignLogs(projectId, entry.dir);
     });
     if (entry.dir) this.logsSeen.set(entry.dir, this.logStamp(entry.dir));
-    this.savePublished(projectId, base);
+    this.keepUnread(projectId, base, base === state ? {} : taken.plugins, placed.ticks);
     const digest = base.manifest.snapshot?.digest ?? digestState(base);
     const patch: Partial<CatalogProject> = { lastPublishedDigest: digest, lastSyncAt: Date.now(), name: String(state.manifest.project.name ?? entry.name), keyPrefix: String(state.manifest.project.key_prefix ?? entry.keyPrefix) };
     patch.unimported = this.unimportedOf(state);
@@ -2205,6 +2233,16 @@ export class Storage extends Service implements StorageReader {
     this.home.emit("projects/changed", projectId);
     this.notify(projectId);
     this.home.get("ipc")?.send("projects.changed");
+  }
+
+  /** The folder's state is the published copy from here on, but for what a merge made of the data no plugin here reads: that is nowhere else. */
+  private keepUnread(projectId: string, folder: ProjectState, merged: ProjectState["plugins"], ticks: Ticks): void {
+    const unread = Object.entries(merged).filter(([ns, byTable]) => !this.loaded(ns) && Object.keys(byTable).length && (this.declared(ns) || ticks[ns]?.on !== false));
+    const held = { ...folder, plugins: { ...folder.plugins, ...Object.fromEntries(unread.map(([ns, byTable]) => [ns, { ...folder.plugins?.[ns], ...byTable }])) } };
+    const digest = digestState(held);
+    if (digest === digestState(folder)) return this.savePublished(projectId, folder);
+    this.writePublished(projectId, { ...held, manifest: { ...folder.manifest, snapshot: { ...folder.manifest.snapshot!, digest } } });
+    this.setCommon(projectId, folder);
   }
 
   /** What a snapshot short of a table says nothing of: that one, and any other that always travels and is not there. */
@@ -2444,12 +2482,11 @@ export class Storage extends Service implements StorageReader {
       const [entry, placed] = settled();
       // What cannot be made one is told before anything is changed.
       this.merging(projectId, entry, base, theirs, theirLogs, placed, true);
-      const last = this.loadPublished(projectId);
       this.goBy(projectId, base, base && (base.manifest.snapshot?.digest ?? digestState(base)));
       await land().catch((error: unknown) => {
         // Nothing came of it: the folder holds what this machine last wrote, as before.
         const { digest } = this.folderDigest(g.dir);
-        if (digest !== null && digest === entry.lastPublishedDigest) this.goBy(projectId, last, digest);
+        if (digest !== null && digest === entry.lastPublishedDigest) this.goBy(projectId, undefined, digest);
         throw error;
       });
       this.mergeWith(projectId, settled()[0], base, theirs, theirLogs, settled()[1]);
@@ -2457,10 +2494,9 @@ export class Storage extends Service implements StorageReader {
     return publish();
   }
 
-  /** Has the next merge with the folder go by `base`, or by nothing in common. */
-  private goBy(projectId: string, base: ProjectState | null, digest: string | null): void {
-    if (base) this.savePublished(projectId, base);
-    else this.forgetPublished(projectId);
+  /** Has the next merge with the folder go by `base`, by nothing in common (null), or by the published copy again. */
+  private goBy(projectId: string, base: ProjectState | null | undefined, digest: string | null): void {
+    this.setCommon(projectId, base);
     this.hub.catalog.patchProject(projectId, { lastPublishedDigest: digest });
   }
 
@@ -2470,14 +2506,13 @@ export class Storage extends Service implements StorageReader {
    * the result replaces the cache, every contested field leaves a note. `placed` says what travels from now on. Where
    * the common state is not `whole`, `base` speaks only for what the logs cover.
    */
-  private mergeWith(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, whole = true): ProjectState {
+  private mergeWith(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, whole = true): void {
     const { merged, conflicts, renumbered, attention } = this.merging(projectId, entry, last, asRead, theirLogs, placed, whole);
     // Recording the merge as the base would make the folder's older snapshot
     // read, on the next refresh, as theirs having deleted every row we added.
     this.importInto(projectId, entry, merged, asRead, placed);
     this.noteConflicts(projectId, conflicts, renumbered);
     this.noteAttention(projectId, attention);
-    return merged;
   }
 
   /** What `mergeWith` comes to, with nothing changed. Throws where the two cannot be made one. */
@@ -2489,8 +2524,8 @@ export class Storage extends Service implements StorageReader {
     // it would read as every row of it deleted.
     const travels = this.listed({ ...entry, ...placed });
     const ours = this.exportFor(projectId, { ...entry, exports: travels, awaiting: [] });
-    // A brief that joins only now meets the project's own: that one stands, and this machine's is not sent out over it.
-    for (const moved of this.beginning(entry)) if (hasMoved(theirs, moved)) delete ours.plugins[moved.to];
+    // A brief that joins only now meets the project's own: that one stands, and this machine's is not sent out over it. With its plugin off, what is here is the project's own.
+    for (const moved of this.beginning(entry)) if (this.loaded(moved.to) && hasMoved(theirs, moved)) delete ours.plugins[moved.to];
     const checkpoint = base?.manifest.snapshot?.checkpoint ?? {};
     const since = (device: string) => checkpoint[device] ?? 0;
     const ourOps: LogOp[] = this.oplog
@@ -2541,8 +2576,26 @@ export class Storage extends Service implements StorageReader {
       plugins: Object.fromEntries(Object.entries(state.plugins ?? {}).map(([ns, byTable]) => [ns, Object.fromEntries(Object.entries(byTable).filter(([table]) => ours.plugins[ns]?.[table] && theirs.plugins?.[ns]?.[table]))]))
     });
     const { base: common, ...sides } = withSameLabels({ base: base ? this.toMergeState(moving(both(base))) : null, ours: this.toMergeState(ours), theirs: this.toMergeState(moving(theirs)) });
+    const isHere = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+    for (const name of new Set([...Object.keys(sides.ours.tables), ...Object.keys(sides.theirs.tables)])) {
+      const [ns, table] = name.split("/") as [string, string?];
+      if (!table || rules[name]) continue;
+      const moved = MOVED.find((m) => (m.ns === ns && m.table === table) || (m.to === ns && m.as === table));
+      // A plugin that was switched off left its tables here.
+      const key = moved ? [moved.key] : isHere.get(table) ? primaryKeyOf(db, table) : null;
+      rules[name] = key ? { key, mode: "rows" } : unreadRule([common, sides.ours, sides.theirs].map((side) => side?.tables[name] ?? []));
+    }
     const result = mergeStates({ base: whole ? common : commonState(common, sides.ours, sides.theirs, rules), ...sides, logs: { ours: ourOps, theirs: theirOps }, rules });
-    return { ...result, merged: this.fromMergeState(result.merged, ours, theirs) };
+    const merged = this.fromMergeState(result.merged, ours, theirs);
+    // Of data no plugin here reads, a table that is gone there was taken out, unless it changed here.
+    for (const [ns, byTable] of Object.entries(merged.plugins)) {
+      if (this.loaded(ns)) continue;
+      for (const table of Object.keys(byTable)) {
+        const before = base?.plugins?.[ns]?.[table];
+        if (before && !theirs.plugins?.[ns]?.[table] && sameRows(before, byTable[table]!)) delete byTable[table];
+      }
+    }
+    return { ...result, merged };
   }
 
   /**
@@ -2565,13 +2618,7 @@ export class Storage extends Service implements StorageReader {
     const ours = logs.find((log) => log.device === own)?.ops ?? [];
     const logged = ours.reduce((top, op) => Math.max(top, parseOpId(op.id)?.seq ?? 0), state.manifest.snapshot?.checkpoint[own] ?? 0);
     const upTo = this.db(projectId).prepare("SELECT MAX(seq) AS m FROM oplog WHERE device = ? AND device_seq <= ?").get(own, logged) as { m: number | null };
-    const merged = this.mergeWith(projectId, entry, base, state, logs, { dir, git, ...travels, lastLoggedSeq: upTo.m ?? 0 }, whole);
-    // Rows of a plugin that is not loaded live in the published copy alone; the folder's may be older.
-    const unloaded = this.unimportedOf(merged);
-    if (!unloaded.length) return;
-    const joined = unloaded.filter((ns) => travels.ticks[ns]?.on !== false);
-    const held = { ...state, plugins: { ...state.plugins, ...Object.fromEntries(joined.map((ns) => [ns, merged.plugins[ns]])) } };
-    this.savePublished(projectId, { ...held, manifest: { ...state.manifest, snapshot: { ...state.manifest.snapshot!, digest: digestState(held) } } });
+    this.mergeWith(projectId, entry, base, state, logs, { dir, git, ...travels, lastLoggedSeq: upTo.m ?? 0 }, whole);
   }
 
   /** What the last merge left for a person to settle, minus what has been settled since. */
@@ -2823,7 +2870,7 @@ export class Storage extends Service implements StorageReader {
     if (!published?.manifest.snapshot) return;
     for (const { ns, table } of gone) delete published.plugins[ns]?.[table];
     published.manifest.snapshot.digest = digestState(published);
-    this.savePublished(projectId, published);
+    this.writePublished(projectId, published);
   }
 
   // ── remotes (dedicated repositories) ─────────────────────────────────────────
@@ -3056,7 +3103,7 @@ export class Storage extends Service implements StorageReader {
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
       // It may have gone off while the above was written; from here to the end nothing waits.
       this.refuseOffReadable(projectId);
-      const last = this.loadPublished(projectId);
+      const last = this.loadCommon(projectId);
       const before = last && broughtForward(last);
       const travels = this.settled(this.mustEntry(projectId), state, () => last);
       const theirs = this.lessRefused(lessEmptied(broughtForward(state, last), travels.exports), travels, this.mustEntry(projectId).visibility);
@@ -3404,6 +3451,7 @@ export class Storage extends Service implements StorageReader {
     this.maxTimers.delete(projectId);
     this.lastState.delete(projectId);
     this.publishedMem.delete(projectId);
+    this.commonMem.delete(projectId);
     this.carries.delete(projectId);
     this.gitFailed.delete(projectId);
     this.pushFailed.delete(projectId);
