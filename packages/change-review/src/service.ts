@@ -408,19 +408,19 @@ export class ChangeReview extends Service {
     return sent;
   }
 
-  /** The open, unsent comments (`only`: those of them) as one prompt to `reached`, or as text alone when nobody is reached. */
+  /** The open, unsent comments (`only`: those of them, handed back with nobody asking) as one prompt to `reached`, or as text alone when nobody is reached. */
   private async pass(projectId: string, itemId: string, reached: Reached | null, only?: (comment: ReviewComment) => boolean): Promise<ReviewSent> {
     const item = this.home.items.get(projectId, itemId);
     const { comments, branchOf } = item ? this.unsent(projectId, itemId, only) : { comments: [], branchOf: () => null };
     if (!item || !comments.length) return { sent: 0, to: null, text: "" };
     const text = reviewPrompt(item.key, comments, branchOf);
-    if (reached) await this.deliver(projectId, item.key, reached, comments, text);
+    if (reached) await this.deliver(projectId, item.key, reached, comments, text, !!only);
     this.store.sent(projectId, comments.map((c) => c.id), Date.now());
     this.home.emit("changeReview/changed", projectId, itemId);
     return { sent: comments.length, to: reached?.kind ?? null, text };
   }
 
-  private async deliver(projectId: string, key: string, reached: Reached, comments: ReviewComment[], text: string): Promise<void> {
+  private async deliver(projectId: string, key: string, reached: Reached, comments: ReviewComment[], text: string, auto: boolean): Promise<void> {
     const w = this.words();
     const { session } = reached;
     const agent = this.titleOf(session.agent);
@@ -439,7 +439,7 @@ export class ChangeReview extends Service {
     // The same comments in the same words are one request: a retry after a lost answer starts no second run.
     const batch = createHash("sha256").update(comments.map((c) => `${c.id}:${c.updatedAt}`).join("\n")).digest("hex").slice(0, 32);
     try {
-      this.home.get("agent")!.send(projectId, session.threadId!, { kind: "text", text }, { requestId: `change-review:${batch}`, source: { kind: "change-review" } });
+      this.home.get("agent")!.send(projectId, session.threadId!, { kind: "text", text }, { requestId: `change-review:${batch}`, source: { kind: "change-review", ...(auto ? { auto: "true" } : {}) } });
     } catch (error) {
       throw new Error(w("sendFailed", { agent, why: errorMessage(error) }));
     }

@@ -1336,6 +1336,7 @@ export class Im extends Service {
       }
       // What the message quotes from a group is other people's words, though the person sent it.
       const others = event.kind === "message" && event.activation !== "dm" && input.kind === "text" && input.text !== event.text && input.text.startsWith("> ");
+      this.maySwitch(b, event.actor.id, b.project_id, b.thread_id, input);
       // Identity is provenance, never a forged human author or a policy bypass.
       const { runId } = this.home.agent.send(b.project_id, b.thread_id, input, { requestId: `im:${row.id}`, source: {
         kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId,
@@ -1565,6 +1566,7 @@ export class Im extends Service {
       ? Array.isArray(answer) && answer.every(v => typeof v === "string" && (pending.question.freeText || options.includes(v)))
       : typeof answer === "string" && (pending.accepts === "text" || pending.question.freeText || options.includes(answer));
     if (!valid) this.refuse(this.w("invalidAnswer"));
+    this.maySwitch(b, actorId, projectId, a.thread_id, { kind: "answer", questionId, value: answer as string | string[] });
     const event = JSON.parse(row.event_json) as ImInbound;
     const asked = this.askedIn(this.home.agent.thread(projectId, a.thread_id));
     const { runId } = this.home.agent.send(projectId, a.thread_id, { kind: "answer", questionId, value: answer as string | string[] }, { requestId: `im:${row.id}`, source: {
@@ -1711,6 +1713,13 @@ export class Im extends Service {
   /** Who may change what the agent does without asking: in a group, only someone paired with this computer. */
   private maySetMode(b: Binding, actorId: string): boolean {
     return !this.isGroup(b) || this.pairedOn(b.connection_id, actorId);
+  }
+
+  /** Refuses a yes to the offer that another assistant goes on, pressed or typed, from whoever may not switch it. */
+  private maySwitch(b: Binding, actorId: string, projectId: string, threadId: string, input: UserInput) {
+    const offer = this.home.agent.store.pending(projectId, threadId);
+    const said = input.kind === "text" ? input.text.trim() : input.value;
+    if (offer?.kind === "switch" && said === offer.question.options?.[0] && !this.maySetMode(b, actorId)) this.refuse(this.w("onlyPairedEngine"));
   }
 
   /** Whether this conversation is a group: its people see whatever the bound thread says. */

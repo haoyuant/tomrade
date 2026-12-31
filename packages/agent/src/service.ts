@@ -371,7 +371,7 @@ const LIMIT_RETRY_MS = 15 * 60_000;
 const LIMIT_TRIES = 3;
 /** How many runs in a row an agent may begin by itself, enough for a batch of background tasks that end one by one. */
 const MAX_ONWARD = 20;
-/** What begins a turn with nobody asking for one there just then: it goes on from what was under way. */
+/** What begins a turn with nobody asking for one there just then, as a source marked `auto` does: it goes on from what was under way. */
 const GOES_ON = new Set(["wakeup", "limit", "relay", "pr-feedback"]);
 /** Misses in a row (no answer in time, or an error) after which playbook recommendations stop asking the worker model a while. */
 const PLAYBOOK_MISSES_TO_PAUSE = 3;
@@ -1717,11 +1717,12 @@ export class Agent extends Service implements AgentReader {
     const thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error(`unknown thread ${threadId}`);
     if (thread.execution) throw new Error("A General delivery's conversation does its work itself; it cannot move it to the background");
+    // what goes on here moves in its mode; with nothing going the work begins there, in the mode picked last
+    const mode = this.activeByThread.has(threadId) || this.taskCounts(threadId) ? this.modeUnderWay(thread) : thread.permissionMode;
     // with no turn to stop, nothing else says the work left
     this.hold(projectId, threadId);
     const active = this.activeByThread.get(threadId);
     const rc = active?.within ?? active;
-    const going = !!rc || !!this.taskCounts(threadId);
     if (rc) {
       rc.abort.abort();
       const deadline = Date.now() + 15_000;
@@ -1734,9 +1735,6 @@ export class Agent extends Service implements AgentReader {
     const w = this.words();
     const title = thread.title ? w("backgroundTitle", { title: thread.title }) : w("backgroundTitleBare");
     const child = this.newThread(projectId, thread.engine, thread.boardId, { itemId: thread.itemId, branch: thread.branch, title, surface: thread.surface, options: thread.options, parentId: threadId });
-    // with nothing going here the work begins there, in the mode picked last
-    const now = this.store.thread(projectId, threadId) ?? thread;
-    const mode = going ? this.modeUnderWay(now) : now.permissionMode;
     if (mode) this.store.touchThread(projectId, child.id, { permissionMode: mode });
     this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: w("movedToBackground", { title }), threadFor: child.id }, null);
     const opener = backgroundOpener(thread.title, handoffRecap(this.store.messages(projectId, threadId)));
@@ -1816,7 +1814,7 @@ export class Agent extends Service implements AgentReader {
     if (before && this.answering(before.engine) !== engineId) {
       this.dropRuntime(before);
       this.keptModes.delete(threadId);
-    }
+    } else if (before) this.keptModes.set(threadId, this.modeUnderWay(before));
     // Overrides belong to the engine they were picked for.
     this.store.touchThread(projectId, threadId, { engine: engineId, permissionMode: null, options: null });
     this.store.setSwitchDeclined(projectId, threadId, null);
@@ -1980,7 +1978,7 @@ export class Agent extends Service implements AgentReader {
 
     if (tries !== undefined) this.limitTries.set(run.id, tries);
     const rc = this.begin(run, thread, engine);
-    if (!GOES_ON.has(delivery?.source?.kind ?? "")) {
+    if (!GOES_ON.has(delivery?.source?.kind ?? "") && !delivery?.source?.auto) {
       rc.keptBefore = this.keptModes.get(threadId);
       this.keptModes.delete(threadId);
     }

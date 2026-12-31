@@ -37,6 +37,7 @@ async function boot(capabilities: ImCapabilities = RICH, pairedIn = "team") {
     const text = input.input.kind === "text" ? input.input.text : `answer:${String(input.input.value)}`;
     turns.push({ text, options: { ...(input.options as Record<string, unknown>) }, ...(input.permissionMode ? { mode: input.permissionMode } : {}) });
     if (text === "slow") await new Promise<void>(r => { release = r; });
+    if (text === "limited") return { stop: "error", error: "usage limit reached", limit: { until: Date.now() + 3_600_000 } };
     if (text === "guarded" || text === "deaf" || text === "tasked") {
       if (text === "tasked") io.tasks!([{ id: "a1", kind: "agent", title: "Review the code", doing: null, startedAt: 5 }]);
       const settled = new AbortController();
@@ -222,6 +223,23 @@ describe("IM sessions and options", () => {
     expect(w.ctx.agent.store.thread(w.project.id, w.bound("room"))!.engine).toBe("test");
     await w.receive(say("e2", "/engine other", { group: true }));
     await w.said(/^Assistant: Other$/);
+  });
+
+  it("lets only someone paired take a group up on another assistant once a limit is reached, pressed or typed", async () => {
+    const w = await boot();
+    const mate = { actor: "mate", group: true };
+    await w.receive(say("a", "limited", mate));
+    await w.said(/Switch to Other/);
+    const yes = w.delivered.flatMap(d => d.content.actions ?? []).find(a => a.label === "Switch to Other")!.token;
+    const refusals = () => w.delivered.filter(d => /only someone paired with this computer can switch the assistant/.test(d.content.text)).length;
+    await w.receive(act("yes", yes, undefined, "mate", true));
+    await expect.poll(refusals).toBe(1);
+    await w.receive(say("typed", "Switch to Other", mate));
+    await expect.poll(refusals).toBe(2);
+    const thread = () => w.ctx.agent.thread(w.project.id, w.bound("room"));
+    expect(thread()).toMatchObject({ thread: { engine: "test" }, pending: { question: { options: ["Switch to Other", expect.any(String)] } } });
+    await w.receive(say("own", "Switch to Other", { group: true }));
+    await expect.poll(() => thread().thread.engine).toBe("other");
   });
 
   it("switches the assistant only between turns", async () => {
