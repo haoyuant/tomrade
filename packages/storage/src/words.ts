@@ -18,6 +18,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{at}} is a link. It could lead out of the project's folder, so Tomrade does not follow it, and neither reads nor writes the project's data until a real file or folder is in its place. If you made the link, move what it leads to back here instead; if it came with a repository, restore .tomrade from git as it was before. Then choose Sync now.",
     linkedRemote:
       "{{at}} is a link in {{where}}. It could lead out of the project's folder on this computer, so Tomrade takes nothing from the remote until it is gone. Ask whoever pushed it to remove it there, then choose Sync now.",
+    leftOut:
+      "{{at}} is part of this project, but git ignores it on this computer, so it is not sent and nobody else could read the project. Tomrade takes nothing from the remote until that is settled. Take it out of the ignore rules, or untick what it belongs to under Project settings → Storage & sync, then choose Sync now.",
     overFiles:
       "{{at}} in {{where}} would take the place of files that only this computer has, so Tomrade takes nothing from the remote for now. Move yours out of the project's folder, or ask whoever pushed it to remove it there, then choose Sync now.",
     unreadableName:
@@ -66,6 +68,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{at}} 是一个链接，可能指向项目文件夹以外的地方，所以 Tomrade 不会跟着它走，也不读取或写入这个项目的数据，直到这里换回真正的文件或文件夹。如果链接是你自己做的，请把它指向的内容移回这里；如果是随仓库来的，请用 git 把 .tomrade 恢复到之前的样子。然后点“立即同步”。",
     linkedRemote:
       "{{where}} 里的 {{at}} 是一个链接，可能指向这台电脑上项目文件夹以外的地方，所以在它去掉之前，Tomrade 不会读取远端的任何内容。请让推送它的人在远端删掉它，然后点“立即同步”。",
+    leftOut:
+      "{{at}} 是这个项目的一部分，但这台电脑上的 git 忽略了它，所以它不会发出去，别人也就读不了这个项目。这件事解决之前，Tomrade 不会读取远端的任何内容。请把它从忽略规则里去掉，或在“项目设置 → 存放与同步”里取消勾选它所属的内容，然后点“立即同步”。",
     overFiles:
       "{{where}} 里的 {{at}} 会覆盖只存在于这台电脑上的文件，所以 Tomrade 暂时不会读取远端的任何内容。请把你这边的文件移出项目文件夹，或让推送它的人在远端删掉它，然后点“立即同步”。",
     unreadableName:

@@ -52,6 +52,8 @@ export interface Landing {
   tree: string;
   forward: boolean;
   changes: Change[];
+  /** What `side` alone takes away, as the index has it: git goes on tracking it, so that one written again is committed though a rule ignores it by then. */
+  tracked: string[];
 }
 
 /** Listings of a whole repository. */
@@ -78,13 +80,15 @@ export async function planLanding(git: Git, dir: string, commit: string, forward
   // A pushed `.gitmodules`, or the person's settings, could keep a repository's entry out of the list.
   const raw = list((await git(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", from, tree], { cwd: dir, ...WHOLE })).stdout);
   const changes: Change[] = [];
+  const tracked: string[] = [];
   for (let i = 0; i + 1 < raw.length; i += 2) {
-    const [, mode, was, now] = raw[i]!.split(" ") as [string, string, string, string];
+    const [before, mode, was, now] = raw[i]!.split(" ") as [string, string, string, string];
+    if (mode === "000000" && side?.(raw[i + 1]!) === "theirs") tracked.push(`${before.slice(1)} ${was}\t${raw[i + 1]}\0`);
     changes.push({ path: raw[i + 1]!, kind: mode === "000000" ? "gone" : mode === "120000" ? "link" : mode === "160000" ? "repository" : "file", was, oid: now });
   }
   const odd = changes.find((c) => c.path.includes(UNREADABLE));
   if (odd) throw new UnreadableNameError(odd.path);
-  const landing = { theirs, head, tree, forward, changes };
+  const landing = { theirs, head, tree, forward, changes, tracked };
   await refuseInTheWay(git, dir, landing);
   return landing;
 }
@@ -245,6 +249,7 @@ export async function land(git: Git, dir: string, landing: Landing): Promise<voi
     if (landing.forward || !landing.head) return void (await git(["merge", "-q", "--ff-only", landing.theirs], { cwd: dir }));
     const at = await gitDir(git, dir);
     await git(["-c", "submodule.recurse=false", "read-tree", "-m", "-u", landing.head, landing.tree], { cwd: dir });
+    if (landing.tracked.length) await git(["update-index", "-z", "--index-info"], { cwd: dir, stdin: landing.tracked.join("") });
     // Last: with only this done, the next commit would take back all of theirs.
     fs.writeFileSync(path.join(at, "MERGE_HEAD"), `${landing.theirs}\n`);
   } finally {

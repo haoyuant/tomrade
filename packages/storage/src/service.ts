@@ -88,6 +88,14 @@ const COMMIT_PREFIX = "tomrade: ";
 type Travels = Pick<CatalogProject, "exports" | "awaiting" | "keptExports" | "ticks" | "visibility" | "git">;
 type Settled = Omit<Travels, "visibility" | "git">;
 
+/** A part of the project that git keeps out of what is committed. */
+class LeftOutError extends Error {
+  constructor(readonly at: string) {
+    super(`git leaves ${at} out`);
+    this.name = "LeftOutError";
+  }
+}
+
 const standsAt = (dir: string, head: string | null): string => `${head ?? ""} ${dir}`;
 
 const union = (...lists: (string[] | null)[]): string[] => [...new Set(lists.flatMap((list) => list ?? []))].sort();
@@ -447,6 +455,7 @@ export class Storage extends Service implements StorageReader {
     const w = STORAGE_WORDS(localeOf(this.home));
     if (error instanceof LinkedPathError) return w("linked", { at: error.at });
     if (error instanceof InTheWayError) return w("overFiles", { at: error.at, where });
+    if (error instanceof LeftOutError) return w("leftOut", { at: error.at });
     if (error instanceof UnreadableNameError) return w("unreadableName", { at: error.at, where });
     if (error instanceof UnderWayError) return error.what === "conflict" ? w("unresolved") : w("underWay", { what: error.what });
     if (error instanceof GitTooOldError) return w("gitTooOld");
@@ -2247,7 +2256,12 @@ export class Storage extends Service implements StorageReader {
     if (!tip) throw new Error(`origin/${branch} is not there any more`);
     await this.refuseLinksAt(g, tip, `origin/${branch}`);
     // Committed, what was written here is merged with theirs rather than in its way.
-    if (!forward) await g.commit(`${COMMIT_PREFIX}catch-up`);
+    if (!forward) {
+      await g.commit(`${COMMIT_PREFIX}catch-up`);
+      // Git would leave it beside theirs, where neither reads. It may be ignored to keep it here, so it is not committed all the same.
+      const left = (await g.untracked(ARTIFACT_DIR)).find((rel) => isSnapshotPath(rel) && rel.endsWith(".jsonl"));
+      if (left) throw new LeftOutError(left);
+    }
     // After it: concluding a merge of our own, the data of which is in here already, moves the last common commit on.
     const base = await g.mergeBase(tip);
     // Their snapshot whole, not what git makes of the two: the folder reads at any moment, and what it holds is told by its digest.

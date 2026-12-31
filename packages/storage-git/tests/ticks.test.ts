@@ -1668,17 +1668,78 @@ describe("a folder something else changed, not read here yet", () => {
     expect(titles(a)).toContain("From the mate");
   }, spawnBudget(20_000));
 
-  it("is left as it is when it stops reading while the remote's news is being read", async () => {
+  it("keeps what somebody committed in it, though it does not read", async () => {
+    const { a } = await behind(false);
+    const file = path.join(a.dir(), ARTIFACT_DIR, "state/items.jsonl");
+    const before = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, `${before}<<<<<<< ours\n`);
+    git(["-c", "user.email=o@localhost", "-c", "user.name=O", "commit", "-q", "-a", "-m", "by hand"], a.dir());
+    const head = git(["rev-parse", "HEAD"], a.dir());
+    expect(await a.sync()).toMatchObject({ state: "error", detail: expect.stringContaining("conflict markers") });
+    expect(git(["rev-parse", "HEAD"], a.dir())).toBe(head);
+    fs.writeFileSync(file, before);
+    await a.sync();
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+    expect(titles(a)).toEqual(["From the mate"]);
+  }, spawnBudget(20_000));
+
+  /** A ticks one more plugin and both have news, with git told by `rule` to ignore that plugin's file. */
+  async function ignored(rule: (a: Awaited<ReturnType<typeof owner>>, b: Awaited<ReturnType<typeof owner>>) => void) {
+    const bag = await boot("owner");
+    const a = bag.on(bag.project.id);
+    a.say("a1");
+    a.note("p1");
+    await a.tick("notes");
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    rule(a, b);
+    fs.renameSync(remote, `${remote}.away`);
+    await a.tick("notes", "talk");
+    fs.renameSync(`${remote}.away`, remote);
+    b.ticket("From b");
+    await b.sync();
+    a.ticket("From a");
+    const wellTogether = async () => {
+      for (const m of [a, b, a, b]) await m.sync();
+      for (const m of [a, b]) {
+        expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+        expect(titles(m).sort()).toEqual(["From a", "From b"]);
+      }
+      expect(b.said()).toEqual(["a1"]);
+    };
+    return { a, remote, wellTogether };
+  }
+
+  it("keeps what was committed here before a teammate's rule ignored it", async () => {
+    const { wellTogether } = await ignored((_, b) => fs.writeFileSync(path.join(b.dir(), ".gitignore"), "*.jsonl\n"));
+    await wellTogether();
+  }, spawnBudget(30_000));
+
+  it("does not send what was ignored here all along, and says so before anything is changed", async () => {
+    const rule = (a: { dir(): string }) => path.join(a.dir(), ".git", "info", "exclude");
+    const { a, remote, wellTogether } = await ignored((a) => fs.writeFileSync(rule(a), "talk/\n"));
+    await expect(a.sync()).rejects.toThrow(/plugins\/talk\/.*ignores/);
+    expect(everPushed(remote)).not.toContain('"a1"');
+    expect(fs.existsSync(path.join(a.dir(), ".git", "MERGE_HEAD"))).toBe(false);
+    expect(inFolder(a.dir(), "talk")).toEqual(["a1"]);
+    fs.writeFileSync(rule(a), "");
+    await wellTogether();
+  }, spawnBudget(30_000));
+
+  it.each([["sync", "showMany"], ["publish", "showMany"], ["publish", "aheadBehind"]] as const)("is left as it is, and out of any commit, when it stops reading during a %s, at %s", async (by, step) => {
     const { a } = await behind();
+    if (by === "publish") a.note("p2");
     const file = path.join(a.dir(), ARTIFACT_DIR, "state/items.jsonl");
     const before = fs.readFileSync(file, "utf8");
     const unread = `${before}<<<<<<< ours\n`;
-    const off = midway(a, "showMany", async (real) => {
+    const off = midway(a, step, async (real) => {
       fs.writeFileSync(file, unread);
       return real();
     });
-    await a.sync().finally(off);
+    await (by === "sync" ? a.sync() : a.storage.publish(a.id)).finally(off);
     expect(fs.readFileSync(file, "utf8")).toBe(unread);
+    expect(git(["show", `HEAD:${ARTIFACT_DIR}/state/items.jsonl`], a.dir())).not.toContain("<<<<<<<");
     fs.writeFileSync(file, before);
     await a.sync();
     expect((await a.storage.statusFor(a.id)).state).toBe("synced");
@@ -2140,6 +2201,20 @@ describe("a folder something else changed, not read here yet", () => {
       expect(titles(a).sort()).toEqual(["From the mate", "Not pushed yet"]);
     }, spawnBudget(30_000));
 
+    it("takes in no repository a teammate has among its files", async () => {
+      const { a, b } = await behind();
+      const at = `${ARTIFACT_DIR}/plugins/notes/more.jsonl`;
+      fs.writeFileSync(path.join(b.dir(), ".gitmodules"), `[submodule "x"]\n\tpath = ${at}\n\turl = ./x\n`);
+      git(["add", ".gitmodules"], b.dir());
+      git(["update-index", "--add", "--cacheinfo", `160000,${"1234567890".repeat(4)},${at}`], b.dir());
+      git([...someone, "commit", "-q", "-m", "odd"], b.dir());
+      git(["push", "-q", "origin", "HEAD:main"], b.dir());
+      await a.sync();
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+      expect(git(["ls-files", "-s"], a.dir())).not.toMatch(/^160000/m);
+      expect(titles(a).sort()).toEqual(["From the mate", "Not pushed yet"]);
+    }, spawnBudget(15_000));
+
     it.each(["a folder", "a repository"])("keeps its manifest where a teammate has %s instead", async (what) => {
       const { a, b } = await behind();
       const file = path.join(b.dir(), ARTIFACT_DIR, "project.json");
@@ -2247,6 +2322,59 @@ describe("a folder something else changed, not read here yet", () => {
       expect(pushed(remote)).toEqual(["notes"]);
       expect(everThere(remote)).not.toContain("said in the folder");
     }, spawnBudget(30_000));
+
+    /** As when Tomrade was stopped with all in place, before it could tell. */
+    const lateStop = (m: Awaited<ReturnType<typeof owner>>) =>
+      (m.storage as unknown as { noteChanging(id: string, stands: string): void }).noteChanging(m.id, `${git(["rev-parse", "HEAD"], m.dir())} ${m.dir()}`);
+
+    it("with all in place, takes in what somebody changed there since", async () => {
+      const { a } = await behind();
+      lateStop(a);
+      edit(a.dir(), (state) => page(state, "by hand"));
+      await a.sync();
+      expect(a.noted()).toEqual(["p1", "by hand"]);
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+    }, spawnBudget(20_000));
+
+    it("with all in place, leaves the conflicts of a merge somebody began since", async () => {
+      const { a } = await behind();
+      lateStop(a);
+      const file = path.join(a.dir(), items);
+      const unread = `${fs.readFileSync(file, "utf8")}<<<<<<< ours\n`;
+      fs.writeFileSync(file, unread);
+      git(["fetch", "-q"], a.dir());
+      fs.writeFileSync(path.join(a.dir(), ".git", "MERGE_HEAD"), `${git(["rev-parse", "origin/main"], a.dir())}\n`);
+      fs.writeFileSync(path.join(a.dir(), ".git", "MERGE_MODE"), "");
+      await a.sync().catch(() => undefined);
+      expect(fs.readFileSync(file, "utf8")).toBe(unread);
+    }, spawnBudget(20_000));
+
+    it("changes nothing where the two cannot be made one", async () => {
+      const { a } = await behind();
+      const inner = a.storage as unknown as { merging(): unknown };
+      const spy = vi.spyOn(inner, "merging").mockImplementation(() => { throw new Error("reconcile first"); });
+      const at = git(["rev-parse", "HEAD"], a.dir());
+      await expect(a.sync()).rejects.toThrow("reconcile first");
+      spy.mockRestore();
+      expect(git(["rev-parse", "HEAD"], a.dir())).toBe(at);
+      expect(git(["status", "--porcelain"], a.dir())).toBe("");
+      expect(fs.existsSync(path.join(a.dir(), ".git", "MERGE_HEAD"))).toBe(false);
+    }, spawnBudget(20_000));
+
+    it("in a repository of somebody's own code, is not taken for that: a commit there says nothing of Tomrade", async () => {
+      const a = await owner();
+      await a.storage.setFolder(a.id, checkout());
+      a.ticket("More");
+      a.items.create({ title: "Labelled", projectId: a.id, boardId: a.ctx.boards.defaultFor(a.id).id, by: "human", labels: ["x"] } as never);
+      const off = tornWrite(a.dir());
+      await a.storage.publish(a.id).catch(() => undefined);
+      off();
+      expect(() => readArtifact(a.dir())).toThrow();
+      const inside = () => git(["status", "--porcelain", "-uall"], a.dir()) + git(["hash-object", ...git(["ls-files", "-co", ARTIFACT_DIR], a.dir()).split("\n")], a.dir());
+      const before = inside();
+      await a.storage.reconcile(a.id);
+      expect(inside()).toBe(before);
+    }, spawnBudget(15_000));
 
     it("is not taken for that once somebody committed there since", async () => {
       const { a } = await behind();

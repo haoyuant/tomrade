@@ -758,6 +758,11 @@ export class GitFolder {
     return out;
   }
 
+  /** Files under these paths that git does not track, ignored or not. */
+  untracked(...rels: string[]): Promise<string[]> {
+    return this.paths(["ls-files", "-o", "-z", "--", ...rels]);
+  }
+
   /** Files under a path at a commit, by the names they have on disk; a link or a repository there is none. */
   async listAt(commit: string, rel: string): Promise<string[]> {
     const lines = await this.paths(["ls-tree", "-r", "-z", commit, "--", rel.split(path.sep).join("/")]);
