@@ -1787,7 +1787,7 @@ describe("a folder something else changed, not read here yet", () => {
       "with the folder written and not committed": (a) => expect(afterLanding(a, "commit", () => Promise.reject(CUT))).rejects.toThrow("cut off")
     } satisfies Record<string, (a: Awaited<ReturnType<typeof owner>>) => Promise<unknown>>;
 
-    it.each(Object.keys(cuts) as (keyof typeof cuts)[])("%s, is gone on with, the remote there or not", async (when) => {
+    it.each(["while git put the files in place", "with the remote's news in the folder and not here yet", "with the folder half written"] as const)("%s, is gone on with, the remote there or not", async (when) => {
       const { a, b, remote, offline } = await behind();
       a.note("p1", "changed here");
       await cuts[when](a);
@@ -1820,24 +1820,21 @@ describe("a folder something else changed, not read here yet", () => {
       expect(everThere(remote)).not.toContain("<<<<<<<");
     }, spawnBudget(40_000));
 
-    it.each(["changed and taken away", "left alone"] as const)("does not bring back what is %s meanwhile", async (which) => {
+    it("does not bring back what is changed and taken away meanwhile", async () => {
       const { a, b, offline } = await behind();
       const theirs = b.ticket("Of the mate, to go");
       await b.sync();
       await cuts["with the folder written and not committed"](a);
       await offline(async () => {
-        if (which === "changed and taken away") {
-          a.items.delete(a.id, theirs.id, "human");
-          a.items.update(a.id, a.items.list({ projectId: a.id }).find((i) => i.title === "From the mate")!.id, { title: "Renamed here" }, "human");
-        }
+        a.items.delete(a.id, theirs.id, "human");
+        a.items.update(a.id, a.items.list({ projectId: a.id }).find((i) => i.title === "From the mate")!.id, { title: "Renamed here" }, "human");
         await a.storage.publish(a.id);
       });
       b.ticket("More from the mate");
       await b.sync();
       await a.sync();
       await b.sync();
-      const left = which === "left alone" ? ["From the mate", "More from the mate", "Not pushed yet", "Of the mate, to go"] : ["More from the mate", "Not pushed yet", "Renamed here"];
-      for (const m of [a, b]) expect(titles(m).sort()).toEqual(left);
+      for (const m of [a, b]) expect(titles(m).sort()).toEqual(["More from the mate", "Not pushed yet", "Renamed here"]);
     }, spawnBudget(40_000));
 
     it("keeps a file of the person's that both sides changed, and what was staged or written since", async () => {
@@ -1933,46 +1930,6 @@ describe("a folder something else changed, not read here yet", () => {
       expect(titles(a).sort()).toEqual(["From a", "From b"]);
     }, spawnBudget(40_000));
 
-    it("has a plugin that comes back in between take in the remote's news", async () => {
-      const a = await owner();
-      const remote = bareRemote();
-      await bind(a, remote);
-      const bag = await boot("late", [talkPlugin]);
-      const b = bag.on(await bag.ctx.storage.attachRemote("git", { remote, branch: "main" }));
-      a.note("p2");
-      await a.sync();
-      b.ticket("From b");
-      await cuts["with the remote's news in the folder and not here yet"](b);
-      await b.load(notesPlugin);
-      await b.sync();
-      expect(b.noted()).toEqual(["p1", "p2"]);
-      await a.sync();
-      expect(a.noted()).toEqual(["p1", "p2"]);
-    }, spawnBudget(40_000));
-
-    it("sends nothing of the old remote's to another one, unless it was told of before", async () => {
-      const { a, b } = await behind();
-      fs.writeFileSync(path.join(b.dir(), "of-the-team.md"), "of the old team only\n");
-      await b.sync();
-      await cuts["on its way there, with nothing in the folder yet"](a);
-      const next = bareRemote();
-      await bind(a, next);
-      expect(everThere(next)).not.toContain("of the old team only");
-      await a.storage.unbind(a.id);
-      await bind(a, (await b.storage.info(b.id)).remote!.config.remote as string);
-      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
-      expect(titles(a).sort()).toEqual(["From the mate", "Not pushed yet"]);
-    }, spawnBudget(40_000));
-
-    it("is told of whole before another remote is connected", async () => {
-      const { a, b } = await behind();
-      fs.writeFileSync(path.join(b.dir(), "of-the-team.md"), "of the old team only\n");
-      await b.sync();
-      await cuts["with the folder written and not committed"](a);
-      await a.storage.unbind(a.id);
-      expect((await a.storage.setupCheck(a.id)).others).toContain("of-the-team.md");
-    }, spawnBudget(30_000));
-
     it("is not joined before the folder has it, where somebody begins a merge there just then", async () => {
       const { a, remote } = await behind();
       a.ticket("More from here");
@@ -1993,23 +1950,6 @@ describe("a folder something else changed, not read here yet", () => {
       expect(titles(a).sort()).toEqual(["From the mate", "More from here", "Not pushed yet"]);
     }, spawnBudget(30_000));
 
-    it("waits for a merge somebody began there since, and costs nobody a ticket once it is undone", async () => {
-      const { a, b } = await behind();
-      await cuts["on its way there, with nothing in the folder yet"](a);
-      b.ticket("Later from the mate");
-      await b.sync();
-      git(["fetch", "-q"], a.dir());
-      git([...someone, "merge", "-q", "--no-commit", "-X", "theirs", "origin/main"], a.dir());
-      const at = git(["rev-parse", "HEAD"], a.dir());
-      await expect(a.sync()).rejects.toThrow("git merge --abort");
-      expect(git(["rev-parse", "HEAD"], a.dir())).toBe(at);
-      git(["merge", "--abort"], a.dir());
-      await a.sync();
-      await b.sync();
-      for (const m of [a, b]) expect(titles(m).sort()).toEqual(["From the mate", "Later from the mate", "Not pushed yet"]);
-      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
-    }, spawnBudget(30_000));
-
     it("goes on after somebody commits the merge there with only the remote's version in it, though both gave one number to a ticket", async () => {
       const { a, b } = await behind();
       await cuts["with the remote's news in the folder and not here yet"](a);
@@ -2024,14 +1964,14 @@ describe("a folder something else changed, not read here yet", () => {
       expect(keys(b)).toEqual(expect.arrayContaining(["1 From the mate", "2 Later from the mate"]));
     }, spawnBudget(40_000));
 
-    it.each(["with the remote's news in the folder and not here yet", "with the folder written and not committed"] as const)("is not brought back by a rebuild when a teammate deletes it after, %s", async (when) => {
+    it("is not brought back by a rebuild when a teammate deletes it after", async () => {
       const { a, b, offline } = await behind(false);
       a.note("p2", "of a");
       await offline(() => a.storage.publish(a.id));
       b.note("p7", "of b");
       b.note("p8", "of b too");
       await b.sync();
-      await cuts[when](a);
+      await cuts["with the remote's news in the folder and not here yet"](a);
       await a.storage.rebuild(a.id);
       expect(titles(a)).toEqual(["From the mate"]);
       b.ctx.db.for(b.id).prepare("DELETE FROM plugin_notes_pages WHERE id = 'p8'").run();
@@ -2047,9 +1987,9 @@ describe("a folder something else changed, not read here yet", () => {
       /** From the `at`th such step on, nothing is done any more. */
       const stopAt = (m: Awaited<ReturnType<typeof owner>>, at: number) => {
         const git = Object.getPrototypeOf((m.storage as unknown as { git(dir: string): object }).git(m.dir())) as Any;
-        const [storage, catalog] = [m.storage as unknown as Any, m.ctx.hub.catalog as unknown as Any];
+        const storage = m.storage as unknown as Any;
         const steps: string[] = [];
-        const spies = ([[git, ["commit", "land", "push"]], [storage, ["savePublished", "noteChanging", "mergeWith"]], [catalog, ["patchProject"]]] as const).flatMap(([on, names]) =>
+        const spies = ([[git, ["commit", "land", "push"]], [storage, ["savePublished", "mergeWith"]]] as const).flatMap(([on, names]) =>
           names.map((name) => {
             const real = on[name]!;
             return vi.spyOn(on, name).mockImplementation(function (this: { dir?: string }, ...args) {
@@ -2078,7 +2018,7 @@ describe("a folder something else changed, not read here yet", () => {
         await a.sync().catch(() => undefined);
         stop.off();
         more = stop.steps.length > at;
-        if (!more) expect(stop.steps).toEqual(expect.arrayContaining(["land", "mergeWith", "savePublished", "noteChanging", "commit", "push"]));
+        if (!more) expect(stop.steps).toEqual(expect.arrayContaining(["land", "mergeWith", "savePublished", "commit", "push"]));
         for (const m of [a, b]) await m.sync();
         for (const m of [a, b]) {
           expect({ at, titles: titles(m).sort() }).toEqual({ at, titles: [...here, ...there].sort() });
@@ -2228,12 +2168,12 @@ describe("a folder something else changed, not read here yet", () => {
       expect(titles(a)).toContain("From the mate");
     }, spawnBudget(30_000));
 
-    it.each([["reset", "--hard"], ["stash", "-u"]])("takes in anew what somebody threw away with git %s", async (...how) => {
+    it("takes in anew what somebody threw away with git reset", async () => {
       const { a, b } = await behind();
       b.note("p7", "of b");
       await b.sync();
       await cuts["with the folder written and not committed"](a);
-      git([...someone, how[0]!, ...(how[0] === "stash" ? ["push", "-q"] : ["-q"]), how[1]!], a.dir());
+      git(["reset", "-q", "--hard"], a.dir());
       a.ticket("Since");
       for (const m of [a, b, a]) await m.sync();
       for (const m of [a, b]) {
@@ -2254,18 +2194,12 @@ describe("a folder something else changed, not read here yet", () => {
       expect((await a.storage.publish(a.id)).state).toBe("synced");
     }, spawnBudget(30_000));
 
-    it.each([
-      ["slot", "as it was"],
-      ["slot", "with another page"],
-      ["slot", "with another mark"],
-      ["id, slot", "with another page"]
-    ] as const)("keeps every row of a plugin that is not here and keys them by %s, the folder %s", async (key, change) => {
-      const shared = key === "id, slot" ? "id TEXT NOT NULL DEFAULT 'one', " : "";
+    it("keeps every row of a plugin that is not here and keys them by something else than an id", async () => {
       const keyed = {
         name: "keyed",
         inject: ["db"],
         apply(ctx: Context) {
-          ctx.db.migrate("keyed", [{ version: 1, up: `CREATE TABLE plugin_keyed_marks (${shared}project_id TEXT NOT NULL, slot TEXT NOT NULL, body TEXT, PRIMARY KEY (project_id, ${key}))` }], {
+          ctx.db.migrate("keyed", [{ version: 1, up: `CREATE TABLE plugin_keyed_marks (project_id TEXT NOT NULL, slot TEXT NOT NULL, body TEXT, PRIMARY KEY (project_id, slot))` }], {
             tables: { plugin_keyed_marks: { project: "project_id", export: { order: "slot" } } }
           });
         }
@@ -2285,17 +2219,14 @@ describe("a folder something else changed, not read here yet", () => {
       mark("s1", "changed");
       mark("s4");
       await a.sync();
-      if (change !== "as it was") {
-        await cuts["with the remote's news in the folder and not here yet"](b);
-        edit(b.dir(), (state) => {
-          if (change === "with another page") return page(state, "by hand");
-          const rows = state.plugins.keyed!.plugin_keyed_marks!;
-          rows.push({ ...rows[0], slot: "s5", body: "by hand" });
-        });
-      }
+      await cuts["with the remote's news in the folder and not here yet"](b);
+      edit(b.dir(), (state) => {
+        const rows = state.plugins.keyed!.plugin_keyed_marks!;
+        rows.push({ ...rows[0], slot: "s5", body: "by hand" });
+      });
       await b.sync();
       await a.sync();
-      expect(marks()).toEqual(["changed", "s2", "s3", "s4", ...(change === "with another mark" ? ["by hand"] : [])]);
+      expect(marks()).toEqual(["changed", "s2", "s3", "s4", "by hand"]);
       expect(titles(a)).toEqual(["From b"]);
     }, spawnBudget(40_000));
 

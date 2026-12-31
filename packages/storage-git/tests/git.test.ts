@@ -1495,7 +1495,7 @@ describe("a dedicated repository", () => {
       expect(await edit("Local")).toBe(true);
       expect((await a.storage.bind(a.project.id, "git", { remote, branch: "main" })).state).toBe("synced");
     }
-  });
+  }, spawnBudget(15_000));
 
   it("whose config cannot be written still commits and pushes", async () => {
     const a = await machine("locked");
@@ -1637,7 +1637,7 @@ describe("a dedicated repository", () => {
     expect(await committed("Elsewhere")).toBe(false);
     expect((await a.storage.bind(a.project.id, "git", { remote: moved, branch: "main" })).state).toBe("synced");
     expect(git(["show", "main:.tomrade/state/items.jsonl"], moved)).toContain("Elsewhere");
-  });
+  }, spawnBudget(15_000));
 
   it("a push turned away because a teammate pushed after our fetch goes again at once, merged; with nothing of ours to push, none goes", async () => {
     const remote = bareRemote();
