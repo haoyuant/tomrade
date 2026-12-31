@@ -61,11 +61,14 @@ async function machine(opts: { files?: string[]; origin?: boolean } = {}) {
   bag.boards.update(bag.project.id, bag.board.id, { repoId: repo.id });
   await bag.ctx.repos.setCheckout(remote, checkout);
   const scans = (codeLink as unknown as { scans: { inFlight: Map<string, Promise<unknown>>; doScan(projectId: string): Promise<unknown> } }).scans;
+  /** Until no scan is under way; one that waited for another begins a moment after it ends. */
   const quiet = async () => {
-    while (scans.inFlight.size) await Promise.allSettled(scans.inFlight.values());
     await settle();
+    while (scans.inFlight.size) {
+      await Promise.allSettled(scans.inFlight.values());
+      await settle();
+    }
   };
-  await settle();
   await quiet();
   const ticket = (title: string) => bag.items.create({ projectId: bag.project.id, boardId: bag.board.id, title, workType: "coding", status: "todo", by: "human" });
 

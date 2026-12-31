@@ -146,9 +146,10 @@ describe("taking over a repository", () => {
     const again = await takeover.scan(project.id, { sessions: false, model: null });
     await underway();
     takeover.apply(project.id, again.id, again.entries.map((e) => e.id));
-    while (scans.inFlight.size) await Promise.allSettled(scans.inFlight.values());
-    await settle();
-    while (scans.inFlight.size) await Promise.allSettled(scans.inFlight.values());
+    while (scans.inFlight.size) {
+      await Promise.allSettled(scans.inFlight.values());
+      await settle();
+    }
     expect.soft(ctx.codeLink.links(project.id)).toMatchObject([{ branch: "fix/c", ahead: 1 }]);
   });
 
