@@ -89,7 +89,7 @@ async function machine() {
   await ctx.repos.setCheckout(repo.remote, checkout);
   ctx.codeLink.pulls = async () => null;
   const ticket = (title: string) => bag.items.create({ projectId, boardId: bag.board.id, title, workType: "coding", status: "todo", by: "human" });
-  const tool = (name: string, args: Record<string, unknown> = {}) => ctx.tools.execute(name, args, { by: "ai:test", projectId } as never);
+  const tool = (name: string, args: Record<string, unknown> = {}) => ctx.tools.execute(name, args, { by: "ai:test", projectId, connection: "terminal" } as never);
   const remember = async (kept: { rules?: string; brief?: boolean; decisions?: boolean }) => {
     if (kept.rules) await setRules(ctx, projectId, kept.rules);
     // Always one, or a first look at the repository starts by itself.

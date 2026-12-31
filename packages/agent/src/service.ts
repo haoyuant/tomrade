@@ -490,6 +490,7 @@ export class Agent extends Service implements AgentReader {
   private activeByThread = new Map<string, RunCtx>();
   private shownThread: string | null = null;
   private activeById = new Map<string, RunCtx>();
+  private readonly reverting = new Set<string>();
   private mediaStore?: AgentMediaStore;
   private parkTimers = new Map<string, NodeJS.Timeout>();
   /** A run Tomrade started because a limit lifted, and how many limited runs came before it. */
@@ -2162,12 +2163,13 @@ export class Agent extends Service implements AgentReader {
     return true;
   }
 
-  revert(projectId: string, runId: string): UndoRunResult {
+  async revert(projectId: string, runId: string): Promise<UndoRunResult> {
     const run = this.store.run(projectId, runId);
     if (!run) throw new Error(`unknown run ${runId}`);
     if (this.activeById.has(runId)) throw new Error("that run is still going — stop it first");
-    if (run.reverted) return { reverted: 0, kept: [] };
-    const result = this.ctx.oplog.undoRun(projectId, runId);
+    if (run.reverted || this.reverting.has(runId)) return { reverted: 0, kept: [] };
+    this.reverting.add(runId);
+    const result = await this.ctx.oplog.undoRun(projectId, runId).finally(() => this.reverting.delete(runId));
     const view = this.store.markReverted(projectId, runId, result.kept.length);
     const w = this.words();
     const kept = result.kept.length ? w("revertedKept", { labels: result.kept.map((k) => k.label).join(", "), reason: result.kept[0].reason }) : "";

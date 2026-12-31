@@ -6,7 +6,8 @@ import { afterAll } from "vitest";
 import { ARTIFACT_DIR, Storage } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
-import { deskOf, type Caller } from "@tomradex/memory";
+import type { Channels } from "@tomradex/ipc";
+import { PERSON, deskOf, type Caller } from "@tomradex/memory";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-memory-"));
 afterAll(async () => {
@@ -37,6 +38,12 @@ export async function machine(device = "first", opts: { memory?: boolean } = {})
   const on = (id: string) => {
     const artifact = () => path.join(ctx.storage.entry(id)!.dir!, ARTIFACT_DIR);
     const at = (rel: string) => path.join(artifact(), rel);
+    /** Its files follow in storage's own time; here they are waited for. */
+    const out = async <T>(done: Promise<T>): Promise<T> => {
+      const result = await done;
+      await ctx.storage.wrote(id);
+      return result;
+    };
     return {
       ...bag,
       id,
@@ -57,14 +64,23 @@ export async function machine(device = "first", opts: { memory?: boolean } = {})
       refresh: () => ctx.storage.refresh(id),
       told: () => ctx.memory.deliver({ projectId: id }, "turn")[0]!,
       waiting: () => deskOf(ctx).ledger.waiting(id),
-      setRules: (text: string) => deskOf(ctx).editRules(id, text, { by: "human", via: "settings", runId: null, session: null, said: null }),
-      propose: (text: string, caller: Partial<Caller> = {}) => ctx.memory.remember({ kind: "rule", projectId: id, text }, { by: "ai:test", via: "propose_rule", ...caller }),
+      setRules: (text: string) => out(deskOf(ctx).editRules(id, text, PERSON)),
+      /** The person's answer to something that waits. */
+      answer: (waiting: string, yes: boolean) => out(deskOf(ctx).settle(id, waiting, yes)),
+      propose: (text: string, caller: Partial<Caller> = {}) => out(ctx.memory.remember({ kind: "rule", projectId: id, text }, { by: "ai:test", via: "propose_rule", connection: "terminal", ...caller })),
       decide: (title: string, caller: Partial<Caller> = {}, more: Record<string, unknown> = {}) =>
-        ctx.memory.remember({ kind: "decision", projectId: id, input: { title, context: "Why.", decision: "What.", ...more } }, { by: "ai:test", via: "record_decision", ...caller })
+        out(ctx.memory.remember({ kind: "decision", projectId: id, input: { title, context: "Why.", decision: "What.", ...more } }, { by: "ai:test", via: "record_decision", connection: "terminal", ...caller }))
     };
   };
   await settle();
-  return { ...on(bag.project.id), on };
+  /** The app's screens, called as they call. */
+  const screens = async () => {
+    const handlers = new Map<string, (...args: never[]) => unknown>();
+    ctx.provide("ipc", { handle: (name: string, handler: (...args: never[]) => unknown) => void handlers.set(name, handler), send: () => {} } as never);
+    await settle();
+    return async <K extends Extract<keyof Channels, `memory.${string}`>>(name: K, ...args: Parameters<Channels[K]>): Promise<Awaited<ReturnType<Channels[K]>>> => (await handlers.get(name)!(...(args as never[]))) as Awaited<ReturnType<Channels[K]>>;
+  };
+  return { ...on(bag.project.id), on, screens };
 }
 export type Machine = Awaited<ReturnType<typeof machine>>;
 export type Seat = ReturnType<Machine["on"]>;

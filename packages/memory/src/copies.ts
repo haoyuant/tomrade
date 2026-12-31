@@ -1,46 +1,60 @@
+import type { FoundCopies } from "@tomradex/storage";
 import { hashOf } from "./split.js";
 
 /** The files a project's memory is also written to, for people, for other tools and for earlier versions: path to text. */
 export type Copies = ReadonlyMap<string, string>;
 
-/** A copy as somebody left it outside Tomrade; null where the file was taken away. */
+/** A copy as somebody left it outside Tomrade; null where the file was taken away. `was`: what it was made from. */
 export interface OutsideEdit {
   path: string;
   text: string | null;
+  was: string | null;
 }
 
 /** A checkout may change every line's ending; that is nobody's edit. */
-export const copyHash = (text: string): string => hashOf(text.replace(/\r\n/g, "\n"));
+export const textHash = (text: string): string => hashOf(text.replace(/\r\n/g, "\n"));
+/** A text at its place: the same words under another name are not the same copy. */
+export const copyId = (path: string, text: string): string => hashOf(JSON.stringify([path, textHash(text)]));
 
-/** What some machine wrote out and nobody has touched, whichever version of it this is. */
-const written = (text: string, known: ReadonlySet<string>): boolean => known.has(copyHash(text));
+const same = (a: string | undefined, b: string | undefined): boolean => a !== undefined && b !== undefined && textHash(a) === textHash(b);
+const hidden = (place: FoundCopies, path: string): boolean => place.unread.some((at) => path === at || path.startsWith(`${at}/`));
+const pathsOf = (...copies: Iterable<string>[]): string[] => [...new Set(copies.flatMap((paths) => [...paths]))].sort();
 
 /**
- * What was changed outside Tomrade among the files found (`there`). `expected` is what this machine last wrote or took
- * in: a file that is gone counts only where there was one.
+ * What was changed outside Tomrade in the project's folder. The folder's own rows say what its files should be (`own`,
+ * null where it has none): a branch switched to, or a commit pulled, brings both. `placed` is what this machine last
+ * found in order in this very folder, by its `textHash`: only what was there can have been taken away. `now` is what they
+ * say by the entries of today, written out before the rows are.
  */
-export function outsideEdits(there: Copies, expected: Copies, known: ReadonlySet<string>): OutsideEdit[] {
-  const edits: OutsideEdit[] = [];
-  for (const path of [...new Set([...there.keys(), ...expected.keys()])].sort()) {
-    const text = there.get(path);
-    if (text === undefined) edits.push({ path, text: null });
-    else if (!written(text, known)) edits.push({ path, text });
-  }
-  return edits;
+export function editsInFolder(there: FoundCopies, own: Copies | null, now: Copies, placed: ReadonlyMap<string, string>, known: ReadonlySet<string>): OutsideEdit[] {
+  // On a branch without the project nothing was changed, nor taken away.
+  if (there.away) return [];
+  return pathsOf(there.files.keys(), own?.keys() ?? [], now.keys()).flatMap((path): OutsideEdit[] => {
+    if (hidden(there, path)) return [];
+    const [text, should, last] = [there.files.get(path), own?.get(path), placed.get(path)];
+    // What it was changed from is what lay there last, where that is still known.
+    const was = [now.get(path), should].find((one) => one !== undefined && textHash(one) === last) ?? should ?? null;
+    if (text === undefined) return last !== undefined && was !== null ? [{ path, text: null, was }] : [];
+    if (same(text, should) || textHash(text) === last) return [];
+    // Words some machine once wrote are nobody's edit, but where the file lay there in order and now has them again.
+    const undone = was !== null && textHash(was) === last;
+    return known.has(copyId(path, text)) && !undone ? [] : [{ path, text, was }];
+  });
 }
 
 /**
- * What was changed outside Tomrade on either side of a merge. Each side's own files are looked at, never what git makes
- * of the two: that is a text nobody wrote, and where git cannot merge it one side's words are gone from it. A file as the
- * last common commit had it is no news from that side. Both sides' edits are told where both made one.
+ * What was changed outside Tomrade on either side of a merge, each told by its own rows, never by what git makes of the
+ * two: that is a text nobody wrote, and where git cannot merge it one side's words are gone from it. A side from before
+ * there were rows is told by the last common commit.
  */
-export function mergedEdits(base: Copies, ours: Copies, theirs: Copies, known: ReadonlySet<string>): OutsideEdit[] {
+export function editsOfMerge(sides: readonly { place: FoundCopies; own: Copies | null }[], base: FoundCopies, known: ReadonlySet<string>): OutsideEdit[] {
   const edits = new Map<string, OutsideEdit>();
-  for (const side of [ours, theirs]) {
-    for (const edit of outsideEdits(side, base, known)) {
-      const before = base.get(edit.path);
-      if (edit.text !== null && before !== undefined && copyHash(before) === copyHash(edit.text)) continue;
-      edits.set(`${edit.path}\0${edit.text === null ? "" : copyHash(edit.text)}`, edit);
+  for (const { place, own } of sides) {
+    for (const path of pathsOf(place.files.keys(), (own ?? base.files).keys())) {
+      if (hidden(place, path)) continue;
+      const [text, should, before] = [place.files.get(path), (own ?? base.files).get(path), base.files.get(path)];
+      if (text === undefined ? should === undefined : same(text, should) || same(text, before) || known.has(copyId(path, text))) continue;
+      edits.set(JSON.stringify([path, text === undefined ? null : textHash(text)]), { path, text: text ?? null, was: before ?? should ?? null });
     }
   }
   return [...edits.values()];

@@ -2235,6 +2235,9 @@ importers:
       '@tomradex/oplog':
         specifier: workspace:*
         version: link:../oplog
+      '@tomradex/projects':
+        specifier: workspace:*
+        version: link:../projects
       '@tomradex/storage':
         specifier: workspace:*
         version: link:../storage

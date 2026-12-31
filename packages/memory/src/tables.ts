@@ -3,6 +3,8 @@ import { flawOf, inOrder, stored } from "./entry.js";
 import type { Change, CommitResult, Entry, Loaded, MemoryStore, Problem, Scope, Stored } from "./types.js";
 
 export const NAMESPACE = "memory";
+export const ENTRIES = "plugin_memory_entries";
+export const MARKS = "plugin_memory_marks";
 
 const ENTRY_COLUMNS = `
   id          TEXT PRIMARY KEY,
@@ -73,6 +75,9 @@ export function entryOf(row: Record<string, unknown>): Entry | null {
   }
 }
 
+/** The entries among rows as a snapshot or another machine has them, in the order they are told: a file has them by id. */
+export const entriesOf = (rows: readonly Record<string, unknown>[]): Entry[] => inOrder(rows.flatMap((row) => entryOf(row) ?? []));
+
 const toEntry = (r: Row): Entry => ({
   id: r.id, kind: r.kind as Entry["kind"], order: r.ord, title: r.title, body: r.body, status: r.status as Entry["status"],
   areas: JSON.parse(r.areas_json) as string[], confirmed: r.confirmed, meta: JSON.parse(r.meta_json) as Record<string, unknown>, updatedAt: r.updated_at
@@ -87,11 +92,11 @@ export function readEntries(db: ProjectDb): { entries: Stored[]; unreadable: Pro
     try {
       entry = toEntry(row);
     } catch {
-      unreadable.push({ at: row.id, why: "its fields do not read" });
+      unreadable.push({ at: row.id, kind: row.kind, why: "its fields do not read" });
       continue;
     }
     const flaw = flawOf(entry);
-    if (flaw) unreadable.push({ at: row.id, why: flaw });
+    if (flaw) unreadable.push({ at: row.id, kind: row.kind, why: flaw });
     else entries.push(stored(entry));
   }
   return { entries: inOrder(entries), unreadable };

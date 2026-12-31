@@ -79,7 +79,7 @@ it("adds a proposed rule only once the person says yes", async () => {
 it("takes the project from the call when the connection names none", async () => {
   const t = await boot();
   try {
-    const unbound = { by: "ai:mcp" };
+    const unbound = { by: "ai:mcp", connection: "terminal" };
     await expect(t.ctx.tools.execute("propose_rule", { rule: "Test with the cheap model" }, unbound)).rejects.toThrow(/projectId: required here/);
     // Nobody here to ask: the agent asks the user itself and passes their yes.
     await expect(t.ctx.tools.execute("propose_rule", { projectId: t.project.id, rule: "Test with the cheap model" }, unbound)).rejects.toThrow(/userSaid/);
@@ -104,6 +104,10 @@ it("tells an agent that the rules cannot be read, rather than nothing, and lets 
       expect(await t.ctx.tools.execute("get_project_rules", {}, { by: "ai:test", projectId: t.project.id })).toEqual({ rules: RULES_UNREAD });
       fs.rmSync(path.join(t.artifact, "rules.md"));
     }
+    await setRules(t.ctx, t.project.id, "- Small steps");
+    t.ctx.db.for(t.project.id).prepare("INSERT INTO plugin_memory_entries (id, project_id, kind, ord, title, body, status, updated_at) VALUES ('x', ?, 'rule', 9, 'T', '- T', 'paused', 1)").run(t.project.id);
+    expect(await t.ctx.tools.execute("get_project_rules", {}, { by: "ai:test", projectId: t.project.id })).toEqual({ rules: expect.stringMatching(/^- Small steps\n\n\(There are more rules, and Tomrade cannot read them/) });
+    t.ctx.db.for(t.project.id).prepare("DELETE FROM plugin_memory_entries").run();
     t.ctx.memory.witness(() => ({ unattended: true }));
     expect(await t.ctx.tools.execute("propose_rule", { rule: "Never touch billing", userSaid: "yes" }, { by: "ai:test", projectId: t.project.id })).toMatchObject({ added: false, waits: true });
     expect(rulesNow(t.ctx, t.project.id)).toBe("");

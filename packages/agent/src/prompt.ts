@@ -118,11 +118,13 @@ export const rulesSection = (rules: string): string =>
 
 /** What an agent is told where the project's rules cannot be read: having none is not the same as not knowing them. */
 export const RULES_UNREAD = "(This project has rules, and Tomrade cannot read them just now. Tell the user so before you change anything.)";
+const RULES_PARTLY_UNREAD = "(There are more rules, and Tomrade cannot read them just now. Tell the user so before you change anything.)";
 
 /** A project's rules as every outlet passes them on; null when there are none. */
 export function rulesTold(memory: Pick<Memory, "deliver">, projectId: string): string | null {
   const rules = memory.deliver({ projectId }, "turn").find((section) => section.kind === "rule");
-  return rules?.unread ? RULES_UNREAD : rules?.text || null;
+  if (!rules?.unread) return rules?.text || null;
+  return rules.text ? `${rules.text}\n\n${RULES_PARTLY_UNREAD}` : RULES_UNREAD;
 }
 
 export const generalOpener = (ticket: { key: string; title: string; outside?: boolean }, continued: boolean): string =>

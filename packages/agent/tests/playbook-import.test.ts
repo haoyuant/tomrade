@@ -2,8 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import type { Context } from "cordis";
-import { fresh, rulesNow, setRules, settle } from "@tomradex/testkit";
+import { folderStorage, fresh, rulesNow, setRules, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Settings } from "@tomradex/settings";
 import { FakeChatModel, fakeChat } from "@tomradex/llm";
@@ -146,14 +145,8 @@ describe("installPlaybook", () => {
 describe("import_playbook", () => {
   async function boot(storageDir?: string) {
     const playbooksDir = tmp("user-playbooks");
-    const fakeStorage = {
-      name: "fake-storage",
-      apply(ctx: Context) {
-        ctx.provide("storage", { artifactDirFor: () => storageDir ?? null });
-      }
-    };
     const base = await fresh({
-      plugins: [Tools, [Settings, { path: path.join(root, `settings-${n++}.json`) }], fakeChat(new FakeChatModel([{ text: "ok" }])), [Agent, { playbooksDir }], ...(storageDir ? [fakeStorage] : [])]
+      plugins: [Tools, [Settings, { path: path.join(root, `settings-${n++}.json`) }], fakeChat(new FakeChatModel([{ text: "ok" }])), [Agent, { playbooksDir }], ...(storageDir ? [folderStorage(() => storageDir)] : [])]
     });
     await settle();
     return { ...base, agent: base.ctx.agent, playbooksDir };

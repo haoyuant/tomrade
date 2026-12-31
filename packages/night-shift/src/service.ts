@@ -814,8 +814,9 @@ export class NightShifts extends Service {
   private unattended(projectId: string, call: Origin): boolean {
     if (!this.going.has(projectId)) return false;
     if (call.run && this.home.agent.store.personSpokeIn(call.run.projectId, call.run.id)) return false;
-    const working = this.home.codeLink.callerOf(projectId, call, null)?.working ?? [];
-    return !!this.running(projectId)?.tickets.some((ticket) => working.includes(ticket.itemId));
+    const caller = this.home.codeLink.callerOf(projectId, call, null);
+    // Nothing tells who calls: it may be one of the run's own.
+    return !caller || !!this.running(projectId)?.tickets.some((ticket) => caller.working.includes(ticket.itemId));
   }
 
   /** Whether a shift going anywhere wants the computer kept awake. */

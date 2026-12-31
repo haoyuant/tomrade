@@ -45,7 +45,7 @@ async function boot() {
     expect(mentions([...stable, ...volatile].join("\n"))).not.toContain("decisions");
     return { stable: stable.map((part) => memoryOutline(part)), volatile: volatile.map((part) => memoryOutline(part)) };
   };
-  const tool = (name: string, args: Record<string, unknown>, inv: Record<string, unknown> = {}) => tools.execute(name, args, { by: "ai:test", projectId, ...inv } as never);
+  const tool = (name: string, args: Record<string, unknown>, inv: Record<string, unknown> = {}) => tools.execute(name, args, { by: "ai:test", projectId, connection: "terminal", ...inv } as never);
   return { ...f, agent, projectId, artifact, turns, say, tool };
 }
 

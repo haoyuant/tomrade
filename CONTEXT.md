@@ -61,7 +61,9 @@ twice. A **rule** is how to work, a **decision** is a choice made once for all
 tickets. An entry is **agreed to** when the person said so themselves, to
 Tomrade's question or in its settings; an agent's word that they did counts in
 a terminal, and is shown as that. Without it a rule **waits** and is told to no
-agent, and a decision is told as **proposed**.
+agent, and a decision is told as **proposed**. Whoever may write to the
+project's shared folder or remote is trusted with it as they always were with
+`rules.md`: what another machine agreed to holds here too.
 _Avoid_: knowledge base (it is not a store of documents to search).
 
 **Dependency**:

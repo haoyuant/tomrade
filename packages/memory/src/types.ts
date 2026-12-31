@@ -43,6 +43,8 @@ export type Scope = { layer: "project"; projectId: string } | { layer: "personal
 export interface Problem {
   /** The entry's id, or where it is kept. */
   at: string;
+  /** What it says it is, for what that is worth. */
+  kind?: string;
   why: string;
 }
 
@@ -77,3 +79,6 @@ export interface MemoryStore {
   /** Tells of changes others made; its own commits may be told as well. */
   watch(scope: Scope, changed: () => void): () => void;
 }
+
+/** A store that answers at once: what is told before a turn cannot wait. */
+export type ReadyStore = MemoryStore & Required<Pick<MemoryStore, "peek">>;

@@ -114,7 +114,7 @@ describe("a file changed outside Tomrade", () => {
     await m.publish();
     expect(m.read("rules.md")).toBe("- One\n- Two\n- Three\n");
     // Said no to: the file is what the entries are again.
-    await m.desk.settle(m.id, m.waiting()[0]!.id, false);
+    await m.answer(m.waiting()[0]!.id, false);
     expect(m.read("rules.md")).toBe("- One\n- Two\n- Four\n");
     await m.sync();
     expect(m.waiting()).toEqual([]);
@@ -131,7 +131,7 @@ describe("a file changed outside Tomrade", () => {
     m.remove("docs/decisions/0001-state.md");
     await m.refresh();
     expect(outside(m).map(([file]) => file).sort()).toEqual(["docs/decisions/0001-state.md", "docs/decisions/0002-routing.md", "rules.md"]);
-    for (const w of m.waiting()) await m.desk.settle(m.id, w.id, true);
+    for (const w of m.waiting()) await m.answer(w.id, true);
     expect(m.told().text).toBe("- One\n- Another");
     expect(m.desk.now(m.id).entries.find((e) => e.title === "One")!.id).toBe(one!.id);
     expect(m.desk.decisions(m.id).map((e) => e.title)).toEqual(["Routing"]);
@@ -154,7 +154,7 @@ describe("a file changed outside Tomrade", () => {
     m.remove("rules.md");
     await m.refresh();
     expect(outside(m)).toEqual([["rules.md", null]]);
-    await m.desk.settle(m.id, m.waiting()[0]!.id, false);
+    await m.answer(m.waiting()[0]!.id, false);
     expect(m.read("rules.md")).toBe("- One\n");
   });
 });
@@ -186,7 +186,7 @@ describe("two computers", () => {
     for (const m of [a, b]) expect([m.told().text, m.read("rules.md")]).toEqual(["- One, says b\n- Two", "- One, says b\n- Two\n"]);
     const lost = b.waiting();
     expect([a.waiting(), lost.map((w) => [w.why, w.text])]).toEqual([[], [["contested", "- One, says a"]]]);
-    await b.desk.settle(b.id, lost[0]!.id, true);
+    await b.answer(lost[0]!.id, true);
     await meet();
     for (const m of [a, b]) expect(m.told().text).toBe("- One, says a\n- Two");
   });
@@ -194,11 +194,11 @@ describe("two computers", () => {
   it("one took away what the other never touched: it is gone on both, file and all", async () => {
     const { a, b, meet } = await pair(async (m) => { await m.setRules("- One\n- Two"); await m.decide("State", { said: "ok" }); });
     await a.setRules("");
-    a.desk.takeBack(a.id, { session: "none" });
+    await a.desk.takeBack(a.id, { session: "none" });
     const [state] = a.desk.decisions(a.id);
     a.remove("docs/decisions/0001-state.md");
     await a.refresh();
-    await a.desk.settle(a.id, a.waiting()[0]!.id, true);
+    await a.answer(a.waiting()[0]!.id, true);
     expect(a.desk.decisions(a.id)).toEqual([]);
     b.items.create({ title: "Something else", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
     await meet();
@@ -222,7 +222,7 @@ describe("an earlier Tomrade on the other computer", () => {
     expect(outside(b).map(([file]) => file).sort()).toEqual(["docs/decisions/0003-old.md", "rules.md"]);
     expect(b.told().text).toBe(both.trim());
     for (const m of [a, b]) expect([m.read("rules.md"), m.notes()]).toEqual([`${both}- From the old one\n`, ["0001-state.md", "0002-by-hand.md", "0003-new.md", "0003-old.md"]]);
-    for (const w of b.waiting()) await b.desk.settle(b.id, w.id, true);
+    for (const w of b.waiting()) await b.answer(w.id, true);
     await meet();
     expect(b.told().text).toBe(`${both}- From the old one`);
     expect(b.waiting()).toEqual([]);
@@ -240,7 +240,7 @@ describe("an earlier Tomrade on the other computer", () => {
     expect(outside(b)).toEqual([["rules.md", "- Only what the old one says\n"]]);
     // Until somebody has looked at it, the old one's words stay in its file.
     expect(a.read("rules.md")).toBe("- Only what the old one says\n");
-    await b.desk.settle(b.id, b.waiting()[0]!.id, false);
+    await b.answer(b.waiting()[0]!.id, false);
     await meet();
     for (const m of [a, b]) expect(m.read("rules.md")).toBe("- Only what the new one says\n");
     expect(b.waiting()).toEqual([]);
@@ -254,7 +254,7 @@ describe("an earlier Tomrade on the other computer", () => {
     await meet();
     expect(b.told().text).toBe(RULES.trim());
     expect(outside(b)).toEqual([["rules.md", RULES.replace("Never touch billing", "Never touch payments")]]);
-    await b.desk.settle(b.id, b.waiting()[0]!.id, true);
+    await b.answer(b.waiting()[0]!.id, true);
     expect(b.told().text).toBe(RULES.replace("Never touch billing", "Never touch payments").trim());
     expect(b.desk.now(b.id).entries.filter((e) => e.kind === "rule")).toHaveLength(3);
   });

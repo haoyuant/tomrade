@@ -2054,21 +2054,28 @@ export class CodeLink extends Service implements CodeLinkReader {
       return { working: itemId ? [itemId] : [], started: !!itemId, asked: store?.personSpokeIn(call.run.projectId, call.run.id) ?? false, outside: this.readOutside(projectId, call, []) };
     }
     if (endedContext.getStore()) return null;
+    // One that Tomrade started in a terminal calls with its session's own token, and with nothing else.
+    const bound = this.boundSession();
     const planner = this.sessions.planner(projectId, input);
     const announced = planner ? (this.store.session(projectId, planner) ?? null) : null;
     const connected = call.connection ? this.connections.connectedSessions(projectId, call.connection) : [];
     // A claim its hooks could not be matched to is on another row, one without hooks or an idle terminal's: that ticket is this conversation's too.
-    const known = announced ? [announced, ...connected] : connected;
+    const known = [announced, bound, ...connected].filter((s) => s !== null);
     if (!known.length) return null;
     // One conversation may have left several rows behind, and the ticket on another than the one that speaks.
     const rows = known.flatMap((s) => this.connections.conversationOf(s)).filter((s) => s.endedAt === null && s.state !== "ended" && s.state !== "lost");
     return { working: open(rows.flatMap((s) => s.itemIds)), started: [...known, ...rows].some((s) => s.threadId !== null), asked: !!announced, outside: this.readOutside(projectId, call, announced ? [announced] : []) };
   }
 
+  /** The session whose own token a call came in on, over or not. */
+  private boundSession(): SessionView | null {
+    const token = sessionContext.getStore() ?? endedContext.getStore();
+    return token ? this.store.session(token.projectId, token.sessionId) : null;
+  }
+
   /** What the memory is told of a call that would write there: whether an outsider's words are in its conversation, and which one that is. */
   private vouch(projectId: string, call: Origin): Standing {
-    const token = sessionContext.getStore() ?? endedContext.getStore();
-    const session = call.run?.threadId ?? token?.sessionId ?? (call.connection ? this.connections.connectedSessions(projectId, call.connection)[0]?.id : undefined);
+    const session = call.run?.threadId ?? this.boundSession()?.id ?? (call.connection ? this.connections.connectedSessions(projectId, call.connection)[0]?.id : undefined);
     return { outside: this.readOutside(projectId, call, []), ...(session ? { session } : {}) };
   }
 

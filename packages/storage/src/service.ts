@@ -60,7 +60,7 @@ import {
   type Taking
 } from "./state.js";
 import { keptRows } from "./kept.js";
-import { belowArtifact, findCopies, putCopies, type CopySides, type CopyWriter } from "./copies.js";
+import { belowArtifact, findCopies, noCopies, placeOf, putCopies, snapshotFiles, type CopySides, type CopyWriter, type FoundCopies } from "./copies.js";
 import { LocalDigests } from "./digests.js";
 import { agreed, decided, laterTicks, listOf, listedOnly, recordedIn, type Ticks } from "./ticks.js";
 import {
@@ -716,6 +716,17 @@ export class Storage extends Service implements StorageReader {
       const dir = this.entry(projectId)?.dir;
       if (dir && this.copyWriters.size && hasArtifact(dir) && this.reads(projectId, dir)) this.putCopiesIn(projectId, dir, this.copiesToWrite(projectId, dir));
     });
+  }
+
+  /** A plugin's files and rows as the project's folder has them now. */
+  copies(projectId: string, writer: CopyWriter): FoundCopies {
+    const entry = this.entry(projectId);
+    if (!entry?.dir) return noCopies();
+    // Known from a snapshot, on this machine: that there is none now tells nothing of the project.
+    const seen = entry.lastPublishedDigest !== null && entry.lastPublishedDigest !== undefined;
+    if (!fs.existsSync(entry.dir) || this.linkProblem(entry.dir)) return noCopies(writer.under, seen);
+    const found = findCopies(path.join(entry.dir, ARTIFACT_DIR), writer);
+    return found.rows ? found : { ...found, away: seen };
   }
 
   private putCopiesIn(projectId: string, dir: string, copies: ReadonlyMap<string, string | null>): void {
@@ -2236,7 +2247,7 @@ export class Storage extends Service implements StorageReader {
   private async refreshInTurn(projectId: string): Promise<void> {
     await this.takeNews(projectId);
     const dir = this.entry(projectId)?.dir;
-    if (dir && this.copyWriters.size && hasArtifact(dir) && !this.linkProblem(dir) && this.reads(projectId, dir)) this.eachWriter(projectId, (writer) => writer.look(projectId, findCopies(path.join(dir, ARTIFACT_DIR), writer)));
+    if (dir && this.copyWriters.size && hasArtifact(dir) && !this.linkProblem(dir) && this.reads(projectId, dir)) this.eachWriter(projectId, (writer) => writer.look(projectId, this.copies(projectId, writer)));
   }
 
   /** One plugin that fails keeps neither the others nor the project from being read and written. */
@@ -2253,18 +2264,23 @@ export class Storage extends Service implements StorageReader {
   /** What the plugins want changed among their files, asked before the export: they may write rows of it. */
   private copiesToWrite(projectId: string, dir: string): Map<string, string | null> {
     const changes = new Map<string, string | null>();
-    if (!this.linkProblem(dir)) this.eachWriter(projectId, (writer) => writer.write(projectId, findCopies(path.join(dir, ARTIFACT_DIR), writer)).forEach((text, rel) => writer.owns(rel) && changes.set(rel, text)));
+    if (!this.linkProblem(dir)) this.eachWriter(projectId, (writer) => writer.write(projectId, this.copies(projectId, writer)).forEach((text, rel) => writer.owns(rel) && changes.set(rel, text)));
     return changes;
   }
 
-  /** The files of a plugin's rows at a commit. */
-  private async copiesAt(g: GitFolder, commit: string | null, writer: CopyWriter): Promise<Map<string, string>> {
+  /** A plugin's files and rows at a commit. */
+  private async copiesAt(g: GitFolder, commit: string | null, writer: CopyWriter): Promise<FoundCopies> {
+    if (!commit) return noCopies();
     const found = new Map<string, string>();
-    if (!commit) return found;
     const top = belowArtifact("");
     const rels = (await Promise.all(writer.under.map((rel) => g.listAt(commit, belowArtifact(rel))))).flat().filter((rel) => rel.startsWith(top) && writer.owns(rel.slice(top.length)));
-    for (const [rel, text] of await g.showMany(commit, rels.map((rel) => `./${rel}`))) if (text !== null) found.set(rel.slice(2 + top.length), text);
-    return found;
+    const beside = snapshotFiles(writer).map(belowArtifact);
+    for (const [rel, text] of await g.showMany(commit, [...rels, ...beside].map((rel) => `./${rel}`))) if (text !== null) found.set(rel.slice(2 + top.length), text);
+    try {
+      return placeOf(writer, found);
+    } catch {
+      return noCopies(writer.under);
+    }
   }
 
   private async takeNews(projectId: string): Promise<void> {

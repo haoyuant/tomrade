@@ -20,7 +20,7 @@ export const useMemoryWaiting = (projectId: string) => useQuery({ queryKey: keys
 
 export const useSettleMemory = (projectId: string) => {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: ({ id, yes }: { id: string; yes: boolean }) => invoke("memory.settle", projectId, id, yes), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
+  return useMutation({ mutationFn: ({ id, yes, rev }: { id: string; yes: boolean; rev: string }) => invoke("memory.settle", projectId, id, yes, rev), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
 };
 
 /** What agents recorded lately, by the conversation it came from. */

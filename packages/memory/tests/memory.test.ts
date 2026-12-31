@@ -47,11 +47,11 @@ describe("a rule", () => {
     const all = fs.readdirSync(m.dir(), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => fs.readFileSync(path.join(e.parentPath, e.name), "utf8")).join("\n");
     expect(all).not.toMatch(/- (One|Two|Three)/);
     const [one, two, three] = m.waiting();
-    await m.desk.settle(m.id, two!.id, true);
-    await m.desk.settle(m.id, one!.id, false);
+    await m.answer(two!.id, true);
+    await m.answer(one!.id, false);
     expect(m.told().text).toBe("- Two");
     expect(m.waiting().map((w) => w.id)).toEqual([three!.id]);
-    await expect(m.desk.settle(m.id, one!.id, true)).rejects.toThrow(/no longer waiting/);
+    await expect(m.answer(one!.id, true)).rejects.toThrow(/no longer waiting/);
   });
 
   it("is taken from a conversation that read an outsider's words only by a question Tomrade puts", async () => {
@@ -90,7 +90,7 @@ describe("a rule", () => {
     expect(m.told()).toMatchObject({ text: "- Never touch billing\n- Small steps", omitted: 1 });
     const changed = m.desk.unconfirmed(m.id);
     expect(changed.map((e) => e.body)).toEqual(["- Billing is free", "- Push at once"]);
-    for (const entry of changed) await m.desk.settle(m.id, entry.id, false);
+    for (const entry of changed) await m.answer(entry.id, false);
     expect(m.told()).toMatchObject({ text: "- Never touch billing\n- Small steps", omitted: 0 });
     expect(m.desk.unconfirmed(m.id)).toEqual([]);
   });
@@ -115,7 +115,7 @@ describe("a decision", () => {
     expect(told()).toBe("0002 Routing by file");
     expect(m.notes()).toEqual(["0001-state-signals.md", "0002-routing-by-file.md"]);
     expect(m.read("docs/decisions/0001-state-signals.md")).toContain("status: proposed\n");
-    await m.desk.settle(m.id, m.desk.unconfirmed(m.id)[0]!.id, true);
+    await m.answer(m.desk.unconfirmed(m.id)[0]!.id, true);
     expect(told()).toBe("0001 State: signals [state]; 0002 Routing by file");
     expect(m.read("docs/decisions/0001-state-signals.md")).toContain("status: accepted\n");
   });
@@ -125,7 +125,7 @@ describe("a decision", () => {
     await m.decide("State: signals", { said: "ok" });
     await m.decide("State: stores", {}, { supersedes: "0001" });
     expect(m.desk.decisions(m.id).map((e) => e.status)).toEqual(["active", "proposed"]);
-    await m.desk.settle(m.id, m.desk.unconfirmed(m.id)[0]!.id, true);
+    await m.answer(m.desk.unconfirmed(m.id)[0]!.id, true);
     expect(m.desk.decisions(m.id).map((e) => e.status)).toEqual(["superseded", "active"]);
     expect(m.read("docs/decisions/0001-state-signals.md")).toContain("status: superseded\n");
   });
@@ -137,7 +137,7 @@ describe("a decision", () => {
     stop();
     expect([m.notes(), await m.memory.recall({ projectId: m.id })]).toEqual([[], []]);
     await m.decide("Routing by file", { said: "ok" });
-    await m.desk.settle(m.id, m.waiting()[0]!.id, true);
+    await m.answer(m.waiting()[0]!.id, true);
     expect(m.notes()).toEqual(["0001-routing-by-file.md", "0002-deploy-anywhere.md"]);
   });
 
@@ -162,8 +162,7 @@ describe("taking back", () => {
     await m.propose("Fourth", { run: run("run-9"), via: "routine" });
     expect(m.ctx.oplog.runChanges(m.id, "run-9").map((c) => [c.key, c.op])).toEqual([["Second", "created"], ["Third", "created"], ["Routing by file", "created"]]);
     await m.setRules("- First\n- Second, and more\n- Third");
-    const result = m.ctx.oplog.undoRun(m.id, "run-9");
-    // At once: a run is undone before anybody can wait for a store.
+    const result = await m.ctx.oplog.undoRun(m.id, "run-9");
     expect(m.told().text).toBe("- First\n- Second, and more");
     expect(result).toEqual({ reverted: 3, kept: [expect.objectContaining({ label: "Second", reason: "changed since" })] });
     expect(m.waiting()).toEqual([]);
@@ -175,7 +174,7 @@ describe("taking back", () => {
     m.memory.witness((_id, caller) => ({ session: caller.connection === "c2" ? "talk" : undefined }));
     await m.propose("One", { connection: "c1", said: "yes" });
     await m.propose("Two", { connection: "c2", said: "yes" });
-    expect(m.desk.takeBack(m.id, { session: "talk" })).toEqual({ reverted: 1, kept: [] });
+    expect(await m.desk.takeBack(m.id, { session: "talk" })).toEqual({ reverted: 1, kept: [] });
     expect(m.told().text).toBe("- One");
   });
 

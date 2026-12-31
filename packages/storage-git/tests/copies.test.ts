@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterAll, expect, it } from "vitest";
 import type { Context } from "cordis";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
-import { ARTIFACT_DIR, Storage, type ContestedRow, type CopySides, type FoundCopies } from "@tomradex/storage";
+import { ARTIFACT_DIR, Storage, putCopies, type ContestedRow, type CopySides, type FoundCopies } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-copies-"));
@@ -36,6 +36,7 @@ async function machine(device: string) {
       ctx.storage.writesCopies({
         id: "lines",
         under: ["lines.md", "pages"],
+        rows: { namespace: "lines", tables: ["plugin_lines_all"] },
         owns: (rel) => rel === "lines.md" || /^pages\/\w+\.md$/.test(rel),
         look: (_id, there) => void heard.looks.push(there),
         merging: (_id, sides) => void heard.merging.push(sides),
@@ -109,11 +110,13 @@ it("gives each side's files of a merge as they were, and leaves none of them mix
   await a.sync();
   b.put("4", "four", "b", 4, 2);
   await b.publish();
-  expect(b.heard.merging).toEqual([{
-    base: new Map([["lines.md", "one (a)\ntwo (a)\n"]]),
-    ours: new Map([["lines.md", "one (a)\ntwo (a)\nfour (b)\n"]]),
-    theirs: new Map([["lines.md", "one (a)\ntwo (a)\nthree (a)\n"], ["pages/one.md", "by hand\n"]])
-  }]);
+  const [sides] = b.heard.merging;
+  expect(b.heard.merging).toHaveLength(1);
+  expect(Object.entries(sides!).map(([side, place]) => [side, [...place.files], place.rows?.get("plugin_lines_all")?.map((row) => row.body)])).toEqual([
+    ["base", [["lines.md", "one (a)\ntwo (a)\n"]], ["one", "two"]],
+    ["ours", [["lines.md", "one (a)\ntwo (a)\nfour (b)\n"]], ["one", "two", "four"]],
+    ["theirs", [["lines.md", "one (a)\ntwo (a)\nthree (a)\n"], ["pages/one.md", "by hand\n"]], ["one", "two", "three"]]
+  ]);
   expect(b.lines()).toBe("one (a)\ntwo (a)\nthree (a)\nfour (b)\n");
 });
 
@@ -129,4 +132,11 @@ it("says what is there but is no text to go by", async () => {
   const last = a.heard.looks.at(-1)!;
   expect([...last.files.keys()]).toEqual(["lines.md", "pages/heading.md"]);
   expect(last.unread).toEqual(["pages/bytes.md", "pages/conflict.md", ...(process.platform === "win32" ? [] : ["pages/link.md"])]);
+});
+
+it("puts no file where its name leads elsewhere", async () => {
+  const { a } = await two();
+  const names = ["pages/../../out.md", "../out.md", "/out.md", "pages//one.md", "pages\\..\\one.md", ""];
+  const refused = putCopies(a.dir, new Map([...names.map((name) => [name, "x"] as const), ["pages/ok.md", "x"]])).map(({ rel }) => rel);
+  expect([refused, fs.readdirSync(path.join(a.dir, "pages")), fs.existsSync(path.join(a.dir, "..", "out.md"))]).toEqual([names, ["ok.md"], false]);
 });

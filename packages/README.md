@@ -87,7 +87,7 @@ Every package keeps `"private": true`, so `npm publish` from a source folder fai
 
 | Package | Role | ctx | Builds on |
 |---|---|---|---|
-| `memory` | What a project remembers for every agent that works in it: its rules and its decisions. `deliver` tells an agent, `recall` searches, `remember` is the only way to write, and cannot confirm anything: that is the person's, asked by Tomrade or in Project settings. Entries are rows of the project, written out as `rules.md` and `docs/decisions/` for people to read; a file changed by another way is asked about. Where entries are kept is a `MemoryStore`'s business. | `memory` | db, hub, oplog, storage |
+| `memory` | What a project remembers for every agent that works in it: its rules and its decisions. `deliver` tells an agent, `recall` searches, `remember` is the only way to write, and cannot confirm anything: that is the person's, asked by Tomrade or in Project settings. Entries are rows of the project, written out as `rules.md` and `docs/decisions/` for people to read; a file changed by another way is asked about. Entries go through a `MemoryStore`, of which there is one so far, the project's own tables; others cannot be registered yet. | `memory` | db, hub, oplog, projects, storage |
 | `agent` | The agent platform: threads, runs, ledger, workflows, run undo, the registries. | `agent` | fields, hub, llm, memory, oplog, tools, write |
 | `agent-backlog` | The backlog method: playbooks, dossier, `find_similar`, `plan_and_apply`, dedup policy. | — | agent, boards, items, llm, tools |
 | `llm` | Model profiles and roles behind one interface; OpenAI-compatible and Anthropic adapters. | `llm` | desktop-surface, web-search |

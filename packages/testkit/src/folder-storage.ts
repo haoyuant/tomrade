@@ -1,6 +1,6 @@
 import type { Context, Plugin } from "cordis";
 import { PERSON, deskOf } from "@tomradex/memory";
-import { findCopies, putCopies, type CopyWriter } from "@tomradex/storage";
+import { findCopies, noCopies, putCopies, type CopyWriter } from "@tomradex/storage";
 
 /**
  * A stand-in for the storage plugin over one folder: what plugins write out as files is put there at once, and what is
@@ -8,18 +8,25 @@ import { findCopies, putCopies, type CopyWriter } from "@tomradex/storage";
  */
 export function folderStorage(artifactDir: () => string | null): Plugin {
   const writers: CopyWriter[] = [];
+  const copies = (_projectId: string, writer: CopyWriter) => {
+    const dir = artifactDir();
+    return dir ? findCopies(dir, writer) : noCopies();
+  };
   const wrote = async (projectId: string) => {
     const dir = artifactDir();
-    if (dir) for (const writer of writers) putCopies(dir, writer.write(projectId, findCopies(dir, writer)));
+    if (dir) for (const writer of writers) putCopies(dir, writer.write(projectId, copies(projectId, writer)));
   };
   return {
     name: "folder-storage",
-    apply: (ctx: Context) => void ctx.provide("storage", { artifactDirFor: () => artifactDir(), writesCopies: (writer: CopyWriter) => void writers.push(writer), wrote })
+    apply: (ctx: Context) => void ctx.provide("storage", { artifactDirFor: () => artifactDir(), writesCopies: (writer: CopyWriter) => void writers.push(writer), copies, wrote })
   } as Plugin;
 }
 
-/** Saves a project's rules as the person does in its settings. */
-export const setRules = (ctx: Context, projectId: string, text: string): Promise<void> => deskOf(ctx).editRules(projectId, text, PERSON);
+/** Saves a project's rules as the person does in its settings; its files are there when this settles. */
+export async function setRules(ctx: Context, projectId: string, text: string): Promise<void> {
+  await deskOf(ctx).editRules(projectId, text, PERSON);
+  await ctx.get("storage")?.wrote?.(projectId);
+}
 
 /** The rules agents are told now. */
 export const rulesNow = (ctx: Context, projectId: string): string => ctx.memory.deliver({ projectId }, "turn").find((section) => section.kind === "rule")!.text;

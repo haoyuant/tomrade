@@ -17,7 +17,8 @@ export const titleOf = (body: string): string => {
 };
 
 const said = (piece: Piece): Pick<Entry, "title" | "body"> => ({ title: titleOf(piece.body), body: piece.body });
-const leadOf = (entry: Entry): string => (typeof entry.meta.lead === "string" ? entry.meta.lead : "\n");
+/** The first of a text has nothing before it, and may not stay the first. */
+const leadOf = (entry: Entry): string => (typeof entry.meta.lead === "string" && /[\r\n]/.test(entry.meta.lead) ? entry.meta.lead : "\n");
 
 function ruleOf(id: string, piece: Piece, order: number, now: number): Entry {
   const entry: Entry = { id, kind: "rule", order, ...said(piece), status: "active", areas: [], confirmed: null, meta: { lead: piece.lead }, updatedAt: now };
@@ -62,6 +63,34 @@ export function rulesEdited(there: readonly Stored[], text: string, newId: () =>
     changes.push({ op: "put", entry: { ...changed, confirmed: contentHash(changed) }, expected: rev });
   });
   return changes;
+}
+
+/**
+ * The rules that hold (`now`), with what `text` changed of `was` done to them: a rule added, changed or taken away since
+ * by somebody else stays as they left it.
+ */
+export function rulesMerged(was: string, text: string, now: string): string {
+  const [old, next, held] = [was, text, now].map((said) => splitWhole(tidy(said)));
+  if (tidy(was) === tidy(now)) return tidy(text);
+  const out = held!.map((piece) => ({ ...piece }));
+  const from = pair(old!.map((piece) => piece.body), next!.map((piece) => piece.body));
+  const at = (body: string) => out.findIndex((piece) => piece.body === body);
+  old!.forEach((piece, i) => {
+    const there = from.includes(i) ? -1 : at(piece.body);
+    if (there >= 0) out.splice(there, 1);
+  });
+  let after = -1;
+  next!.forEach((piece, j) => {
+    const before = from[j] === null ? null : old![from[j]!]!.body;
+    const there = before === null ? -1 : at(before);
+    const same = there >= 0 ? -1 : at(piece.body);
+    if (there >= 0) {
+      out[there]!.body = piece.body;
+      after = there;
+    } else if (same >= 0) after = same;
+    else if (before !== piece.body) out.splice(++after, 0, { lead: piece.lead || "\n", body: piece.body });
+  });
+  return tidy(join(out.map((piece, i) => ({ body: piece.body, lead: i ? piece.lead || "\n" : "" }))));
 }
 
 const LIKE = 0.5;

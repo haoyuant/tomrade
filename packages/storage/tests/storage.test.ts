@@ -1117,7 +1117,7 @@ describe("ctx.storage", () => {
       await a.storage.publish(a.id);
       const copy = tmp("copy");
       fs.cpSync(path.join(a.dir, ARTIFACT_DIR), path.join(copy, ARTIFACT_DIR), { recursive: true });
-      expect(a.ctx.oplog.undoRun(a.id, runId).reverted).toBe(2);
+      expect((await a.ctx.oplog.undoRun(a.id, runId)).reverted).toBe(2);
       a.add("New 1");
       a.add("New 2");
       await a.storage.publish(a.id);

@@ -927,8 +927,10 @@ export function registerTools(ctx: Context, host: ToolHost): void {
       execute: async ({ area, projectId: given }, inv) => {
         const projectId = requireProjectId("list_decisions", given, inv);
         const decisions = (await ctx.memory.recall({ projectId }, { kind: "decision" })).map(decisionOf);
+        const unread = ctx.memory.deliver({ projectId }, "ticket").some((section) => section.kind === "decision" && section.unread);
         return {
           decisions,
+          ...(unread ? { note: "Some of this project's decisions cannot be read just now, so these may not be all. Tell the user so before you settle anything." } : {}),
           ...(area ? { area, covered: covered(decisions, area) } : {})
         };
       }

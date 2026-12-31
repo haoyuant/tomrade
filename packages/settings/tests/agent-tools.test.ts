@@ -101,7 +101,7 @@ describe("settings as agent tools", () => {
     ]);
 
     // run-2 moved the theme on after run-1, so run-1's theme stays where it is now.
-    const result = ctx.oplog.undoRun(project.id, "run-1");
+    const result = await ctx.oplog.undoRun(project.id, "run-1");
     expect(result.reverted).toBe(2);
     expect(result.kept).toEqual([expect.objectContaining({ entity: "setting", label: "Appearance", reason: expect.stringMatching(/changed again since/) })]);
     expect(ctx.settings.get()).toMatchObject({ theme: "light", language: "system", pet: { enabled: true } });

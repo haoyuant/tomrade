@@ -22,7 +22,8 @@ export interface Written {
   at: number;
   label: string;
   origin: Origin;
-  changes: { before: Entry | null; after: Entry | null }[];
+  /** `agreed`: what the person had agreed to before, where that was other words than `before` has. */
+  changes: { before: Entry | null; after: Entry | null; agreed?: Entry }[];
   undoneAt: number | null;
 }
 
@@ -38,6 +39,8 @@ export interface Waiting {
   about: string;
   /** What it says; null for a file taken away. */
   text: string | null;
+  /** For a file, what it was changed from: only the difference is taken over. */
+  was: string | null;
   /** What is to be written once the person agrees, less what is only known then. */
   entry: Entry | null;
   /** The decision number it replaces. */
@@ -57,6 +60,7 @@ CREATE TABLE IF NOT EXISTS waiting (
   about       TEXT NOT NULL,
   side        TEXT,
   text        TEXT,
+  was         TEXT,
   entry_json  TEXT,
   supersedes  TEXT,
   origin_json TEXT,
@@ -67,8 +71,10 @@ CREATE TABLE IF NOT EXISTS waiting (
 CREATE INDEX IF NOT EXISTS waiting_project ON waiting (project_id, at);
 CREATE TABLE IF NOT EXISTS placed (
   project_id TEXT NOT NULL,
+  dir        TEXT NOT NULL,
   path       TEXT NOT NULL,
-  PRIMARY KEY (project_id, path)
+  hash       TEXT NOT NULL,
+  PRIMARY KEY (project_id, dir, path)
 );
 CREATE TABLE IF NOT EXISTS agreed (
   project_id TEXT NOT NULL,
@@ -91,11 +97,11 @@ CREATE INDEX IF NOT EXISTS written_project ON written (project_id, seq);
 `;
 const VERSION = 1;
 
-interface WaitingRow { id: string; project_id: string; why: WaitReason; about: string; text: string | null; entry_json: string | null; supersedes: string | null; origin_json: string | null; at: number }
+interface WaitingRow { id: string; project_id: string; why: WaitReason; about: string; text: string | null; was: string | null; entry_json: string | null; supersedes: string | null; origin_json: string | null; at: number }
 interface WrittenRow { seq: number; project_id: string; at: number; label: string; origin_json: string; changes_json: string; undone_at: number | null }
 
 const toWaiting = (r: WaitingRow): Waiting => ({
-  id: r.id, projectId: r.project_id, why: r.why, about: r.about, text: r.text, entry: r.entry_json ? (JSON.parse(r.entry_json) as Entry) : null,
+  id: r.id, projectId: r.project_id, why: r.why, about: r.about, text: r.text, was: r.was, entry: r.entry_json ? (JSON.parse(r.entry_json) as Entry) : null,
   supersedes: r.supersedes, origin: r.origin_json ? (JSON.parse(r.origin_json) as Origin) : null, at: r.at
 });
 const toWritten = (r: WrittenRow): Written => ({
@@ -143,9 +149,9 @@ export class Ledger {
 
   /** The same thing waiting already, by its id, goes on waiting as it is, only that it lies in the folder by now. False when nothing changed. */
   wait(item: Waiting, side: Side | null = null): boolean {
-    return this.db.prepare(`INSERT INTO waiting (id, project_id, why, about, side, text, entry_json, supersedes, origin_json, run_id, session, at)
-      VALUES (@id, @projectId, @why, @about, @side, @text, @entry, @supersedes, @origin, @runId, @session, @at) ON CONFLICT(id) DO UPDATE SET side = excluded.side WHERE waiting.side = 'merge' AND excluded.side = 'file'`)
-      .run({ id: item.id, projectId: item.projectId, why: item.why, about: item.about, side, text: item.text, entry: item.entry && JSON.stringify(item.entry), supersedes: item.supersedes, origin: item.origin && JSON.stringify(item.origin), runId: item.origin?.runId ?? null, session: item.origin?.session ?? null, at: item.at }).changes > 0;
+    return this.db.prepare(`INSERT INTO waiting (id, project_id, why, about, side, text, was, entry_json, supersedes, origin_json, run_id, session, at)
+      VALUES (@id, @projectId, @why, @about, @side, @text, @was, @entry, @supersedes, @origin, @runId, @session, @at) ON CONFLICT(id) DO UPDATE SET side = excluded.side WHERE waiting.side = 'merge' AND excluded.side = 'file'`)
+      .run({ id: item.id, projectId: item.projectId, why: item.why, about: item.about, side, text: item.text, was: item.was, entry: item.entry && JSON.stringify(item.entry), supersedes: item.supersedes, origin: item.origin && JSON.stringify(item.origin), runId: item.origin?.runId ?? null, session: item.origin?.session ?? null, at: item.at }).changes > 0;
   }
 
   settle(projectId: string, id: string): boolean {
@@ -162,14 +168,29 @@ export class Ledger {
     return this.db.prepare(`DELETE FROM waiting WHERE project_id = ? AND ${column} = ?`).run(projectId, value).changes;
   }
 
-  // ── the files of a project as last found to be Tomrade's ───────────────────
-
-  placed(projectId: string): Set<string> {
-    return new Set(this.db.prepare("SELECT path FROM placed WHERE project_id = ?").pluck().all(projectId) as string[]);
+  /** How many wait that came by one conversation, or, for null, by none that is known. */
+  waitingOf(projectId: string, session: string | null): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM waiting WHERE project_id = ? AND why IN ('ask', 'held') AND session IS ?").get(projectId, session) as { n: number }).n;
   }
 
-  place(projectId: string, rel: string, there: boolean): void {
-    this.db.prepare(there ? "INSERT OR IGNORE INTO placed (project_id, path) VALUES (?, ?)" : "DELETE FROM placed WHERE project_id = ? AND path = ?").run(projectId, rel);
+  /** The project is no longer on this computer. */
+  forget(projectId: string): void {
+    this.transaction(() => {
+      for (const table of ["waiting", "placed", "agreed", "written"]) this.db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
+    });
+  }
+
+  // ── the files of a project as last found to be Tomrade's ───────────────────
+
+  /** Path to the hash of its text, in that very folder. */
+  placed(projectId: string, dir: string): Map<string, string> {
+    return new Map((this.db.prepare("SELECT path, hash FROM placed WHERE project_id = ? AND dir = ?").all(projectId, dir) as { path: string; hash: string }[]).map((r) => [r.path, r.hash]));
+  }
+
+  /** `hash` null: it is no longer there. */
+  place(projectId: string, dir: string, rel: string, hash: string | null): void {
+    if (hash === null) this.db.prepare("DELETE FROM placed WHERE project_id = ? AND dir = ? AND path = ?").run(projectId, dir, rel);
+    else this.db.prepare("INSERT INTO placed (project_id, dir, path, hash) VALUES (?, ?, ?, ?) ON CONFLICT(project_id, dir, path) DO UPDATE SET hash = excluded.hash WHERE hash <> excluded.hash").run(projectId, dir, rel, hash);
   }
 
   // ── what the person last agreed to ─────────────────────────────────────────

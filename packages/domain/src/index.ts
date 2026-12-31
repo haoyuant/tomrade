@@ -9,5 +9,6 @@ export * from "./query.js";
 export * from "./words.js";
 export * from "./language.js";
 export * from "./repo-path.js";
+export { hasMarkers } from "./conflict.js";
 export { hasSecret, redactSecrets } from "./secrets.js";
 export { slugify } from "./slug.js";

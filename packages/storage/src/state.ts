@@ -368,6 +368,10 @@ export function projectRow(db: Queryable, projectId: string): Record<string, unk
   return project;
 }
 
+/** Where a plugin's table is in a snapshot, below `.tomrade`, with `/`. */
+export const pluginFile = (namespace: string, table: string): string => `${PLUGINS_DIR}/${namespace}/${table}.jsonl`;
+/** The rows of one file of a snapshot; throws where it is cut short or git left both sides in it. */
+export const rowsOf = (body: string): Record<string, unknown>[] => body.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as Record<string, unknown>);
 const jsonl = (rows: Record<string, unknown>[]): string => rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : "");
 
 /** The state files alone — what the digest covers and what the snapshot pointer describes. */
@@ -662,8 +666,6 @@ export class ConflictMarkersError extends Error {
 }
 
 const MARKERS = /^(<{7}|={7}|>{7})( |$)/m;
-/** Both ends of a conflict git left: a line of `=` alone also underlines a heading. */
-export const hasMarkers = (text: string): boolean => /^<{7}( |\r?$)/m.test(text) && /^>{7}( |\r?$)/m.test(text);
 
 /** Relative paths under `.tomrade/` → contents; what both a folder and a git commit reduce to. */
 export type ArtifactFiles = Map<string, string>;

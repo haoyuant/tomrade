@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inOrder, isConfirmed, rulesEdited, rulesFile, rulesText, stored, takeRules, type Change, type Stored } from "@tomradex/memory";
+import { inOrder, isConfirmed, rulesEdited, rulesFile, rulesMerged, rulesText, stored, takeRules, type Change, type Stored } from "@tomradex/memory";
 
 const TEXT = "How we work here.\n\n- Write tickets in Chinese\n- Never touch billing\n  unless asked\n* Keep a ticket to one outcome";
 const taken = (text: string) => takeRules("p", text, 1).map(stored);
@@ -71,5 +71,23 @@ describe("rules saved as one text", () => {
       expect(rulesText(there)).toBe(text);
       expect(new Set(there.map((e) => e.id)).size).toBe(there.length);
     }
+  });
+});
+
+describe("a changed text taken over", () => {
+  it("is just the difference it makes, wherever the rules went meanwhile", () => {
+    const [was, now] = ["- One\n- Two\n- Three", "- Zero\n- One\n- Two\n- Three, better"];
+    // As it is where nobody changed them since.
+    expect(rulesMerged(was, "- One\n\n- Two", was)).toBe("- One\n\n- Two");
+    expect(rulesMerged(was, "- One\n- Between\n- Two\n- Three", now)).toBe("- Zero\n- One\n- Between\n- Two\n- Three, better");
+    expect(rulesMerged(was, "- One\n- Two, and more\n- Three", now)).toBe("- Zero\n- One\n- Two, and more\n- Three, better");
+    expect(rulesMerged(was, "- One\n- Three", now)).toBe("- Zero\n- One\n- Three, better");
+    expect(rulesMerged(was, "", now)).toBe("- Zero\n- Three, better");
+    // Both have it already, and nothing is told twice.
+    expect(rulesMerged("", "- One\n- Two\n- New", "- One\n- Two\n- Later")).toBe("- One\n- Two\n- New\n- Later");
+  });
+
+  it("begins with no blank line where the first rule went", () => {
+    expect(rulesMerged("- One\n\n- Two", "- Two", "- One\n\n- Two\n- Three")).toBe("- Two\n- Three");
   });
 });

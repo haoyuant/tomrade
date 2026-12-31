@@ -130,6 +130,9 @@ describe("the static analyzer", () => {
     fs.writeFileSync(path.join(dir, "dist/face.html"), `<script src="https://cdn.example.com/x.js"></script><script>eval("1")</script>`);
     const result = analyzePackage(dir, parseManifest(JSON.parse(fs.readFileSync(path.join(dir, MANIFEST_FILE), "utf8"))));
     expect(result.observed.coreTableWrites).toEqual(["items"]);
+    // What agents are told is no plugin's to write past the memory.
+    const memory = fixture("memory-sql", `export default { async apply(ctx) { await ctx.db.run(p, "INSERT INTO plugin_memory_entries (id) VALUES ('x')"); } };`, { inject: ["db"] });
+    expect(analyzePackage(memory, parseManifest(JSON.parse(fs.readFileSync(path.join(memory, MANIFEST_FILE), "utf8")))).observed.coreTableWrites).toEqual(["plugin_memory_entries"]);
     expect(result.findings.map((f) => f.rule).sort()).toEqual(["core-table-write", "eval", "remote-script", "undeclared-network"]);
   });
 });

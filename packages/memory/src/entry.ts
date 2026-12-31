@@ -1,4 +1,5 @@
 import { hashOf } from "./split.js";
+import { isNote } from "./decisions.js";
 import { STATUSES, type Entry, type Kind, type Stored } from "./types.js";
 
 const KINDS_KNOWN: readonly Kind[] = ["rule", "decision", "fact", "lesson"];
@@ -35,6 +36,10 @@ export function flawOf(value: unknown): string | null {
   if (!Array.isArray(e.areas) || e.areas.some((area) => typeof area !== "string")) return "areas are not words";
   if (e.confirmed !== null && typeof e.confirmed !== "string") return "a confirmation that is none";
   if (!e.meta || typeof e.meta !== "object" || Array.isArray(e.meta)) return "no fields";
+  // A decision's name becomes a file's: one out of a row is anybody's to write.
+  if (e.kind === "decision" && !(typeof e.meta.file === "string" && isNote(e.meta.file) && /^\d{4}$/.test(String(e.meta.number)) && e.meta.file.startsWith(`${String(e.meta.number)}-`))) return "no name for its file";
+  // Told between two rules, so it may say nothing.
+  if (typeof e.meta.lead === "string" && e.meta.lead.trim()) return "words outside its text";
   if (typeof e.updatedAt !== "number" || !Number.isFinite(e.updatedAt)) return "no time";
   return null;
 }

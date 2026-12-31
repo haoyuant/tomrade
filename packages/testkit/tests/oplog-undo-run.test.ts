@@ -66,7 +66,7 @@ describe("run-scoped oplog", () => {
     // The human edits B after the run — that write must survive the revert.
     items.update(project.id, b, { title: "kept by human" }, "human");
 
-    const result = oplog.undoRun(project.id, "r");
+    const result = await oplog.undoRun(project.id, "r");
     expect(result.kept).toEqual([expect.objectContaining({ entityId: b, reason: "edited after this run" })]);
     expect(result.reverted).toBe(3);
     expect(items.get(project.id, a)).toBeNull();
@@ -84,7 +84,7 @@ describe("run-scoped oplog", () => {
       id = items.create({ projectId: project.id, boardId: board.id, title: "gone", by: "ai:agent" }).id;
     });
     items.delete(project.id, id, "human");
-    const result = oplog.undoRun(project.id, "r2");
+    const result = await oplog.undoRun(project.id, "r2");
     expect(result.reverted).toBe(1);
     expect(result.kept).toEqual([]);
   });
@@ -96,7 +96,7 @@ describe("run-scoped oplog", () => {
       id = items.create({ projectId: project.id, boardId: board.id, title: "purged", by: "ai:agent" }).id;
     });
     items.purge(project.id, id, "human");
-    expect(oplog.undoRun(project.id, "r3")).toEqual({ reverted: 0, kept: [] });
+    expect(await oplog.undoRun(project.id, "r3")).toEqual({ reverted: 0, kept: [] });
   });
 
   it("undo is per project: a write in one project never reaches the other's ⌘Z", async () => {

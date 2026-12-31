@@ -1,0 +1,241 @@
+/** What a file says is judged by the place it lies in: another folder, another branch or another machine's commit has its own rows. */
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { entriesOf } from "@tomradex/memory";
+import { settle, spawnBudget } from "@tomradex/testkit";
+import { git, machine, pair, tmp, type Seat } from "./world.js";
+
+vi.setConfig({ testTimeout: spawnBudget(30_000) });
+
+const OLD = { memory: false } as const;
+const waits = (m: Seat) => m.waiting().map((w) => [w.why, w.about, w.text]);
+/** As a machine is that has only just got the version with entries. */
+const anew = (m: Seat) => { for (const table of ["marks", "entries", "copies"]) m.ctx.db.for(m.id).prepare(`DELETE FROM plugin_memory_${table}`).run(); };
+const wait = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+function repository(): string {
+  const dir = tmp("code");
+  git(["init", "-b", "main", "."], dir);
+  git(["config", "user.email", "dev@localhost"], dir);
+  git(["config", "user.name", "Dev"], dir);
+  fs.writeFileSync(path.join(dir, "a.txt"), "a\n");
+  git(["add", "-A"], dir);
+  git(["commit", "-qm", "zero"], dir);
+  return dir;
+}
+const commit = (dir: string, message: string) => {
+  git(["add", "-A"], dir);
+  git(["commit", "-qm", message], dir);
+};
+
+it("the rows of a place come in any order, and its files are the same", () => {
+  const rows = [["b", 1, "- One"], ["a", 2, "- Two"]].map(([id, ord, body]) => ({ id, kind: "rule", ord, title: body, body, status: "active", areas_json: "[]", confirmed: null, meta_json: "{}", updated_at: 1 }));
+  expect(entriesOf([rows[1]!, rows[0]!]).map((e) => e.body)).toEqual(["- One", "- Two"]);
+});
+
+describe("another folder or branch", () => {
+  it("that has no files yet gets them, and nobody took them away", async () => {
+    const m = await machine();
+    await m.setRules("- One");
+    await m.decide("State", { said: "ok" });
+    await m.sync();
+    await m.storage.setFolder(m.id, repository());
+    await m.sync();
+    expect([m.waiting(), m.read("rules.md"), m.notes()]).toEqual([[], "- One\n", ["0001-state.md"]]);
+  });
+
+  it("from before the project was there gets them too", async () => {
+    const m = await machine();
+    const code = repository();
+    await m.storage.setFolder(m.id, code);
+    await m.setRules("- One");
+    await m.publish();
+    await m.refresh();
+    git(["branch", "old"], code);
+    commit(code, "one");
+    git(["checkout", "-q", "old"], code);
+    expect(fs.existsSync(path.join(code, ".tomrade"))).toBe(false);
+    await m.refresh();
+    m.items.create({ title: "Something", projectId: m.id, boardId: m.ctx.boards.defaultFor(m.id).id, by: "human" });
+    await m.publish();
+    expect([m.waiting(), m.told().text, m.read("rules.md")]).toEqual([[], "- One", "- One\n"]);
+  });
+
+  it("without the project tells nothing of rules that were never taken in", async () => {
+    const old = await machine("first", OLD);
+    const code = repository();
+    git(["branch", "old"], code);
+    await old.storage.setFolder(old.id, code);
+    old.write("rules.md", "- One\n- Two\n");
+    await old.publish();
+    commit(code, "one");
+    const now = await machine("second");
+    await now.storage.attach(code);
+    await settle();
+    const m = now.on(old.id);
+    anew(m);
+    git(["stash", "-uq"], code);
+    git(["checkout", "-q", "old"], code);
+    m.items.create({ title: "Something", projectId: m.id, boardId: m.ctx.boards.defaultFor(m.id).id, by: "human" });
+    await m.publish();
+    git(["checkout", "-q", "-f", "main"], code);
+    git(["clean", "-fdq"], code);
+    git(["checkout", "-q", "main", "--", "."], code);
+    await m.refresh();
+    expect([m.told().text, m.waiting()]).toEqual(["- One\n- Two", []]);
+  });
+});
+
+describe("a file in the folder", () => {
+  it("that somebody put back to what it said long ago is a change like any other", async () => {
+    const m = await machine();
+    await m.setRules("- One");
+    await m.sync();
+    await m.setRules("- One\n- Two");
+    await m.sync();
+    await m.sync();
+    m.write("rules.md", "- One\n");
+    await m.refresh();
+    expect(waits(m)).toEqual([["outside", "rules.md", "- One\n"]]);
+    await m.answer(m.waiting()[0]!.id, true);
+    expect(m.told().text).toBe("- One");
+  });
+
+  it("is taken over by what was changed in it, whatever was agreed on since", async () => {
+    const m = await machine();
+    await m.setRules("- One\n- Two\n- Three");
+    await m.sync();
+    m.write("rules.md", "- One\n- Two, better\n- By hand\n");
+    await m.refresh();
+    await m.propose("Added later", { said: "yes" });
+    await m.answer(m.waiting()[0]!.id, true);
+    expect(m.told().text.split("\n").sort()).toEqual(["- Added later", "- By hand", "- One", "- Two, better"]);
+    expect(m.read("rules.md")).toBe(`${m.told().text}\n`);
+  });
+
+  it("keeps what became of a decision while its note waited", async () => {
+    const m = await machine();
+    await m.decide("State", { said: "ok" });
+    await m.sync();
+    m.write("docs/decisions/0001-state.md", `${m.read("docs/decisions/0001-state.md")!}\nMore.\n`);
+    await m.refresh();
+    await m.decide("Stores", { said: "ok" }, { supersedes: "0001" });
+    await m.answer(m.waiting()[0]!.id, true);
+    const [state] = m.desk.decisions(m.id);
+    expect([state!.status, state!.body.endsWith("More.\n"), /^status: (.*)$/m.exec(state!.body)![1]]).toEqual(["superseded", true, "superseded"]);
+  });
+
+  it("under another name is the same decision only once the person says so", async () => {
+    const m = await machine();
+    await m.decide("State", { said: "ok" });
+    await m.sync();
+    const text = m.read("docs/decisions/0001-state.md")!;
+    m.remove("docs/decisions/0001-state.md");
+    m.write("docs/decisions/0001-state-management.md", text);
+    await m.refresh();
+    expect(m.waiting().map((w) => [w.about, w.text === null]).sort()).toEqual([["docs/decisions/0001-state-management.md", false], ["docs/decisions/0001-state.md", true]]);
+    for (const w of m.waiting()) await m.answer(w.id, true);
+    await m.sync();
+    expect([m.desk.decisions(m.id).map((e) => e.title), m.notes(), m.waiting()]).toEqual([["State"], ["0001-state-management.md"], []]);
+  });
+
+  it("with both sides of a conflict in it is no text to take over", async () => {
+    const m = await machine();
+    await m.setRules("- One");
+    await m.sync();
+    const torn = "<<<<<<< HEAD\n- A\n=======\n- B\n>>>>>>> theirs\n";
+    m.write("rules.md", torn);
+    await m.sync();
+    expect([m.waiting(), m.told().text, m.read("rules.md")]).toEqual([[], "- One", torn]);
+    await expect(m.setRules(torn)).rejects.toThrow(/conflict/);
+  });
+
+  it("that held a key before may go on holding it, and no other", async () => {
+    const [held, other] = ["a1B2c3D4", "z9Y8x7W6"].map((part) => `sk-ant-${part!.repeat(5)}`);
+    const { b: m } = await pair((a) => a.write("docs/decisions/0001-keys.md", `---\ntitle: Keys\n---\n\n${held}\n`), { first: OLD });
+    await m.sync();
+    m.write("docs/decisions/0001-keys.md", `---\ntitle: Keys\n---\n\n${held}\nMore.\n`);
+    await m.refresh();
+    await m.answer(m.waiting()[0]!.id, true);
+    expect(m.desk.decisions(m.id)[0]!.body).toContain("More.");
+    await m.sync();
+    m.write("docs/decisions/0001-keys.md", `---\ntitle: Keys\n---\n\n${held}\n${other}\n`);
+    await m.refresh();
+    await expect(m.answer(m.waiting()[0]!.id, true)).rejects.toThrow(/key or a token/);
+  });
+});
+
+describe("two computers", () => {
+  it("that each wrote their first rule have two, not one glued to the other", async () => {
+    const { a, b, meet } = await pair();
+    await a.setRules("- Use tabs");
+    await b.setRules("- Never push");
+    await meet();
+    for (const m of [a, b]) expect([m.told().text.split("\n").sort(), m.read("rules.md"), m.waiting()]).toEqual([["- Never push", "- Use tabs"], `${m.told().text}\n`, []]);
+  });
+
+  it("that gave two decisions one name keep both, each in a file of its own", async () => {
+    const { a, b, meet } = await pair();
+    await a.decide("State", { said: "ok" }, { decision: "Signals." });
+    await b.decide("State", { said: "ok" }, { decision: "Stores." });
+    await meet();
+    for (const m of [a, b]) {
+      expect(m.waiting()).toEqual([]);
+      expect(m.notes()).toHaveLength(2);
+      expect(m.notes().map((name) => /Signals|Stores/.exec(m.read(`docs/decisions/${name}`)!)![0]).sort()).toEqual(["Signals", "Stores"]);
+    }
+    expect(a.notes()).toEqual(b.notes());
+    const name = a.notes().find((note) => a.read(`docs/decisions/${note}`)!.includes("Stores"))!;
+    a.write(`docs/decisions/${name}`, `${a.read(`docs/decisions/${name}`)!}More.\n`);
+    await a.refresh();
+    await a.answer(a.waiting()[0]!.id, true);
+    expect(a.desk.decisions(a.id).filter((e) => e.body.endsWith("More.\n")).map((e) => /Signals|Stores/.exec(e.body)![0])).toEqual(["Stores"]);
+  });
+
+  it("one of which took a rule away while the other changed it: the file goes with what holds", async () => {
+    const { a, b, meet, remote } = await pair((m) => m.setRules("- One"));
+    await a.setRules("");
+    await wait();
+    await b.setRules("- One, better");
+    await meet();
+    await meet();
+    for (const m of [a, b]) expect(m.read("rules.md")).toBe(m.told().text ? `${m.told().text}\n` : null);
+    expect(a.told().text).toBe(b.told().text);
+    expect(git(["ls-tree", "-r", "--name-only", "main", ".tomrade"], remote).includes("rules.md")).toBe(a.told().text !== "");
+    expect([...a.waiting(), ...b.waiting()].filter((w) => w.why === "outside")).toEqual([]);
+  });
+
+  it("that got entries before they heard of each other bring back nothing one of them had done away with", async () => {
+    const { a: old, b, remote } = await pair((m) => m.write("rules.md", "- One\n- Push at once\n"), { first: OLD });
+    const third = await machine("third");
+    await third.storage.attachRemote("git", { remote, branch: "main" });
+    await settle();
+    const c = third.on(old.id);
+    c.write("rules.md", "- One\n- Never touch billing\n");
+    anew(c);
+    await b.publish();
+    await c.publish();
+    for (const m of [b, c, b, c]) await m.sync();
+    for (const m of [b, c]) expect([m.told().text, m.read("rules.md")]).toEqual(["- One\n- Never touch billing", "- One\n- Never touch billing\n"]);
+  });
+
+  it("one of which has an earlier version are asked about its change once, and come to rest", async () => {
+    const { a, b, remote } = await pair((m) => m.setRules("- One"));
+    const third = await machine("third", OLD);
+    await third.storage.attachRemote("git", { remote, branch: "main" });
+    await settle();
+    const c = third.on(a.id);
+    c.write("rules.md", "- One\n- The old one's\n");
+    await c.publish();
+    for (const m of [c, a, b, a, b]) await m.sync();
+    expect([waits(a), waits(b)]).toEqual([[["outside", "rules.md", "- One\n- The old one's\n"]], [["outside", "rules.md", "- One\n- The old one's\n"]]]);
+    await a.answer(a.waiting()[0]!.id, true);
+    for (const m of [a, b, a, c, b]) await m.sync();
+    expect([a.waiting(), b.waiting(), b.told().text]).toEqual([[], [], "- One\n- The old one's"]);
+    const commits = () => git(["rev-list", "--count", "main"], remote);
+    const before = commits();
+    for (let i = 0; i < 2; i++) for (const m of [a, b, c]) await m.sync();
+    expect(commits()).toBe(before);
+  });
+});

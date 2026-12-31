@@ -9,11 +9,15 @@ import { errorSpec, useToast } from "~/lib/toast";
 /** The two ways on differ by why it waits; what came by a stranger is answered like any other proposal. */
 const answers = (why: WaitingView["why"]) => (why === "held" ? "ask" : why);
 
-/** A note as a person reads it: its header repeats the title, and is for programs. */
-const readable = (item: WaitingView, text: string) => (item.kind === "decision" ? text.replace(/^---\n[\s\S]*?\n---\n/, "") : text).trim();
+/** A note as a person reads it: its header is for programs, and its title stands above it already. One made by another way may say anything there. */
+function readable(item: WaitingView, text: string) {
+  if (item.kind !== "decision" || item.why === "outside" || item.why === "contested") return text.trim();
+  const body = text.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
+  return body.startsWith(`# ${item.title}\n`) ? body.slice(item.title.length + 3).trim() : body;
+}
 
 /** A list of rules against the one that holds: what comes in, what goes, and the rest as it is. */
-function RulesChange({ text, now }: { text: string; now: string }) {
+export function RulesChange({ text, now }: { text: string; now: string }) {
   const { t } = useI18n();
   const [next, held] = [text.trim().split("\n"), now.trim().split("\n")];
   const [has, had] = [new Set(next), new Set(held)];
@@ -32,8 +36,8 @@ export function MemoryWaiting({ projectId }: { projectId: string }) {
   const waiting = useMemoryWaiting(projectId);
   const settle = useSettleMemory(projectId);
   if (!waiting.data?.length) return null;
-  const answer = (id: string, yes: boolean) =>
-    settle.mutate({ id, yes }, { onSuccess: () => reportAction("project.settings", yes ? "memory_accept" : "memory_discard"), onError: (err) => toast(errorSpec(err)) });
+  const answer = ({ id, rev }: WaitingView, yes: boolean) =>
+    settle.mutate({ id, yes, rev }, { onSuccess: () => reportAction("project.settings", yes ? "memory_accept" : "memory_discard"), onError: (err) => toast(errorSpec(err)) });
   return (
     <section className="stack-3" data-testid="memory-waiting">
       <h4 className="memory-title">{t("memory.waitingTitle")}</h4>
@@ -41,6 +45,13 @@ export function MemoryWaiting({ projectId }: { projectId: string }) {
         {waiting.data.map((item) => (
           <li key={item.id} className="memory-item" data-why={item.why}>
             <p className="meta-txt dense">{t(`memory.why_${item.why}` as MessageKey, { file: item.file ?? "" })}</p>
+            {item.kind === "decision" && (
+              <p className="dense">
+                {item.title}
+                {item.areas.length > 0 && <span className="meta-txt"> {item.areas.join(", ")}</span>}
+              </p>
+            )}
+            {item.supersedes && <p className="meta-txt dense">{t("memory.replaces", { decision: [item.supersedes.id, item.supersedes.title].filter(Boolean).join(" ") })}</p>}
             {item.text === null ? (
               <p className="dense">{t("memory.fileGone")}</p>
             ) : item.kind === "rule" && item.now !== null ? (
@@ -58,10 +69,10 @@ export function MemoryWaiting({ projectId }: { projectId: string }) {
             <div className="row memory-actions">
               <span className="meta-txt">{[item.by && authorLabel(item.by), timeAgo(item.at)].filter(Boolean).join(" · ")}</span>
               <Spacer />
-              <button type="button" className="btn btn-ghost" disabled={settle.isPending} onClick={() => answer(item.id, false)}>
+              <button type="button" className="btn btn-ghost" disabled={settle.isPending} onClick={() => answer(item, false)}>
                 {t(`memory.no_${answers(item.why)}` as MessageKey)}
               </button>
-              <button type="button" className="btn btn-secondary" disabled={settle.isPending} onClick={() => answer(item.id, true)}>
+              <button type="button" className="btn btn-secondary" disabled={settle.isPending} onClick={() => answer(item, true)}>
                 {t(`memory.yes_${answers(item.why)}` as MessageKey)}
               </button>
             </div>

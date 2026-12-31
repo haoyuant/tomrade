@@ -10,7 +10,7 @@ import { Agent, type Block, type Engine, type ThreadMessage } from "@tomradex/ag
 
 async function setup() {
   const dir = mkdtempSync(path.join(os.tmpdir(), "tomrade-live-run-"));
-  const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }]] });
+  const { ctx, project } = await fresh({ memory: true, plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }]] });
   let agent = ctx.plugin(Agent, { mediaDir: path.join(dir, "media") });
   await settle();
   // A turn that goes on until it is let go or stopped, as a coding agent's does.

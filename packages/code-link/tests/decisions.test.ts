@@ -31,7 +31,7 @@ describe("decision notes", () => {
     await settle();
     await bag.ctx.storage.ready;
     const { ctx, project, board, items } = bag;
-    const scope = { by: "ai:claude-code" as const, projectId: project.id };
+    const scope = { by: "ai:claude-code" as const, projectId: project.id, connection: "terminal" };
 
     const before = (await ctx.tools.execute("list_decisions", { area: "state management" }, scope)) as { decisions: unknown[]; covered: boolean };
     expect(before).toEqual({ decisions: [], area: "state management", covered: false });
@@ -39,7 +39,7 @@ describe("decision notes", () => {
     const written = (await ctx.tools.execute("record_decision", { title: "State: Riverpod", context: "shared state", decision: "Riverpod", areas: ["state management"], userSaid: "Riverpod, yes" }, scope)) as { id: string; path: string };
     expect(written.id).toBe("0001");
     expect(written.path).toContain(path.join(".tomrade", "docs", "decisions"));
-    expect(fs.existsSync(written.path)).toBe(true);
+    await expect.poll(() => fs.existsSync(written.path)).toBe(true);
 
     const after = (await ctx.tools.execute("list_decisions", { area: "state" }, scope)) as { decisions: { title: string }[]; covered: boolean };
     expect(after.covered).toBe(true);

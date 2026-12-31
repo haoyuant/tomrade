@@ -91,6 +91,7 @@ const run = async () => {
   await ctx.tools.execute("propose_rule", { rule: "Keep pull requests small" }, { by: "ai:listener", projectId: project.id, ask: ask("Don't add") });
   check("a declined proposal adds nothing", !fs.readFileSync(file, "utf8").includes("pull requests"));
   await ctx.tools.execute("propose_rule", { rule: "Keep pull requests small" }, { by: "ai:listener", projectId: project.id, ask: ask("Add rule") });
+  await ctx.storage.wrote(project.id);
   check("an accepted one is appended", fs.readFileSync(file, "utf8").endsWith("- Keep pull requests small\n"), fs.readFileSync(file, "utf8"));
 
   // ── what the person has not said yes to waits in the pane ──────────────
@@ -102,6 +103,17 @@ const run = async () => {
   await sleep(600);
   await press(`[...document.querySelectorAll('.dlg-nav .side-row')].find((b) => b.textContent?.trim().startsWith('Rules'))`);
   await sleep(600);
+  // ── rules that change while the person edits them ─────────────────────
+  const editor = '[data-testid="project-rules"]';
+  const draft = `${ctx.memory.deliver({ projectId: project.id }, "turn")[0].text}\n- From the editor`;
+  await type(editor, draft);
+  await ctx.tools.execute("propose_rule", { rule: "Meanwhile" }, { by: "ai:listener", projectId: project.id, ask: ask("Add rule") });
+  await sleep(800);
+  check("rules changed meanwhile are shown against the draft, and not saved over", (await $(`!!document.querySelector('[data-testid="rules-moved"]') && document.querySelector('[data-testid="save-rules"]').disabled && document.querySelector('${editor}').value.includes('From the editor')`)) === true);
+  await shot("rules-03-moved");
+  await press(`document.querySelector('[data-testid="rules-moved"] .btn-ghost')`);
+  await sleep(300);
+  check("dropped, the draft gives way to them", (await $(`document.querySelector('${editor}').value.includes('Meanwhile') && !document.querySelector('[data-testid="rules-moved"]')`)) === true);
   const whys = `[...document.querySelectorAll('[data-testid="memory-waiting"] .memory-item')].map((n) => n.dataset.why).sort().join()`;
   check("a proposed decision and a file changed by hand wait for the person", (await $(whys)) === "outside,proposed", await $(whys));
   check("agents go by what was agreed before", !ctx.memory.deliver({ projectId: project.id }, "turn")[0].text.includes("Added by hand"));
@@ -113,7 +125,7 @@ const run = async () => {
   await answer("proposed");
   await sleep(600);
   check("answered, nothing waits", (await $(`document.querySelector('[data-testid="memory-waiting"]')`)) === null);
-  check("and both are in force", ctx.memory.deliver({ projectId: project.id }, "ticket")[0].text.endsWith("- Added by hand") && ctx.memory.deliver({ projectId: project.id }, "ticket")[1].text === "0001 Routing by file", ctx.memory.deliver({ projectId: project.id }, "ticket"));
+  check("and both are in force", ctx.memory.deliver({ projectId: project.id }, "ticket")[0].text.endsWith("- Added by hand\n- Meanwhile") && ctx.memory.deliver({ projectId: project.id }, "ticket")[1].text === "0001 Routing by file", ctx.memory.deliver({ projectId: project.id }, "ticket"));
   await press(`[...document.querySelectorAll('[data-testid="memory-recorded"] .memory-item')].find((n) => n.textContent.includes('Reply in English'))?.querySelector('.btn')`);
   await sleep(600);
   check("a conversation's entries are taken back at once", !fs.readFileSync(file, "utf8").includes("Reply in English"), fs.readFileSync(file, "utf8"));

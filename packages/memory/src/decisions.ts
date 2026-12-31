@@ -1,11 +1,13 @@
 import { frontmatter } from "@tomradex/contracts";
 import { slugify } from "@tomradex/domain";
 import { idsFor } from "./split.js";
+import { oneLine, visible } from "./text.js";
 import type { Entry, Status } from "./types.js";
 
 /** Where a project's decision notes have always been, in its `.tomrade`: a folder that may be a link to the repository's own. */
 export const DECISIONS_DIR = "docs/decisions";
-const NOTE = /^(\d{4})-(.+)\.md$/;
+// No separator: the name of a file, and never a way to another folder.
+const NOTE = /^(\d{4})-([^/\\\p{Cc}]+)\.md$/u;
 
 export type DecisionStatus = "proposed" | "accepted" | "superseded";
 const STATUS: Record<DecisionStatus, Status> = { proposed: "proposed", accepted: "active", superseded: "superseded" };
@@ -37,7 +39,7 @@ export interface DecisionInput {
 export const isNote = (name: string): boolean => NOTE.test(name);
 
 /** What a note says of itself. Throws where its header does not read. */
-export function readNote(name: string, text: string): Pick<Entry, "title" | "status" | "areas"> & { number: string; date: string } {
+function readNote(name: string, text: string): Pick<Entry, "title" | "status" | "areas"> & { number: string; date: string } {
   const [, number, slug] = NOTE.exec(name)!;
   const { meta } = frontmatter(text);
   return {
@@ -85,36 +87,37 @@ export const nextNumber = (names: Iterable<string>): string => String(Math.max(0
 
 export function newNote(input: DecisionInput, names: Iterable<string>, now: Date): { name: string; text: string } {
   const number = nextNumber(names);
-  const areas = (input.areas ?? []).map((area) => area.trim()).filter(Boolean);
+  const areas = (input.areas ?? []).map(oneLine).filter(Boolean);
+  const title = oneLine(input.title);
   const text = [
     "---",
-    `title: ${JSON.stringify(input.title)}`,
+    `title: ${JSON.stringify(title)}`,
     `status: ${input.status ?? "accepted"}`,
     `date: ${now.toISOString().slice(0, 10)}`,
     `areas: ${JSON.stringify(areas)}`,
     ...(input.supersedes ? [`supersedes: ${JSON.stringify(input.supersedes)}`] : []),
     "---",
     "",
-    `# ${input.title}`,
+    `# ${title}`,
     "",
     "## Context",
     "",
-    input.context.trim(),
+    visible(input.context).trim(),
     "",
     "## Decision",
     "",
-    input.decision.trim(),
+    visible(input.decision).trim(),
     "",
     "## Alternatives considered",
     "",
-    (input.alternatives ?? "").trim() || "—",
+    visible(input.alternatives ?? "").trim() || "—",
     "",
     "## Consequences",
     "",
-    (input.consequences ?? "").trim() || "—",
+    visible(input.consequences ?? "").trim() || "—",
     ""
   ].join("\n");
-  return { name: `${number}-${slugify(input.title, 60)}.md`, text };
+  return { name: `${number}-${slugify(title, 60)}.md`, text };
 }
 
 /** A note with another standing, and not a letter changed beside: the header's line, or one added where it has none. */
@@ -126,6 +129,18 @@ export function withStatus(entry: Entry, status: DecisionStatus, now: number): E
     : /^status:.*$/m.test(header) ? entry.body.replace(/^status:[^\r\n]*/m, line)
     : entry.body.replace(/^---(\r?\n)/, `---$1${line}$1`);
   return { ...entry, body, status: STATUS[status], updatedAt: now };
+}
+
+/** The number of the one a note says it replaces: its header does, not its text. */
+export function supersededBy(text: string): string | null {
+  try {
+    const { supersedes } = frontmatter(text).meta;
+    // Written without quotes, 0001 reads as a number.
+    const number = typeof supersedes === "number" ? String(supersedes).padStart(4, "0") : supersedes;
+    return typeof number === "string" && /^\d{4}$/.test(number) ? number : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Whether any decision in force speaks to an area: words are matched loosely, either within the other. */

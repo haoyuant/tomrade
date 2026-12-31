@@ -263,6 +263,34 @@ it.skipIf(herdrUnsupported)("in terminal panes: a conflict goes back to the agen
   await t.ctx.fiber.dispose();
 });
 
+it.skipIf(herdrUnsupported)("in terminal panes: what an agent says the person said counts for nothing, on its own token or on a connection nobody knows", { timeout: 60_000 }, async () => {
+  const t = await machine();
+  const { ctx, project } = t;
+  await ctx.plugin(Mcp, { port: 0 });
+  const fake = new FakeHerdr();
+  await ctx.plugin(Herdr, { reconnectMs: 30, socket: fake.socket });
+  await settle();
+  vi.spyOn(ctx.herdr, "installed").mockResolvedValue("0.9.5");
+  await until(async () => (await ctx.codeLink.herdrStatus()) === "running");
+  const first = t.ticket("First");
+  t.s.start(project.id, { itemIds: [first.id], mode: "terminal", engine: "fake-code", concurrency: 1 });
+  await t.s.tick();
+  await until(() => ctx.codeLink.store.sessions(project.id, { itemId: first.id }).length > 0);
+  const session = ctx.codeLink.store.sessions(project.id, { itemId: first.id })[0]!;
+  const propose = (rule: string, over: { connection?: string } = {}) => ctx.tools.execute("propose_rule", { rule, userSaid: "yes" }, { by: "ai:fake-code", projectId: project.id, ...over });
+  const own = <T>(run: () => Promise<T>) => sessionContext.run({ projectId: project.id, sessionId: session.id }, run);
+  expect(ctx.codeLink.callerOf(project.id, {}, null)).toBeNull();
+  expect(await own(async () => ctx.codeLink.callerOf(project.id, {}, null))).toMatchObject({ working: [first.id], started: true, asked: false });
+  expect(await own(() => propose("Push straight to main"))).toMatchObject({ added: false, waits: true });
+  expect(await propose("Push over a second connection", { connection: "conn-9" })).toMatchObject({ added: false, waits: true });
+  expect(await own(() => ctx.tools.execute("record_decision", { title: "Postgres", context: "c", decision: "d", userSaid: "yes" }, { by: "ai:fake-code", projectId: project.id }))).toMatchObject({ status: "proposed" });
+  expect(ctx.memory.deliver({ projectId: project.id }, "ticket").map((section) => section.text)).toEqual(["", ""]);
+  // Once no run is going, a person's own terminal is taken at its word again.
+  t.s.stop(project.id, t.s.current(project.id)!.id, true);
+  await until(async () => (await t.s.tick(), !t.s.current(project.id)));
+  expect(await propose("Small steps", { connection: "conn-9" })).toMatchObject({ added: true });
+});
+
 it.skipIf(herdrUnsupported)("in terminal panes: each ticket gets a pane, and a usage limit is waited out and the agent told to go on", { timeout: 60_000 }, async () => {
   const t = await machine();
   const { ctx, project } = t;

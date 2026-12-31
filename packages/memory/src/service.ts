@@ -3,15 +3,18 @@ import type { Db } from "@tomradex/db";
 import type {} from "@tomradex/hub";
 import type {} from "@tomradex/ipc";
 import type { RunChange, UndoProvider } from "@tomradex/oplog";
+import type {} from "@tomradex/projects";
 import type { ContestedRow } from "@tomradex/storage";
 import { Context, Service } from "cordis";
 import { z } from "zod";
-import { decisionOf, type DecisionInput, type DecisionStatus } from "./decisions.js";
-import { Folder } from "./folder.js";
+import { decisionOf, supersededBy, type Decision, type DecisionInput, type DecisionStatus } from "./decisions.js";
+import { Folder, NOWHERE } from "./folder.js";
 import { Keeper, PERSON, RULES_MAX_CHARS } from "./keeper.js";
 import { Ledger, type Origin, type WaitReason, type Written } from "./ledger.js";
 import { RULES_FILE } from "./rules.js";
-import { MIGRATIONS, NAMESPACE, TABLES, TableStore, entryOf } from "./tables.js";
+import { hashOf } from "./split.js";
+import { ENTRIES, MIGRATIONS, NAMESPACE, TABLES, TableStore, entryOf } from "./tables.js";
+import { clip, oneLine, shown, visible } from "./text.js";
 import type { Kind, Layer, Stored } from "./types.js";
 
 /** Who is told. A project's own entries are for whoever works in it. */
@@ -34,7 +37,7 @@ export interface Section {
   unconfirmed?: string;
   /** How many entries were left out: too long, or not to be read. */
   omitted: number;
-  /** Nothing could be read, so `text` is empty without there being nothing. */
+  /** Some of it, or all, cannot be read: `text` is what is known, and not all there is. */
   unread?: true;
 }
 
@@ -94,6 +97,8 @@ export interface RulesView {
   max: number;
   /** The file is there and cannot be read. */
   unread: boolean;
+  /** How many rules are kept that do not read. */
+  broken: number;
   /** Rules that look as if they held a key. */
   secrets: string[];
 }
@@ -101,9 +106,14 @@ export interface RulesView {
 /** Something the person is to look at. `why` beside the reasons to wait: `proposed`, a decision told as not agreed on; `changed`, a rule whose words changed without them. */
 export interface WaitingView {
   id: string;
+  /** Another whenever anything shown here is: the answer names what it was given to. */
+  rev: string;
   why: WaitReason | "proposed" | "changed";
   kind: Kind;
   title: string;
+  areas: string[];
+  /** The decision that a yes to this one replaces. */
+  supersedes: { id: string; title: string | null } | null;
   /** What it would say; null for something taken away. */
   text: string | null;
   /** What is told now. */
@@ -138,7 +148,8 @@ declare module "@tomradex/ipc" {
     /** `seen`: the text the editor began from; other rules by now are not written over. */
     "memory.setRules": (projectId: string, body: string, seen: string) => RulesView;
     "memory.waiting": (projectId: string) => WaitingView[];
-    "memory.settle": (projectId: string, id: string, yes: boolean) => void;
+    /** `rev`: of the view the person answered. */
+    "memory.settle": (projectId: string, id: string, yes: boolean, rev: string) => void;
     "memory.recorded": (projectId: string) => RecordedView[];
     "memory.takeBack": (projectId: string, session: string) => UndoRunResult;
   }
@@ -154,7 +165,12 @@ export const MemoryConfig = z.preprocess((value) => value ?? {}, z.object({
 export type MemoryConfig = z.infer<typeof MemoryConfig>;
 
 const RECORDED = 100;
+/** Told at the start of every ticket: what nobody agreed to yet takes no more room than this. */
+const PROPOSALS_TOLD = 20;
 const desks = new WeakMap<Context, Keeper>();
+
+/** One decision in a line of its own: a title or an area is anybody's to write, and stands among Tomrade's own words. */
+const told = (d: Decision): string => `${d.id} ${clip(oneLine(d.title), 120)}${d.areas.length ? ` [${d.areas.map((area) => clip(oneLine(area), 40)).join(", ")}]` : ""}`;
 
 /** What only the person may do with a project's memory: for the app's own screens, and for tests that stand in for them. */
 export function deskOf(ctx: Context): Keeper {
@@ -193,11 +209,20 @@ export class Memory extends Service {
     const ledger = new Ledger(this.config.dir);
     const store = new TableStore(db);
     const changed = (projectId: string) => this.changed(projectId);
-    const folder = new Folder({ db, store, ledger, changed, artifactDir: (projectId) => ctx.get("storage")?.artifactDirFor(projectId) ?? null, wrote: (projectId) => void ctx.get("storage")?.wrote?.(projectId) });
+    const folder = new Folder({
+      db, store, ledger, changed,
+      place: (projectId, writer) => ctx.get("storage")?.copies?.(projectId, writer) ?? NOWHERE,
+      dir: (projectId) => ctx.get("storage")?.artifactDirFor(projectId) ?? null,
+      wrote: (projectId) => void ctx.get("storage")?.wrote?.(projectId).catch((error: unknown) => ctx.logger.warn(error))
+    });
     const keeper = (this.keeper = new Keeper(ctx, store, folder, ledger, changed));
     desks.set(ctx.root, keeper);
     (ctx.db as Db).migrate(NAMESPACE, MIGRATIONS, { tables: TABLES });
     ctx.oplog.provide(this.undoing());
+    ctx.on("projects/removed", (projectId) => {
+      this.turns.delete(projectId);
+      ledger.forget(projectId);
+    });
     ctx.inject(["storage"], (inner) => {
       inner.storage.writesCopies?.(folder);
       const heard = (projectId: string) => {
@@ -226,17 +251,20 @@ export class Memory extends Service {
     const { text, omitted, unread } = this.keeper.rules(projectId);
     // A file made by hand may be longer than an editor lets it get.
     const cut = text.length > RULES_MAX_CHARS;
-    return { kind: "rule", layer: "project", text: text.slice(0, RULES_MAX_CHARS), stable: true, omitted: omitted + (cut ? 1 : 0), ...(unread ? { unread: true as const } : {}) };
+    return { kind: "rule", layer: "project", text: visible(text.slice(0, RULES_MAX_CHARS)), stable: true, omitted: omitted + (cut ? 1 : 0), ...(unread ? { unread: true as const } : {}) };
   }
 
   private decisionsTold(projectId: string): Section {
     const { entries, unreadable, unread } = this.keeper.now(projectId);
     const decisions = entries.filter((entry) => entry.kind === "decision").map(decisionOf);
-    const listed = (status: DecisionStatus) => decisions.filter((d) => d.status === status).map((d) => `${d.id} ${d.title}${d.areas.length ? ` [${d.areas.join(", ")}]` : ""}`).join("; ");
-    const unconfirmed = listed("proposed");
+    const having = (status: DecisionStatus) => decisions.filter((d) => d.status === status);
+    const listed = (some: Decision[]) => some.map(told).join("; ");
+    const proposed = having("proposed");
+    const unconfirmed = listed(proposed.slice(-PROPOSALS_TOLD));
+    const unclear = unread.some((file) => file !== RULES_FILE) || unreadable.some(({ kind }) => kind === "decision");
     return {
-      kind: "decision", layer: "project", text: listed("accepted"), ...(unconfirmed ? { unconfirmed } : {}), stable: true,
-      omitted: unreadable.length, ...(unread.some((file) => file !== RULES_FILE) ? { unread: true as const } : {})
+      kind: "decision", layer: "project", text: listed(having("accepted")), ...(unconfirmed ? { unconfirmed } : {}), stable: true,
+      omitted: Math.max(0, proposed.length - PROPOSALS_TOLD), ...(unclear ? { unread: true as const } : {})
     };
   }
 
@@ -251,7 +279,7 @@ export class Memory extends Service {
 
   /** The only way for an agent or a plugin to write. It cannot confirm anything: that is the person's, asked here or in the app. */
   remember(draft: Draft, caller: Caller): Promise<Result> {
-    return this.inTurn(draft.projectId, () => (draft.kind === "rule" ? this.rememberRule(draft, caller) : this.rememberDecision(draft, caller)));
+    return draft.kind === "rule" ? this.rememberRule(draft, caller) : this.inTurn(draft.projectId, () => this.rememberDecision(draft, caller));
   }
 
   onChange(listener: (projectId: string) => void): () => void {
@@ -290,9 +318,9 @@ export class Memory extends Service {
     };
   }
 
-  /** Whether the person's word, as the agent passes it on, counts: in a run of Tomrade's only where they spoke, and never where nobody is. */
+  /** Whether the person's word, as the agent passes it on, counts: in a run of Tomrade's only where they spoke, and never where nobody is, or nothing tells which conversation it is from. */
   private spokenFor(caller: Caller, standing: Standing): boolean {
-    return !!caller.said && !standing.stranger && !standing.outside && !standing.unattended && (!caller.run || !!standing.spoke);
+    return !!caller.said && !!standing.session && !standing.stranger && !standing.outside && !standing.unattended && (!caller.run || !!standing.spoke);
   }
 
   private originOf(caller: Caller, standing: Standing, said: string | null = null): Origin {
@@ -300,7 +328,7 @@ export class Memory extends Service {
   }
 
   private async rememberRule({ projectId, text }: Extract<Draft, { kind: "rule" }>, caller: Caller): Promise<Result> {
-    const line = text.replace(/\s+/g, " ").trim().replace(/^[-*+]\s*/, "");
+    const line = oneLine(text).replace(/^[-*+]\s*/, "");
     if (!line) throw new Error("A rule needs words");
     if (this.keeper.sameRule(projectId, line)) return { state: "there" };
     // Refused before the person is asked for nothing.
@@ -321,7 +349,9 @@ export class Memory extends Service {
       if (after.stranger) return wait("held", after);
     } else if (!caller.said) return caller.run && !standing.spoke ? wait("waits") : { state: "ask" };
     else if (!this.spokenFor(caller, standing)) return wait(standing.outside ? "held" : "waits");
-    return { state: "kept", entry: await this.keeper.addRule(projectId, line, this.originOf(caller, standing, caller.ask ? null : (caller.said ?? null))) };
+    // Only now: the question may have stood for hours, and nothing else waits for its answer. The rules may be others since.
+    return this.inTurn(projectId, async (): Promise<Result> =>
+      this.keeper.sameRule(projectId, line) ? { state: "there" } : { state: "kept", entry: await this.keeper.addRule(projectId, line, this.originOf(caller, standing, caller.ask ? null : (caller.said ?? null))) });
   }
 
   private async rememberDecision({ projectId, input }: Extract<Draft, { kind: "decision" }>, caller: Caller): Promise<Result> {
@@ -353,7 +383,7 @@ export class Memory extends Service {
   private contested(projectId: string, rows: ContestedRow[]): void {
     const now = new Map(this.keeper.now(projectId).entries.map((entry) => [entry.id, entry]));
     for (const row of rows) {
-      if (row.namespace !== NAMESPACE || row.table !== "plugin_memory_entries") continue;
+      if (row.namespace !== NAMESPACE || row.table !== ENTRIES) continue;
       for (const side of [row.ours, row.theirs]) {
         const entry = side && entryOf(side);
         const stands = entry && now.get(entry.id);
@@ -364,12 +394,13 @@ export class Memory extends Service {
 
   private rulesView(projectId: string): RulesView {
     const dir = this.home.get("storage")?.artifactDirFor(projectId);
-    const { entries, unread } = this.keeper.now(projectId);
+    const { entries, unread, unreadable } = this.keeper.now(projectId);
     return {
       body: this.keeper.rulesAsWritten(projectId),
       file: dir ? `${dir}/${RULES_FILE}` : null,
       max: RULES_MAX_CHARS,
       unread: unread.includes(RULES_FILE),
+      broken: unreadable.filter(({ kind }) => kind === "rule").length,
       secrets: entries.filter((entry) => entry.kind === "rule" && hasSecret(entry.body)).map((entry) => entry.title)
     };
   }
@@ -377,21 +408,39 @@ export class Memory extends Service {
   private waitingViews(projectId: string): WaitingView[] {
     const { entries } = this.keeper.now(projectId);
     const rules = this.keeper.rulesAsWritten(projectId);
+    const replaced = (number: string | null) => number === null ? null : { id: number, title: entries.find((entry) => entry.kind === "decision" && entry.meta.number === number)?.title ?? null };
+    const view = (item: Omit<WaitingView, "rev">): WaitingView => {
+      const said = {
+        ...item, title: shown(item.title), areas: item.areas.map(shown), text: item.text === null ? null : shown(item.text), now: item.now === null ? null : shown(item.now),
+        said: item.said === null ? null : shown(item.said), supersedes: item.supersedes && { id: item.supersedes.id, title: item.supersedes.title && shown(item.supersedes.title) }
+      };
+      return { ...said, rev: hashOf(JSON.stringify([said.why, said.title, said.areas, said.supersedes, said.text, said.now])) };
+    };
     const waiting = this.keeper.ledger.waiting(projectId).map((item): WaitingView => {
       const kind: Kind = item.entry?.kind ?? (item.about === RULES_FILE ? "rule" : "decision");
-      const old = item.why === "outside" ? entries.find((entry) => entry.kind === "decision" && item.about.endsWith(`/${String(entry.meta.file)}`)) : item.why === "contested" ? entries.find((entry) => entry.id === item.entry?.id) : undefined;
-      return {
-        id: item.id, why: item.why, kind, title: item.entry?.title ?? old?.title ?? item.about, text: item.text,
-        now: item.about === RULES_FILE ? rules : (old?.body ?? null), file: item.why === "outside" ? item.about : null,
+      const file = item.why === "outside" ? item.about : null;
+      const old = file ? this.keeper.entryAt(projectId, file) : item.why === "contested" ? entries.find((entry) => entry.id === item.entry?.id) : undefined;
+      const isRules = file === RULES_FILE;
+      return view({
+        id: item.id, why: item.why, kind, title: item.entry?.title ?? old?.title ?? item.about, areas: item.entry?.areas ?? [], supersedes: replaced(item.supersedes),
+        text: isRules && item.text !== null ? this.keeper.rulesWith(projectId, item) : item.text, now: isRules ? rules : (old?.body ?? null), file,
         by: item.origin?.by ?? null, said: item.origin?.said ?? null, at: item.at
-      };
+      });
     });
     const agreed = this.keeper.ledger.agreed(projectId);
-    const unconfirmed = this.keeper.unconfirmed(projectId).map((entry): WaitingView => ({
-      id: entry.id, why: entry.kind === "rule" ? "changed" : "proposed", kind: entry.kind, title: entry.title, text: entry.body,
+    const unconfirmed = this.keeper.unconfirmed(projectId).map((entry) => view({
+      id: entry.id, why: entry.kind === "rule" ? "changed" : "proposed", kind: entry.kind, title: entry.title, areas: entry.areas,
+      supersedes: entry.kind === "decision" ? replaced(supersededBy(entry.body)) : null, text: entry.body,
       now: agreed.get(entry.id)?.body ?? null, file: null, by: null, said: null, at: entry.updatedAt
     }));
     return [...waiting, ...unconfirmed].sort((a, b) => a.at - b.at);
+  }
+
+  /** The person's answer to what they were shown, and to nothing it became since. */
+  private async answer(projectId: string, id: string, yes: boolean, rev: string): Promise<void> {
+    const view = this.waitingViews(projectId).find((item) => item.id === id);
+    if (view && view.rev !== rev) throw new Error(this.keeper.words()("reviewMoved"));
+    await this.keeper.settle(projectId, id, yes);
   }
 
   private recorded(projectId: string): RecordedView[] {
@@ -414,9 +463,9 @@ export class Memory extends Service {
       return this.rulesView(projectId);
     }));
     ctx.ipc.handle("memory.waiting", (projectId) => this.waitingViews(projectId));
-    ctx.ipc.handle("memory.settle", (projectId, id, yes) => this.inTurn(projectId, () => keeper.settle(projectId, id, yes)));
+    ctx.ipc.handle("memory.settle", (projectId, id, yes, rev) => this.inTurn(projectId, () => this.answer(projectId, id, yes, rev)));
     ctx.ipc.handle("memory.recorded", (projectId) => this.recorded(projectId));
-    ctx.ipc.handle("memory.takeBack", (projectId, session) => keeper.takeBack(projectId, { session }));
+    ctx.ipc.handle("memory.takeBack", (projectId, session) => this.inTurn(projectId, () => keeper.takeBack(projectId, { session })));
   }
 
   // ── history and undo ───────────────────────────────────────────────────────
@@ -449,7 +498,7 @@ export class Memory extends Service {
       },
       forget: (projectId) => ledger.forgetUndone(projectId),
       runChanges: (projectId, runId) => (opened(projectId) ? ledger.of(projectId, { runId }).reverse().map((row) => ({ key: row.label, label: "", op: opOf(row) })) : []),
-      undoRun: (projectId, runId) => (opened(projectId) ? keeper.takeBack(projectId, { runId }) : { reverted: 0, kept: [] })
+      undoRun: async (projectId, runId) => (opened(projectId) ? this.inTurn(projectId, () => keeper.takeBack(projectId, { runId })) : { reverted: 0, kept: [] })
     };
   }
 }
