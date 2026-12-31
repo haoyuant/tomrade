@@ -277,19 +277,20 @@ describe("a message that comes while the CLI works on something of its own", () 
     expect(mine).toEqual([]);
   }, 15_000);
 
-  it("is answered after that by a CLI that does not name what it answers, and is not waited for when that answered it", async () => {
-    await turn("IN_30 GAP NO_TOOL PLAIN", { goesOn: () => new Promise(() => {}) });
+  it("keeps its answer in its own run with an older CLI, which names it only once it is over", async () => {
+    const goesOn = vi.fn(async () => false);
+    for (const text of ["PLAIN", "and then?", "IN_30 GAP NO_TOOL"]) {
+      said = [];
+      expect((await turn(text, { goesOn: text.startsWith("IN") ? () => new Promise(() => {}) : goesOn })).stop).toBe("end");
+      expect(said).toEqual(["waiting"]);
+    }
     await pause(100);
-    const { result, mine, heard } = await both("and then?");
-    expect(result.stop, result.error).toBe("end");
-    expect([heard.map((own) => own.said), mine]).toEqual([[["uploaded"]], ["waiting"]]);
-
-    await turn("IN_30 GAP NO_TOOL PLAIN MERGES", { goesOn: () => new Promise(() => {}) });
-    (runtime as unknown as { patience: number }).patience = 200;
-    await pause(100);
-    const merged = await both("and then?");
-    expect(merged.result.stop, merged.result.error).toBe("end");
-    expect([merged.heard.map((own) => own.said), merged.mine]).toEqual([[["uploaded"]], []]);
+    said = [];
+    // nothing tells the two apart in time: both show, and the run ends on its own answer
+    expect((await turn("and now?", { goesOn })).stop).toBe("end");
+    expect(said).toEqual(["uploaded", "waiting"]);
+    expect(goesOn).not.toHaveBeenCalled();
+    expect(logged().filter((line) => line.spawn)).toHaveLength(1);
   }, 15_000);
 
   it.each(["", "PLAIN"])("keeps its answer whole when a task ends in the middle of it (%s)", async (how) => {

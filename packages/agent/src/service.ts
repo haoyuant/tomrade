@@ -1516,11 +1516,15 @@ export class Agent extends Service implements AgentReader {
    * the person's word: that machine's agent keeps working until it hears. False when no other machine runs it.
    */
   takeOver(projectId: string, threadId: string): boolean {
-    const running = this.store.runningElsewhere(projectId, threadId);
-    const view = running && this.store.takeOverRun(projectId, running.id, this.words()("takenOver"));
-    if (!view) return false;
-    this.broadcast(threadId, { type: "done", run: view });
-    return true;
+    let taken = false;
+    // one may wait there for another the agent began by itself
+    for (let running; (running = this.store.runningElsewhere(projectId, threadId));) {
+      const view = this.store.takeOverRun(projectId, running.id, this.words()("takenOver"));
+      if (!view) break;
+      this.broadcast(threadId, { type: "done", run: view });
+      taken = true;
+    }
+    return taken;
   }
 
   /** Does `change`, and says so when it changed whether the thread is left interrupted. */

@@ -67,14 +67,18 @@ it("refuses to send into a conversation another machine runs until it is taken o
     const thread = store.createThread(project.id, "coder", "There");
     const theirRun = store.beginRun(project.id, thread.id, "coder");
     fromOtherMachine(theirRun.id);
+    // that one waits for one the agent began by itself
+    const within = store.beginRun(project.id, thread.id, "coder");
+    fromOtherMachine(within.id);
 
     expect(() => ctx.agent.send(project.id, thread.id, { kind: "text", text: "go on" })).toThrow(/running on another machine/);
-    expect(store.runs(project.id, thread.id)).toHaveLength(1);
+    expect(store.runs(project.id, thread.id)).toHaveLength(2);
 
     expect(handlers.get("agent.takeOver")!(project.id, thread.id)).toBe(true);
     expect(store.run(project.id, theirRun.id)).toMatchObject({ status: "cancelled", stop: "taken-over" });
     expect(store.run(project.id, theirRun.id)?.elsewhere).toBeUndefined();
-    expect(store.messages(project.id, thread.id).map((m) => m.block)).toEqual([{ type: "note", text: "Stopped: the conversation was taken over from the machine running this turn." }]);
+    expect(store.messages(project.id, thread.id).map((m) => m.block)).toEqual(Array(2).fill({ type: "note", text: "Stopped: the conversation was taken over from the machine running this turn." }));
+    expect(store.run(project.id, within.id)).toMatchObject({ status: "cancelled", stop: "taken-over" });
     expect(handlers.get("agent.takeOver")!(project.id, thread.id)).toBe(false);
 
     const { runId } = ctx.agent.send(project.id, thread.id, { kind: "text", text: "go on" });

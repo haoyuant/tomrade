@@ -48,6 +48,14 @@ const consumedBy = (message: SDKMessage): string[] | null => {
 /** The CLI ran this turn for itself, on what became of a background task: it answers no message. */
 const ownTurn = (message: SDKMessage): boolean => message.type === "result" && message.origin?.kind === "task-notification" && !consumedBy(message)?.length;
 
+/** The CLI from which on the first frame of a turn is known to name the messages it answers; older ones name them later, or never. */
+const NAMES_SINCE = [2, 1, 263];
+const namesFirst = (version = ""): boolean => {
+  const at = version.split(".").map((part) => parseInt(part, 10));
+  const differs = NAMES_SINCE.findIndex((part, i) => at[i] !== part);
+  return differs < 0 || at[differs]! > NAMES_SINCE[differs]!;
+};
+
 /** Background work that lasts as long as the session, done or not: it keeps no process alive. */
 const LASTING_TASKS = new Set(["in_process_teammate"]);
 
@@ -120,8 +128,6 @@ export class ClaudeRuntime implements Runtime {
   private outcomes: string[] = [];
   /** A turn the CLI began by itself between two of ours, kept until a turn listens. */
   private unheard: SDKMessage[] | null = null;
-  /** How long a CLI that does not say what it answered may take to begin on the message. */
-  private patience = OWN_TURN_MS;
   /** How the turn heard within another ended. */
   private endedAside: SDKMessage | null = null;
   /** What set that turn going. */
@@ -131,6 +137,8 @@ export class ClaudeRuntime implements Runtime {
   rested?: () => void;
   /** Whether this CLI names the messages a turn answers; unknown until it has answered one. */
   private stamps?: boolean;
+  /** Whether it does so on a turn's first frame, so that a turn of its own is told from the answer before any of it shows. */
+  private names = false;
   private stderr = "";
   private keepStderr = (data: string) => { this.stderr = (this.stderr + data).slice(-STDERR_CAP); };
   private kit;
@@ -180,15 +188,10 @@ export class ClaudeRuntime implements Runtime {
     turn.rebind();
     const rest = this.unheard ?? [];
     const end = this.endedAside as SDKMessage | null;
-    // an older CLI may have read the message in between after all: nothing more comes for it
+    // the CLI may have read the message in between after all: nothing more comes for it
     if (sent && end && consumedBy(end)?.includes(sent)) rest.unshift(end);
     this.heard();
     if (!this.alive) return onFailure?.(new Error(this.kit("runtimeClosed", { name: "Claude" })));
-    // and one that does not say is waited for a while
-    if (sent && end && !rest.length && !this.stamps && !ownTurn(end)) {
-      const wait = setTimeout(() => { if (this.onMessage === next) { this.onMessage = onMessage; onMessage?.(end); } }, this.patience).unref();
-      const next = this.onMessage = (message: SDKMessage) => { clearTimeout(wait); this.onMessage = onMessage; onMessage?.(message); };
-    }
     for (const message of rest) this.pass(message);
   }
 
@@ -304,17 +307,16 @@ export class ClaudeRuntime implements Runtime {
       });
       this.onFailure = (error) => finish(turn.failed(String(error), { error }));
       this.onMessage = (message) => {
+        if (message.type === "system" && message.subtype === "init") this.names = namesFirst(message.claude_code_version);
         if (consumedBy(message)?.length || ownTurn(message)) this.stamps = true;
         else if (message.type === "result") this.stamps ??= false;
         if (consumedBy(message)?.includes(promptId)) taken = true;
         else if (message.type === "system" && message.subtype === "task_notification") {
           noticed = true;
-          const outcome = started ? null : outcomeOf(message);
+          const outcome = taken ? null : outcomeOf(message);
           if (outcome) outcomes.push(outcome);
         }
-        // one that does not name what it answers takes up what became of a task before a message that came later
-        if (!taken && !started && !turn.cancelled && io.goesOn && speaks(message) && !consumedBy(message) && (this.stamps || outcomes.length)) {
-          noticed = false;
+        if (this.names && !taken && !turn.cancelled && io.goesOn && speaks(message) && !consumedBy(message)) {
           void this.standAside(io, turn, [message], outcomes.splice(0).join("; ") || null, promptId);
           return;
         }
