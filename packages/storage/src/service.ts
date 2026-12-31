@@ -13,7 +13,7 @@ import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/projects";
 import type {} from "@tomradex/write";
 import type {} from "./channels.js";
-import { GitFolder, GitMissingError, GitTooOldError, InTheWayError, SyncRecorder, UnderWayError, UnreadableNameError, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type Landing, type PushResult, type SyncTrace } from "@tomradex/git";
+import { GitFolder, GitMissingError, GitTooOldError, InTheWayError, SyncRecorder, UnderWayError, UnreadableNameError, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type Held, type Landing, type PushResult, type SyncTrace } from "@tomradex/git";
 import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, parseHubManifest, readHubManifest, sameHubProject, usableProjects, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
 import { CORE_RULES, commonState, evidenceAttention, mergeStates, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeState, type Renumbered, type TableRule } from "./merge.js";
@@ -337,6 +337,7 @@ export class Storage extends Service implements StorageReader {
       ctx.ipc.handle("storage.attention", (projectId) => ctx.storage.attentionViews(projectId));
       ctx.ipc.handle("storage.setFolder", (projectId, dir) => ctx.storage.setFolder(projectId, dir));
       ctx.ipc.handle("storage.claim", (projectId) => ctx.storage.claim(projectId));
+      ctx.ipc.handle("storage.settleHeld", (projectId, paths, to) => ctx.storage.settleHeld(projectId, paths, to));
       ctx.ipc.handle("storage.setAutoCommit", (projectId, on) => ctx.storage.setAutoCommit(projectId, on));
       ctx.ipc.handle("storage.setLocalOnly", (projectId, what, on) => ctx.storage.setLocalOnly(projectId, what, on));
       ctx.ipc.handle("storage.setExports", (projectId, namespaces, shown) => ctx.storage.setExports(projectId, namespaces, shown));
@@ -1174,6 +1175,32 @@ export class Storage extends Service implements StorageReader {
     return this.info(projectId);
   }
 
+  /** Only the project's own repository takes in what others pushed, and is committed whole. */
+  private async heldBack(entry: CatalogProject): Promise<Held> {
+    if (entry.git !== "dedicated" || !entry.dir || !fs.existsSync(entry.dir)) return { asked: [], kept: [] };
+    try {
+      return await this.git(entry.dir).heldBack();
+    } catch (error) {
+      // Nothing is committed then either, and the status says why.
+      this.warn(entry.id, error);
+      return { asked: [], kept: [] };
+    }
+  }
+
+  /** The person's word on files that were ignored here until someone else changed that. */
+  async settleHeld(projectId: string, paths: string[], to: "commit" | "keep" | "ask"): Promise<StorageInfo> {
+    const { dir } = this.mustEntry(projectId);
+    if (!dir) throw new HubUnconfiguredError();
+    await this.inTurn(projectId, async () => {
+      this.refuseMoved(projectId, dir);
+      if (this.mustEntry(projectId).git !== "dedicated") throw new SharedCheckoutError(dir);
+      await this.git(dir).settleHeld(paths, to);
+    });
+    if (to === "commit") await this.publish(projectId, "files");
+    this.notify(projectId);
+    return this.info(projectId);
+  }
+
   async info(projectId: string): Promise<StorageInfo> {
     const entry = this.mustEntry(projectId);
     let origin: StorageInfo["origin"] = null;
@@ -1198,6 +1225,7 @@ export class Storage extends Service implements StorageReader {
       awaiting: this.exportable().map((e) => e.namespace).filter((ns) => entry.awaiting.includes(ns)),
       exportable: this.exportable().map((e) => ({ ...e, asks: this.needsTick(e.namespace) })),
       claimable: await this.claimable(entry),
+      heldBack: await this.heldBack(entry),
       visibility: entry.git === "dedicated" && entry.remote ? entry.visibility : null,
       logWindowDays: DEFAULT_LOG_WINDOW_DAYS,
       alsoIn: entry.dir ? this.hub.othersIn(entry.dir, projectId) : []
@@ -2511,7 +2539,10 @@ export class Storage extends Service implements StorageReader {
     if (transport.state === "diverged" || (transport.state === "behind" && state === "ahead") || (transport.state === "ahead" && state === "behind")) state = "diverged";
     // The folder is in step, but nothing goes to the remote until the person says whose this repository is.
     if (state === "synced" && entry.git === "shared" && entry.remote && (await this.claimable(entry))) return this.remember(projectId, { state: "error", location, detail: STORAGE_WORDS(localeOf(this.home))("unclaimedRepository"), lastSyncAt: entry.lastSyncAt });
-    return this.remember(projectId, { state, location, detail: transport.detail, lastSyncAt: entry.lastSyncAt });
+    const asked = (await this.heldBack(entry)).asked.map((held) => held.path);
+    const held = asked.length ? STORAGE_WORDS(localeOf(this.home))("heldBack", { files: asked.length > 3 ? `${asked.slice(0, 3).join(", ")} … (${asked.length})` : asked.join(", ") }) : null;
+    const detail = held && transport.detail ? `${transport.detail}. ${held}` : (held ?? transport.detail);
+    return this.remember(projectId, { state, location, detail, lastSyncAt: entry.lastSyncAt });
   }
 
   // ── placement ────────────────────────────────────────────────────────────────

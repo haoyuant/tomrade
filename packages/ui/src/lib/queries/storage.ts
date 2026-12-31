@@ -38,6 +38,15 @@ export function useClaimRepository(projectId: string) {
   });
 }
 
+/** The person's word on files that were ignored here until someone else changed that. */
+export function useSettleHeld(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ paths, to }: { paths: string[]; to: "commit" | "keep" | "ask" }) => invoke("storage.settleHeld", projectId, paths, to),
+    onSettled: () => invalidateProject(qc, projectId)
+  });
+}
+
 export function useSetAutoCommit(projectId: string) {
   const qc = useQueryClient();
   return useMutation({

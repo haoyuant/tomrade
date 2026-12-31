@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { GitCredential, SyncProgress, SyncTrace } from "@tomradex/git";
+import type { GitCredential, Held, SyncProgress, SyncTrace } from "@tomradex/git";
 
 /**
  * Where a project's folder stands relative to what this machine has published.
@@ -75,6 +75,8 @@ export interface StorageInfo {
   exportable: { namespace: string; tables: string[]; private: boolean; /** Travels only once a person ticked it. */ asks: boolean }[];
   /** The folder is a repository that nothing says is the project's own: the person can say so, and it is then committed and pushed whole. */
   claimable: boolean;
+  /** What was ignored here until someone else's change to a `.gitignore`: none of it is committed unless the person says so. */
+  heldBack: Held;
   /** Who can read the dedicated repository's remote, as its provider last said; null without a remote or before it was asked. */
   visibility: RemoteVisibility | null;
   logWindowDays: number;

@@ -5,7 +5,7 @@ import type { FilesInfo, FilesStatus } from "@tomradex/files";
 import type { StorageInfo } from "@tomradex/storage";
 import { codePlace, countNeeds, dataPlace, filesPlace, filesRepoNameFor, forSample, isRepoName, repoNameFor, setupPlans } from "../src/lib/places";
 
-const info = (over: Partial<StorageInfo> = {}): StorageInfo => ({ projectId: "p", dir: "/hub/p", git: "none", remote: null, origin: null, autoCommit: false, state: "synced", localOnly: [], exports: [], awaiting: [], exportable: [], claimable: false, visibility: null, logWindowDays: 90, ...over });
+const info = (over: Partial<StorageInfo> = {}): StorageInfo => ({ projectId: "p", dir: "/hub/p", git: "none", remote: null, origin: null, autoCommit: false, state: "synced", localOnly: [], exports: [], awaiting: [], exportable: [], claimable: false, heldBack: { asked: [], kept: [] }, visibility: null, logWindowDays: 90, ...over });
 const github = { provider: "github", config: { owner: "acme", repo: "app-tomrade", branch: "main" } };
 const files = (status: Partial<FilesStatus> = {}, remote: FilesInfo["remote"] = null): FilesInfo => ({ projectId: "p", dir: "/hub/p/files", remote, status: { state: remote ? "synced" : "local", location: null, lastSyncAt: null, ...status } as FilesStatus });
 const shared = { backend: "github", config: {} };
@@ -27,6 +27,14 @@ describe("the project's data", () => {
     expect(dataPlace(bound, "diverged").state).toBe("conflicted");
     expect(dataPlace(bound, "error").state).toBe("failed");
     expect(dataPlace(info({ git: "shared" })).state).toBe("carried");
+  });
+
+  it("in step but for files that wait for a decision is counted, until there is one", () => {
+    const held = (heldBack: StorageInfo["heldBack"]) => dataPlace(info({ git: "dedicated", remote: github, heldBack }));
+    const env = { path: ".env", count: 1, some: [".env"] };
+    expect(held({ asked: [env], kept: [] }).state).toBe("held");
+    expect(countNeeds([held({ asked: [env], kept: [] })])).toBe(1);
+    expect(held({ asked: [], kept: [env] }).state).toBe("synced");
   });
 
   it("whose folder is gone says that first", () => {
