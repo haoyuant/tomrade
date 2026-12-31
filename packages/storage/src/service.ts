@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Context, Service } from "cordis";
 import { z } from "zod";
-import type { Db, PluginRegistration, ProjectDb } from "@tomradex/db";
+import type { Db, PluginRegistration, ProjectDb, Queryable } from "@tomradex/db";
 import { FolderTakenError, type CatalogProject, type Hub, type RemoteRef } from "@tomradex/hub";
 import type {} from "@tomradex/settings";
 import type {} from "@tomradex/alerts";
@@ -88,9 +88,17 @@ const union = (...lists: (string[] | null)[]): string[] => [...new Set(lists.fla
 /** The ticks a person gave; the others are told by the lists themselves. */
 const given = (ticks: Ticks): Ticks => Object.fromEntries(Object.entries(ticks).filter(([, tick]) => tick.at > 0));
 
-/** The rows that are not among `others` just as they are. */
-const without = (rows: Record<string, unknown>[], others: Record<string, unknown>[] = []): Record<string, unknown>[] => {
-  const keyOf = (row: Record<string, unknown>) => JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)));
+/**
+ * The rows that are not among `others` just as they are, going by the columns `table` has here: one a row was written
+ * without counts as its default, so a version that added a column has not changed every row.
+ */
+const without = (db: Queryable, table: string, rows: Record<string, unknown>[], others: Record<string, unknown>[] = []): Record<string, unknown>[] => {
+  if (!rows.length || !others.length) return rows;
+  const columns = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; dflt_value: string | null }[]).map(({ name, dflt_value: value }) => ({
+    name,
+    value: value === null ? null : (db.prepare(`SELECT (${value}) AS value`).all() as { value: unknown }[])[0]!.value
+  }));
+  const keyOf = (row: Record<string, unknown>) => JSON.stringify(columns.map(({ name, value }) => (name in row ? row[name] : value)));
   const known = new Set(others.map(keyOf));
   return rows.filter((row) => !known.has(keyOf(row)));
 };
@@ -2686,7 +2694,7 @@ export class Storage extends Service implements StorageReader {
           try {
             importPlugins(db, { [namespace]: tables }, registrations, () => "add");
             // What changed in the folder and was not taken in here yet is newer than the row this cache had.
-            const news = Object.keys(tables).map((table) => [table, without(theirs.plugins?.[namespace]?.[table] ?? [], before?.plugins?.[namespace]?.[table])]);
+            const news = Object.keys(tables).map((table) => [table, without(db, table, theirs.plugins?.[namespace]?.[table] ?? [], before?.plugins?.[namespace]?.[table])]);
             importPlugins(db, { [namespace]: Object.fromEntries(news) }, registrations, () => "add");
             // A column the new tables lack is left out by the import.
             if (Object.entries(tables).some(([table, rows]) => rows[0] && Object.keys(rows[0]).some((c) => !columnsOf(db, table).includes(c)))) unkept.add(namespace);
@@ -2788,17 +2796,17 @@ export class Storage extends Service implements StorageReader {
     const plugins: Record<string, Record<string, Record<string, unknown>[]>> = {};
     const listed = listOf(state.manifest);
     const ticked = this.mustEntry(projectId).exports;
-    const exports = this.exportable().map((e) => e.namespace);
-    if (!pool.has(projectId)) return { plugins, lost: exports.filter((ns) => !ticked.includes(ns) || !listed.includes(ns)) };
+    if (!pool.has(projectId)) return { plugins, lost: this.exportable().map((e) => e.namespace).filter((ns) => !ticked.includes(ns) || !listed.includes(ns)) };
     const db = this.db(projectId);
     const lost = new Set<string>();
-    for (const part of stateParts(db, projectId, { registrations, exports })) {
+    // Tables that always travel are among them, though nobody ticks those.
+    for (const part of stateParts(db, projectId, { registrations, exports: registrations.map((r) => r.namespace) })) {
       // The copy for earlier Tomrades has nothing of its own.
-      if (!part.namespace || part.from || !exports.includes(part.namespace)) continue;
+      if (!part.namespace || part.from) continue;
       const there = state.plugins?.[part.namespace]?.[part.table];
       try {
         const rows = readPart(db, projectId, part).map((r) => r.row);
-        (plugins[part.namespace] ??= {})[part.table] = !there ? rows : without(rows, published?.plugins?.[part.namespace]?.[part.table]);
+        (plugins[part.namespace] ??= {})[part.table] = !there ? rows : without(db, part.table, rows, published?.plugins?.[part.namespace]?.[part.table]);
       } catch {
         lost.add(part.namespace);
       }

@@ -1211,7 +1211,7 @@ describe("ctx.storage", () => {
     async function talking() {
       const bag = await machine({ cacheDir: tmp("cache") });
       const { ctx, storage, project, dir } = bag;
-      ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
+      const off = ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
         tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
       });
       const db = () => ctx.db.for(project.id);
@@ -1221,7 +1221,7 @@ describe("ctx.storage", () => {
       await storage.setExports(project.id, ["talk"]);
       const lines = () => Object.fromEntries((db().prepare("SELECT id, body FROM plugin_talk_lines ORDER BY id").all() as { id: string; body: string }[]).map((r) => [r.id, r.body]));
       const inFolder = () => Object.fromEntries(readArtifact(dir)!.plugins!.talk!.plugin_talk_lines!.map((r) => [r.id, r.body]));
-      return { ...bag, db, say, lines, inFolder };
+      return { ...bag, off, db, say, lines, inFolder };
     }
 
     it("keeps what was added and changed, and writes it out", async () => {
@@ -1257,6 +1257,49 @@ describe("ctx.storage", () => {
       writeArtifact(dir, { ...theirs, manifest: { ...state.manifest, snapshot: { ...state.manifest.snapshot!, digest: digestState(theirs) } } });
       await storage.rebuild(project.id);
       expect(lines()).toEqual({ t2: "two", t3: "three" });
+    });
+
+    it("keeps what was added and changed in a table that always travels", async () => {
+      const { ctx, storage, project } = await machine({ cacheDir: tmp("cache") });
+      ctx.db.migrate("cast", [{ version: 1, up: "CREATE TABLE plugin_cast_roles (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT)" }], {
+        tables: { plugin_cast_roles: { project: "project_id", export: { order: "id", always: true } } }
+      });
+      const db = () => ctx.db.for(project.id);
+      const name = (id: string, as: string) => void db().prepare("INSERT OR REPLACE INTO plugin_cast_roles (id, project_id, name) VALUES (?, ?, ?)").run(id, project.id, as);
+      name("r1", "Reviewer");
+      await storage.publish(project.id);
+      name("r1", "Editor");
+      name("r2", "Tester");
+      await storage.rebuild(project.id);
+      expect(db().prepare("SELECT id, name FROM plugin_cast_roles ORDER BY id").all()).toEqual([{ id: "r1", name: "Editor" }, { id: "r2", name: "Tester" }]);
+    });
+
+    /** The folder as another machine left it: its rows made of ours. */
+    const left = (dir: string, of: (rows: Record<string, unknown>[]) => Record<string, unknown>[]) => {
+      const state = readArtifact(dir)!;
+      const theirs = { ...state, plugins: { ...state.plugins, talk: { plugin_talk_lines: of(state.plugins!.talk!.plugin_talk_lines!) } } } as typeof state;
+      writeArtifact(dir, { ...theirs, manifest: { ...state.manifest, snapshot: { ...state.manifest.snapshot!, digest: digestState(theirs) } } });
+    };
+
+    it("does not take a newer version's added column for news", async () => {
+      const { storage, project, dir, say, lines } = await talking();
+      say("t2", "two, changed");
+      left(dir, (rows) => rows.map((r) => ({ ...r, mood: "calm" })));
+      await storage.rebuild(project.id);
+      expect(lines()).toEqual({ t1: "one", t2: "two, changed" });
+    });
+
+    it("does not take a column added here for a change, only what was put in it", async () => {
+      const { ctx, storage, project, dir, db, off } = await talking();
+      off();
+      const plain = { version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" };
+      ctx.db.migrate("talk", [plain, { version: 2, up: "ALTER TABLE plugin_talk_lines ADD COLUMN mood TEXT NOT NULL DEFAULT 'calm'; ALTER TABLE plugin_talk_lines ADD COLUMN note TEXT" }], {
+        tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+      });
+      db().prepare("UPDATE plugin_talk_lines SET mood = 'glad' WHERE id = 't2'").run();
+      left(dir, (rows) => rows.filter((r) => r.id !== "t1"));
+      await storage.rebuild(project.id);
+      expect(db().prepare("SELECT id, mood FROM plugin_talk_lines").all()).toEqual([{ id: "t2", mood: "glad" }]);
     });
 
     it("says so and keeps the old cache when that cannot be read", async () => {
