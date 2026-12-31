@@ -63,14 +63,17 @@ const list = (stdout: string): string[] => stdout.split("\0").filter(Boolean);
 /** What bytes that are not UTF-8 are read as. */
 const UNREADABLE = "\uFFFD";
 
-export async function planLanding(git: Git, dir: string, commit: string, forward: boolean): Promise<Landing> {
+/** Whose version of a path a merge has, or lacks, whatever git would make of the two. Null leaves it to git. */
+export type Sided = (rel: string) => "ours" | "theirs" | null;
+
+export async function planLanding(git: Git, dir: string, commit: string, forward: boolean, side?: Sided): Promise<Landing> {
   const oid = async (rev: string) => {
     const r = await git(["rev-parse", "-q", "--verify", rev], { cwd: dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;
   };
   const [theirs, head] = await Promise.all([oid(`${commit}^{commit}`), oid("HEAD^{commit}")]);
   if (!theirs) throw new Error(`${commit} is not there`);
-  const tree = forward || !head ? (await oid(`${theirs}^{tree}`))! : await mergedTree(git, dir, head, theirs);
+  const tree = forward || !head ? (await oid(`${theirs}^{tree}`))! : await mergedTree(git, dir, head, theirs, side);
   const from = head ?? (await git(["hash-object", "-t", "tree", "--stdin"], { cwd: dir, stdin: "" })).stdout.trim();
   // A pushed `.gitmodules`, or the person's settings, could keep a repository's entry out of the list.
   const raw = list((await git(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", from, tree], { cwd: dir, ...WHOLE })).stdout);
@@ -87,7 +90,7 @@ export async function planLanding(git: Git, dir: string, commit: string, forward
 }
 
 /** The merge of two commits as git makes it; where it cannot settle a path, ours stands, or theirs where we have none. */
-async function mergedTree(git: Git, dir: string, head: string, theirs: string): Promise<string> {
+async function mergedTree(git: Git, dir: string, head: string, theirs: string, side?: Sided): Promise<string> {
   // Files of ours are not moved after a folder they renamed: that would be a path neither side has.
   const answer = git(["-c", "merge.directoryRenames=false", "merge-tree", "--write-tree", "-z", "--no-messages", "--allow-unrelated-histories", head, theirs], { cwd: dir, ...WHOLE });
   const { stdout, clean } = await answer.then((r) => ({ stdout: r.stdout, clean: true }), (error) => {
@@ -98,12 +101,23 @@ async function mergedTree(git: Git, dir: string, head: string, theirs: string): 
   });
   const [tree, ...stages] = list(stdout);
   if (!tree || !/^[0-9a-f]+$/.test(tree) || (!clean && !stages.length)) throw new Error("git merge-tree gave no tree");
-  if (clean) return tree;
+  if (clean && !side) return tree;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-merge-"));
   const env = { GIT_INDEX_FILE: path.join(scratch, "index") };
   try {
     await git(["read-tree", tree], { cwd: dir, env });
-    await settle(git, dir, stages, env);
+    if (stages.length) await settle(git, dir, stages, env);
+    if (side) {
+      const paths = async (args: string[], from?: "ours" | "theirs") => list((await git(args, { cwd: dir, env, ...WHOLE })).stdout).filter((line) => {
+        const whose = side(line.slice(line.indexOf("\t") + 1));
+        return from ? whose === from : whose !== null;
+      });
+      const [merged, ours, others] = await Promise.all([paths(["ls-files", "-s", "-z"]), paths(["ls-tree", "-r", "-z", head], "ours"), paths(["ls-tree", "-r", "-z", theirs], "theirs")]);
+      const none = "0".repeat(tree.length);
+      // Of theirs, files alone: a link or a repository there is not what reads as one.
+      const stdin = [...merged.map((line) => `0 ${none}${line.slice(line.indexOf("\t"))}\0`), ...[...ours, ...others.filter((line) => line.startsWith("100"))].map((line) => `${line}\0`)].join("");
+      if (stdin) await git(["update-index", "-z", "--index-info"], { cwd: dir, env, stdin });
+    }
     return (await git(["write-tree"], { cwd: dir, env })).stdout.trim();
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
