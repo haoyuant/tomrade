@@ -2581,7 +2581,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     const reasons: string[] = [];
     if (thread) {
       const own = await this.starter.pickEngine(agent, thread.engine, false);
-      if (own.ok) return { choose: false, engine: own.engine.id, ...(thread.options ? { options: thread.options } : {}), ...(thread.permissionMode ? { permissionMode: thread.permissionMode } : {}), from: "conversation" };
+      const permissionMode = agent.modeUnderWay(thread);
+      if (own.ok) return { choose: false, engine: own.engine.id, ...(thread.options ? { options: thread.options } : {}), ...(permissionMode ? { permissionMode } : {}), from: "conversation" };
       reasons.push(own.reason);
     }
     const remembered = this.defaults.read();

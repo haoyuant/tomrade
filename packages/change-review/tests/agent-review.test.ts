@@ -429,6 +429,8 @@ it("hands findings to the conversation working the ticket only where that is tur
   expect(passed[0]!.text).toContain("found by a reviewing agent (warning)");
   expect(passed[0]!.text).not.toContain("A draft of mine.");
   await until(() => t.s.reviews(t.projectId, t.item.id)[0]!.handedAt !== null);
+  // nobody asked for this turn: it goes on in the mode the session's work had
+  expect(t.ctx.db.for(t.projectId).prepare("SELECT COUNT(*) AS n FROM plugin_agent_inputs WHERE json_extract(source_json, '$.auto') = 'true'").get()).toEqual({ n: 1 });
   const comments = t.s.comments(t.projectId, t.item.id);
   expect(comments.find((c) => c.id === mine.id)!.sentAt).toBeNull();
   // the second review's finding went; the first's, made while this was off, still waits on the person
