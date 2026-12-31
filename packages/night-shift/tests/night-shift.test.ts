@@ -1596,6 +1596,13 @@ describe("a run an agent asks for", () => {
       expect(t.s.current(t.project.id)).toBeNull();
       expect(t.s.proposal(t.project.id)).toBeNull();
       expect(questions[0]).toContain(a.key);
+      // A guest of a group chat is not who may say yes: it waits for the person.
+      const guest = vi.spyOn(t.ctx.agent.store, "guestAsked").mockReturnValue(true);
+      const run = { id: "run", projectId: t.project.id, threadId: "thread" } as never;
+      expect(await t.ctx.tools.execute("start_night_shift", { keys: [a.key], permissionMode: "bypassPermissions" }, { ...inRun("Start it"), run })).toMatchObject({ started: false, awaiting: "the person" });
+      expect(questions).toHaveLength(2);
+      expect(t.s.proposal(t.project.id)).not.toBeNull();
+      guest.mockRestore();
       expect(await t.ctx.tools.execute("start_night_shift", { keys: [a.key] }, inRun("Start it"))).toMatchObject({ started: true });
     } finally {
       await t.ctx.fiber.dispose();

@@ -48,7 +48,7 @@ import { AUTHOR, currentLinks, deliveryMerged, GitScan, LANDED_ELSEWHERE, primar
 import { Sessions, END_AFTER_MS, endedContext, folderContext, sessionContext, type PromptNote, type SessionChange, type SessionMoment, type Speaker } from "./sessions.js";
 import { firstWords, guessable, similarIds, type TicketGuess } from "./guess.js";
 import { CODE_WORDS, type CodeWords } from "./words.js";
-import { Starter, type AsIsChoice, type StartGate, type StartOptions, type StartResult, type StartMode } from "./start.js";
+import { Starter, type GuestChoice, type StartGate, type StartOptions, type StartResult, type StartMode } from "./start.js";
 import { ticketTimeline, type TicketTimeline } from "./timeline.js";
 import { isMergedPr, scorecardPrs, summarizeScorecard, type Scorecard, type ScorecardPr } from "./scorecard.js";
 import { CodeLinkStore, MIGRATIONS, TABLES, type CodeLinkView, type DeliveryView, type ProposalView, type Readiness, type RepoStatePatch, type RepoStateView, type SessionFilter, type SessionView } from "./store.js";
@@ -153,6 +153,9 @@ export interface StartBatchRequest {
   allowBlocked?: boolean;
   /** The person said to merge once delivered: Tomrade merges without asking again. */
   autoMerge?: boolean;
+  /** As in `StartOptions`. */
+  keep?: boolean;
+  guest?: boolean;
   /** The card in that conversation that asked for the configuration; it shows the outcome once started. */
   cardId?: string;
 }
@@ -775,7 +778,8 @@ export class CodeLink extends Service implements CodeLinkReader {
         pullHandedOver: (projectId, link) => this.landing.handedOver(projectId, link),
         startConfigFor: (projectId, threadId) => this.startConfigFor(projectId, threadId),
         startTickets: (projectId, request) => this.startTickets(projectId, request),
-        resolveMerge: (projectId, itemId, requestedBy) => this.resolveMerge(projectId, itemId, requestedBy),
+        holdForGuest: (projectId, itemId) => this.starter.holdForGuest(projectId, itemId),
+        resolveMerge: (projectId, itemId, requestedBy, how, opts) => this.resolveMerge(projectId, itemId, requestedBy, how, opts),
         tell: (projectId, item, text, from) => this.relay.send(projectId, item, text, from),
         untold: (projectId, itemId) => this.relay.pending(projectId, itemId)
       });
@@ -1610,9 +1614,13 @@ export class CodeLink extends Service implements CodeLinkReader {
       if (!result.continued) contract(this.home, "analytics")?.activate("code.link", "start");
       // What a role chose is the project's way, not this person's habit on this machine: it is not remembered as theirs.
       const byRole = rest.role ? this.home.get("roles")?.get(projectId, rest.role) : null;
-      // Nor is a start by someone who may not choose for this machine.
-      if (!rest.asIs && (!byRole || (!byRole.engines.length && !byRole.permission))) {
-        this.defaults.write({ mode: rest.mode, engine: result.engine, options: rest.options, permissionMode: rest.permissionMode, playbook: rest.playbook });
+      // Only a pick is a habit: not what a guest asked for or a ticket's own work going on, nor, over an earlier pick, a start that names nothing.
+      const picked = !rest.guest && !rest.keep && !!(rest.engine || rest.options || rest.permissionMode || rest.playbook || !this.defaults.read());
+      if (picked && (!byRole || (!byRole.engines.length && !byRole.permission))) {
+        // A terminal's agent takes no mode from here, so a start there says nothing about the one picked before.
+        const before = rest.mode === "terminal" ? this.defaults.read() : null;
+        const permissionMode = rest.permissionMode ?? (before?.engine === result.engine ? before.permissionMode : undefined);
+        this.defaults.write({ mode: rest.mode, engine: result.engine, options: rest.options, permissionMode, playbook: rest.playbook });
         // A start from a conversation, MCP or another window: every open Start button names the new choice at once.
         this.home.emit("codeLink/start-defaults");
         this.home.get("ipc")?.send("codeLink.startDefaultsChanged");
@@ -1625,9 +1633,9 @@ export class CodeLink extends Service implements CodeLinkReader {
     return result;
   }
 
-  /** What a start by someone who may not choose for this machine runs with, for a card to show first. */
-  asIsChoice(projectId: string, itemId: string): AsIsChoice {
-    return this.starter.asIsChoice(projectId, itemId);
+  /** What a guest's start on this ticket would run with, for a card to show first. */
+  guestChoice(projectId: string, itemId: string): Promise<GuestChoice> {
+    return this.starter.guestChoice(projectId, itemId);
   }
 
   /** A coding agent started on the person's words with no ticket, in the project's repository folder (else the home folder). */
@@ -2550,7 +2558,7 @@ export class CodeLink extends Service implements CodeLinkReader {
    * the merge wish the session had, so a merge the person asked for up front still happens by itself.
    * `how` says how it runs, for a caller whose tickets do not run in the background: a terminal agent goes on in its pane.
    */
-  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean; late?: StartOptions["late"] } = {}): Promise<StartBatchEntry> {
+  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean; guest?: boolean; late?: StartOptions["late"] } = {}): Promise<StartBatchEntry> {
     const item = this.ctx.items.get(projectId, itemId);
     if (!item) throw new Error(`unknown item ${itemId}`);
     const link = primaryOf(this.currentLinks(projectId, itemId).filter((l) => l.branch));
@@ -2569,7 +2577,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const talked = this.mergeThreadsOf(projectId, itemId);
     const resolving = talked && this.mergeCard(projectId, item, "resolving");
     if (talked && resolving) this.placeMergeCard(projectId, item, talked, resolving, true);
-    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
+    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(Object.keys(how).length ? {} : { keep: true }), ...(opts.guest ? { guest: true } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
     if (!entry!.ok) {
       const refused = talked && this.mergeCard(projectId, item, "refused", entry!.message ?? `${item.key} could not be started`, "refused");
       if (talked && refused) this.placeMergeCard(projectId, item, talked, refused, true);
@@ -2627,6 +2635,8 @@ export class CodeLink extends Service implements CodeLinkReader {
       ...(request.task?.trim() ? { message: request.task.trim() } : {}),
       ...(request.autoMerge ? { autoMerge: true } : {}),
       ...(request.requestedBy ? { requestedBy: request.requestedBy } : {}),
+      ...(request.keep ? { keep: true } : {}),
+      ...(request.guest ? { guest: true } : {}),
       ...(late ? { late } : {})
     };
     try {

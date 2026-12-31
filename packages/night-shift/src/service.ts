@@ -2022,7 +2022,9 @@ export class NightShifts extends Service {
           };
           const w = NIGHT_SHIFT_WORDS(this.locale());
           // Where the run can ask, the person answers here, in the conversation; a null is a cancelled call, and starts nothing.
-          if (inv.ask) {
+          // Not from a guest of a group chat: which agent runs, and how freely, is the person's to say.
+          const byGuest = !!inv.run && this.home.agent.store.guestAsked(inv.run.projectId, inv.run.id);
+          if (inv.ask && !byGuest) {
             const { parsed, tickets } = this.checked(projectId, input);
             const { text } = this.describe(projectId, parsed, tickets);
             if ((await inv.ask(text, [w("askYes"), w("askNo")])) !== w("askYes")) return { started: false, why: "The person said no. Nothing started." };

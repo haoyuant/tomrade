@@ -16,7 +16,7 @@ afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await 
 
 const RICH: ImCapabilities = { edit: true, buttons: true, inboundFiles: false, outboundFiles: false, maxTextLength: 4000, maxFileBytes: 0, select: true, textInput: true, cards: true, cardUpdate: true };
 
-type StartOpts = { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; asIs?: boolean; message?: string; source?: Record<string, string> };
+type StartOpts = { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; guest?: boolean; message?: string; source?: Record<string, string> };
 
 /** Code link as a start from IM uses it: it opens the ticket's thread and sends the brief, or stops at a gate. */
 class FakeCode extends Service {
@@ -32,9 +32,9 @@ class FakeCode extends Service {
   started: { projectId: string; itemId: string }[] = [];
   summary(_projectId: string, itemId: string) { return { links: [], session: this.sessions.has(itemId) ? { state: "working", blocked: null } : null, proposals: [] }; }
   resolve() { return { state: "accepted" }; }
-  /** What a start by someone who may not choose runs with. */
-  asIs: { engine?: string; options?: Record<string, unknown>; permissionMode?: string } = { engine: "test", options: { model: "deep" }, permissionMode: "auto" };
-  asIsChoice() { return this.asIs; }
+  /** What a guest's start runs with. */
+  forGuest: { engine?: string; ready: boolean; options?: Record<string, unknown>; permissionMode?: string } = { engine: "test", ready: true, options: { model: "deep" }, permissionMode: "auto" };
+  async guestChoice() { return this.forGuest; }
   startDefaults() { return { mode: "run", engine: "test", options: { model: "deep" }, permissionMode: "auto" }; }
   async start(projectId: string, itemId: string, opts: StartOpts) {
     this.starts.push(opts);
@@ -514,7 +514,7 @@ describe("starting a ticket from IM", () => {
     expect(select(card.content.elements, "Model")).toBeDefined();
     await w.receive(act("go", card.content.actions![0].token, undefined, { group: true }));
     await w.said(/^Started/);
-    expect(w.code.starts).toEqual([expect.objectContaining({ engine: "test", asIs: true })]);
+    expect(w.code.starts).toEqual([expect.objectContaining({ engine: "test", guest: true })]);
     // Only what they picked themselves goes along.
     expect(w.code.starts[0].options).toBeUndefined();
   });
@@ -534,14 +534,14 @@ describe("starting a ticket from IM", () => {
     // Start itself then runs as anyone's does: what the card carries no longer counts.
     await w.receive(act("go", card.content.actions![0].token, undefined, { group: true }));
     await expect.poll(() => w.code.starts.length).toBe(1);
-    expect(w.code.starts[0].asIs).toBe(true);
+    expect(w.code.starts[0].guest).toBe(true);
     pair(w);
     await w.receive(say("again", `/start ${w.item.key} engine=loose`, { group: true }));
     await expect.poll(() => w.delivered.filter(d => /Agent: Loose/.test(d.content.text) && d.content.actions?.length).length).toBeGreaterThan(1);
     await w.receive(act("go-again", w.delivered.filter(d => /Agent: Loose/.test(d.content.text) && d.content.actions?.length).at(-1)!.content.actions![0].token, undefined, { group: true }));
     await expect.poll(() => w.code.starts.length).toBe(2);
     expect(w.code.starts[1]).toMatchObject({ engine: "loose" });
-    expect(w.code.starts[1].asIs).toBeUndefined();
+    expect(w.code.starts[1].guest).toBeUndefined();
   });
 
   it("in a group without selects, names the assistant among what can be changed only to someone paired", async () => {
@@ -562,13 +562,13 @@ describe("starting a ticket from IM", () => {
     await w.receive(say("own", `/start ${w.item.key} engine=loose`));
     await expect.poll(() => w.code.starts.length).toBe(1);
     expect(w.code.starts[0]).toMatchObject({ engine: "loose" });
-    expect(w.code.starts[0].asIs).toBeUndefined();
+    expect(w.code.starts[0].guest).toBeUndefined();
   });
 
   it("in a group, shows someone unpaired the assistant and mode the ticket's conversation already has", async () => {
     const w = await boot();
     looser(w);
-    w.code.asIs = { engine: "loose", permissionMode: "strict" };
+    w.code.forGuest = { ready: true, engine: "loose", permissionMode: "strict" };
     await w.receive(say("hi", "hello", { group: true }));
     await w.said(/^re:hello$/);
     await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));
@@ -581,7 +581,7 @@ describe("starting a ticket from IM", () => {
 
   it("in a group, sends only the settings someone unpaired picked, one put back to its default included", async () => {
     const w = await boot();
-    w.code.asIs = { engine: "test", options: { model: "deep" }, permissionMode: "ask" };
+    w.code.forGuest = { ready: true, engine: "test", options: { model: "deep" }, permissionMode: "ask" };
     await w.receive(say("hi", "hello", { group: true }));
     await w.said(/^re:hello$/);
     await w.receive(say("bare", `/start ${w.item.key} model=default`, { group: true }));
@@ -597,20 +597,20 @@ describe("starting a ticket from IM", () => {
     expect(w.code.starts[1].options).toEqual({ model: "fast" });
   });
 
-  it("in a group, says to start again, not to go to the desktop, when the choice changed meanwhile", async () => {
+  it("in a group, says who can help, not to go to the desktop, when no permission mode is as strict as the one remembered", async () => {
     const w = await boot();
-    w.code.gate = { gate: "changed", message: "changed" };
+    w.code.gate = { gate: "mode", message: "mode" };
     await w.receive(say("hi", "hello", { group: true }));
     await w.said(/^re:hello$/);
     await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));
     await w.receive(act("go", (await w.said(/Everyone in this group will see/)).content.actions![0].token, undefined, { group: true }));
-    expect((await w.said(/^Couldn't start/)).content.text).toMatch(/has just changed\. Start it again\.$/);
+    expect((await w.said(/^Couldn't start/)).content.text).toMatch(/Someone paired with it can pick one\.?$/);
   });
 
   it("in a group, offers someone unpaired no Start when the assistant it would run with cannot, and names it", async () => {
     const w = await boot();
     w.ctx.agent.engine({ id: "away", title: "Away", author: "ai:away", available: async () => ({ ok: false, reason: "signed out" }), turn: async () => ({ stop: "end" as const }) });
-    w.code.asIs = { engine: "away", permissionMode: "ask" };
+    w.code.forGuest = { engine: "away", ready: false, permissionMode: "ask" };
     await w.receive(say("hi", "hello", { group: true }));
     await w.said(/^re:hello$/);
     await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Context, Service } from "cordis";
 import type {} from "@tomradex/agent";
-import { MAX_MEDIA_BYTES, type AgentEvent, type Block, type PendingView, type UserInput } from "@tomradex/agent";
+import { MAX_MEDIA_BYTES, type AgentEvent, type Block, type PendingView, type ThreadSummary, type UserInput } from "@tomradex/agent";
 import type {} from "@tomradex/contributions";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/ipc";
@@ -136,8 +136,8 @@ type StartOutcome =
 /** The part of `ctx.codeLink` IM uses; code link is optional and never imported. */
 interface CodeHost extends CodeLookup {
   resolve(projectId: string, proposalId: string, accept: boolean): { state: string };
-  start(projectId: string, itemId: string, opts: { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; asIs?: boolean; message?: string; source?: Record<string, string> }): Promise<StartOutcome>;
-  asIsChoice(projectId: string, itemId: string): { engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string };
+  start(projectId: string, itemId: string, opts: { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; guest?: boolean; message?: string; source?: Record<string, string> }): Promise<StartOutcome>;
+  guestChoice(projectId: string, itemId: string): Promise<{ engine?: string; ready: boolean; options?: Record<string, unknown>; permissionMode?: string; playbook?: string }>;
   startDefaults(): { engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string } | null;
 }
 /** The part of `ctx.repos` a checkout offer runs; repos is optional and never imported. */
@@ -156,7 +156,7 @@ interface Startable { id: string; key: string; title: string; status: string; ki
 /** What a gate means, in the person's language; where the word is empty, the gate's own message. */
 const GATE: Partial<Record<string, ImPlainWord>> = {
   locked: "gateLocked", workstream: "gateWorkstream", checkout: "gateCheckout",
-  remote: "gateRemote", readiness: "gateReadiness", engine: "gateEngine", mcp: "gateMcp", changed: "gateChanged", mode: "gateMode"
+  remote: "gateRemote", readiness: "gateReadiness", engine: "gateEngine", mcp: "gateMcp", mode: "gateMode"
 };
 /** The part of `ctx.items` a delivery card reads and settles, the service review_delivery records through. */
 interface ReviewHost {
@@ -872,7 +872,7 @@ export class Im extends Service {
     }
     b = this.ownThread(b, event);
     // The first message in a ticket's topic gives the topic a conversation of its own; so does a press in one that holds none.
-    if (event.kind === "message" || !b.thread_id) b = this.ownTopic(b);
+    if (event.kind === "message" || !b.thread_id) b = this.ownTopic(b, event.actor.id);
     const press = event.kind === "action" ? this.startPress(b, event.token, event.actor.id, true) : null;
     if (press) {
       // Start pressed again before the first press is handled: that one start is all it asks for.
@@ -1266,7 +1266,7 @@ export class Im extends Service {
         const steer = /^\/steer\s+([\s\S]+)$/.exec(text)?.[1].trim() ?? (!row.input_json && steering(event) ? text : null);
         if (steer !== null && running) {
           const engine = this.home.agent.engineOf(running.thread.engine);
-          if (engine?.steering && await this.home.agent.steer(b.project_id, b.thread_id, `im:${row.id}`, steer)) {
+          if (engine?.steering && await this.home.agent.steer(b.project_id, b.thread_id, `im:${row.id}`, steer, undefined, "person", !this.maySetMode(b, event.actor.id))) {
             this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, `im:${row.id}`);
             this.react(b, event.messageId, "received");
             if (!this.capsOf(b)?.reactions) this.enqueue(b, `steered:${row.id}`, { text: this.w("steered") }, reply);
@@ -1287,7 +1287,7 @@ export class Im extends Service {
           this.accept(row); return;
         }
         if (text === "/new") {
-          const th = this.openThread(this.settings.routes.find(r => r.id === b.route_id)!);
+          const th = this.openThread(this.settings.routes.find(r => r.id === b.route_id)!, { like: this.likeHere(b, event.actor.id) });
           this.rebind(b, th.id, 0, event.actor.id, rebound => {
             this.accept(row);
             this.enqueue(rebound, `new:${row.id}`, { text: this.w("newStarted") }, reply);
@@ -1341,7 +1341,7 @@ export class Im extends Service {
       // Identity is provenance, never a forged human author or a policy bypass.
       const { runId } = this.home.agent.send(b.project_id, b.thread_id, input, { requestId: `im:${row.id}`, source: {
         kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId,
-        actor: event.actor.id, event: event.eventId, ...(others ? { others: "true" } : {})
+        actor: event.actor.id, event: event.eventId, ...(others ? { others: "true" } : {}), ...(this.maySetMode(b, event.actor.id) ? {} : { guest: "true" })
       } });
       if (input.kind === "text") this.store.run("UPDATE plugin_im_bindings SET actor_id = ?, anchor = ? WHERE id = ?", event.actor.id, reply.anchor, b.id);
       if (event.kind === "message") this.react(b, event.messageId, "received");
@@ -1571,7 +1571,8 @@ export class Im extends Service {
     const event = JSON.parse(row.event_json) as ImInbound;
     const asked = this.askedIn(this.home.agent.thread(projectId, a.thread_id));
     const { runId } = this.home.agent.send(projectId, a.thread_id, { kind: "answer", questionId, value: answer as string | string[] }, { requestId: `im:${row.id}`, source: {
-      kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId, actor: actorId, event: event.eventId
+      kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId, actor: actorId, event: event.eventId,
+      ...(this.maySetMode(b, actorId) ? {} : { guest: "true" })
     } });
     // A chat that was asked hears what comes of the answer, though it was given here.
     for (const chat of this.store.bindings()) if (asked && chat.project_id === projectId && chat.thread_id === a.thread_id && this.owns(chat, asked)) {
@@ -1599,11 +1600,12 @@ export class Im extends Service {
       deadline(c.session!.deliver({ operationId: `presence:${token()}`, address, content }), Math.min(2_000, this.config.operationTimeoutMs)).catch(() => {})));
   }
 
-  /** A new conversation the way the route opens one: its engine, options and permission mode. */
-  private openThread(route: ImRoute, title?: string) {
-    const th = this.home.agent.newThread(route.projectId, route.engine, route.boardId, { surface: "assistant", ...(title ? { title } : {}), ...(route.options ? { options: route.options } : {}) });
-    if (route.permissionMode) {
-      try { this.home.agent.setPermissionMode(route.projectId, th.id, route.permissionMode); } catch { /* the engine changed since the route was saved; its default applies */ }
+  /** A new conversation the way the route opens one, or as `like` is: its engine, options and permission mode. */
+  private openThread(route: ImRoute, { title, like }: { title?: string; like?: ThreadSummary } = {}) {
+    const { engine, options, permissionMode } = like ?? route;
+    const th = this.home.agent.newThread(route.projectId, engine, route.boardId, { surface: "assistant", ...(title ? { title } : {}), ...(options ? { options } : {}) });
+    if (permissionMode) {
+      try { this.home.agent.setPermissionMode(route.projectId, th.id, permissionMode); } catch { /* the engine changed since the route was saved; its default applies */ }
     }
     return th;
   }
@@ -1711,9 +1713,26 @@ export class Im extends Service {
     return { kind: a.question_id.slice("cmd:".length), ...(a.value_json ? { value: JSON.parse(a.value_json) as string } : {}) };
   }
 
-  /** Who may change what the agent does without asking, by its mode or by another assistant: in a group, only someone paired with this computer. */
+  /**
+   * Who may change what the agent does without asking, by its mode or by another assistant: in a group, only someone
+   * paired with this computer. Anyone else there is a guest, and what they ask for is marked so (`guest`): the agent
+   * and what it starts for them go by the same rule.
+   */
   private maySetMode(b: Binding, actorId: string): boolean {
     return !this.isGroup(b) || this.pairedOn(b.connection_id, actorId);
+  }
+
+  /** What a guest's next conversation goes on with: the group's own, not that of a ticket it follows. */
+  private likeHere(b: Binding, actorId: string): ThreadSummary | undefined {
+    if (this.maySetMode(b, actorId)) return undefined;
+    const { store } = this.home.agent;
+    return (b.home_thread ? store.thread(b.project_id, b.home_thread) : null) ?? (b.thread_id ? store.thread(b.project_id, b.thread_id) : null) ?? undefined;
+  }
+
+  /** Whether two conversations run with the same assistant in the same permission mode. */
+  private sameHold(a: ThreadSummary, b: ThreadSummary): boolean {
+    const mode = (t: ThreadSummary) => t.permissionMode ?? this.home.agent.engineOf(t.engine)?.permissionModes?.default;
+    return a.engine === b.engine && mode(a) === mode(b);
   }
 
   /** Refuses a yes to the offer that another assistant goes on, pressed or typed, from whoever may not switch it. */
@@ -1805,8 +1824,9 @@ export class Im extends Service {
     }
     if (name === "archive") {
       if (this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id)) this.refuse(this.w("stopBeforeArchive"));
+      const like = this.likeHere(b, actor);
       this.home.agent.archiveThread(b.project_id, b.thread_id);
-      const th = this.openThread(this.settings.routes.find(r => r.id === b.route_id)!);
+      const th = this.openThread(this.settings.routes.find(r => r.id === b.route_id)!, { like });
       this.rebind(b, th.id, 0, actor, rebound => {
         this.accept(row);
         this.enqueue(rebound, `archive:${row.id}`, { text: this.w("archived", { title: thread.title || this.w("untitled") }) }, reply);
@@ -1959,6 +1979,8 @@ export class Im extends Service {
       if (target.id === b.thread_id) { done(this.w("alreadyHere")); return; }
       if (this.home.agent.activeRuns().some(r => r.thread.id === target.id)) this.refuse(this.w("conversationRunning"));
       if (running) this.refuse(this.w("stopFirst"));
+      const own = this.likeHere(b, actorId);
+      if (!this.maySetMode(b, actorId) && !(own && this.sameHold(own, target))) this.refuse(this.w("onlyPairedSwitch"));
       const title = target.title || this.w("untitled");
       // In a group, the conversation's history becomes visible to everyone there; the person who asked confirms.
       if (kind === "switch" && this.isGroup(b)) {
@@ -2047,14 +2069,14 @@ export class Im extends Service {
   }
 
   /**
-   * A ticket's start by default: what this computer last started with, where it still fits. For someone who may not
-   * choose the assistant, code link says what it will run with, and nothing stands in for one that cannot run.
+   * A ticket's start by default: what this computer last started with, where it still fits. Code link says what a
+   * guest's will run with, and nothing stands in for an assistant that cannot.
    */
   private async draftFor(b: Binding, actorId: string, projectId: string, item: Startable, card: string): Promise<StartDraft> {
-    const asIs = this.maySetMode(b, actorId) ? null : this.code()?.asIsChoice(projectId, item.id) ?? null;
-    const remembered = asIs ?? this.code()?.startDefaults() ?? null;
+    const guest = this.maySetMode(b, actorId) ? null : await this.code()?.guestChoice(projectId, item.id) ?? null;
+    const remembered = guest ?? this.code()?.startDefaults() ?? null;
     const engines = await this.headless();
-    const engine = engines.find(e => e.id === remembered?.engine)?.id ?? (asIs?.engine ? undefined : engines[0]?.id);
+    const engine = guest ? (guest.ready ? guest.engine : undefined) : engines.find(e => e.id === remembered?.engine)?.id ?? engines[0]?.id;
     const same = !!engine && engine === remembered?.engine;
     const options = Object.fromEntries(Object.entries(same ? remembered?.options ?? {} : {}).filter((e): e is [string, string] => typeof e[1] === "string" && !!e[1]));
     const playbook = item.workType === "general" ? item.playbookId ?? remembered?.playbook : undefined;
@@ -2117,11 +2139,10 @@ export class Im extends Service {
     const methods = general ? this.methods(projectId) : [];
     const continuing = this.continuing(projectId, item.id);
     const maySetMode = this.maySetMode(b, actorId);
-    const missing = engine || maySetMode ? undefined : this.code()?.asIsChoice(projectId, item.id).engine;
-    const missingTitle = missing && ((await this.home.agent.engineViews()).find(v => v.id === missing)?.title ?? missing);
+    const missing = engine || maySetMode ? undefined : (await this.code()?.guestChoice(projectId, item.id))?.engine;
     const { w } = this;
     const lines = [continuing ? w("startContinue", { key: item.key, title: item.title }) : w("startStart", { key: item.key, title: item.title }),
-      `${w("agent")}: ${engine?.title ?? (missingTitle ? w("agentCantRun", { title: missingTitle }) : w("noAgentHere"))}`];
+      `${w("agent")}: ${engine?.title ?? (missing ? w("agentCantRun", { title: this.home.agent.engineOf(missing)?.title ?? missing }) : w("noAgentHere"))}`];
     for (const p of picks) {
       const v = draft.options?.[p.key];
       lines.push(`${p.title}: ${v ? p.choices.find(c => c.value === v)?.label ?? v : w("default")}`);
@@ -2352,15 +2373,14 @@ export class Im extends Service {
     const { w } = this;
     const settle = (on: Binding, text: string) => this.settleStart(on, draft.card, text);
     settle(b, this.startingText(projectId, item));
-    const asIs = !this.maySetMode(b, actorId);
-    const options = asIs ? draft.changed : draft.options;
+    const guest = !this.maySetMode(b, actorId);
+    const options = guest ? draft.changed : draft.options;
     let result: StartOutcome;
     try {
       result = await code.start(projectId, item.id, { mode: "run",
-        ...(draft.engine ? { engine: draft.engine } : {}), ...(options ? { options } : {}),
+        ...(draft.engine ? { engine: draft.engine } : {}), ...(options ? { options } : {}), ...(guest ? { guest } : {}),
         ...(draft.permissionMode && !general ? { permissionMode: draft.permissionMode } : {}), ...(draft.playbook && general ? { playbook: draft.playbook } : {}),
         ...(draft.allowBlocked ? { allowBlocked: true } : {}), ...(draft.releaseBranch ? { releaseBranch: true } : {}), ...(draft.task ? { message: draft.task } : {}),
-        ...(asIs ? { asIs } : {}),
         source: { connection: b.connection_id, tenant: address.tenantId, conversation: address.conversationId, actor: actorId } });
     } catch (e) { settle(b, w("notStarted", { key: item.key })); throw e; }
     if (!result.ok) {
@@ -2377,7 +2397,7 @@ export class Im extends Service {
         const reason = result.gate === "workdir" ? this.workdirReason(result) : (gate && w(gate)) || result.message;
         // A branch held where nothing would be lost is freed by the person's say-so, here.
         const free = result.cause?.code === "branch-in-use" && result.cause.releasable;
-        this.enqueue(b, `start-gate:${row.id}`, { text: w(free || result.gate === "changed" || result.gate === "mode" ? "startGateHere" : "startGate", { key: item.key, reason }),
+        this.enqueue(b, `start-gate:${row.id}`, { text: w(free || result.gate === "mode" ? "startGateHere" : "startGate", { key: item.key, reason }),
           ...(free ? { actions: [{ label: w("freeAndStart"), token: this.offerValue(b, "start!", actorId, JSON.stringify({ ...draft, releaseBranch: true })), style: "primary" as const }] } : {}) }, reply);
       }
       this.accept(row); return;
@@ -2818,12 +2838,12 @@ export class Im extends Service {
   }
 
   /** A ticket topic someone writes in gets a conversation of its own, named after its ticket. */
-  private ownTopic(b: Binding): Binding {
+  private ownTopic(b: Binding, actorId: string): Binding {
     const t = this.topicOf(b);
     const route = this.settings.routes.find(r => r.id === b.route_id);
     if (!t || t.own || !route) return b;
     const item = this.items()?.get(b.project_id, t.item_id);
-    const th = this.openThread(route, item ? `${item.key} ${item.title}` : undefined);
+    const th = this.openThread(route, { title: item ? `${item.key} ${item.title}` : undefined, like: this.likeHere(b, actorId) });
     this.retarget(b, th.id, 0);
     this.store.run("UPDATE plugin_im_topics SET own = 1, thread_id = ?, run_id = NULL WHERE id = ?", th.id, t.id);
     return this.store.binding(b.id)!;

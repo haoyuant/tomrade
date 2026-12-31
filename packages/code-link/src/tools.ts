@@ -39,7 +39,7 @@ const RELAY_WAITS: Record<RelayWait, string> = {
 /** What the tools need from the service without importing it. */
 export interface ToolHost {
   /** Say something to the session working a ticket, now or at its next chance. */
-  tell(projectId: string, item: Item, text: string, from: { threadId: string; title: string | null }): Promise<RelayResult>;
+  tell(projectId: string, item: Item, text: string, from: { threadId: string; title: string | null; guest?: boolean }): Promise<RelayResult>;
   /** What was said to a ticket's session and still waits. */
   untold(projectId: string, itemId: string): RelayMessage[];
   store: CodeLinkStore;
@@ -111,8 +111,9 @@ export interface ToolHost {
   startConfigFor(projectId: string, threadId: string): Promise<StartConfig>;
   /** Start several tickets headless with one configuration. */
   startTickets(projectId: string, request: StartBatchRequest): Promise<StartBatchEntry[]>;
+  holdForGuest(projectId: string, itemId: string): void;
   /** A merge refused for a conflict: the ticket's session is sent back to bring its branch up to date. */
-  resolveMerge(projectId: string, itemId: string, requestedBy: string): Promise<StartBatchEntry>;
+  resolveMerge(projectId: string, itemId: string, requestedBy: string, how: {}, opts: { guest?: boolean }): Promise<StartBatchEntry>;
 }
 
 /** The ticket, repository and branch a call is about: named by key, or implied by the session or the run's thread. */
@@ -359,7 +360,9 @@ export function registerTools(ctx: Context, host: ToolHost): void {
           agent.setCard(inv.run.id, { id: `start-batch-${inv.run.id}`, schema: "start-batch", title: keys, data: card });
           return { started: [], ...(problems.length ? { problems } : {}), note: `A card in the conversation asks the user whether to start ${keys}; nothing runs until they say so. Say what the ticket is about in a line and end your turn.` };
         }
-        const results = await host.startTickets(projectId, { itemIds: items.map((i) => i.id), requestedBy: inv.run.threadId, engine: config.engine, ...(config.options ? { options: config.options } : {}), ...(config.permissionMode ? { permissionMode: config.permissionMode } : {}), ...(task ? { task } : {}), ...(args.allowBlocked ? { allowBlocked: true } : {}), ...(args.autoMerge ? { autoMerge: true } : {}) });
+        const goesWith = agent.store.guestAsked(inv.run.projectId, inv.run.id) ? { guest: true }
+          : { engine: config.engine, ...(config.options ? { options: config.options } : {}), ...(config.permissionMode ? { permissionMode: config.permissionMode } : {}) };
+        const results = await host.startTickets(projectId, { itemIds: items.map((i) => i.id), requestedBy: inv.run.threadId, ...goesWith, ...(task ? { task } : {}), ...(args.allowBlocked ? { allowBlocked: true } : {}), ...(args.autoMerge ? { autoMerge: true } : {}) });
         const card: StartBatchCard = {
           tickets: items.map((i) => ({ itemId: i.id, key: i.key, title: i.title })),
           ...(task ? { task } : {}),
@@ -412,7 +415,9 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         const thread = agent.store.thread(projectId, inv.run.threadId);
         if (thread?.itemId) throw new Error("message_ticket: a ticket's own session cannot direct another ticket's");
         if (!agent.store.personSpokeIn(projectId, inv.run.id)) throw new Error("message_ticket: nobody asked for this: only the user's own words are passed on, in the turn they said them");
-        const result = await host.tell(projectId, item, args.message, { threadId: inv.run.threadId, title: thread?.title || null });
+        const guest = agent.store.guestAsked(inv.run.projectId, inv.run.id);
+        if (guest) host.holdForGuest(projectId, item.id);
+        const result = await host.tell(projectId, item, args.message, { threadId: inv.run.threadId, title: thread?.title || null, guest });
         if (result.state === "refused") return { key: item.key, state: "not delivered", why: result.why };
         if (result.state === "unsure") return { key: item.key, state: "unsure", why: "It was typed into the ticket's terminal, but not seen to go in: ask the user to look there, and do not send it again." };
         return result.state === "delivered" ? { key: item.key, state: "delivered" } : { key: item.key, state: "waiting", why: RELAY_WAITS[result.on] };
@@ -460,7 +465,8 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         if (!inv.run) throw new Error("resolve_merge: only a conversation in Tomrade can send a session back");
         const item = ctx.items.getByKey(projectId, args.key.toUpperCase());
         if (!item) throw new Error(`resolve_merge: no ticket ${args.key} in this project`);
-        const entry = await host.resolveMerge(projectId, item.id, inv.run.threadId);
+        const guest = !!ctx.get("agent")?.store.guestAsked(inv.run.projectId, inv.run.id);
+        const entry = await host.resolveMerge(projectId, item.id, inv.run.threadId, {}, { guest });
         return entry.ok
           ? { key: item.key, started: true, branch: entry.branch, engine: entry.engine, note: "The session is bringing its branch up to date; the conversation hears when it hands over. End your turn." }
           : { key: item.key, started: false, gate: entry.gate, message: entry.message, note: "Nothing started: say why, and where a gate names a fix, offer it." };

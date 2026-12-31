@@ -214,3 +214,13 @@ it("works as the implementer the project has changed, and never as a reviewing r
   expect(other.session.role).toBeNull();
   await t.ctx.fiber.dispose();
 });
+
+it("holds a guest's start to the stricter of the role's limit and what this machine remembers", async () => {
+  const t = await machine();
+  const start = async (title: string, opts: object) => t.started(await t.codeLink.start(t.projectId, t.ticket(title).id, { mode: "run", ...opts }));
+  await start("Picked", { engine: "alpha", permissionMode: "acceptEdits" });
+  t.ctx.roles.save(t.projectId, { id: IMPLEMENTER, title: "Implementer", engines: [], permission: "read" });
+  expect((await start("Narrow", { guest: true })).turn.permissionMode).toBe("plan");
+  t.ctx.roles.save(t.projectId, { id: IMPLEMENTER, title: "Implementer", engines: [], permission: "full" });
+  expect((await start("Wide", { guest: true })).turn.permissionMode).toBe("acceptEdits");
+});

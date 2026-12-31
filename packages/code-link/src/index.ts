@@ -37,7 +37,7 @@ export { classifyRemoteFailure, probeRemote, readRemoteIdentity, remoteFailureDe
 export { githubPull, readPull, type ForgePull } from "./forge.js";
 export { decide, type Decision, type Evidence, type PrState, type RulePolicy } from "./rules.js";
 export { DEFAULT_BRANCH_TEMPLATE, SLUG_MAX, branchFor, deliveredKeys, keysInText, parseBranch, slugify, subjectKey, subjectPr, titleSlug, usableSlug } from "./keys.js";
-export { Starter, apartBranch, type StartGate, type StartMode, type StartOptions, type StartResult, type WorkdirCause } from "./start.js";
+export { Starter, apartBranch, type GuestChoice, type StartGate, type StartMode, type StartOptions, type StartResult, type WorkdirCause } from "./start.js";
 export type { ClaimResult } from "./claim.js";
 export { Handoff, HANDOFF_PROMPT, handedPrompt, type HandoffRefusal, type HandoffResult, type HandoffView } from "./handoff.js";
 export { StartDefaultsStore, type StartDefaultsView } from "./defaults.js";

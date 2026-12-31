@@ -615,3 +615,32 @@ it("goes on to the message when what came first failed on a limit, and waits for
     expect(t.ctx.agent.parked(t.project.id, t.thread.id)).toBeNull();
   } finally { await t.done(); }
 });
+
+it("tells whether a guest asked for what a run does: in it, said into it, or before one nobody asked for", async () => {
+  const t = await setup();
+  try {
+    const { store } = t.ctx.agent;
+    const ask = async (requestId: string, source: Record<string, string>) => { const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: requestId }, { requestId, source }); await t.idle(); return runId; };
+    const last = () => store.runs(t.project.id, t.thread.id).at(-1)!.id;
+    const guest = (runId: string) => store.guestAsked(t.project.id, runId);
+    const mine = await ask("mine", { kind: "person" });
+    expect(guest(mine)).toBe(false);
+    const theirs = await ask("theirs", { kind: "person", guest: "true" });
+    expect(guest(theirs)).toBe(true);
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    const onward = last();
+    expect(guest(onward)).toBe(true);
+    expect(guest(await ask("woken", { kind: "wakeup" }))).toBe(true);
+    const again = await ask("again", { kind: "person" });
+    expect(guest(again)).toBe(false);
+    // What was asked since is not what that one goes on with.
+    expect(guest(onward)).toBe(true);
+    expect(guest(await ask("passed on", { kind: "relay" }))).toBe(false);
+    expect(guest(await ask("passed on for them", { kind: "relay", guest: "true" }))).toBe(true);
+    store.recordSteer(t.project.id, t.thread.id, again, "person", "said", true);
+    expect(guest(again)).toBe(true);
+    // Paired between a try and the next: the same message still.
+    expect(t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "theirs" }, { requestId: "theirs", source: { kind: "person" } }).runId).toBe(theirs);
+  } finally { await t.done(); }
+});
