@@ -269,26 +269,30 @@ it("forgets what an engine left listed once the conversation is over for it, tho
     await send();
     await idle();
     const over = [
+      () => agent.hold(project.id, thread.id),
       () => agent.archiveThread(project.id, thread.id),
-      () => { agent.unarchiveThread(project.id, thread.id); tasks([review]); agent.releaseRuntime(project.id, thread.id); },
-      () => { tasks([review]); agent.hold(project.id, thread.id); },
-      () => { tasks([review]); agent.setEngine(project.id, thread.id, "other"); },
+      () => agent.releaseRuntime(project.id, thread.id),
+      () => agent.setEngine(project.id, thread.id, "other"),
+      () => ctx.emit("db/closed", project.id),
+      () => agent.deleteThread(project.id, thread.id)
     ];
-    tasks([review]);
     for (const [at, end] of over.entries()) {
+      if (at > 1) {
+        if (at === 2) agent.unarchiveThread(project.id, thread.id);
+        if (at === 4) agent.setEngine(project.id, thread.id, "coder");
+        await send();
+        await idle();
+      }
+      tasks([review]);
+      expect(agent.taskCounts(thread.id), String(at)).toEqual({ agents: 1, others: 0 });
       end();
       expect(agent.taskCounts(thread.id), String(at)).toBeUndefined();
       expect(heard.at(-1)).toBe(0);
+      // a stop ends the work, not the engine's say
+      if (!at) continue;
+      tasks([review]);
+      expect(agent.taskCounts(thread.id), String(at)).toBeUndefined();
     }
-    // the engine it was taken from, and one that tells of a conversation no longer there
-    tasks([review]);
-    expect(agent.taskCounts(thread.id)).toBeUndefined();
-    agent.setEngine(project.id, thread.id, "coder");
-    tasks([review]);
-    expect(agent.taskCounts(thread.id)).toEqual({ agents: 1, others: 0 });
-    agent.deleteThread(project.id, thread.id);
-    tasks([review]);
-    expect(agent.taskCounts(thread.id)).toBeUndefined();
   } finally { await done(); }
 });
 
@@ -305,6 +309,30 @@ it("forgets what an engine left listed when the engine is removed", async () => 
     ctx.agent.hold(project.id, id);
     expect(ctx.agent.taskCounts(id)).toEqual({ agents: 1, others: 0 });
     remove();
+    expect(ctx.agent.taskCounts(id)).toBeUndefined();
+  } finally { await done(); }
+});
+
+it("lists what a stand-in for a missing engine has going, and ends that one's work; one that fails at it stops nothing", async () => {
+  const { ctx, project, done } = await setup();
+  try {
+    const task: AgentTask = { id: "a1", kind: "agent", title: "Review", doing: null, startedAt: 5 };
+    const remove = ctx.agent.engine({ id: "gone", title: "Gone", author: "ai:gone", available: async () => ({ ok: true }), turn: async () => ({ stop: "end" }) });
+    const { id } = ctx.agent.newThread(project.id, "gone");
+    remove();
+    const heard: string[] = [];
+    const failing = (what: string) => () => { heard.push(what); throw new Error("boom"); };
+    for (const name of ["coder", "other"]) Object.assign(ctx.agent.engineOf(name)!, {
+      release: failing("release"), follow: failing("follow"),
+      turn: async (_input: TurnInput, io: TurnIO) => { io.tasks!([task]); return { stop: "end" }; }
+    });
+    ctx.agent.store.touchThread(project.id, id, { permissionMode: "plan" });
+    const { runId } = ctx.agent.send(project.id, id, { kind: "text", text: "Go" });
+    await expect.poll(() => ctx.agent.activeRuns().length).toBe(0);
+    expect(ctx.agent.store.run(project.id, runId)).toMatchObject({ status: "done" });
+    expect(ctx.agent.taskCounts(id)).toEqual({ agents: 1, others: 0 });
+    expect(ctx.agent.archiveThread(project.id, id)).toBe(true);
+    expect(heard).toEqual(["follow", "release"]);
     expect(ctx.agent.taskCounts(id)).toBeUndefined();
   } finally { await done(); }
 });

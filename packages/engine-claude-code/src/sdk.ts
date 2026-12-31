@@ -99,8 +99,8 @@ export class ClaudeRuntime implements Runtime {
   private asks = new OpenAsks();
   /** The background tasks alive in this process. */
   private tasks = new Map<string, AgentTask>();
-  /** Those a subagent in the list started: they count as its work. */
-  private nested = new Set<string>();
+  /** The subagent that started each of them, if one did: while it is listed, they count as its work. */
+  private owners = new Map<string, string>();
   /** The subagents a turn waits for before it goes on: they end with it at the latest. */
   private awaited = new Map<string, AgentTask>();
   private onTasks?: TurnIO["tasks"];
@@ -477,7 +477,7 @@ export class ClaudeRuntime implements Runtime {
       return [task.task_id, { ...agentTask(task.task_id, task.task_type, task.description, known?.startedAt ?? start_time), doing: known?.doing ?? null }];
     }));
     // newer than the SDK's types too; one whose subagent only waits for it, and so is not listed, stands for both
-    this.nested = new Set(message.tasks.filter((task) => this.tasks.has((task as { parent_task_id?: string }).parent_task_id ?? "")).map((task) => task.task_id));
+    this.owners = new Map(message.tasks.map((task) => [task.task_id, (task as { parent_task_id?: string }).parent_task_id ?? ""]));
     for (const id of this.tasks.keys()) this.awaited.delete(id);
     this.show();
     if (!before || this.tasks.size) return;
@@ -504,7 +504,8 @@ export class ClaudeRuntime implements Runtime {
   }
 
   private show(): void {
-    const tasks = this.alive ? [...this.tasks.values(), ...this.awaited.values()].filter((task) => !this.nested.has(task.id)) : [];
+    const listed = (id = "") => this.tasks.has(id) || this.awaited.has(id);
+    const tasks = this.alive ? [...this.tasks.values(), ...this.awaited.values()].filter((task) => !listed(this.owners.get(task.id))) : [];
     if (!tasks.length && !this.showed) return;
     this.showed = tasks.length > 0;
     this.onTasks?.(tasks.map((task) => ({ ...task })));

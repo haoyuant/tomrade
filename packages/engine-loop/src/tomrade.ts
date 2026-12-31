@@ -123,13 +123,10 @@ export function createTomradeEngine(ctx: Context, config: TomradeEngineConfig): 
       // With the built-in pi switched off, there is no ticket work to wait for.
       return work ? state : { ...state, capabilities: ["backlog"] };
     },
-    release: (thread, only) => { for (const engine of takers()) engine.release?.(thread, only); },
-    follow(thread, mode) {
+    release(thread, only) {
       for (const engine of takers()) {
-        // each takes only a mode of its own; what cannot follow ends
-        const same = modeIn(mode, engine.permissionModes);
-        if (same) engine.follow?.(thread, same);
-        else engine.release?.(thread, { working: true });
+        try { engine.release?.(thread, only); }
+        catch (error) { ctx.logger("engine-tomrade").warn(`${engine.id} could not end its work: ${errorMessage(error)}`); }
       }
     },
     async turn(input, io) {

@@ -44,6 +44,7 @@ async function run(m) {
   if (prompt.includes('AWAITED')) {
     system('task_started', { task_id: 'a1', task_type: 'local_agent', description: 'Review the code', is_backgrounded: false, spawn_depth: 1 });
     if (prompt.includes('HANGS')) return;
+    if (prompt.includes('LEAVES')) tasks(['b1', { parent_task_id: 'a1', owned_by_subagent: true }]);
     system('task_started', { task_id: 'c1', task_type: 'local_bash', description: 'pnpm test', is_backgrounded: false, owned_by_subagent: true });
     system('task_progress', { task_id: 'a1', description: 'Running the tests', usage: { total_tokens: 1, tool_uses: 1, duration_ms: 1 } });
     system('task_notification', { task_id: 'c1', status: 'completed', output_file: '', summary: 'pnpm test' });

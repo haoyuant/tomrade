@@ -121,6 +121,12 @@ it("lists a subagent's own command only once the subagent is not listed, and tak
   await vi.waitFor(() => expect(told.at(-1)!.map((task) => task.id)).toEqual(["b1"]), { timeout: 3000 });
 }, 15_000);
 
+it("does not list the background command of a subagent its turn waits for until that one ends", async () => {
+  const told: string[][] = [];
+  await turn("AWAITED LEAVES", { tasks: (list: AgentTask[]) => { told.push(list.map((task) => task.id)); } });
+  expect(told).toEqual([["a1"], ["a1"], ["a1"], ["b1"]]);
+}, 15_000);
+
 it("takes a subagent its turn waited for as gone when the turn is stopped", async () => {
   const told: AgentTask[][] = [];
   const stop = new AbortController();

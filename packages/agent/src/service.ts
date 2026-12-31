@@ -477,7 +477,7 @@ export class Agent extends Service implements AgentReader {
   private projectPlaybooks = new Map<string, Map<string, Playbook>>();
   private playbookMisses = 0;
   private playbookPausedUntil = 0;
-  /** What each conversation's agent has going besides its reply, as its engine last said; gone with the process that does it. */
+  /** The engine that took each conversation's last run here, until the conversation is over for it, and what it last said its agent has going besides the reply. */
   private tasks = new Map<string, { projectId: string; engineId: string; list: AgentTask[] }>();
   private permissions = new Map<string, { pending: PendingView; answer(value: string | null): void }>();
   private permissionQueues = new Map<string, Promise<unknown>>();
@@ -820,26 +820,20 @@ export class Agent extends Service implements AgentReader {
   /** How many subagents and other background tasks a conversation's agent has going; undefined for none. */
   taskCounts(threadId: string): ThreadSummary["tasks"] {
     const tasks = this.tasks.get(threadId)?.list;
-    if (!tasks) return undefined;
+    if (!tasks?.length) return undefined;
     const agents = tasks.filter((task) => task.kind === "agent").length;
     return { agents, others: tasks.length - agents };
   }
 
-  private setTasks({ projectId, id: threadId }: { projectId: string; id: string }, engineId: string, given: AgentTask[]): void {
+  private setTasks(threadId: string, engineId: string, given: AgentTask[]): void {
     const held = this.tasks.get(threadId);
-    const own = held?.engineId === engineId ? held : undefined;
-    const tasks = tidyTasks(given, own?.list);
-    if (tasks.length) {
-      // an engine may still tell of a conversation that was archived, deleted or handed to another one
-      const thread = own || !this.ctx.db.has(projectId) ? null : this.store.thread(projectId, threadId);
-      if (!own && (!thread || thread.archived || this.answering(thread.engine) !== engineId)) return;
-      this.tasks.set(threadId, { projectId, engineId, list: tasks });
-    } else {
-      if (!own) return;
-      this.tasks.delete(threadId);
-    }
+    // an engine may still tell of a conversation that was archived, deleted or handed to another one
+    if (held?.engineId !== engineId) return;
+    const tasks = tidyTasks(given, held.list);
+    if (!tasks.length && !held.list.length) return;
+    this.tasks.set(threadId, { ...held, list: tasks });
     const ids = (list: AgentTask[]) => list.map((task) => task.id).sort().join("|");
-    const changed = ids(held?.list ?? []) !== ids(tasks);
+    const changed = ids(held.list) !== ids(tasks);
     // An engine tells of these also while its process closes: a listener that fails must not reach it.
     try {
       this.broadcast(threadId, { type: "tasks", tasks, changed });
@@ -848,9 +842,13 @@ export class Agent extends Service implements AgentReader {
     }
   }
 
-  /** The work is over, whether or not its engine says so. */
-  private endTasks(which: (held: { projectId: string; engineId: string }, threadId: string) => boolean): void {
-    for (const [threadId, held] of [...this.tasks]) if (which(held, threadId)) this.setTasks({ projectId: held.projectId, id: threadId }, held.engineId, []);
+  /** The work is over, whether or not its engine says so; unless only the work is, nothing more is heard of it before another run. */
+  private endTasks(which: (held: { projectId: string; engineId: string }, threadId: string) => boolean, only?: { working?: boolean }): void {
+    for (const [threadId, held] of [...this.tasks]) {
+      if (!which(held, threadId)) continue;
+      this.setTasks(threadId, held.engineId, []);
+      if (!only) this.tasks.delete(threadId);
+    }
   }
 
   /** The thread the assistant panel last showed; it outlives the panel, so leaving a project keeps it. */
@@ -1934,6 +1932,10 @@ export class Agent extends Service implements AgentReader {
     this.activeByThread.set(thread.id, rc);
     this.activeById.set(run.id, rc);
     LIVE_RUNS.add(run.id);
+    if (this.tasks.get(thread.id)?.engineId !== engine.id) {
+      this.endTasks((_held, threadId) => threadId === thread.id);
+      this.tasks.set(thread.id, { projectId: thread.projectId, engineId: engine.id, list: [] });
+    }
     this.broadcast(thread.id, { type: "run", run });
     this.ctx.emit("agent/run-started", run, thread);
     return rc;
@@ -1975,10 +1977,15 @@ export class Agent extends Service implements AgentReader {
 
   /** The conversation is over, or goes on elsewhere: what its agent left going in the background ends with it. */
   private dropRuntime(thread: ThreadSummary, only?: { working?: boolean }): void {
-    const engine = this.engines.get(this.answering(thread.engine));
-    engine?.release?.({ projectId: thread.projectId, threadId: thread.id }, only);
+    // another engine stands in for one that is not there
+    const engine = this.engines.get(this.tasks.get(thread.id)?.engineId ?? this.answering(thread.engine));
+    try {
+      engine?.release?.({ projectId: thread.projectId, threadId: thread.id }, only);
+    } catch (error) {
+      this.ctx.logger.warn(`${engine!.id} could not end its work: ${errorMessage(error)}`);
+    }
     // An engine that cannot end its work may go on with it in a conversation that is only held.
-    if (!only || engine?.release) this.endTasks((_held, threadId) => threadId === thread.id);
+    if (!only || engine?.release) this.endTasks((_held, threadId) => threadId === thread.id, only);
   }
 
   /** The stored files a message names, each one the thread's agent takes. */
@@ -2314,7 +2321,7 @@ export class Agent extends Service implements AgentReader {
         if (label) settleRetry(true);
         progress({ activity: label });
       },
-      tasks: (tasks) => this.setTasks(thread, engine.id, tasks),
+      tasks: (tasks) => this.setTasks(thread.id, engine.id, tasks),
       retry: (state) => {
         if (!state) return settleRetry(true);
         retrying = { ...state, since: Date.now(), first: retrying?.first ?? Date.now() };
@@ -2472,7 +2479,11 @@ export class Agent extends Service implements AgentReader {
       if (rc.abort.signal.aborted || (onward && !reached)) this.dropRuntime(rc.thread, { working: true });
       // a mode picked too late for this turn holds for what goes on after it
       const mode = this.ctx.db.has(rc.projectId) ? this.store.thread(rc.projectId, rc.threadId)?.permissionMode : null;
-      if (mode) rc.engine.follow?.({ projectId: rc.projectId, threadId: rc.threadId }, mode);
+      try {
+        if (mode) rc.engine.follow?.({ projectId: rc.projectId, threadId: rc.threadId }, mode);
+      } catch (error) {
+        this.ctx.logger.warn(`${rc.engine.id} did not take the ${mode} mode: ${errorMessage(error)}`);
+      }
       this.finish(rc, final);
     }
   }

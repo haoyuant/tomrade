@@ -196,3 +196,13 @@ describe("IM while a turn runs", () => {
     }
   });
 });
+
+it("does not go over a conversation again for each step of a subagent", async () => {
+  const w = await boot();
+  const [im, thread] = [w.ctx.im as unknown as { dirty: Set<string> }, w.ctx.agent.newThread(w.project.id, "gated")];
+  im.dirty.clear();
+  w.ctx.emit("agent/event", thread.id, { type: "tasks", tasks: [], changed: true });
+  expect(im.dirty.has(thread.id)).toBe(false);
+  w.ctx.emit("agent/event", thread.id, { type: "pending", pending: null });
+  expect(im.dirty.has(thread.id)).toBe(true);
+});
