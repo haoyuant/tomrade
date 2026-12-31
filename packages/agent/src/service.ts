@@ -334,7 +334,9 @@ interface RunCtx {
   /** Text streamed since the engine last kept a block — what a stop or a timeout would otherwise throw away. */
   partial: { text: string };
   /** Whether the wall clock, not the person, ended the run, and what the clock allowed. */
-  clock: { timedOut: boolean; limitMs: number };
+  clock: { timedOut: boolean; limitMs: number; hold(): void; run(): void };
+  /** The run this one, begun by the agent itself, came up in: it waits until this one is over. */
+  within?: RunCtx;
   /** Stores a stretch of retries still open when the turn ends. */
   settleRetry: (recovered: boolean) => void;
   /** Sent into this turn and not yet handed to the model. */
@@ -347,6 +349,8 @@ interface RunCtx {
   held: RunCtx["steers"];
   /** How the running engine takes a mode picked mid-turn (`io.modeTo`). */
   mode: ((mode: string) => Promise<boolean>) | null;
+  /** The mode kept by what was under way before this run, which goes on in it if the run never gets to the engine. */
+  keptBefore?: string | null;
 }
 
 
@@ -367,6 +371,8 @@ const LIMIT_RETRY_MS = 15 * 60_000;
 const LIMIT_TRIES = 3;
 /** How many runs in a row an agent may begin by itself, enough for a batch of background tasks that end one by one. */
 const MAX_ONWARD = 20;
+/** What begins a turn with nobody asking for one there just then, as a source marked `auto` does: it goes on from what was under way. */
+const GOES_ON = new Set(["wakeup", "limit", "relay", "pr-feedback"]);
 /** Misses in a row (no answer in time, or an error) after which playbook recommendations stop asking the worker model a while. */
 const PLAYBOOK_MISSES_TO_PAUSE = 3;
 const PLAYBOOK_PAUSE_MS = 15 * 60_000;
@@ -489,6 +495,8 @@ export class Agent extends Service implements AgentReader {
   /** A run Tomrade started because a limit lifted, and how many limited runs came before it. */
   private limitTries = new Map<string, number>();
   private resuming = new Map<string, number>();
+  /** Per thread, the mode that what is under way there keeps, after one was picked for the next turn only. */
+  private keptModes = new Map<string, string | null>();
 
   constructor(
     ctx: Context,
@@ -1529,11 +1537,15 @@ export class Agent extends Service implements AgentReader {
    * the person's word: that machine's agent keeps working until it hears. False when no other machine runs it.
    */
   takeOver(projectId: string, threadId: string): boolean {
-    const running = this.store.runningElsewhere(projectId, threadId);
-    const view = running && this.store.takeOverRun(projectId, running.id, this.words()("takenOver"));
-    if (!view) return false;
-    this.broadcast(threadId, { type: "done", run: view });
-    return true;
+    let taken = false;
+    // one may wait there for another the agent began by itself
+    for (let running; (running = this.store.runningElsewhere(projectId, threadId));) {
+      const view = this.store.takeOverRun(projectId, running.id, this.words()("takenOver"));
+      if (!view) break;
+      this.broadcast(threadId, { type: "done", run: view });
+      taken = true;
+    }
+    return taken;
   }
 
   /** Does `change`, and says so when it changed whether the thread is left interrupted. */
@@ -1626,6 +1638,7 @@ export class Agent extends Service implements AgentReader {
     const thread = this.store.thread(projectId, threadId);
     if (!thread) return false;
     this.dropRuntime(thread);
+    this.keptModes.delete(threadId);
     this.store.deleteThread(projectId, threadId);
     this.media().removeThread(projectId, threadId);
     this.ctx.emit("agent/thread-deleted", projectId, threadId);
@@ -1704,9 +1717,12 @@ export class Agent extends Service implements AgentReader {
     const thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error(`unknown thread ${threadId}`);
     if (thread.execution) throw new Error("A General delivery's conversation does its work itself; it cannot move it to the background");
+    // what goes on here moves in its mode; with nothing going the work begins there, in the mode picked last
+    const mode = this.activeByThread.has(threadId) || this.taskCounts(threadId) ? this.modeUnderWay(thread) : thread.permissionMode;
     // with no turn to stop, nothing else says the work left
     this.hold(projectId, threadId);
-    const rc = this.activeByThread.get(threadId);
+    const active = this.activeByThread.get(threadId);
+    const rc = active?.within ?? active;
     if (rc) {
       rc.abort.abort();
       const deadline = Date.now() + 15_000;
@@ -1719,7 +1735,7 @@ export class Agent extends Service implements AgentReader {
     const w = this.words();
     const title = thread.title ? w("backgroundTitle", { title: thread.title }) : w("backgroundTitleBare");
     const child = this.newThread(projectId, thread.engine, thread.boardId, { itemId: thread.itemId, branch: thread.branch, title, surface: thread.surface, options: thread.options, parentId: threadId });
-    if (thread.permissionMode) this.store.touchThread(projectId, child.id, { permissionMode: thread.permissionMode });
+    if (mode) this.store.touchThread(projectId, child.id, { permissionMode: mode });
     this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: w("movedToBackground", { title }), threadFor: child.id }, null);
     const opener = backgroundOpener(thread.title, handoffRecap(this.store.messages(projectId, threadId)));
     const { runId } = this.send(projectId, child.id, { kind: "text", text: opener });
@@ -1744,20 +1760,43 @@ export class Agent extends Service implements AgentReader {
   }
 
   setPermissionMode(projectId: string, threadId: string, mode: string): ThreadSummary {
+    return this.changePermissionMode(projectId, threadId, mode).thread;
+  }
+
+  /**
+   * `later`: only from the next turn somebody begins. What is under way (a turn, what waits for an answer in it, work in
+   * the background, and the turns that come of it or of a wake-up or a limit that lifts) keeps the mode it has, until the
+   * app closes. `reached` says whether a running turn took it.
+   */
+  changePermissionMode(projectId: string, threadId: string, mode: string, { later = false } = {}): { thread: ThreadSummary; reached: Promise<boolean> } {
     const thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error("unknown thread");
     const choices = this.engines.get(thread.engine)?.permissionModes?.choices;
     if (!choices?.some((choice) => choice.value === mode)) throw new Error("Unsupported permission mode");
+    if (later) this.keptModes.set(threadId, this.modeUnderWay(thread));
+    else this.keptModes.delete(threadId);
     this.store.touchThread(projectId, threadId, { permissionMode: mode });
-    // a running turn takes it now when its engine can; the active mode it reports clears the "next turn" note
     const rc = this.activeByThread.get(threadId);
-    if (rc?.mode && rc.io.run.scratch.get("permissionMode") !== mode) {
-      void rc.mode(mode).then((took) => { if (took && this.activeByThread.get(threadId) === rc) rc.io.permissionMode?.(mode); }, (error) => {
+    if (!later && rc) for (const run of [rc, rc.within]) if (run) run.keptBefore = undefined;
+    let reached = Promise.resolve(false);
+    if (!later && rc) {
+      // a running turn takes it now when its engine can; the active mode it reports clears the "next turn" note
+      if (rc.io.run.scratch.get("permissionMode") === mode) reached = Promise.resolve(true);
+      else if (rc.mode) reached = rc.mode(mode).then((took) => {
+        if (took && this.activeByThread.get(threadId) === rc) rc.io.permissionMode?.(mode);
+        return took;
+      }, (error) => {
         rc.io.emit({ type: "note", text: `The ${mode} mode could not reach the running turn (${errorMessage(error)}); it applies from the next turn` });
+        return false;
       });
     }
-    if (!rc) this.engines.get(thread.engine)?.follow?.({ projectId, threadId }, mode);
-    return this.store.thread(projectId, threadId)!;
+    if (!later && !rc) this.engines.get(thread.engine)?.follow?.({ projectId, threadId }, mode);
+    return { thread: this.store.thread(projectId, threadId)!, reached };
+  }
+
+  /** The mode of what is under way in a conversation, which one picked for the next turn only is not. */
+  modeUnderWay(thread: ThreadSummary): string | null {
+    return this.keptModes.has(thread.id) ? this.keptModes.get(thread.id)! : thread.permissionMode ?? null;
   }
 
   setEngine(projectId: string, threadId: string, asked: string): ThreadSummary {
@@ -1772,7 +1811,10 @@ export class Agent extends Service implements AgentReader {
       this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("cancelledWaiting") }, null);
     }
     const before = this.store.thread(projectId, threadId);
-    if (before && this.answering(before.engine) !== engineId) this.dropRuntime(before);
+    if (before && this.answering(before.engine) !== engineId) {
+      this.dropRuntime(before);
+      this.keptModes.delete(threadId);
+    } else if (before) this.keptModes.set(threadId, this.modeUnderWay(before));
     // Overrides belong to the engine they were picked for.
     this.store.touchThread(projectId, threadId, { engine: engineId, permissionMode: null, options: null });
     this.store.setSwitchDeclined(projectId, threadId, null);
@@ -1936,6 +1978,10 @@ export class Agent extends Service implements AgentReader {
 
     if (tries !== undefined) this.limitTries.set(run.id, tries);
     const rc = this.begin(run, thread, engine);
+    if (!GOES_ON.has(delivery?.source?.kind ?? "") && !delivery?.source?.auto) {
+      rc.keptBefore = this.keptModes.get(threadId);
+      this.keptModes.delete(threadId);
+    }
     // a new run is the interruption's answer: the conversation goes on
     if (wasInterrupted) this.ctx.emit("agent/interrupted-changed", projectId, threadId);
     void this.drive(rc, input, { recovering });
@@ -1967,15 +2013,46 @@ export class Agent extends Service implements AgentReader {
       this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("wentOnEnough", { title: engine.title, n: MAX_ONWARD }) }, null);
       return false;
     }
+    void this.drive(this.beginOnward(thread, engine, about.what), { kind: "text", text: "" }, { onward: true });
+    return true;
+  }
+
+  private beginOnward(thread: ThreadSummary, engine: Engine, about: string | null): RunCtx {
+    const { projectId, id: threadId } = thread;
     const { msg, run } = this.store.transaction(projectId, () => {
       const run = this.store.beginRun(projectId, threadId, engine.id);
       this.store.recordOnward(projectId, threadId, run.id);
-      const what = redactSecrets(about.what ?? "").replace(/\s+/g, " ").trim();
+      const what = redactSecrets(about ?? "").replace(/\s+/g, " ").trim();
       const text = what ? this.words()("wentOnWhat", { title: engine.title, what: what.length > 300 ? `${what.slice(0, 299)}…` : what }) : this.words()("wentOn", { title: engine.title });
       return { run, msg: this.store.appendMessage(projectId, threadId, "system", { type: "note", text }, run.id) };
     });
     this.broadcast(threadId, { type: "message", message: msg });
-    void this.drive(this.begin(run, thread, engine), { kind: "text", text: "" }, { onward: true });
+    return this.begin(run, thread, engine);
+  }
+
+  /**
+   * The agent does something for itself before it reads the message `rc` began with: a run of its own hears that, so
+   * neither is taken for the other, and `rc` goes on after it. What stops one stops both; the clock of `rc` rests.
+   */
+  private async goOnWithin(rc: RunCtx, what: string | null): Promise<boolean> {
+    const thread = this.ctx.db.has(rc.projectId) ? this.store.thread(rc.projectId, rc.threadId) : null;
+    if (!thread || rc.abort.signal.aborted || this.activeByThread.get(rc.threadId) !== rc) return false;
+    const own = this.beginOnward(thread, rc.engine, what);
+    own.within = rc;
+    const stop = () => own.abort.abort();
+    rc.abort.signal.addEventListener("abort", stop, { once: true });
+    rc.clock.hold();
+    try {
+      await this.drive(own, { kind: "text", text: "" }, { onward: true });
+    } finally {
+      rc.abort.signal.removeEventListener("abort", stop);
+      if (this.activeByThread.get(rc.threadId) === rc && !rc.abort.signal.aborted) {
+        rc.clock.run();
+        // the end of the other said that nothing runs here
+        this.broadcast(rc.threadId, { type: "run", run: rc.run });
+        this.ctx.emit("agent/run-started", rc.run, thread);
+      }
+    }
     return true;
   }
 
@@ -2019,7 +2096,9 @@ export class Agent extends Service implements AgentReader {
 
   /** A message for the running turn: held until the engine reaches a point where the model reads it. */
   async steer(projectId: string, threadId: string, steerId: string, text: string, attachments?: MediaRef[], from: "person" | "relay" = "person"): Promise<boolean> {
-    const rc = this.activeByThread.get(threadId);
+    const active = this.activeByThread.get(threadId);
+    // while the agent does something for itself first, a word is for the run that waits
+    const rc = active?.within ?? active;
     if (!rc || rc.projectId !== projectId || !rc.engine.steering || rc.abort.signal.aborted || (!text.trim() && !attachments?.length)) return false;
     // before a forwarding engine starts taking steers it has not yet said whether it takes files either
     const starting = !rc.forward && rc.engine.steering === "forward";
@@ -2070,6 +2149,7 @@ export class Agent extends Service implements AgentReader {
     const rc = this.activeById.get(runId);
     if (rc) {
       rc.abort.abort();
+      rc.within?.abort.abort();
       // said now: the run may still end as timed out, or as cut short by the app closing
       this.hold(rc.projectId, rc.threadId);
       return true;
@@ -2178,7 +2258,6 @@ export class Agent extends Service implements AgentReader {
     const abort = new AbortController();
     // The wall clock bounds the agent, not the person: it stops while a permission question waits.
     const wall = { left: this.wallLimit(thread), since: Date.now(), timer: undefined as NodeJS.Timeout | undefined };
-    const clock = { timedOut: false, limitMs: wall.left };
     const partial = { text: "" };
     const steers: RunCtx["steers"] = [];
     const placeSteer = (s: RunCtx["steers"][number]) =>
@@ -2190,6 +2269,7 @@ export class Agent extends Service implements AgentReader {
         return this.steerInput(thread.projectId, thread.id, s);
       });
     };
+    const clock = { timedOut: false, limitMs: wall.left, hold: () => holdClock(), run: () => runClock() };
     const runClock = () => { wall.since = Date.now(); wall.timer = setTimeout(() => { clock.timedOut = true; abort.abort(); }, Math.max(0, wall.left)); };
     const holdClock = () => { clearTimeout(wall.timer); wall.left -= Date.now() - wall.since; };
     runClock();
@@ -2357,7 +2437,7 @@ export class Agent extends Service implements AgentReader {
       run: handle,
       signal: abort.signal,
       resume: this.resumeOf(thread, engine),
-      goesOn: (about) => this.goOn(thread.projectId, thread.id, engine, about),
+      goesOn: (about) => (about.within ? this.goOnWithin(rc, about.what) : this.goOn(thread.projectId, thread.id, engine, about)),
       recap: () => conversationRecap(this.store.messages(thread.projectId, thread.id)),
       steersMedia: () => { rc.steersMedia = true; },
       takeSteers: () => takeSteerInputs().map((s) => s.text),
@@ -2436,7 +2516,8 @@ export class Agent extends Service implements AgentReader {
       const where = await this.workdir(rc.projectId, rc.threadId, { create: true });
       if (where.problem) throw new Error(where.problem);
       const modes = rc.engine.permissionModes;
-      const selectedMode = modes ? rc.thread.permissionMode ?? modes.default : undefined;
+      // one may have been picked since the run began
+      const selectedMode = modes ? this.modeUnderWay(this.store.thread(rc.projectId, rc.threadId) ?? rc.thread) ?? modes.default : undefined;
       if (selectedMode) rc.io.permissionMode?.(selectedMode);
       const project = contract(this.ctx, "projects")?.get(rc.projectId);
       const rules = this.rules(rc.projectId);
@@ -2491,9 +2572,12 @@ export class Agent extends Service implements AgentReader {
       const final = await this.runFollowUps(rc, result ?? { stop: "error", error: "engine returned nothing" });
       await this.boundary(rc, "after", rc.handle.cwd);
       // The engine may not have heard of the stop, before its turn or after it; and nobody else hears an agent that went on by itself.
-      if (rc.abort.signal.aborted || (onward && !reached)) this.dropRuntime(rc.thread, { working: true });
+      // A run within another leaves the agent to that one.
+      if ((rc.abort.signal.aborted && !rc.within) || (onward && !reached)) this.dropRuntime(rc.thread, { working: true });
+      if (!reached && rc.keptBefore !== undefined) this.keptModes.set(rc.threadId, rc.keptBefore);
       // a mode picked too late for this turn holds for what goes on after it
-      const mode = this.ctx.db.has(rc.projectId) ? this.store.thread(rc.projectId, rc.threadId)?.permissionMode : null;
+      const now = this.ctx.db.has(rc.projectId) ? this.store.thread(rc.projectId, rc.threadId) : null;
+      const mode = now && this.modeUnderWay(now);
       try {
         if (mode) rc.engine.follow?.({ projectId: rc.projectId, threadId: rc.threadId }, mode);
       } catch (error) {
@@ -2514,7 +2598,7 @@ export class Agent extends Service implements AgentReader {
 
   /** The turn is over but the run is not: follow-ups may still write into it, or end it on a question. */
   private async runFollowUps(rc: RunCtx, result: TurnResult): Promise<TurnResult> {
-    let canAsk = result.stop === "end" && !rc.abort.signal.aborted && !this.store.pending(rc.projectId, rc.threadId);
+    let canAsk = result.stop === "end" && !rc.within && !rc.abort.signal.aborted && !this.store.pending(rc.projectId, rc.threadId);
     for (const followUp of this.followUps.values()) {
       if (rc.abort.signal.aborted) break;
       try {
@@ -2619,7 +2703,8 @@ export class Agent extends Service implements AgentReader {
     rc.abort.abort();
     // Settled already, as its instance was torn down.
     if (this.activeById.get(rc.run.id) !== rc) return;
-    this.activeByThread.delete(rc.threadId);
+    if (rc.within && this.activeById.get(rc.within.run.id) === rc.within) this.activeByThread.set(rc.threadId, rc.within);
+    else if (this.activeByThread.get(rc.threadId) === rc) this.activeByThread.delete(rc.threadId);
     this.activeById.delete(rc.run.id);
     LIVE_RUNS.delete(rc.run.id);
     // Its project closed under it (removed, or the app quitting) and took the file along: there is nowhere to write how it ended.
@@ -2656,7 +2741,8 @@ export class Agent extends Service implements AgentReader {
     const status = result.stop === "asked" ? "asked" : result.stop === "cancelled" ? "cancelled" : result.stop === "error" ? "error" : "done";
     const tries = this.limitTries.get(rc.run.id) ?? 0;
     this.limitTries.delete(rc.run.id);
-    const cause = status === "error" ? limitCause(result) : null;
+    // the run it came up in meets the same limit, and waits for it
+    const cause = status === "error" && !rc.within ? limitCause(result) : null;
     const park = cause?.kind === "wait" ? this.park(rc.projectId, rc.threadId, { until: cause.until, runId: rc.run.id, attempt: tries + 1 }) : null;
     if (status === "done") this.store.setSwitchDeclined(rc.projectId, rc.threadId, null);
     const run = this.store.endRun(rc.projectId, rc.run.id, { status, stop: takenOver ? TAKEN_OVER : result.stop === "cancelled" && rc.clock.timedOut ? TIMED_OUT : result.stop, error: result.error, usage: result.usage, metrics: result.metrics, costUsd: result.costUsd, changes });

@@ -126,6 +126,14 @@ async function prompt(id, p) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: "AWS Bedrock didn't answer after 3 attempts — it looks temporarily unavailable. Wait a minute and send /retry, or switch models with /model." } });
     return send({ id, result: { stopReason: 'end_turn' } });
   }
+  if (text.includes('SUBAGENTS')) {
+    const call = { sessionUpdate: 'tool_call_update', toolCallId: 'sub', title: 'Review the code', kind: 'think' };
+    update(sid, { ...call, sessionUpdate: 'tool_call', status: 'pending', rawInput: {} });
+    update(sid, { ...call, status: 'in_progress', rawInput: { description: 'Review the code', prompt: 'x', subagent_type: 'general' } });
+    if (text.includes('HANG')) { waiting = id; running = 'run-' + id; return; }
+    if (!text.includes('LEFT')) update(sid, { ...call, status: 'completed' });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
   if (text.includes('WAIT_FOREVER')) { waiting = id; running = 'run-' + id; return; }
   if (text.startsWith('FRESH ')) {
     await sleep(200);

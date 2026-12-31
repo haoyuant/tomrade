@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { fresh } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Settings } from "@tomradex/settings";
-import { Agent, type AgentEvent, type AgentTask, type TurnInput, type TurnIO } from "@tomradex/agent";
+import { Agent, type AgentEvent, type AgentTask, type TurnInput, type TurnIO, type TurnResult } from "@tomradex/agent";
 
 async function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-goes-on-"));
@@ -234,6 +234,150 @@ it("tells the engine a mode picked with no turn on", async () => {
   } finally { await t.done(); }
 });
 
+it("keeps what is under way in its mode when one is picked for the next turn only", async () => {
+  const t = await setup();
+  const { agent } = t.ctx;
+  const later = (mode: string) => agent.changePermissionMode(t.project.id, t.thread.id, mode, { later: true });
+  try {
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    let release!: () => void;
+    t.holding(new Promise((resolve) => { release = resolve; }));
+    await t.send();
+    t.followed.length = 0;
+    expect(later("default").thread.permissionMode).toBe("default");
+    expect(await later("default").reached).toBe(false);
+    release();
+    await t.idle();
+    // neither the work left in the background nor what comes of it hears of the new mode, with no turn on either
+    expect(t.followed).toEqual(["plan"]);
+    later("default");
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(t.followed).toEqual(["plan", "plan"]);
+    await t.send("next");
+    await t.idle();
+    expect(t.turns.map((turn) => turn.permissionMode)).toEqual(["plan", "plan", "default"]);
+    expect(t.followed.at(-1)).toBe("default");
+    // a mode picked for now counts again at once
+    later("plan");
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    expect(t.followed.at(-1)).toBe("plan");
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(t.turns.at(-1)!.permissionMode).toBe("plan");
+  } finally { await t.done(); }
+});
+
+it("moves a turn to the background in the mode it had, not in one picked for the next turn", async () => {
+  const t = await setup();
+  const { agent } = t.ctx;
+  try {
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    const moved = async () => {
+      const { threadId } = await agent.toBackground(t.project.id, t.thread.id);
+      await expect.poll(() => t.turns.at(-1)!.threadId).toBe(threadId);
+      await t.idle();
+      expect(agent.store.thread(t.project.id, threadId)!.permissionMode).toBe(t.turns.at(-1)!.permissionMode);
+      return t.turns.at(-1)!.permissionMode;
+    };
+    let release!: () => void;
+    t.holding(new Promise((resolve) => { release = resolve; }));
+    await t.send();
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+    const moving = moved();
+    release();
+    expect(await moving).toBe("plan");
+    // with nothing going, the work begins there
+    expect(await moved()).toBe("default");
+
+    // work left in the background counts as going on here
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    t.holding(undefined);
+    await t.send();
+    await t.idle();
+    t.tasks([{ id: "a1", kind: "agent", title: "Review the code", doing: null, startedAt: 5 }]);
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+    expect(await moved()).toBe("plan");
+
+    // a turn not yet with the agent moves in the mode it began in
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+    let ready!: () => void;
+    const off = t.ctx.on("agent/prepare-turn", (input) => (input.threadId === t.thread.id ? new Promise<void>((resolve) => { ready = resolve; }) : undefined));
+    agent.send(t.project.id, t.thread.id, { kind: "text", text: "next" });
+    await expect.poll(() => typeof ready).toBe("function");
+    const early = moved();
+    ready();
+    expect(await early).toBe("default");
+    off();
+  } finally { await t.done(); }
+});
+
+it("goes on in the mode it had when a wake-up or a lifted limit sets it going, and when a turn never got to the agent", async () => {
+  const t = await setup();
+  const { agent } = t.ctx;
+  const send = async (kind: string, source: Record<string, string> = { kind }) => {
+    const { runId } = agent.send(t.project.id, t.thread.id, { kind: "text", text: kind }, { requestId: `${kind}:${Math.random()}`, source });
+    await expect.poll(() => agent.store.run(t.project.id, runId)?.status).not.toBe("running");
+  };
+  try {
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    await t.send();
+    await t.idle();
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+    for (const source of [{ kind: "wakeup" }, { kind: "limit" }, { kind: "relay" }, { kind: "pr-feedback" }, { kind: "change-review", auto: "true" }]) {
+      await send(source.kind, source);
+      expect(t.turns.at(-1)).toMatchObject({ permissionMode: "plan" });
+    }
+    expect(t.turns).toHaveLength(6);
+
+    t.followed.length = 0;
+    const off = t.ctx.on("agent/prepare-turn", () => { throw new Error("no folder"); });
+    await send("person");
+    off();
+    expect(t.turns).toHaveLength(6);
+    expect(t.followed).toEqual(["plan"]);
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(t.turns.at(-1)).toMatchObject({ onward: true, permissionMode: "plan" });
+
+    // unless the person at the desktop picked one for now meanwhile
+    const again = t.ctx.on("agent/prepare-turn", () => { agent.setPermissionMode(t.project.id, t.thread.id, "default"); throw new Error("no folder"); });
+    await send("person");
+    again();
+    expect(agent.modeUnderWay(agent.store.thread(t.project.id, t.thread.id)!)).toBe("default");
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+
+    // the same assistant picked again ends none of its work
+    agent.setEngine(t.project.id, t.thread.id, "coder");
+    expect(agent.modeUnderWay(agent.store.thread(t.project.id, t.thread.id)!)).toBe("plan");
+    await send("person");
+    expect(t.turns.at(-1)).toMatchObject({ permissionMode: "default" });
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    agent.setEngine(t.project.id, t.thread.id, "coder");
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(t.turns.at(-1)).toMatchObject({ onward: true, permissionMode: "plan" });
+  } finally { await t.done(); }
+});
+
+it("begins a turn of the agent's own in the mode picked while it was getting ready", async () => {
+  const t = await setup();
+  const { agent } = t.ctx;
+  try {
+    await t.send();
+    await t.idle();
+    agent.setPermissionMode(t.project.id, t.thread.id, "plan");
+    agent.changePermissionMode(t.project.id, t.thread.id, "default", { later: true });
+    const workdir = agent.workdir.bind(agent);
+    vi.spyOn(agent, "workdir").mockImplementationOnce(async (...args) => { agent.setPermissionMode(t.project.id, t.thread.id, "plan"); return workdir(...args); });
+    expect(await t.goesOn()).toBe(true);
+    await t.idle();
+    expect(t.turns.at(-1)).toMatchObject({ onward: true, permissionMode: "plan" });
+  } finally { await t.done(); }
+});
+
 it("keeps what the agent has going after its run ended, for the conversation and for the lists, until the agent says none is left", async () => {
   const { ctx, project, thread, tasks, send, idle, done } = await setup();
   try {
@@ -361,4 +505,113 @@ it("copies what an engine says and puts it in shape, and tells the window though
     expect(kept).toHaveLength(100);
     expect(kept[0]).toEqual({ id: "a", kind: "other", title: "a", doing: expect.stringMatching(/^x{199}…$/), startedAt: expect.any(Number) });
   } finally { await done(); }
+});
+
+/** A turn whose agent does something for itself before it reads the message. */
+async function within() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-goes-on-within-"));
+  const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: path.join(root, "settings.json") }], [Agent, { mediaDir: path.join(root, "media") }]] });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const steered: string[] = [];
+  const dropped: string[] = [];
+  let end: TurnResult = { stop: "end" };
+  let hang = false;
+  ctx.agent.engine({
+    id: "coder", title: "Coder", author: "ai:coder", steering: "forward", available: async () => ({ ok: true }), release: ({ threadId }) => void dropped.push(threadId),
+    async turn(input, io) {
+      const stopped = new Promise<void>((resolve) => io.signal.addEventListener("abort", () => resolve(), { once: true }));
+      if (input.onward) {
+        await Promise.race([gate, stopped]);
+        if (io.signal.aborted) return { stop: "cancelled" };
+        io.emit({ type: "text", text: "Uploaded." });
+        return end;
+      }
+      await io.goesOn!({ what: "the tests passed", still: () => true, within: true }).catch(() => false);
+      if (hang) await stopped;
+      if (io.signal.aborted) return { stop: "cancelled" };
+      io.steerTo!(async (steer) => { steered.push(steer.text); io.steered!(steer.id); return true; });
+      io.emit({ type: "text", text: "Here you are." });
+      return { stop: "end" };
+    }
+  });
+  const thread = ctx.agent.newThread(project.id, "coder");
+  const events: string[] = [];
+  const names = new Map<string, string>();
+  const name = (id: string) => names.get(id) ?? "own";
+  ctx.on("agent/run-started", (run) => void events.push(`${name(run.id)} runs`));
+  ctx.on("agent/run-ended", (run) => void events.push(`${name(run.id)} ${run.status}`));
+  const runId = ctx.agent.send(project.id, thread.id, { kind: "text", text: "Where is it?" }).runId;
+  names.set(runId, "message");
+  await expect.poll(() => ctx.agent.activeRuns().length).toBe(2);
+  const own = () => ctx.agent.store.runs(project.id, thread.id).find((run) => run.id !== runId)!;
+  return {
+    ctx, project, thread, runId, own, steered, dropped, events, release: () => release(), ends: (result: TurnResult) => { end = result; }, hangs: () => { hang = true; },
+    idle: () => expect.poll(() => ctx.agent.activeRuns().length).toBe(0),
+    said: () => ctx.agent.store.messages(project.id, thread.id).map((m) => [m.runId === runId || !m.runId ? "message" : "own", "text" in m.block ? m.block.text : m.block.type]),
+    done: async () => { await ctx.fiber.dispose(); fs.rmSync(root, { recursive: true, force: true }); }
+  };
+}
+
+it("hears what the agent does before it reads a message as a run of its own, and the message's run goes on after it", async () => {
+  const t = await within();
+  try {
+    expect(() => t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "Hello?" })).toThrow(/in progress/);
+    // a word sent meanwhile is for the message's run, once that one reads
+    expect(await t.ctx.agent.steer(t.project.id, t.thread.id, "steer", "Quickly")).toBe(true);
+    expect(t.steered).toEqual([]);
+    t.release();
+    await t.idle();
+    expect(t.steered).toEqual(["Quickly"]);
+    expect(t.said()).toEqual([["message", "Where is it?"], ["own", "A background task is over, and Coder goes on: the tests passed"], ["own", "Uploaded."], ["message", "Quickly"], ["message", "Here you are."]]);
+    expect(t.events).toEqual(["own runs", "own runs", "own done", "message runs", "message done"]);
+    // the last says how things stand
+    expect(t.ctx.agent.thread(t.project.id, t.thread.id).runs.map((run) => run.id)).toEqual([t.own().id, t.runId]);
+    expect(t.ctx.agent.store.beforeOnward(t.project.id, t.own().id)).toEqual([t.runId]);
+    expect(t.dropped).toEqual([]);
+  } finally { await t.done(); }
+});
+
+it("leaves the conversation interrupted when the app closes before the message is answered, though what came first was done", async () => {
+  const t = await within();
+  try {
+    const { store } = t.ctx.agent;
+    t.hangs();
+    t.release();
+    await expect.poll(() => t.own().status).toBe("done");
+    const held = () => [store.interruptedRun(t.project.id, t.thread.id)?.id, store.interruptedThreads(t.project.id).map((thread) => thread.id)];
+    store.interruptRun(t.project.id, t.runId, "Interrupted.", () => "");
+    expect(held()).toEqual([t.runId, [t.thread.id]]);
+    store.dismissInterrupted(t.project.id, t.thread.id);
+    expect(held()).toEqual([undefined, []]);
+    t.ctx.agent.cancel(t.runId);
+    await t.idle();
+  } finally { await t.done(); }
+});
+
+it.each(["message", "own"])("stops both when either is stopped (the %s one)", async (which) => {
+  const t = await within();
+  try {
+    expect(t.ctx.agent.cancel(which === "own" ? t.own().id : t.runId)).toBe(true);
+    await t.idle();
+    expect(t.ctx.agent.store.runs(t.project.id, t.thread.id).map((run) => run.status)).toEqual(["cancelled", "cancelled"]);
+    // nothing is left that keeps the conversation from going on
+    t.release();
+    t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "Again" });
+    await t.idle();
+    expect(t.said().at(-1)![1]).toBe("Here you are.");
+  } finally { await t.done(); }
+});
+
+it("goes on to the message when what came first failed on a limit, and waits for no limit then", async () => {
+  const t = await within();
+  try {
+    // whoever listens to the end of the first and fails holds nothing up
+    t.ctx.on("agent/run-ended", (run) => { if (run.id !== t.runId) throw new Error("a listener failed"); });
+    t.ends({ stop: "error", error: "usage limit reached", limit: { until: Date.now() + 60_000 } });
+    t.release();
+    await t.idle();
+    expect(t.events.slice(-3)).toEqual(["own error", "message runs", "message done"]);
+    expect(t.ctx.agent.parked(t.project.id, t.thread.id)).toBeNull();
+  } finally { await t.done(); }
 });

@@ -339,6 +339,10 @@ export const BRIEF_TABLES = {
  */
 const ledgerId = (): number => Number(randomBytes(8).readBigUInt64BE() >> 12n);
 
+/** Of the runs `r`, not one the agent began while another waited for it: that other goes on after it, and says how the conversation was left. */
+const NOT_WITHIN = `AND NOT EXISTS (SELECT 1 FROM plugin_agent_inputs i JOIN plugin_agent_runs o ON o.thread_id = r.thread_id AND o.id <> r.id AND o.started_at <= r.started_at
+  AND (o.ended_at IS NULL OR o.ended_at > r.started_at) WHERE i.request_id = 'onward:' || r.id)`;
+
 /** Threads live in their project's file, so every read and write names the project first. */
 export class AgentStore {
   constructor(
@@ -390,7 +394,7 @@ export class AgentStore {
    */
   mayWake(projectId: string, threadId: string): boolean {
     const db = this.db(projectId);
-    const last = db.prepare("SELECT status, stop, started_at FROM plugin_agent_runs WHERE thread_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(threadId) as Pick<RunRow, "status" | "stop" | "started_at"> | undefined;
+    const last = db.prepare(`SELECT status, stop, started_at FROM plugin_agent_runs r WHERE thread_id = ? ${NOT_WITHIN} ORDER BY started_at DESC, rowid DESC LIMIT 1`).get(threadId) as Pick<RunRow, "status" | "stop" | "started_at"> | undefined;
     const itsOwn = !last || last.status === "done" || last.status === "asked" || last.status === "error" || (last.status === "cancelled" && (last.stop === INTERRUPTED || last.stop === TIMED_OUT));
     return itsOwn && !db.prepare("SELECT 1 FROM plugin_agent_inputs WHERE thread_id = ? AND json_extract(source_json, '$.kind') = 'hold' AND created_at >= ? LIMIT 1").get(threadId, last?.started_at ?? 0);
   }
@@ -618,8 +622,18 @@ export class AgentStore {
     return { id, threadId, seq, role, block, runId, at };
   }
 
+  /** The conversation's runs as they began, but one the agent began while another waited for it before that other: the last says how things stand. */
   runs(projectId: string, threadId: string): RunView[] {
-    return (this.db(projectId).prepare("SELECT * FROM plugin_agent_runs WHERE thread_id = ? ORDER BY started_at ASC").all(threadId) as RunRow[]).map(this.toRun);
+    const db = this.db(projectId);
+    const rows = db.prepare("SELECT * FROM plugin_agent_runs WHERE thread_id = ? ORDER BY started_at ASC").all(threadId) as RunRow[];
+    const apart = new Set(db.prepare(`SELECT id FROM plugin_agent_runs r WHERE thread_id = ? ${NOT_WITHIN}`).pluck().all(threadId) as string[]);
+    const ordered: RunRow[] = [];
+    let waits = 0;
+    for (const row of rows) {
+      if (!apart.has(row.id)) ordered.splice(waits++, 0, row);
+      else { waits = ordered.length; ordered.push(row); }
+    }
+    return ordered.map(this.toRun);
   }
 
   run(projectId: string, id: string): RunView | null {
@@ -669,7 +683,7 @@ export class AgentStore {
    */
   interruptedRun(projectId: string, threadId: string): RunView | null {
     const row = this.db(projectId)
-      .prepare("SELECT r.* FROM plugin_agent_runs r JOIN plugin_agent_threads t ON t.id = r.thread_id WHERE r.thread_id = ? AND t.archived = 0 ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1")
+      .prepare(`SELECT r.* FROM plugin_agent_runs r JOIN plugin_agent_threads t ON t.id = r.thread_id WHERE r.thread_id = ? AND t.archived = 0 ${NOT_WITHIN} ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1`)
       .get(threadId) as RunRow | undefined;
     return row && row.stop === INTERRUPTED && row.dismissed_at == null ? this.toRun(row) : null;
   }
@@ -679,7 +693,7 @@ export class AgentStore {
     const surfaces = [surface].flat();
     const rows = this.db(projectId)
       .prepare(
-        `SELECT t.* FROM plugin_agent_threads t JOIN plugin_agent_runs r ON r.id = (SELECT id FROM plugin_agent_runs WHERE thread_id = t.id ORDER BY started_at DESC, rowid DESC LIMIT 1)
+        `SELECT t.* FROM plugin_agent_threads t JOIN plugin_agent_runs r ON r.id = (SELECT id FROM plugin_agent_runs r WHERE thread_id = t.id ${NOT_WITHIN} ORDER BY started_at DESC, rowid DESC LIMIT 1)
          WHERE t.project_id = ? AND t.archived = 0 AND t.surface IN (${surfaces.map(() => "?").join(",")}) AND r.stop = ? AND r.dismissed_at IS NULL ORDER BY t.updated_at DESC`
       )
       .all(projectId, ...surfaces, INTERRUPTED) as ThreadRow[];

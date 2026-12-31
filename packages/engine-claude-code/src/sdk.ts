@@ -4,7 +4,7 @@ import { query, type Query, type SDKMessage, type SDKUserMessage, type Options, 
 import type { Context } from "cordis";
 import type { AgentTask, TurnIO, TurnInput, TurnResult, TurnMetrics } from "@tomradex/agent";
 import { claudeMediaBlocks, claudeMediaInput, resetTime, stepHint, stepSummary, withRecap } from "@tomradex/agent";
-import { engineLocale, KIT_WORDS, localCli, MessageQueue, MODE_ALLOWS, OpenAsks, runtimeDirectory, runTurn, sessionSystem, spawnCli, STDERR_CAP, turnPrompt, type CliLaunch, type Runtime } from "@tomradex/engine-kit";
+import { engineLocale, KIT_WORDS, localCli, MessageQueue, MODE_ALLOWS, OpenAsks, runtimeDirectory, runTurn, sessionSystem, spawnCli, STDERR_CAP, turnPrompt, type CliLaunch, type Runtime, type TurnFrame } from "@tomradex/engine-kit";
 import { lostConversation } from "./cli.js";
 import { CLAUDE_CODE, ClaudeCodeOptions, retryReason } from "./engine.js";
 import { LiveUsage, cacheKnown, promptTokens, turnTokens, type Tokens } from "./usage.js";
@@ -48,6 +48,14 @@ const consumedBy = (message: SDKMessage): string[] | null => {
 /** The CLI ran this turn for itself, on what became of a background task: it answers no message. */
 const ownTurn = (message: SDKMessage): boolean => message.type === "result" && message.origin?.kind === "task-notification" && !consumedBy(message)?.length;
 
+/** The CLI from which on the first frame of a turn is known to name the messages it answers; older ones name them later, or never. */
+const NAMES_SINCE = [2, 1, 263];
+const namesFirst = (version = ""): boolean => {
+  const at = version.split(".").map((part) => parseInt(part, 10));
+  const differs = NAMES_SINCE.findIndex((part, i) => at[i] !== part);
+  return differs < 0 || at[differs]! > NAMES_SINCE[differs]!;
+};
+
 /** Background work that lasts as long as the session, done or not: it keeps no process alive. */
 const LASTING_TASKS = new Set(["in_process_teammate"]);
 
@@ -69,6 +77,14 @@ const OWN_TURN_MS = 30_000;
 const HEARD_MS = 5 * 60_000;
 const HOOK_SECONDS = 15 * 60;
 
+/** The first word of a CLI turn, where a CLI that names the messages it answers does so. */
+const speaks = (message: SDKMessage): boolean =>
+  ((message.type === "stream_event" && message.event.type as string !== "ping") || message.type === "assistant") && !message.parent_tool_use_id;
+
+/** What became of a background task, when the CLI has something to say about it. */
+const outcomeOf = (message: SDKMessage): string | null =>
+  message.type === "system" && message.subtype === "task_notification" && !message.ambient && !message.skip_transcript ? message.summary : null;
+
 /** The CLI's turn begins: no other message comes between turns with work of its own to show. */
 const opensTurn = (message: SDKMessage): boolean =>
   (message.type === "system" && message.subtype === "init") || ((message.type === "stream_event" || message.type === "assistant") && !message.parent_tool_use_id);
@@ -78,6 +94,7 @@ export class ClaudeRuntime implements Runtime {
   cwd: string;
   alive = true;
   busy = false;
+  aside = false;
   session?: string;
   /** The files index this session was opened with, so a later turn can notice it went stale. */
   indexDigest: string | null = null;
@@ -111,11 +128,17 @@ export class ClaudeRuntime implements Runtime {
   private outcomes: string[] = [];
   /** A turn the CLI began by itself between two of ours, kept until a turn listens. */
   private unheard: SDKMessage[] | null = null;
+  /** How the turn heard within another ended. */
+  private endedAside: SDKMessage | null = null;
+  /** What set that turn going. */
+  private about: string | null = null;
   private onHeard: (() => void)[] = [];
   private goesOn?: TurnIO["goesOn"];
   rested?: () => void;
   /** Whether this CLI names the messages a turn answers; unknown until it has answered one. */
   private stamps?: boolean;
+  /** Whether it does so on a turn's first frame, so that a turn of its own is told from the answer before any of it shows. */
+  private names = false;
   private stderr = "";
   private keepStderr = (data: string) => { this.stderr = (this.stderr + data).slice(-STDERR_CAP); };
   private kit;
@@ -141,7 +164,35 @@ export class ClaudeRuntime implements Runtime {
   /** Whoever waited for a turn to listen goes on: one does, or the process ends. */
   private heard(): void {
     this.unheard = null;
+    this.about = null;
     for (const done of this.onHeard.splice(0)) done();
+  }
+
+  /**
+   * The CLI works on something of its own before it takes up the message of the turn that is on: a run of its own hears
+   * that, in a turn within this one, and this one hears the rest once that run is over. `sent`: that message, once the CLI has it.
+   */
+  private async standAside(io: TurnIO, turn: TurnFrame, first: SDKMessage[], what: string | null, sent?: string): Promise<void> {
+    const { onMessage, onFailure } = this;
+    this.endedAside = null;
+    this.onMessage = undefined; this.onFailure = undefined;
+    this.aside = true;
+    this.unheard = first;
+    const still = () => this.unheard === first;
+    await Promise.resolve(io.goesOn!({ what, still, within: true })).catch(() => false);
+    // nobody heard it, and this run is not to
+    if (still()) this.close();
+    this.aside = false;
+    this.activeIO = io; this.goesOn = io.goesOn;
+    this.onMessage = onMessage; this.onFailure = onFailure;
+    turn.rebind();
+    const rest = this.unheard ?? [];
+    const end = this.endedAside as SDKMessage | null;
+    // the CLI may have read the message in between after all: nothing more comes for it
+    if (sent && end && consumedBy(end)?.includes(sent)) rest.unshift(end);
+    this.heard();
+    if (!this.alive) return onFailure?.(new Error(this.kit("runtimeClosed", { name: "Claude" })));
+    for (const message of rest) this.pass(message);
   }
 
   close(): void {
@@ -197,6 +248,7 @@ export class ClaudeRuntime implements Runtime {
       // The CLI is known to answer the prompt; until then a turn may be its own, which it runs first when a resumed session left a background task behind.
       let taken = !!input.onward;
       let noticed = false;
+      const outcomes: string[] = [];
       let withdrawn = false;
       // A steer cut the CLI's turn short, which can then end as an error: that is not the run's end.
       let cutting = false;
@@ -255,10 +307,19 @@ export class ClaudeRuntime implements Runtime {
       });
       this.onFailure = (error) => finish(turn.failed(String(error), { error }));
       this.onMessage = (message) => {
+        if (message.type === "system" && message.subtype === "init") this.names = namesFirst(message.claude_code_version);
         if (consumedBy(message)?.length || ownTurn(message)) this.stamps = true;
         else if (message.type === "result") this.stamps ??= false;
         if (consumedBy(message)?.includes(promptId)) taken = true;
-        else if (message.type === "system" && message.subtype === "task_notification") noticed = true;
+        else if (message.type === "system" && message.subtype === "task_notification") {
+          noticed = true;
+          const outcome = taken ? null : outcomeOf(message);
+          if (outcome) outcomes.push(outcome);
+        }
+        if (this.names && !taken && !turn.cancelled && io.goesOn && speaks(message) && !consumedBy(message)) {
+          void this.standAside(io, turn, [message], outcomes.splice(0).join("; ") || null, promptId);
+          return;
+        }
         if (!started && message.type !== "result" && (taken || (!this.stamps && !noticed && (message.type === "stream_event" || message.type === "assistant")))) {
           started = true;
           io.steerTo?.(forward);
@@ -348,6 +409,7 @@ export class ClaudeRuntime implements Runtime {
           over = true;
           // the CLI's next turn can be right behind, before this one is cleaned up: it is not this one's
           this.onMessage = undefined;
+          if (this.aside) { this.unheard = []; this.endedAside = message; }
           calm();
           const budget = message.subtype === "error_max_turns" || message.subtype === "error_max_budget_usd";
           const error = message.subtype === "success" ? (message.is_error ? message.result || undefined : undefined) : message.errors.join("\n");
@@ -437,10 +499,15 @@ export class ClaudeRuntime implements Runtime {
         this.mode = this.askedMode = options.codePermissionMode;
       }
       const missed = this.unheard ?? [];
-      this.outcomes = [];
-      this.heard();
-      // one after this turn's result begins the CLI's next turn, and is kept again
-      for (const message of missed) this.pass(message);
+      outcomes.push(...this.outcomes.splice(0));
+      if (missed.length && !input.onward && io.goesOn) {
+        await this.standAside(io, turn, [...missed], this.about);
+        if (turn.cancelled || !this.alive) return done;
+      } else {
+        this.heard();
+        // one after this turn's result begins the CLI's next turn, and is kept again
+        for (const message of missed) this.pass(message);
+      }
       if (input.onward) return done;
       const stale = !!input.filesIndex && !!this.indexDigest && input.filesIndex.digest !== this.indexDigest;
       const prompt = turnPrompt(input, io, { staleIndex: stale });
@@ -450,8 +517,9 @@ export class ClaudeRuntime implements Runtime {
       const content = input.input.kind === "text" && input.input.attachments?.length
         ? claudeMediaInput(input, io, lead) as SDKUserMessage["message"]["content"]
         : lead;
-      // with a uuid of its own, so the CLI says on each result which messages that turn answered
-      this.queue.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: this.session ?? "", uuid: promptId });
+      // With a uuid of its own, so the CLI says on each result which messages that turn answered. "later": a turn the CLI
+      // has begun for itself would else read it between two steps, and answer both as one.
+      this.queue.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: this.session ?? "", uuid: promptId, priority: "later" });
       return done;
     });
     return this.settle(result, options);
@@ -460,6 +528,8 @@ export class ClaudeRuntime implements Runtime {
   private settle(result: TurnResult, options: ClaudeCodeOptions): TurnResult {
     // The SDK's maxBudgetUsd is query-wide. Reopen budgeted sessions on the
     // next turn to preserve Tomrade's existing per-run budget exactly.
+    // the turn it is within goes on with the process
+    if (this.aside) return result;
     // A stop means the work, so what the agent left in the background ends too.
     if (options.maxBudgetUsd || result.stop === "error" || result.stop === "budget" || (result.stop === "cancelled" && this.working)) this.close();
     return result;
@@ -523,13 +593,16 @@ export class ClaudeRuntime implements Runtime {
     else if (this.onMessage) this.onMessage(message);
     else if (!this.alive) return;
     else if (opensTurn(message)) this.onOwn(message);
-    else if (message.type === "system" && message.subtype === "task_notification" && !message.ambient && !message.skip_transcript) this.outcomes.push(message.summary);
+    else {
+      const outcome = outcomeOf(message);
+      if (outcome) this.outcomes.push(outcome);
+    }
   }
 
   /** The CLI took up what became of a background task with no turn of ours on: its words are kept until a run hears them. */
   private onOwn(first: SDKMessage): void {
     const kept = this.unheard = [first];
-    const what = this.outcomes.splice(0).join("; ") || null;
+    const what = this.about = this.outcomes.splice(0).join("; ") || null;
     this.settled();
     const still = () => this.unheard === kept;
     void Promise.resolve(this.goesOn?.({ what, still }) ?? false).catch(() => false).then((goes) => { if (!goes && still()) this.close(); });
