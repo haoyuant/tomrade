@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { refuseLinks, writeFileAtomic } from "@tomradex/contracts";
 import { TREE_LIMIT, contentOf, normalizeRel, sha256 } from "./git-store.js";
 import { FileChangedError, InvalidPathError, type FileContent, type FileEntry, type FileSearchHit, type FileSearchInput, type FileSearchResult, type FileStore, type FilesStatus, type WriteEntry } from "./types.js";
 
@@ -13,19 +14,26 @@ const SEARCH_LIMIT = 2 * 1024 * 1024;
 export class FolderFileStore implements FileStore {
   constructor(
     readonly dir: string,
-    private readonly opts: { detail: string; onChange(paths?: string[]): void }
+    private readonly opts: { detail: string; guard?(abs: string): void; onChange(paths?: string[]): void }
   ) {
+    this.abs("");
     fs.mkdirSync(dir, { recursive: true });
   }
 
+  /** Never through a link, which could lead out of the project's folder. */
   private abs(rel: string): string {
-    return path.join(this.dir, ...rel.split("/"));
+    const abs = path.join(this.dir, ...rel.split("/"));
+    if (this.opts.guard) this.opts.guard(abs);
+    else refuseLinks(this.dir, abs);
+    return abs;
   }
 
   private async readDir(rel: string): Promise<FileEntry[]> {
     let dirents: fs.Dirent[];
+    let abs: string;
     try {
-      dirents = await fs.promises.readdir(rel ? this.abs(rel) : this.dir, { withFileTypes: true });
+      abs = this.abs(rel);
+      dirents = await fs.promises.readdir(abs, { withFileTypes: true });
     } catch {
       return [];
     }
@@ -34,7 +42,7 @@ export class FolderFileStore implements FileStore {
       if (d.name.startsWith(".") || d.name.endsWith(".tmp") || !(d.isFile() || d.isDirectory())) continue;
       const p = rel ? `${rel}/${d.name}` : d.name;
       try {
-        const stat = fs.statSync(this.abs(p));
+        const stat = fs.statSync(path.join(abs, d.name));
         entries.push({ path: p, name: d.name, kind: d.isDirectory() ? "dir" : "file", size: d.isDirectory() ? 0 : stat.size, modifiedAt: Math.round(stat.mtimeMs), fileId: null });
       } catch {
         // gone between readdir and stat
@@ -105,10 +113,7 @@ export class FolderFileStore implements FileStore {
     });
     entries.forEach((entry, i) => {
       const abs = this.abs(rels[i]!);
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      const tmp = `${abs}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, entry.body);
-      fs.renameSync(tmp, abs);
+      writeFileAtomic(abs, entry.body, { perProcess: true });
     });
     if (entries.length) this.opts.onChange(rels);
   }
@@ -147,8 +152,8 @@ export class FolderFileStore implements FileStore {
   async remove(p: string): Promise<void> {
     const rel = normalizeRel(p);
     if (!rel) throw new InvalidPathError(p);
-    if (!fs.existsSync(this.abs(rel))) return;
-    fs.rmSync(this.abs(rel), { recursive: true, force: true });
+    // A link itself can go; nothing behind one does.
+    fs.rmSync(path.join(this.abs(path.posix.dirname(rel)), path.posix.basename(rel)), { recursive: true, force: true });
     this.opts.onChange([rel]);
   }
 

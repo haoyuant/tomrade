@@ -5,7 +5,7 @@ import { GitFolder, cleanRemote, cloneBranch, probeUrl, sameFolder, type Git } f
 import type { HubManifest, HubProject } from "./hub.js";
 import { ARTIFACT_DIR, MANIFEST, projectIdOf, readClone, type ProjectState } from "./state.js";
 import type { RemoteTarget, StorageProvider } from "./types.js";
-import { errorMessage, isProjectId, refusedId } from "@tomradex/contracts";
+import { LinkedPathError, errorMessage, isProjectId, refusedId } from "@tomradex/contracts";
 
 /**
  * Where a project the Hub names, and this machine lacks, stands. `queued`,
@@ -90,7 +90,14 @@ export async function fetchProject(git: Git, target: RemoteTarget, staging: stri
   fs.rmSync(staging, { recursive: true, force: true });
   const cloned = await cloneBranch(git, target.url, target.branch, staging);
   if (!cloned.ok) throw new RestoreProblem(cloned.reach, cloned.reach === "offline" ? `Cannot reach ${where}` : `No access to ${where}`, cloned.detail);
-  const read = readClone(staging);
+  let read: ReturnType<typeof readClone>;
+  try {
+    read = readClone(staging);
+  } catch (error) {
+    if (!(error instanceof LinkedPathError)) throw error;
+    // Named as the remote has it: the clone it was found in goes.
+    throw new RestoreProblem("invalid", `${where}: ${path.relative(staging, error.at)} is a link, and Tomrade opens no project that keeps its data behind one`);
+  }
   if (!read) throw new RestoreProblem("invalid", `${where} holds no Tomrade project`);
   return read;
 }

@@ -13,7 +13,7 @@ import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/projects";
 import type {} from "@tomradex/write";
 import type {} from "./channels.js";
-import { GitFolder, GitMissingError, SyncRecorder, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type PushResult, type SyncTrace } from "@tomradex/git";
+import { GitFolder, GitMissingError, GitTooOldError, InTheWayError, SyncRecorder, UnderWayError, UnreadableNameError, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type Landing, type PushResult, type SyncTrace } from "@tomradex/git";
 import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, parseHubManifest, readHubManifest, sameHubProject, usableProjects, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
 import { CORE_RULES, commonState, evidenceAttention, mergeStates, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeState, type Renumbered, type TableRule } from "./merge.js";
@@ -35,6 +35,8 @@ import {
   lessEmptied,
   importPlugins,
   importState,
+  folded,
+  isOwnPath,
   movedTo,
   parseArtifact,
   primaryKeyOf,
@@ -43,6 +45,7 @@ import {
   readArtifact,
   readPart,
   refreshSupportFiles,
+  refuseLinkedArtifact,
   restoreLf,
   stateParts,
   writeArtifact,
@@ -75,7 +78,7 @@ import {
   type SyncSummary
 } from "./types.js";
 import { STORAGE_WORDS } from "./words.js";
-import { bestEffort, contract, errorMessage, localeOf, type StorageReader } from "@tomradex/contracts";
+import { LinkedPathError, bestEffort, contract, errorMessage, localeOf, writeFileAtomic, type StorageReader } from "@tomradex/contracts";
 
 /** How each commit of Tomrade's begins, the first of a repository it made included. */
 const COMMIT_PREFIX = "tomrade: ";
@@ -433,6 +436,22 @@ export class Storage extends Service implements StorageReader {
 
   private warn(projectId: string, error: unknown): void {
     this.home.logger.warn(`storage: ${projectId}: ${errorMessage(error)}`);
+  }
+
+  /** An error as the person reads it; `where` is the branch that was being taken in. */
+  private why(error: unknown, where = ""): string {
+    const w = STORAGE_WORDS(localeOf(this.home));
+    if (error instanceof LinkedPathError) return w("linked", { at: error.at });
+    if (error instanceof InTheWayError) return w("overFiles", { at: error.at, where });
+    if (error instanceof UnreadableNameError) return w("unreadableName", { at: error.at, where });
+    if (error instanceof UnderWayError) return error.what === "conflict" ? w("unresolved") : w("underWay", { what: error.what });
+    if (error instanceof GitTooOldError) return w("gitTooOld");
+    return errorMessage(error);
+  }
+
+  private inWords(error: unknown, where?: string): Error {
+    const why = this.why(error, where);
+    return error instanceof Error && why === errorMessage(error) ? error : new Error(why, { cause: error });
   }
 
   /** The catalog's row for a project, or null when this machine does not know it. */
@@ -1510,6 +1529,8 @@ export class Storage extends Service implements StorageReader {
     const first = this.entry(projectId);
     if (!first?.dir || !fs.existsSync(first.dir) || this.lost(first)) return false;
     const dir = first.dir;
+    const linked = this.linkProblem(dir);
+    if (linked) return this.gaveUp(projectId, "not written", linked);
     this.appendTail(projectId);
     // Someone else's change may be sitting in the folder; take it (merging if
     // need be) before writing over it. A folder that does not read cleanly —
@@ -1559,9 +1580,9 @@ export class Storage extends Service implements StorageReader {
         else if (entry.git === "shared" && entry.autoCommit) await this.git(dir).commit(summary, ARTIFACT_DIR);
       } catch (error) {
         // A hook or a signing key said no: the status says why, and the next reconcile tries again.
-        this.gitFailed.set(projectId, errorMessage(error));
+        this.gitFailed.set(projectId, this.why(error));
         this.notify(projectId);
-        throw error;
+        throw this.inWords(error);
       }
       this.gitFailed.delete(projectId);
       if (delivered) this.markSynced(projectId, upTo);
@@ -1647,7 +1668,7 @@ export class Storage extends Service implements StorageReader {
     if (counts && counts.behind > 0) {
       recorder?.step("merging");
       if (counts.ahead === 0) {
-        await g.fastForward(remote.branch);
+        await this.goOn(projectId, g, remote.branch);
         this.absorbFolder(projectId);
       } else {
         await this.mergeRemote(projectId, this.mustEntry(projectId), g, remote.branch);
@@ -1830,7 +1851,22 @@ export class Storage extends Service implements StorageReader {
       if (error instanceof TornArtifactError) return { state: null, problem: this.tornProblem(dir) };
       this.torn.delete(dir);
       if (error instanceof ConflictMarkersError) return { state: null, problem: { state: "error", detail: error.message } };
-      return { state: null, problem: { state: "error", detail: errorMessage(error) } };
+      return { state: null, problem: { state: "error", detail: this.why(error) } };
+    }
+  }
+
+  private async mergeUnderWay(entry: CatalogProject): Promise<{ state: SyncState; detail: string } | null> {
+    if (entry.git !== "dedicated" || !entry.dir) return null;
+    return this.git(entry.dir).refuseUnderWay().then(() => null, (error) => (error instanceof UnderWayError && error.what === "merge" ? { state: "error", detail: this.why(error) } : null));
+  }
+
+  /** A link where this project's data should be; nothing is read or written there until it is gone. */
+  private linkProblem(dir: string): { state: SyncState; detail: string } | null {
+    try {
+      refuseLinkedArtifact(dir);
+      return null;
+    } catch (error) {
+      return { state: "error", detail: this.why(error) };
     }
   }
 
@@ -1839,7 +1875,13 @@ export class Storage extends Service implements StorageReader {
    * again only once a file there changed. A problem is never kept, so a torn folder is judged anew.
    */
   private folderDigest(dir: string, verify: boolean): { digest: string | null; problem?: { state: SyncState; detail: string } } {
-    const stamp = artifactStamp(dir);
+    let stamp: string;
+    try {
+      stamp = artifactStamp(dir);
+    } catch (error) {
+      this.folderSeen.delete(dir);
+      return { digest: null, problem: { state: "error", detail: this.why(error) } };
+    }
     const seen = this.folderSeen.get(dir);
     if (seen && seen.stamp === stamp && seen.verify === verify) return { digest: seen.digest };
     const { state, problem } = this.readFolder(dir, verify);
@@ -2028,6 +2070,9 @@ export class Storage extends Service implements StorageReader {
   private async refreshInTurn(projectId: string): Promise<void> {
     const entry = this.entry(projectId);
     if (!entry?.dir || !fs.existsSync(entry.dir)) return;
+    // Before git too: what it brings would land in place of the link, or beside it, and leave the rest missing.
+    const linked = this.linkProblem(entry.dir);
+    if (linked) return void this.gaveUp(projectId, "not read", linked);
     const own = entry.git === "dedicated" && entry.remote ? await this.ownBy(entry, entry.dir) : null;
     if (own) {
       const remote = await this.remoteOf(entry);
@@ -2042,6 +2087,8 @@ export class Storage extends Service implements StorageReader {
           if (counts && counts.behind > 0 && this.doubted(projectId)) await this.checkVisibility(projectId);
           if (counts && counts.behind > 0 && !this.doubted(projectId)) {
             recorder?.step("merging");
+            // Before the commit below, which would conclude a merge the person is still at.
+            await this.orSay(projectId, remote.branch, () => g.refuseUnderWay());
             // Taken in and committed first: what changed in the folder, or our own snapshot written while nothing was committed here, would stand in a fast-forward's way.
             this.absorbFolder(projectId);
             const now = this.mustEntry(projectId);
@@ -2050,7 +2097,7 @@ export class Storage extends Service implements StorageReader {
               await this.mergeRemote(projectId, now, g, remote.branch);
               return;
             }
-            await g.fastForward(remote.branch);
+            await this.goOn(projectId, g, remote.branch);
           }
         }
       }
@@ -2060,42 +2107,88 @@ export class Storage extends Service implements StorageReader {
 
   // ── merging ──────────────────────────────────────────────────────────────────
 
+  /** Goes on to where the remote is, which has all of ours. */
+  private goOn(projectId: string, g: GitFolder, branch: string): Promise<void> {
+    return this.orSay(projectId, branch, async () => g.land((await this.incoming(g, branch, true)).landing));
+  }
+
+  /**
+   * What taking the remote's commit in comes to. The commit is named once: another fetch may move the branch while it is
+   * read, and what lands must be what was looked through. `base` is the last commit both sides had.
+   */
+  private async incoming(g: GitFolder, branch: string, forward: boolean): Promise<{ landing: Landing; base: string | null }> {
+    await g.refuseUnderWay();
+    const tip = await g.tip(branch);
+    if (!tip) throw new Error(`origin/${branch} is not there any more`);
+    await this.refuseLinksAt(g, tip, `origin/${branch}`);
+    // Committed, what was written here is merged with theirs rather than in its way.
+    if (!forward) await g.commit(`${COMMIT_PREFIX}catch-up`);
+    // After it: concluding a merge of our own, the data of which is in here already, moves the last common commit on.
+    const base = await g.mergeBase(tip);
+    const landing = await g.plan(tip, forward);
+    const own = landing.changes.find((c) => c.kind === "link" && isOwnPath(c.path));
+    if (own) throw new Error(STORAGE_WORDS(localeOf(this.home))("linkedRemote", { at: own.path, where: `origin/${branch}` }));
+    return { landing, base };
+  }
+
+  /** Runs what takes the remote in; why it could not be is kept for the status, in the person's words. */
+  private async orSay<T>(projectId: string, branch: string, run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      const said = this.inWords(error, `origin/${branch}`);
+      this.gitFailed.set(projectId, errorMessage(said));
+      this.notify(projectId);
+      throw said;
+    }
+  }
+
+  /** Throws when a commit has a link where Tomrade keeps its data, which would be written through, or no folder there. */
+  private async refuseLinksAt(g: GitFolder, commit: string, where: string): Promise<void> {
+    const w = STORAGE_WORDS(localeOf(this.home));
+    for (const entry of await g.entriesAt(commit, (name) => folded(name) === ARTIFACT_DIR)) {
+      if (entry.link && isOwnPath(entry.path)) throw new Error(w("linkedRemote", { at: entry.path, where }));
+      if (folded(entry.path) === ARTIFACT_DIR) throw new Error(w("overFiles", { at: entry.path, where }));
+    }
+  }
+
   /** Both we and the remote committed: settle it with the merge-base as the base, and record a merge commit. */
   private async mergeRemote(projectId: string, entry: CatalogProject, g: GitFolder, branch: string): Promise<void> {
     const dir = entry.dir!;
     // Histories that share nothing have no last common state: what this machine last wrote was never there, and as the
     // base it would make everything the remote lacks read as deleted there.
-    const baseCommit = await g.mergeBase(branch);
+    const { landing, base: baseCommit } = await this.orSay(projectId, branch, () => this.incoming(g, branch, false));
+    const tip = landing.theirs;
+    const land = () => this.orSay(projectId, branch, () => g.land(landing));
     const verify = this.verifies(projectId);
     const base = baseCommit ? parseArtifact(await g.filesAt(baseCommit, ARTIFACT_DIR), `${baseCommit}`, { verify }) : null;
-    const theirs = parseArtifact(await g.filesAt(`origin/${branch}`, ARTIFACT_DIR), `origin/${branch}`, { verify });
+    const theirs = parseArtifact(await g.filesAt(tip, ARTIFACT_DIR), `origin/${branch}`, { verify });
     if (!theirs) {
       // The remote has commits but no project — a README from "initialize this
       // repository", say. Join the histories, keep their files, carry ours over.
-      await g.beginMerge(branch);
+      await land();
       await this.publishInTurn(projectId, "merge");
       return;
     }
     if (projectIdOf(theirs) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(theirs));
     const theirLogs: DeviceLog[] = [];
     // Read once: the merge below takes the same commit, so its files are written from what was read here.
-    const logBodies = await g.showMany(`origin/${branch}`, (await g.listAt(`origin/${branch}`, path.join(ARTIFACT_DIR, LOG_DIR))).filter((rel) => rel.endsWith(".jsonl")));
+    const logBodies = await g.showMany(tip, (await g.listAt(tip, path.join(ARTIFACT_DIR, LOG_DIR))).filter((rel) => rel.endsWith(".jsonl")));
     for (const [rel, body] of logBodies) {
       if (body !== null) theirLogs.push({ device: path.basename(rel, ".jsonl"), ops: parseLog(body) });
     }
     const now = this.mustEntry(projectId);
     this.mergeWith(projectId, now, base, theirs, theirLogs, this.settled(now, theirs, () => base));
     // Merge first: written before, their logs are local edits git refuses to merge over.
-    await g.beginMerge(branch);
+    await land();
+    refuseLinkedArtifact(dir);
     // Their log files are content we would otherwise overwrite: write them into our folder before the merge commit.
     for (const log of theirLogs) {
       if (log.device === this.hub.deviceId) continue;
       const rel = `${ARTIFACT_DIR}/${LOG_DIR}/${log.device}.jsonl`;
       const body = logBodies.get(rel) ?? null;
       if (body === null) continue;
-      const file = path.join(dir, ARTIFACT_DIR, LOG_DIR, `${log.device}.jsonl`);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, body, "utf8");
+      writeFileAtomic(path.join(dir, ARTIFACT_DIR, LOG_DIR, `${log.device}.jsonl`), body);
     }
     // The merge took their state in before their logs were here: their history comes in now.
     this.takeForeignLogs(projectId, dir);
@@ -2323,7 +2416,11 @@ export class Storage extends Service implements StorageReader {
     }
 
     const { digest: onDisk, problem } = this.folderDigest(entry.dir, this.verifies(projectId));
-    if (problem) return this.remember(projectId, { ...problem, location, lastSyncAt: entry.lastSyncAt });
+    if (problem) {
+      // Files of a merge not finished match no manifest, and restoring them from git gives the same ones again.
+      const merge = this.torn.has(entry.dir) ? await this.mergeUnderWay(entry) : null;
+      return this.remember(projectId, { ...problem, ...merge, location, lastSyncAt: entry.lastSyncAt });
+    }
     const failed = this.gitFailed.get(projectId);
     if (failed) return this.remember(projectId, { state: "error", location, detail: failed, lastSyncAt: entry.lastSyncAt });
     const refused = this.pushFailed.get(projectId);
@@ -2458,6 +2555,8 @@ export class Storage extends Service implements StorageReader {
     const target = await provider.toRemote(config);
     const { dir } = entry;
     this.refuseOff(projectId);
+    const wrong = this.linkProblem(dir);
+    if (wrong) throw new Error(wrong.detail);
     const g = this.git(dir);
     const found = await this.detectOrigin(dir, true);
     if (found === "none") {
@@ -2480,6 +2579,7 @@ export class Storage extends Service implements StorageReader {
     if ((await g.probe(target.branch, target.url)) === "exists" && (await g.fetch(target.branch, target.url))) {
       const theirs = projectInManifest((await g.show("FETCH_HEAD", `${ARTIFACT_DIR}/${MANIFEST}`)) ?? "");
       if (theirs !== null && theirs !== projectId) throw new ForeignProjectError(projectId, theirs);
+      await this.refuseLinksAt(g, "FETCH_HEAD", target.branch);
     }
     const remote = { provider: providerId, config };
     // In its turn: a push under way goes where it was judged for, and the next one asks who can read this remote.
@@ -2553,10 +2653,18 @@ export class Storage extends Service implements StorageReader {
     return this.hub.catalog.projects().some((p) => p.id.toLowerCase() === projectId.toLowerCase());
   }
 
+  private readHere(dir: string, opts?: { verify: boolean }): ProjectState | null {
+    try {
+      return readArtifact(dir, opts);
+    } catch (error) {
+      throw error instanceof LinkedPathError ? new Error(this.why(error)) : error;
+    }
+  }
+
   /** Open a folder holding a project this machine does not know; `read` is the folder's state when the caller already has it. */
   async attach(rawDir: string, read?: ProjectState): Promise<string> {
     const dir = path.resolve(rawDir);
-    const state = read ?? readArtifact(dir);
+    const state = read ?? this.readHere(dir);
     if (!state) throw new Error(`${dir} holds no Tomrade project`);
     const projectId = projectIdOf(state);
     if (this.onThisMachine(projectId)) throw new Error(`Project ${projectId} is already on this machine`);
@@ -2654,7 +2762,7 @@ export class Storage extends Service implements StorageReader {
         const current = this.mustEntry(projectId);
         if (this.localDigest(projectId, current) !== current.lastPublishedDigest) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
       }
-      const state = readArtifact(dir, { verify: this.verifies(projectId) });
+      const state = this.readHere(dir, { verify: this.verifies(projectId) });
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
       // It may have gone off while the above was written; from here to the end nothing waits.
@@ -2853,7 +2961,7 @@ export class Storage extends Service implements StorageReader {
     if (!record) throw new Error(`Project ${projectId} is already on this machine, or no longer in the Hub`);
     if (record.remote) throw new Error(`${record.name} comes back from its remote; retry instead of choosing a folder`);
     const dir = path.resolve(rawDir);
-    const state = readArtifact(dir);
+    const state = this.readHere(dir);
     if (!state) throw new Error(`${dir} holds no Tomrade project`);
     if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state), { expected: record.name, found: String(state.manifest.project.name ?? projectIdOf(state)) });
     await this.adopt(projectId, dir, null, { found: true });
@@ -3264,8 +3372,11 @@ export class Storage extends Service implements StorageReader {
     if (probe === "exists" && (await g.fetch(remote.branch))) {
       const counts = await g.aheadBehind(remote.branch);
       if (counts && counts.behind > 0) {
-        if (counts.ahead === 0) await g.fastForward(remote.branch);
-        else await this.mergeHub(g, remote.branch);
+        if (counts.ahead === 0) {
+          await g.plan(`origin/${remote.branch}`, true).then((landing) => g.land(landing)).catch((error) => {
+            throw this.inWords(error, `origin/${remote.branch}`);
+          });
+        } else await this.mergeHub(g, remote.branch);
         this.afterHubPull(dir);
         await this.writeHub();
         await g.commit("tomrade: hub");

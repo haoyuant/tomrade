@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { fakeProgram, fresh, settle, spawnBudget } from "@tomradex/testkit";
+import { GitTooOldError } from "@tomradex/git";
 import { ARTIFACT_DIR, GitError, GitFolder, Storage, clearStaleIndexLock, digestState, gitRunner, probeUrl, readArtifact, writeArtifact, type Git } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 
@@ -52,6 +53,440 @@ function teammateEdits(remote: string, edit: (dir: string) => void): void {
   git(["commit", "-q", "-m", "teammate"], work);
   git(["push", "-q", "origin", "HEAD:refs/heads/main"], work);
 }
+
+describe.skipIf(process.platform === "win32")("a link a teammate pushed", { timeout: spawnBudget(30_000) }, () => {
+  const shared = async (label: string) => {
+    const a = await machine(label);
+    const remote = bareRemote();
+    a.items.create({ title: "Mine", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const outside = path.join(root, `outside-${n++}`);
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, "keep.txt"), "keep");
+    const untouched = () => {
+      expect(fs.readdirSync(outside)).toEqual(["keep.txt"]);
+      expect(fs.readFileSync(path.join(outside, "keep.txt"), "utf8")).toBe("keep");
+    };
+    const push = (rel: string, to = path.join(outside, "keep.txt")) =>
+      teammateEdits(remote, (work) => {
+        const at = path.join(work, ".tomrade", rel);
+        fs.rmSync(at, { recursive: true, force: true });
+        fs.mkdirSync(path.dirname(at), { recursive: true });
+        fs.symlinkSync(to, at);
+        // `*.tmp` is ignored there.
+        git(["add", "-f", path.join(".tomrade", rel)], work);
+      });
+    const mine = (title: string) => a.items.create({ title, projectId: a.project.id, boardId: a.board.id, by: "human" });
+    return { ...a, remote, outside, untouched, push, mine };
+  };
+
+  for (const moved of [false, true]) {
+    const how = moved ? "with changes of ours to merge" : "with nothing of ours to merge";
+    it(`stays out of the folder where Tomrade keeps its data, and the status names it, ${how}`, async () => {
+      const a = await shared("links");
+      a.push("state", a.outside);
+      if (moved) a.mine("Later");
+      const head = git(["rev-parse", "HEAD"], a.dir);
+      await expect(a.storage.sync(a.project.id)).rejects.toThrow(/\.tomrade\/state is a link/);
+      await a.storage.reconcile(a.project.id).catch(() => {});
+      expect(await a.storage.statusFor(a.project.id)).toMatchObject({ state: "error", detail: expect.stringContaining(".tomrade/state") });
+      expect(fs.lstatSync(path.join(a.dir, ".tomrade", "state")).isSymbolicLink()).toBe(false);
+      if (!moved) expect(git(["rev-parse", "HEAD"], a.dir)).toBe(head);
+      a.untouched();
+      // Taken back there, it goes on by itself.
+      teammateEdits(a.remote, (work) => git(["checkout", "-q", "HEAD~1", "--", "."], work) || fs.rmSync(path.join(work, "x"), { force: true }));
+      await a.storage.reconcile(a.project.id);
+      await a.storage.sync(a.project.id);
+      expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+    });
+
+    it(`where a file is about to be written is not written through, ${how}`, async () => {
+      const a = await shared("tmp-links");
+      const rels = ["project.json.tmp", "README.md.tmp", ".gitignore.tmp"];
+      for (const rel of rels) a.push(rel);
+      if (moved) a.mine("Later");
+      await a.storage.sync(a.project.id);
+      a.mine("After");
+      await a.storage.sync(a.project.id);
+      a.untouched();
+      expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+    });
+
+    it(`in docs/ is theirs, and the sync goes on, ${how}`, async () => {
+      const a = await shared("doc-links");
+      a.push("docs/adr", a.outside);
+      if (moved) a.mine("Later");
+      await a.storage.sync(a.project.id);
+      expect(fs.lstatSync(path.join(a.dir, ".tomrade", "docs", "adr")).isSymbolicLink()).toBe(true);
+      expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+      a.untouched();
+    });
+  }
+
+  for (const moved of [false, true]) {
+    it(`does not land around a link of ours, which stands and is named, ${moved ? "with" : "without"} changes of ours to merge`, async () => {
+      const a = await shared("own-link");
+      const state = path.join(a.dir, ".tomrade", "state");
+      const real = path.join(root, `aside-${n++}`);
+      const b = await machine("own-link-b");
+      await b.storage.attachRemote("git", { remote: a.remote, branch: "main" });
+      b.items.create({ title: "Theirs", projectId: a.project.id, boardId: a.board.id, by: "human" });
+      await b.storage.sync(a.project.id);
+      if (moved) git(["-c", "user.email=a@localhost", "-c", "user.name=A", "commit", "-q", "--allow-empty", "-m", "ours"], a.dir);
+      fs.renameSync(state, real);
+      fs.symlinkSync(a.outside, state);
+      const head = git(["rev-parse", "HEAD"], a.dir);
+      a.mine("Later");
+      for (let i = 0; i < 2; i++) await a.storage.reconcile(a.project.id);
+      const status = await a.storage.sync(a.project.id);
+      expect(status).toMatchObject({ state: "error", detail: expect.stringContaining(state) });
+      expect(fs.lstatSync(state).isSymbolicLink()).toBe(true);
+      expect(git(["rev-parse", "HEAD"], a.dir)).toBe(head);
+      expect(a.items.list({ projectId: a.project.id }).map((i) => i.title)).not.toContain("Theirs");
+      a.untouched();
+      fs.rmSync(state);
+      fs.renameSync(real, state);
+      expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+      expect(a.items.list({ projectId: a.project.id }).map((i) => i.title).sort()).toEqual(["Later", "Mine", "Theirs"]);
+    });
+  }
+
+  it("keeps a project from being opened or bound, and nothing of it is left", async () => {
+    const a = await shared("clone-links");
+    a.push("state", a.outside);
+    const b = await machine("clone-links-b");
+    const before = fs.readdirSync(path.join(b.hubDir, "projects")).sort();
+    await expect(b.storage.attachRemote("git", { remote: a.remote, branch: "main" })).rejects.toThrow(/\.tomrade\/state is a link/);
+    expect(fs.readdirSync(path.join(b.hubDir, "projects")).sort()).toEqual(before);
+    await a.storage.unbind(a.project.id);
+    await expect(a.storage.bind(a.project.id, "git", { remote: a.remote, branch: "main" })).rejects.toThrow(/\.tomrade\/state is a link/);
+    expect(a.hub.catalog.project(a.project.id)?.remote).toBeNull();
+    a.untouched();
+  });
+
+  it("does not slip in between the look and the merge", async () => {
+    for (const moved of [false, true]) {
+      const a = await shared("race-links");
+      teammateEdits(a.remote, (work) => fs.writeFileSync(path.join(work, "notes.txt"), "fine\n"));
+      if (moved) a.mine("Later");
+      const look = GitFolder.prototype.entriesAt;
+      const spy = vi.spyOn(GitFolder.prototype, "entriesAt").mockImplementationOnce(async function (this: GitFolder, ...asked) {
+        const entries = await look.apply(this, asked);
+        a.push("state", a.outside);
+        git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir);
+        return entries;
+      });
+      try {
+        await a.storage.sync(a.project.id).catch(() => {});
+      } finally {
+        spy.mockRestore();
+      }
+      expect(fs.readFileSync(path.join(a.dir, "notes.txt"), "utf8")).toBe("fine\n");
+      expect(fs.lstatSync(path.join(a.dir, ".tomrade", "state")).isSymbolicLink()).toBe(false);
+      a.untouched();
+    }
+  });
+});
+
+describe("a merge the person began in the folder", { timeout: spawnBudget(30_000) }, () => {
+  const begun = async () => {
+    const a = await machine("begun");
+    const remote = bareRemote();
+    a.items.create({ title: "Mine", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    fs.writeFileSync(path.join(a.dir, "README.md"), "base\n");
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const b = await machine("begun-b");
+    await b.storage.attachRemote("git", { remote, branch: "main" });
+    b.items.create({ title: "Theirs", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    return { a, b, remote };
+  };
+  const titles = (m: { items: { list(q: { projectId: string }): { title: string }[] } }, projectId: string) => m.items.list({ projectId }).map((i) => i.title).sort();
+  const as = ["-c", "user.email=a@localhost", "-c", "user.name=A"];
+  const tryGit = (args: string[], dir: string) => { try { git(args, dir); } catch { /* it stops at a conflict */ } };
+
+  /** Theirs pushed, ours committed while the remote was out of reach, and the person at it with git. */
+  const both = async (step: string[]) => {
+    const { a, b, remote } = await begun();
+    const theirDir = b.storage.entry(a.project.id)!.dir!;
+    fs.mkdirSync(path.join(theirDir, ".tomrade", "docs"), { recursive: true });
+    fs.writeFileSync(path.join(theirDir, ".tomrade", "docs", "plan.md"), "theirs\n");
+    await b.storage.sync(a.project.id);
+    fs.renameSync(remote, `${remote}-away`);
+    a.items.create({ title: "Later", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    fs.mkdirSync(path.join(a.dir, ".tomrade", "docs"), { recursive: true });
+    fs.writeFileSync(path.join(a.dir, ".tomrade", "docs", "plan.md"), "ours\n");
+    await a.storage.sync(a.project.id).catch(() => {});
+    fs.renameSync(`${remote}-away`, remote);
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir);
+    tryGit([...as, ...step], a.dir);
+    return { a, b, remote };
+  };
+  const all = (dir: string): Record<string, string> => Object.fromEntries((fs.readdirSync(dir, { recursive: true }) as string[]).filter((rel) => !rel.startsWith(".git") && fs.statSync(path.join(dir, rel)).isFile()).map((rel) => [rel, fs.readFileSync(path.join(dir, rel), "utf8")]));
+
+  for (const step of [["merge", "-q", "origin/main"], ["merge", "-q", "--no-commit", "-X", "ours", "origin/main"]]) {
+    it(`has nothing taken in until it is undone, and costs nobody a ticket: git ${step.join(" ")}`, async () => {
+      const { a, b, remote } = await both(step);
+      const before = all(a.dir);
+      const at = [git(["rev-parse", "HEAD"], a.dir), git(["rev-parse", "main"], remote)];
+      await expect(a.storage.sync(a.project.id)).rejects.toThrow("git merge --abort");
+      await a.storage.reconcile(a.project.id).catch(() => {});
+      const status = await a.storage.statusFor(a.project.id);
+      expect(status.state).toBe("error");
+      expect(status.detail).toContain(step.includes("ours") ? "git merge --abort" : "conflict markers");
+      expect(all(a.dir)).toEqual(before);
+      expect([git(["rev-parse", "HEAD"], a.dir), git(["rev-parse", "main"], remote)]).toEqual(at);
+      git(["merge", "--abort"], a.dir);
+      expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+      await b.storage.sync(a.project.id);
+      for (const m of [a, b]) expect(titles(m, a.project.id)).toEqual(["Later", "Mine", "Theirs"]);
+      expect(() => git(["grep", "-q", "<<<<<<<", "main"], remote)).toThrow();
+    });
+  }
+
+  // Each stops at README.md, so the project's data still reads and what is made meanwhile is written and committed.
+  for (const what of ["rebase", "cherry-pick", "am"]) {
+    it(`keeps the tickets made during a ${what} that is undone`, async () => {
+      const { a, b } = await begun();
+      const readme = path.join(a.dir, "README.md");
+      const save = (text: string, name: string) => {
+        fs.writeFileSync(readme, text);
+        git(["add", "README.md"], a.dir);
+        git([...as, "commit", "-q", "-m", name], a.dir);
+        return git(["rev-parse", "HEAD"], a.dir);
+      };
+      await a.storage.sync(a.project.id);
+      git(["checkout", "-q", "-b", "side"], a.dir);
+      const first = save("side\n", "first");
+      const second = save("side, again\n", "second");
+      git(["checkout", "-q", "main"], a.dir);
+      save("ours\n", "ours");
+      const patches = path.join(root, `patches-${n++}`);
+      fs.writeFileSync(patches, `${git(["format-patch", "-2", "--stdout", second], a.dir)}\n`);
+      tryGit([...as, ...{ rebase: ["rebase", "-q", "side"], "cherry-pick": ["cherry-pick", first, second], am: ["am", patches] }[what]!], a.dir);
+      await b.storage.sync(a.project.id);
+      a.items.create({ title: "During", projectId: a.project.id, boardId: a.board.id, by: "human" });
+      const failed = await a.storage.publish(a.project.id, "write").then((status) => status.detail, (error: Error) => error.message);
+      if (what !== "rebase") {
+        expect(failed).toContain(`git ${what} --abort`);
+        expect((await a.storage.statusFor(a.project.id)).detail).toContain(`git ${what} --abort`);
+      }
+      git([what, "--abort"], a.dir);
+      await a.storage.reconcile(a.project.id);
+      expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+      await b.storage.sync(a.project.id);
+      for (const m of [a, b]) expect(titles(m, a.project.id)).toEqual(["During", "Mine", "Theirs"]);
+    });
+  }
+});
+
+describe("something a teammate pushed where the files are", { timeout: spawnBudget(30_000) }, () => {
+  // The files' own repository, as Files leaves it: ignored by the project's, and all there is of its history.
+  const withFiles = async (place: string, ignored = true) => {
+    const a = await machine("over");
+    const remote = bareRemote();
+    a.items.create({ title: "Mine", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    if (ignored) fs.writeFileSync(path.join(a.dir, ".gitignore"), "/files/\n");
+    const files = path.join(a.dir, place);
+    fs.mkdirSync(files, { recursive: true });
+    git(["init", "-q", "-b", "main"], files);
+    fs.writeFileSync(path.join(files, "mine.md"), "mine");
+    git(["add", "-A"], files);
+    git(["-c", "user.email=f@localhost", "-c", "user.name=F", "commit", "-q", "-m", "mine"], files);
+    fs.writeFileSync(path.join(files, ".git", "history"), "all of it");
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    const kept = () => {
+      expect(fs.readFileSync(path.join(files, ".git", "history"), "utf8")).toBe("all of it");
+      expect(fs.readFileSync(path.join(files, "mine.md"), "utf8")).toBe("mine");
+    };
+    kept();
+    return { ...a, remote, kept };
+  };
+  const put = (remote: string, rel: string, link = false) =>
+    teammateEdits(remote, (work) => {
+      const at = path.join(work, rel);
+      fs.mkdirSync(path.dirname(at), { recursive: true });
+      if (link) fs.symlinkSync(root, at);
+      else fs.writeFileSync(at, "theirs");
+      git(["add", "-f", rel], work);
+    });
+  /** The remote's branch with one entry put in, or taken out, whatever a working copy would make of it. */
+  const putEntry = (remote: string, rel: string, mode: string | null) => {
+    const work = path.join(root, `entry-${n++}`);
+    git(["clone", "-q", "--branch", "main", remote, work], root);
+    git(["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", rel], work);
+    const oid = git(["rev-parse", mode === "160000" ? "HEAD" : "HEAD:.tomrade/project.json"], work);
+    if (mode) git(["update-index", "--add", "--cacheinfo", `${mode},${oid},${rel}`], work);
+    git(["-c", "user.email=mate@localhost", "-c", "user.name=Mate", "commit", "-q", "-m", "entry"], work);
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], work);
+  };
+  for (const [place, rel] of [["files", "files"], ["files", "files/mine.md"], [".tomrade/files", ".tomrade/files"], [".tomrade/files-archive", ".tomrade/files-archive"]] as const) {
+    for (const link of [false, true]) {
+      it.skipIf(link && process.platform === "win32")(`takes nothing of them away: a ${link ? "link" : "file"} at ${rel}`, async () => {
+        for (const moved of [false, true]) {
+          const a = await withFiles(place);
+          put(a.remote, rel, link);
+          if (moved) a.items.create({ title: "Later", projectId: a.project.id, boardId: a.board.id, by: "human" });
+          await expect(a.storage.sync(a.project.id)).rejects.toThrow(rel);
+          await a.storage.reconcile(a.project.id).catch(() => {});
+          a.kept();
+          expect(await a.storage.statusFor(a.project.id)).toMatchObject({ state: "error", detail: expect.stringContaining(rel) });
+          teammateEdits(a.remote, (work) => fs.rmSync(path.join(work, rel)));
+          expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+          a.kept();
+        }
+      });
+    }
+  }
+
+  for (const [what, place, rel, mode] of [["a file in place of .tomrade", ".tomrade/files", ".tomrade", "100644"], ["a repository's entry in place of a file", "files", "files/mine.md", "160000"], ["the folder's name in other letters", "files", "Files", "100644"]] as const) {
+    it.skipIf(rel === "Files" && !foldsCase)(`takes nothing of them away: ${what}`, async () => {
+      for (const moved of [false, true]) {
+        const a = await withFiles(place);
+        const good = git(["rev-parse", "main"], a.remote);
+        putEntry(a.remote, rel, mode);
+        if (moved) a.items.create({ title: "Later", projectId: a.project.id, boardId: a.board.id, by: "human" });
+        await expect(a.storage.sync(a.project.id)).rejects.toThrow(`${rel} in `);
+        a.kept();
+        expect(await a.storage.statusFor(a.project.id)).toMatchObject({ state: "error", detail: expect.stringContaining(rel) });
+        git(["update-ref", "refs/heads/main", good], a.remote);
+        expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+        a.kept();
+      }
+    });
+  }
+
+  it("takes nothing of them away before they are ignored either", async () => {
+    for (const rel of ["files", "files/mine.md"]) for (const moved of [false, true]) {
+      const a = await withFiles("files", false);
+      put(a.remote, rel);
+      if (moved) a.items.create({ title: "Later", projectId: a.project.id, boardId: a.board.id, by: "human" });
+      await expect(a.storage.sync(a.project.id)).rejects.toThrow(`${rel} in `);
+      await a.storage.reconcile(a.project.id).catch(() => {});
+      a.kept();
+      expect(await a.storage.statusFor(a.project.id)).toMatchObject({ state: "error", detail: expect.stringContaining(rel) });
+    }
+  });
+
+  it("takes nothing of them away when the project is bound to a remote that has it", async () => {
+    const a = await machine("over-bind");
+    const remote = bareRemote();
+    const work = path.join(root, `over-work-${n++}`);
+    fs.mkdirSync(path.join(work, "files"), { recursive: true });
+    git(["init", "-q", "-b", "main"], work);
+    fs.writeFileSync(path.join(work, "files", "mine.md"), "theirs");
+    git(["add", "-A"], work);
+    git(["-c", "user.email=o@localhost", "-c", "user.name=O", "commit", "-q", "-m", "seed"], work);
+    git(["push", "-q", remote, "HEAD:refs/heads/main"], work);
+    fs.writeFileSync(path.join(a.dir, ".gitignore"), "/files/\n");
+    fs.mkdirSync(path.join(a.dir, "files"));
+    fs.writeFileSync(path.join(a.dir, "files", "mine.md"), "mine");
+    await expect(a.storage.bind(a.project.id, "git", { remote, branch: "main" })).rejects.toThrow("files/mine.md in ");
+    expect(fs.readFileSync(path.join(a.dir, "files", "mine.md"), "utf8")).toBe("mine");
+    expect((await a.storage.statusFor(a.project.id)).detail).toContain("files/mine.md");
+    // Out of the way, it goes on by itself.
+    fs.renameSync(path.join(a.dir, "files"), path.join(root, `aside-${n++}`));
+    expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+    expect(fs.readFileSync(path.join(a.dir, "files", "mine.md"), "utf8")).toBe("theirs");
+  });
+
+  it("is told that its git is too old to merge, and keeps what was made here", async () => {
+    const a = await withFiles("files");
+    put(a.remote, "notes.txt");
+    a.items.create({ title: "Later", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    const spy = vi.spyOn(GitFolder.prototype, "plan").mockRejectedValue(new GitTooOldError());
+    await expect(a.storage.sync(a.project.id)).rejects.toThrow(/git 2\.38/);
+    expect(await a.storage.statusFor(a.project.id)).toMatchObject({ state: "error", detail: expect.stringContaining("2.38") });
+    spy.mockRestore();
+    expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+    expect(a.items.list({ projectId: a.project.id }).map((i) => i.title).sort()).toEqual(["Later", "Mine"]);
+    expect(fs.existsSync(path.join(a.dir, "notes.txt"))).toBe(true);
+  });
+
+  it("leaves a repository's own entry at files/ be, as older commits have it", async () => {
+    const a = await withFiles("files");
+    putEntry(a.remote, "files", "160000");
+    expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+    a.kept();
+  });
+
+  const steps: Record<string, [(work: string) => void, (work: string) => void]> = {
+    "a file becomes a folder": [(w) => fs.writeFileSync(path.join(w, "files", "a"), "a"), (w) => { fs.rmSync(path.join(w, "files", "a")); fs.mkdirSync(path.join(w, "files", "a")); fs.writeFileSync(path.join(w, "files", "a", "b.md"), "b"); }],
+    "a folder becomes a file": [(w) => { fs.mkdirSync(path.join(w, "files", "a")); fs.writeFileSync(path.join(w, "files", "a", "b.md"), "b"); }, (w) => { fs.rmSync(path.join(w, "files", "a"), { recursive: true }); fs.writeFileSync(path.join(w, "files", "a"), "a"); }],
+    "a letter changes its case": [(w) => fs.writeFileSync(path.join(w, "files", "Readme.md"), "r"), (w) => git(["mv", "files/Readme.md", "files/README.md"], w)]
+  };
+  for (const [what, [first, then]] of Object.entries(steps)) for (const moved of [false, true]) {
+    it(`does not stop for a files/ folder the project's own repository tracks: ${what}, ${moved ? "with" : "without"} changes of ours`, async () => {
+      const a = await machine("tracked");
+      const remote = bareRemote();
+      a.items.create({ title: "Mine", projectId: a.project.id, boardId: a.board.id, by: "human" });
+      await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+      teammateEdits(remote, (work) => { fs.mkdirSync(path.join(work, "files")); first(work); });
+      await a.storage.sync(a.project.id);
+      teammateEdits(remote, then);
+      if (moved) a.items.create({ title: "Later", projectId: a.project.id, boardId: a.board.id, by: "human" });
+      expect((await a.storage.sync(a.project.id)).state, `${what}, ${moved}`).toBe("synced");
+      expect(git(["status", "--porcelain"], a.dir)).toBe("");
+      expect(git(["rev-parse", "HEAD:files"], a.dir)).toBe(git(["rev-parse", "main:files"], remote));
+    });
+  }
+
+  it("does not stop for a file named files both sides have, nor for files left out here that nobody changed there", async () => {
+    const a = await machine("same");
+    const remote = bareRemote();
+    a.items.create({ title: "Mine", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    teammateEdits(remote, (work) => fs.writeFileSync(path.join(work, "files"), "a file"));
+    await a.storage.sync(a.project.id);
+    teammateEdits(remote, (work) => fs.writeFileSync(path.join(work, "notes.txt"), "one"));
+    expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+
+    const b = await machine("left-out");
+    const other = bareRemote();
+    b.items.create({ title: "Mine", projectId: b.project.id, boardId: b.board.id, by: "human" });
+    fs.mkdirSync(path.join(b.dir, "files"));
+    fs.writeFileSync(path.join(b.dir, "files", "own.md"), "own");
+    await b.storage.bind(b.project.id, "git", { remote: other, branch: "main" });
+    git(["rm", "-r", "-q", "--cached", "files"], b.dir);
+    fs.writeFileSync(path.join(b.dir, ".gitignore"), "/files/\n");
+    git(["add", ".gitignore"], b.dir);
+    git(["-c", "user.email=b@localhost", "-c", "user.name=B", "commit", "-q", "-m", "left out"], b.dir);
+    teammateEdits(other, (work) => fs.writeFileSync(path.join(work, "notes.txt"), "one"));
+    expect((await b.storage.sync(b.project.id)).state).toBe("synced");
+    expect(fs.readFileSync(path.join(b.dir, "files", "own.md"), "utf8")).toBe("own");
+  });
+
+  it("does not keep a new project from being bound to a repository with files in it, new ones here or not", async () => {
+    const seed = await machine("seed");
+    const remote = bareRemote();
+    const work = path.join(root, `seed-work-${n++}`);
+    fs.mkdirSync(path.join(work, "files"), { recursive: true });
+    git(["init", "-q", "-b", "main"], work);
+    fs.writeFileSync(path.join(work, "files", "new.md"), "there");
+    git(["add", "-A"], work);
+    git(["-c", "user.email=o@localhost", "-c", "user.name=O", "commit", "-q", "-m", "seed"], work);
+    git(["push", "-q", remote, "HEAD:refs/heads/main"], work);
+    seed.items.create({ title: "Mine", projectId: seed.project.id, boardId: seed.board.id, by: "human" });
+    fs.mkdirSync(path.join(seed.dir, "files"));
+    fs.writeFileSync(path.join(seed.dir, "files", "new.md"), "here");
+    expect((await seed.storage.bind(seed.project.id, "git", { remote, branch: "main" })).state).toBe("synced");
+    expect(fs.readFileSync(path.join(seed.dir, "files", "new.md"), "utf8")).toBe("here");
+  });
+
+  it("lands where nothing is in its way, and goes on from there", async () => {
+    const a = await machine("over-none");
+    const remote = bareRemote();
+    a.items.create({ title: "Mine", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    for (const body of ["one", "two"]) {
+      teammateEdits(remote, (work) => {
+        fs.mkdirSync(path.join(work, "files"), { recursive: true });
+        fs.writeFileSync(path.join(work, "files", "brief.md"), body);
+      });
+      expect((await a.storage.sync(a.project.id)).state).toBe("synced");
+      expect(fs.readFileSync(path.join(a.dir, "files", "brief.md"), "utf8")).toBe(body);
+    }
+  });
+});
 
 describe("a dedicated repository", () => {
   it("registers a provider whose config holds no secrets", async () => {
@@ -1483,7 +1918,7 @@ describe("git itself", () => {
     git(["fetch", "-q", "origin", "main"], dir);
 
     const g = new GitFolder(gitRunner("git"), dir);
-    await g.beginMerge("main");
+    await g.land(await g.plan("origin/main", false));
     expect(await g.merging()).toBe(true);
     expect(await g.commit("merge")).toBe(true);
     expect(await g.merging()).toBe(false);

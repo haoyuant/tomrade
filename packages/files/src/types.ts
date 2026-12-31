@@ -247,6 +247,8 @@ export interface OpenStoreOptions<C> {
   projectId: string;
   /** This machine's copy, beside the project's own folder. */
   dir: string;
+  /** Throws, in the person's words, when the way to a path in `dir` leads through a link. Without it, links in `dir` itself are refused. */
+  guard?(abs: string): void;
   /** The remote the project shares, or null for a store that lives here only. */
   remote: C | null;
   /** Non-fatal trouble goes here, prefixed by the caller. */

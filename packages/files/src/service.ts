@@ -59,7 +59,7 @@ import {
   type SyncMode,
   type WriteOptions
 } from "./types.js";
-import { errorMessage, type FilesReader, localeOf } from "@tomradex/contracts";
+import { LinkedPathError, errorMessage, refuseLinks, refuseLinksOut, type FilesReader, localeOf } from "@tomradex/contracts";
 
 declare module "cordis" {
   interface Context {
@@ -180,6 +180,7 @@ function ensureIgnoreLine(file: string, line: string, comment?: string): void {
     // none yet
   }
   if (body.split("\n").some((l) => l.trim() === line)) return;
+  refuseLinksOut(path.dirname(file), file);
   fs.writeFileSync(file, `${body}${body && !body.endsWith("\n") ? "\n" : ""}${comment ? `${comment}\n` : ""}${line}\n`, "utf8");
 }
 
@@ -503,14 +504,48 @@ export class Files extends Service implements FilesReader {
     ensureIgnoreLine(path.join(entry.dir, ".gitignore"), `/${this.config.folder}/`, "# The project's files keep a repository of their own.");
   }
 
-  store(projectId: string): Promise<FileStore> {
+  /** Throws, and lets go of the store, when the files' folder is behind a link: it would take, delete and share what lies there. */
+  private refuseLinked(projectId: string): void {
+    const dir = this.dirFor(projectId);
+    if (!dir) return;
+    try {
+      this.guard(projectId, dir);
+    } catch (error) {
+      this.close(projectId);
+      throw error;
+    }
+  }
+
+  /** Throws when a link lies on the way from the project's folder to `abs`. */
+  private guard(projectId: string, abs: string): void {
+    try {
+      refuseLinks(this.ctx.storage.entry(projectId)!.dir!, abs);
+    } catch (error) {
+      throw this.saidOf(error);
+    }
+  }
+
+  /** A path in the store, on disk; never through a link. */
+  private within(projectId: string, store: FileStore, rel: string): string {
+    const abs = path.join(store.dir, ...rel.split("/"));
+    this.guard(projectId, abs);
+    return abs;
+  }
+
+  /** An error as the person reads it. */
+  private saidOf(error: unknown): unknown {
+    return error instanceof LinkedPathError ? new Error(this.words()("linked", { at: error.at })) : error;
+  }
+
+  async store(projectId: string): Promise<FileStore> {
+    this.refuseLinked(projectId);
     const current = this.open.get(projectId);
     // The project's folder moved under us, or its remote changed: the store follows.
     if (current && (current.store.dir !== this.dirFor(projectId) || current.configKey !== this.remoteKey(projectId))) this.close(projectId);
-    else if (current) return Promise.resolve(current.store);
+    else if (current) return current.store;
     const pending = this.opening.get(projectId);
     if (pending) return pending;
-    const task = this.openStore(projectId).finally(() => this.opening.delete(projectId));
+    const task = this.openStore(projectId).catch((error) => Promise.reject(this.saidOf(error))).finally(() => this.opening.delete(projectId));
     this.opening.set(projectId, task);
     return task;
   }
@@ -542,10 +577,20 @@ export class Files extends Service implements FilesReader {
     const directory = backend ? remoteDirectory((config as { directory?: string }).directory) : null;
     const undo = directory !== null && FilesArchive.rotates(boundDirectory(dir), directory) ? await this.park(projectId, dir, directory) : null;
     let store: FileStore;
+    // The folder it was opened for: moved since, the store is another's.
+    const home = this.ctx.storage.entry(projectId)!.dir!;
+    const guard = (abs: string) => {
+      try {
+        refuseLinks(home, abs);
+      } catch (error) {
+        throw this.saidOf(error);
+      }
+    };
     try {
       store = await chosen.open({
         projectId,
         dir,
+        guard,
         remote: backend ? config : null,
         warn: (m) => this.warn(projectId, m),
         onChange: (paths) => this.notify(projectId, paths),
@@ -559,7 +604,7 @@ export class Files extends Service implements FilesReader {
       if (!(error instanceof GitMissingError)) throw error;
       // No git here: the folder still works as it is, and versions and sharing wait for git.
       if (backend) this.warn(projectId, `git is not installed; sharing through "${chosen.id}" waits for it`);
-      store = new FolderFileStore(dir, { detail: this.words()(backend ? "noGitShared" : "noGit"), onChange: (paths) => this.notify(projectId, paths) });
+      store = new FolderFileStore(dir, { guard, detail: this.words()(backend ? "noGitShared" : "noGit"), onChange: (paths) => this.notify(projectId, paths) });
     }
     const raced = this.open.get(projectId);
     if (raced) {
@@ -575,7 +620,9 @@ export class Files extends Service implements FilesReader {
   }
 
   private archiveOf(projectId: string): FilesArchive {
-    return new FilesArchive(path.join(this.ctx.storage.entry(projectId)!.dir!, ".tomrade", "files-archive"));
+    const root = path.join(this.ctx.storage.entry(projectId)!.dir!, ".tomrade", "files-archive");
+    this.guard(projectId, root);
+    return new FilesArchive(root);
   }
 
   /** Put the live store aside for a scope it should not feed, and say where it went. */
@@ -620,7 +667,7 @@ export class Files extends Service implements FilesReader {
       return status;
     } catch (error) {
       this.lastState.set(projectId, "error");
-      return unavailable(errorMessage(error));
+      return unavailable(errorMessage(this.saidOf(error)));
     }
   }
 
@@ -881,7 +928,7 @@ export class Files extends Service implements FilesReader {
       const rel = target ? `${target}/${name}` : name;
       const stat = fs.statSync(src);
       if (stat.isDirectory()) {
-        if (fs.existsSync(path.join(store.dir, ...rel.split("/")))) throw new Error(`${rel} already exists`);
+        if (fs.existsSync(this.within(projectId, store, rel))) throw new Error(`${rel} already exists`);
         folders.push({ src, rel });
         names.add(name);
       } else if (stat.isFile()) {
@@ -890,7 +937,7 @@ export class Files extends Service implements FilesReader {
       }
     }
     await this.recordOp(projectId, store, { kind: "import", path: target, paths: [...folders, ...files].map((f) => f.rel) }, async () => {
-      for (const folder of folders) copyTree(folder.src, path.join(store.dir, ...folder.rel.split("/")));
+      for (const folder of folders) copyTree(folder.src, this.within(projectId, store, folder.rel));
       // Folders are saved before any file write stages them under the file's message.
       if (folders.length) await store.settle(folders.length === 1 ? `Imported folder ${folders[0]!.rel}` : `Imported ${folders.length} folders`);
       for (const file of files) await store.write(file.rel, fs.readFileSync(file.src), { message: `Imported ${file.rel}` });
@@ -1007,6 +1054,7 @@ export class Files extends Service implements FilesReader {
     const abs = path.join(dir, ...rel.split("/"));
     let stamp: string;
     try {
+      refuseLinks(dir, abs);
       const stat = fs.statSync(abs);
       if (!stat.isFile()) return null;
       stamp = `${stat.size}:${Math.round(stat.mtimeMs)}`;

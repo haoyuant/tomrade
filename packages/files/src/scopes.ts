@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isLink } from "@tomradex/contracts";
 import { loadJson } from "./git-sync.js";
 
 /** Stores from before ids were kept are the one store their project ever had. */
@@ -82,7 +83,7 @@ export class FilesArchive {
   /** Stores kept here. */
   dirs(): string[] {
     try {
-      return fs.readdirSync(this.root).map((name) => path.join(this.root, name)).filter((dir) => fs.existsSync(path.join(dir, ".git"))).sort();
+      return fs.readdirSync(this.root).map((name) => path.join(this.root, name)).filter((dir) => !isLink(dir) && fs.existsSync(path.join(dir, ".git"))).sort();
     } catch {
       return [];
     }

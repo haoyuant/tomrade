@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { OplogEntry } from "@tomradex/domain";
 import { ARTIFACT_DIR, LOG_DIR } from "./state.js";
-import { writeFileAtomic } from "@tomradex/contracts";
+import { refuseLinks, writeFileAtomic } from "@tomradex/contracts";
 
 export { LOG_DIR };
 
@@ -43,10 +43,17 @@ export function toLine(entry: OplogEntry): LogLine | null {
   };
 }
 
+/** This machine's log, to write to. */
+function ownLog(dir: string, device: string): string {
+  const file = logFile(dir, device);
+  refuseLinks(dir, file);
+  return file;
+}
+
 /** Write-through: one line per op, appended as soon as the row exists. The header is written with the first line. */
 export function appendLog(dir: string, device: string, lines: LogLine[]): void {
   if (!lines.length) return;
-  const file = logFile(dir, device);
+  const file = ownLog(dir, device);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const fresh = !fs.existsSync(file);
   fs.appendFileSync(file, (fresh ? header(device) : "") + lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
@@ -55,12 +62,17 @@ export function appendLog(dir: string, device: string, lines: LogLine[]): void {
 /** Every machine's log in the folder. A torn last line (a crash mid-append) is dropped, not an error. */
 export function readLogs(dir: string): DeviceLog[] {
   const logs = path.join(dir, ARTIFACT_DIR, LOG_DIR);
+  refuseLinks(dir, logs);
   if (!fs.existsSync(logs)) return [];
   return fs
     .readdirSync(logs)
     .filter((f) => f.endsWith(".jsonl"))
     .sort()
-    .map((f) => ({ device: f.slice(0, -".jsonl".length), ops: parseLog(fs.readFileSync(path.join(logs, f), "utf8")) }));
+    .map((f) => {
+      const file = path.join(logs, f);
+      refuseLinks(logs, file);
+      return { device: f.slice(0, -".jsonl".length), ops: parseLog(fs.readFileSync(file, "utf8")) };
+    });
 }
 
 /** The folder is anyone's to write: a line this build cannot take in is no line. */
@@ -93,7 +105,7 @@ export function parseLog(text: string): LogLine[] {
  * snapshot-only merge — still correct, just without a referee for a tie.
  */
 export function compactLog(dir: string, device: string, windowMs: number, now = Date.now()): void {
-  const file = logFile(dir, device);
+  const file = ownLog(dir, device);
   if (!fs.existsSync(file)) return;
   const ops = parseLog(fs.readFileSync(file, "utf8"));
   const kept = ops.filter((op) => now - op.at <= windowMs);

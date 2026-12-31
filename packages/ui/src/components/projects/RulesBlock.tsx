@@ -51,6 +51,7 @@ export function RulesBlock({ projectId }: { projectId: string }) {
           {t("projectRules.save")}
         </button>
       </div>
+      {rules.error && <p className="meta-txt dense" role="alert" data-testid="rules-unread">{errorSpec(rules.error).body}</p>}
       {rules.data?.file && <p className="meta-txt dense">{t("projectRules.where", { file: rules.data.file })}</p>}
       <p className="meta-txt dense">{t("projectRules.proposeNote")}</p>
     </div>
