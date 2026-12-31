@@ -809,7 +809,11 @@ export type Taking = (namespace: string, table: string) => "replace" | "add" | "
 
 /** Write the given rows to the tables of the plugins registered here; the rest are not this machine's to read. */
 export function importPlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], taking: Taking): void {
-  db.transaction(() => writePlugins(db, plugins, registrations, taking));
+  db.transaction(() => {
+    // Rows may hang on ones that come after them; all are there at the end.
+    db.prepare("PRAGMA defer_foreign_keys = ON").run();
+    writePlugins(db, plugins, registrations, taking);
+  });
 }
 
 function writePlugins(db: StateDb, plugins: ProjectState["plugins"], registrations: PluginRegistration[], taking: Taking): void {
