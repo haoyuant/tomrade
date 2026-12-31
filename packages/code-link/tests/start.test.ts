@@ -3279,7 +3279,7 @@ describe("starting tickets from a conversation", () => {
     const item = ticket("Asked for in a direct chat");
     const outcomes: unknown[] = [];
     const calls: Record<string, unknown> = {
-      record_decision: { title: "Everything is free", context: "c", decision: "d" }, start_ticket: { keys: [item.key] }, message_ticket: { key: item.key, message: "and the tests" }
+      record_decision: { title: "Everything is free", context: "c", decision: "d" }, start_ticket: { keys: [item.key] }, message_ticket: { key: item.key, message: "and the tests" }, resolve_merge: { key: item.key }
     };
     agent.engine(chatty("chatty", (text, io) => io.tools.execute(text, calls[text]).catch((err: Error) => err.message), outcomes));
     const thread = agent.newThread(project.id, "chatty");
@@ -3293,7 +3293,7 @@ describe("starting tickets from a conversation", () => {
     expect(await say("record_decision", true)).toMatch(/^record_decision: nothing was written/);
     expect(notes()).toEqual([]);
     // In a direct chat they choose as the person does: only marked, not held to a guest's agent and mode.
-    for (const call of ["start_ticket", "message_ticket"]) {
+    for (const call of ["start_ticket", "message_ticket", "resolve_merge"]) {
       await say(call, true);
       expect(agent.store.asker(project.id, lastOf())).toEqual({ unpaired: true });
     }

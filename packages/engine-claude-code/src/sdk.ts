@@ -429,7 +429,8 @@ export class ClaudeRuntime implements Runtime {
         const launch = await localCli("claude").launch(options.command);
         const sdkOptions: Options = {
           ...sdkLaunch(launch, this.keepStderr), stderr: this.keepStderr, cwd: this.cwd,
-          env: launch.env({ ...process.env, ...input.env }),
+          // For the `tomrade` command in its shell: without it that would call as an outside client, not as this run.
+          env: launch.env({ ...process.env, ...input.env, TOMRADE_MCP_TOKEN: this.token }),
           model: options.model, effort: options.effort as Options["effort"],
           resume: io.resume, includePartialMessages: true,
           systemPrompt: { type: "preset", preset: "claude_code", append: sessionSystem(input, CLAUDE_CODE) },

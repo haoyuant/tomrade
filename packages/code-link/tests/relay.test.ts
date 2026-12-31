@@ -578,6 +578,23 @@ describe("a message to a background session", () => {
     }
   });
 
+  it("passes on what each waiting person said in a turn of its own, the person's first and a guest's last", async () => {
+    const w = await background(false);
+    await w.start();
+    const from = { threadId: "asker", title: "Chat" };
+    await w.relay.send(w.p, w.item, "from a guest", { ...from, guest: true, unpaired: true });
+    await w.relay.send(w.p, w.item, "from a direct chat", { ...from, unpaired: true });
+    await w.tell("from the person");
+    for (const [i, said] of ["from the person", "from a direct chat", "from a guest"].entries()) {
+      w.turns[i]!.end();
+      await expect.poll(() => w.heard.length).toBe(i + 2);
+      expect(w.heard[i + 1]).toContain(said);
+      expect(w.heard[i + 1]!.match(/from (a guest|a direct chat|the person)/g)).toEqual([said]);
+    }
+    w.turns[3]!.end();
+    await expect.poll(() => w.relay.pending(w.p, w.item.id)).toEqual([]);
+  });
+
   it("gives a guest's words a turn of their own, so refusing them loses nobody else's", async () => {
     const w = await background(false);
     await w.start();

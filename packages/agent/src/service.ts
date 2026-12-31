@@ -1266,12 +1266,13 @@ export class Agent extends Service implements AgentReader {
 
   /**
    * Throws where someone who is neither the person nor paired with this computer had the calling run write what every
-   * agent of the project goes by, or answered for it: asked again after a question, whose answer may be theirs.
+   * agent of the project goes by, or answered for it: asked again after a question, whose answer may be theirs. A run
+   * nobody asked for is told apart no further than `guestAsked` does, so there it errs on the side of not writing.
    */
   refuseUnpaired(inv: Pick<ToolInvocation, "run">, tool: string): void {
     if (!inv.run || !this.store.unpairedAsked(inv.run.projectId, inv.run.id)) return;
     throw new Error(
-      `${tool}: nothing was written. What every agent of this project goes by is set by the owner of this computer or someone paired with it, and this was asked for or answered by someone who is neither. Say so in your reply; the owner can write it in the project's settings, or ask for it themselves.`
+      `${tool}: nothing was written. What every agent of this project goes by is set by the owner of this computer or someone paired with it, and this was asked for or answered by someone who is neither, or goes on from what such a person asked. Say so in your reply; the owner can ask for it themselves.`
     );
   }
 

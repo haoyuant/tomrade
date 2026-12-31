@@ -801,9 +801,9 @@ export class NightShifts extends Service {
     return next;
   }
 
-  /** Whether a guest, someone in a group chat not paired with this computer, asked for what the calling run does. */
-  private byGuest(inv: ToolInvocation): boolean {
-    return !!inv.run && this.home.agent.store.guestAsked(inv.run.projectId, inv.run.id);
+  /** Whether someone not paired with this computer asked for what the calling run does: what a run works on goes as the person's own. */
+  private byUnpaired(inv: ToolInvocation): boolean {
+    return !!inv.run && this.home.agent.store.unpairedAsked(inv.run.projectId, inv.run.id);
   }
 
   /** Whether a shift going anywhere wants the computer kept awake. */
@@ -2029,8 +2029,8 @@ export class NightShifts extends Service {
           };
           const w = NIGHT_SHIFT_WORDS(this.locale());
           // Where the run can ask, the person answers here, in the conversation; a null is a cancelled call, and starts nothing.
-          // Not from a guest of a group chat: which agent runs, and how freely, is the person's to say.
-          if (inv.ask && !this.byGuest(inv)) {
+          // Not from someone who is not paired: which agent runs, on what, and how freely, is the person's to say.
+          if (inv.ask && !this.byUnpaired(inv)) {
             const { parsed, tickets } = this.checked(projectId, input);
             const { text } = this.describe(projectId, parsed, tickets);
             if ((await inv.ask(text, [w("askYes"), w("askNo")])) !== w("askYes")) return { started: false, why: "The person said no. Nothing started." };
@@ -2095,12 +2095,12 @@ export class NightShifts extends Service {
             read?.();
             return made;
           };
-          // What joins the run runs as the run does, which a guest of a group chat does not get to decide.
-          const byGuest = this.byGuest(inv);
-          if (!reasons.length && !byGuest) return { changed: true, ...make(), note: EDIT_NOTE };
+          // What joins the run runs as the run does, which someone who is not paired does not get to decide.
+          const byUnpaired = this.byUnpaired(inv);
+          if (!reasons.length && !byUnpaired) return { changed: true, ...make(), note: EDIT_NOTE };
           const w = NIGHT_SHIFT_WORDS(this.locale());
           const why = reasons.map((reason) => w(`askFirst_${reason}`));
-          if (!inv.ask || byGuest) {
+          if (!inv.ask || byUnpaired) {
             const proposal = this.proposeChange(projectId, shift.id, [...why, ...lines], () => void make());
             return { changed: false, awaiting: "the person", asked: proposal.text, expiresAt: new Date(proposal.expiresAt).toISOString(), note: "Nothing has changed and you cannot make it so: tell the person it waits for their word, in the app or in their direct chat. If they want anything different, call this again; that replaces what they were asked." };
           }
@@ -2124,7 +2124,7 @@ export class NightShifts extends Service {
           workType: z.enum(["coding", "general"]).optional().describe("general: no code, such as a document to write or something only a person can do"),
           projectId: z.string().optional()
         }),
-        execute: (args, inv) => this.report(requireProjectId("report_finding", args.projectId, inv), args.from, { title: args.title, body: args.body, ...(args.workType ? { workType: args.workType } : {}) }, { files: this.byGuest(inv) })
+        execute: (args, inv) => this.report(requireProjectId("report_finding", args.projectId, inv), args.from, { title: args.title, body: args.body, ...(args.workType ? { workType: args.workType } : {}) }, { files: this.byUnpaired(inv) })
       })
     );
     ctx.tools.register(

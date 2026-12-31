@@ -1596,8 +1596,8 @@ describe("a run an agent asks for", () => {
       expect(t.s.current(t.project.id)).toBeNull();
       expect(t.s.proposal(t.project.id)).toBeNull();
       expect(questions[0]).toContain(a.key);
-      // A guest of a group chat is not who may say yes: it waits for the person.
-      const guest = vi.spyOn(t.ctx.agent.store, "guestAsked").mockReturnValue(true);
+      // Someone in a chat who is not paired is not who may say yes: it waits for the person.
+      const guest = vi.spyOn(t.ctx.agent.store, "unpairedAsked").mockReturnValue(true);
       const run = { id: "run", projectId: t.project.id, threadId: "thread" } as never;
       expect(await t.ctx.tools.execute("start_night_shift", { keys: [a.key], permissionMode: "bypassPermissions" }, { ...inRun("Start it"), run })).toMatchObject({ started: false, awaiting: "the person" });
       expect(questions).toHaveLength(2);
@@ -2493,7 +2493,7 @@ describe("what an agent finds along the way", () => {
     const t = await scene();
     try {
       t.llm.triageReply = { decision: "now", why: "It stops the export working" };
-      vi.spyOn(t.f.ctx.agent.store, "guestAsked").mockReturnValue(true);
+      vi.spyOn(t.f.ctx.agent.store, "unpairedAsked").mockReturnValue(true);
       const run = { id: "run", projectId: t.f.project.id, threadId: "thread" } as never;
       const told = await t.f.ctx.tools.execute("report_finding", { from: t.a.key, ...finding }, { by: "ai:test", projectId: t.f.project.id, run });
       expect(told).toMatchObject({ outcome: "later" });
@@ -3841,7 +3841,7 @@ describe("a ticket that stopped goes back in the queue", () => {
     try {
       await going(t);
       const other = t.make("Asked for in a group");
-      vi.spyOn(t.ctx.agent.store, "guestAsked").mockReturnValue(true);
+      vi.spyOn(t.ctx.agent.store, "unpairedAsked").mockReturnValue(true);
       const run = { id: "run", projectId: t.project.id, threadId: "thread" } as never;
       const inv = { by: "ai:test" as const, projectId: t.project.id, run, ask: async () => "Change it" };
       expect(await t.ctx.tools.execute("edit_night_shift", { add: [other.key] }, inv)).toMatchObject({ changed: false, awaiting: "the person" });

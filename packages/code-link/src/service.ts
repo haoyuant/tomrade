@@ -5,7 +5,7 @@ import path from "node:path";
 import { Context, Service } from "cordis";
 import { z } from "zod";
 import type {} from "@tomradex/agent";
-import type { Engine, EngineCapability, RecordRead, RecordUsage, RecordUsageCount, ThreadSummary } from "@tomradex/agent";
+import type { Asker, Engine, EngineCapability, RecordRead, RecordUsage, RecordUsageCount, ThreadSummary } from "@tomradex/agent";
 import { untilLabel, windowStart } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/contributions";
@@ -2294,7 +2294,7 @@ export class CodeLink extends Service implements CodeLinkReader {
    * The person said to merge: a card's button, a merge asked for up front, or merge_ticket. A conflict goes back to the
    * ticket's session by itself, and the merge follows its hand-over; what Tomrade cannot settle waits on the person.
    */
-  async land(projectId: string, itemId: string, opts: Pick<MergeOptions, "handedOver" | "head"> & { guest?: boolean } = {}): Promise<MergeLocalResult & { resolving?: boolean }> {
+  async land(projectId: string, itemId: string, opts: Pick<MergeOptions, "handedOver" | "head"> & Asker = {}): Promise<MergeLocalResult & { resolving?: boolean }> {
     clearTimeout(this.asked.get(itemId)?.timer);
     this.asked.delete(itemId);
     this.dropMergeWait(projectId, itemId);
@@ -2308,7 +2308,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       this.reportMerge(projectId, item, "merged", result.message);
       return result;
     }
-    if (result.cause === "conflict" && (await this.resolveByItself(projectId, item, opts.guest))) return { ...result, resolving: true };
+    if (result.cause === "conflict" && (await this.resolveByItself(projectId, item, { guest: opts.guest, unpaired: opts.unpaired }))) return { ...result, resolving: true };
     this.leaveMerge(projectId, item, result.message, result.cause);
     return result;
   }
@@ -2403,12 +2403,12 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /** Sends the conflict back to the ticket's session, merging once it hands over, unless it has been sent back enough. */
-  private async resolveByItself(projectId: string, item: Item, guest?: boolean): Promise<boolean> {
+  private async resolveByItself(projectId: string, item: Item, by: Asker = {}): Promise<boolean> {
     const tries = this.autoResolved.get(item.id) ?? 0;
     if (tries >= AUTO_RESOLVES) return false;
     this.autoResolved.set(item.id, tries + 1);
     const requestedBy = this.mergeThreadsOf(projectId, item.id)?.threadIds[0] ?? null;
-    const entry = await this.resolveMerge(projectId, item.id, requestedBy, {}, { autoMerge: true, guest }).catch((err: unknown) => {
+    const entry = await this.resolveMerge(projectId, item.id, requestedBy, {}, { autoMerge: true, ...by }).catch((err: unknown) => {
       this.ctx.logger.warn(`could not send ${item.key} back for its conflict: ${errorMessage(err)}`);
       return null;
     });
@@ -2563,7 +2563,7 @@ export class CodeLink extends Service implements CodeLinkReader {
    * the merge wish the session had, so a merge the person asked for up front still happens by itself.
    * `how` says how it runs, for a caller whose tickets do not run in the background: a terminal agent goes on in its pane.
    */
-  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean; guest?: boolean; asked?: boolean; late?: StartOptions["late"] } = {}): Promise<StartBatchEntry> {
+  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean; asked?: boolean; late?: StartOptions["late"] } & Asker = {}): Promise<StartBatchEntry> {
     const item = this.ctx.items.get(projectId, itemId);
     if (!item) throw new Error(`unknown item ${itemId}`);
     const link = primaryOf(this.currentLinks(projectId, itemId).filter((l) => l.branch));
@@ -2582,7 +2582,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const talked = this.mergeThreadsOf(projectId, itemId);
     const resolving = talked && this.mergeCard(projectId, item, "resolving");
     if (talked && resolving) this.placeMergeCard(projectId, item, talked, resolving, true);
-    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(Object.keys(how).length ? { remember: false as const } : { keep: true }), ...(opts.guest ? { guest: true } : {}), ...(opts.asked ? { asked: true } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
+    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(Object.keys(how).length ? { remember: false as const } : { keep: true }), ...(opts.guest ? { guest: true } : {}), ...(opts.unpaired ? { unpaired: true } : {}), ...(opts.asked ? { asked: true } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
     if (!entry!.ok) {
       const refused = talked && this.mergeCard(projectId, item, "refused", entry!.message ?? `${item.key} could not be started`, "refused");
       if (talked && refused) this.placeMergeCard(projectId, item, talked, refused, true);

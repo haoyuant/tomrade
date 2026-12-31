@@ -79,6 +79,9 @@ describe("the Claude Code engine", () => {
       expect((await settled(ctx, project.id, codeRun.runId)).status).toBe("done");
       const code = spawns().at(-1);
       expect(code.envTest).toBe("passed");
+      // The `tomrade` command in its shell calls as this run, like its MCP connection.
+      expect(code.token).toBeTruthy();
+      expect(code.args.join("\n")).toContain(code.token);
       const codeArgs = code.args.join("\n");
       expect(codeArgs).not.toContain("--strict-mcp-config");
       expect(codeArgs).toContain("--permission-mode\nbypassPermissions");
