@@ -136,7 +136,8 @@ type StartOutcome =
 /** The part of `ctx.codeLink` IM uses; code link is optional and never imported. */
 interface CodeHost extends CodeLookup {
   resolve(projectId: string, proposalId: string, accept: boolean): { state: string };
-  start(projectId: string, itemId: string, opts: { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; message?: string; source?: Record<string, string> }): Promise<StartOutcome>;
+  start(projectId: string, itemId: string, opts: { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; asIs?: boolean; message?: string; source?: Record<string, string> }): Promise<StartOutcome>;
+  ticketThread(projectId: string, itemId: string): { engine: string; options?: unknown; permissionMode?: string | null } | null;
   startDefaults(): { engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string } | null;
 }
 /** The part of `ctx.repos` a checkout offer runs; repos is optional and never imported. */
@@ -1710,7 +1711,7 @@ export class Im extends Service {
     return { kind: a.question_id.slice("cmd:".length), ...(a.value_json ? { value: JSON.parse(a.value_json) as string } : {}) };
   }
 
-  /** Who may change what the agent does without asking: in a group, only someone paired with this computer. */
+  /** Who may change what the agent does without asking, by its mode or by another assistant: in a group, only someone paired with this computer. */
   private maySetMode(b: Binding, actorId: string): boolean {
     return !this.isGroup(b) || this.pairedOn(b.connection_id, actorId);
   }
@@ -1771,8 +1772,9 @@ export class Im extends Service {
       if (this.isGroup(b) && actor !== b.actor_id) this.refuse(this.w("onlyOwnerStarts"));
       const item = this.startable(b.project_id, key.toUpperCase());
       if (!item) this.refuse(this.w("noTicket", { key }));
-      let draft = await this.draftFor(item, `start:${b.id}:${item.id}:${row.id}`);
       if (args.some(a => /^mode=/i.test(a)) && !this.maySetMode(b, actor)) this.refuse(this.w("onlyPairedMode"));
+      if (args.some(a => /^engine=/i.test(a)) && !this.maySetMode(b, actor)) this.refuse(this.w("onlyPairedEngine"));
+      let draft = await this.draftFor(b, actor, b.project_id, item, `start:${b.id}:${item.id}:${row.id}`);
       if (args.length) draft = await this.withArgs(b.project_id, item, draft, args);
       // Named settings in a direct chat are the start itself; a group, or a bare /start, sees what will run first.
       if (args.length && !this.isGroup(b)) await this.startNow(b, row, actor, draft, reply);
@@ -1936,6 +1938,7 @@ export class Im extends Service {
         const knob = kind.slice("start-set:".length);
         const draft = given as StartDraft;
         if (knob === "mode" && !this.maySetMode(b, actorId)) this.refuse(this.w("onlyPairedMode"));
+        if (knob === "engine" && !this.maySetMode(b, actorId)) this.refuse(this.w("onlyPairedEngine"));
         const chosen = picked?.trim() ?? "";
         if (!chosen) this.refuse(this.w("pickValue"));
         await this.startCard(b, actorId, await this.withArgs(projectId, item, draft, [`${knob}=${chosen}`]), reply, true);
@@ -1944,7 +1947,7 @@ export class Im extends Service {
       // A group sees what will run before it runs; so does the person who asked to adjust it.
       const now = kind === "start" && !this.isGroup(b);
       // Started at once, the card clicked is the one that says so.
-      const drafted = await this.draftFor(item, now && given.card ? given.card : `start:${b.id}:${item.id}:${row.id}`);
+      const drafted = await this.draftFor(b, actorId, projectId, item, now && given.card ? given.card : `start:${b.id}:${item.id}:${row.id}`);
       const draft: StartDraft = { ...drafted, ...(given.task ? { task: given.task } : {}), ...(given.projectId ? { projectId: given.projectId } : {}), ...(given.expect ? { expect: given.expect } : {}) };
       if (now) await this.startNow(b, row, actorId, draft, reply);
       else { await this.startCard(b, actorId, draft, reply); this.accept(row); }
@@ -2043,11 +2046,16 @@ export class Im extends Service {
       .filter(p => !p.id.startsWith("backlog.") && !p.id.startsWith("code.") && (p.workTypes?.length ? p.workTypes.includes("general") : p.source !== "plugin"));
   }
 
-  /** A ticket's start by default: what this computer last started with, where it still fits. */
-  private async draftFor(item: Startable, card: string): Promise<StartDraft> {
-    const remembered = this.code()?.startDefaults() ?? null;
+  /**
+   * A ticket's start by default: what this computer last started with, where it still fits. For someone who may not
+   * choose the assistant, a ticket already in a conversation goes on with that conversation's own.
+   */
+  private async draftFor(b: Binding, actorId: string, projectId: string, item: Startable, card: string): Promise<StartDraft> {
+    const own = this.maySetMode(b, actorId) ? null : this.code()?.ticketThread(projectId, item.id);
+    const remembered = own ? { engine: this.home.agent.answering(own.engine), options: (own.options ?? {}) as Record<string, unknown>, permissionMode: own.permissionMode ?? undefined, playbook: undefined }
+      : this.code()?.startDefaults() ?? null;
     const engines = await this.headless();
-    const engine = engines.find(e => e.id === remembered?.engine)?.id ?? engines[0]?.id;
+    const engine = engines.find(e => e.id === remembered?.engine)?.id ?? (own ? undefined : engines[0]?.id);
     const same = !!engine && engine === remembered?.engine;
     const options = Object.fromEntries(Object.entries(same ? remembered?.options ?? {} : {}).filter((e): e is [string, string] => typeof e[1] === "string" && !!e[1]));
     const playbook = item.workType === "general" ? item.playbookId ?? remembered?.playbook : undefined;
@@ -2137,14 +2145,14 @@ export class Im extends Service {
     const set = (knob: string) => keep(`start-set:${knob}`);
     const selects: ImElement[] = [];
     if (this.capsOf(b)?.select) {
-      if (engines.length > 1) selects.push({ type: "select", token: set("engine"), placeholder: w("agent"), options: engines.slice(0, 24).map(e => ({ label: e.title, value: e.id })) });
+      if (engines.length > 1 && maySetMode) selects.push({ type: "select", token: set("engine"), placeholder: w("agent"), options: engines.slice(0, 24).map(e => ({ label: e.title, value: e.id })) });
       for (const p of picks) selects.push({ type: "select", token: set(p.key), placeholder: p.title,
         options: [{ label: w("defaultOption"), value: "default" }, ...p.choices.map(c => ({ label: c.label ?? c.value, value: c.value }))].slice(0, 24) });
       if (modes && maySetMode) selects.push({ type: "select", token: set("mode"), placeholder: w("permissionMode"), options: modes.choices.slice(0, 24).map(c => ({ label: c.label, value: c.value })) });
       if (methods.length > 1) selects.push({ type: "select", token: set("playbook"), placeholder: w("method"), options: methods.slice(0, 24).map(m => ({ label: m.title, value: m.id })) });
     } else {
-      const knobs = ["engine=…", ...picks.map(p => `${p.key}=…`), ...(modes && maySetMode ? ["mode=…"] : []), ...(general ? ["playbook=…"] : [])].join(" ");
-      lines.push(w("changeHint", { key: item.key, knobs }));
+      const knobs = [...(maySetMode ? ["engine=…"] : []), ...picks.map(p => `${p.key}=…`), ...(modes && maySetMode ? ["mode=…"] : []), ...(general ? ["playbook=…"] : [])].join(" ");
+      if (knobs) lines.push(w("changeHint", { key: item.key, knobs }));
     }
     const content: ImContent = { text: lines.join("\n"), ...(selects.length ? { elements: selects } : {}),
       actions: engine ? [{ label: continuing ? w("continue") : w("start"), token: keep("start!"), style: "primary" }] : [] };
@@ -2348,6 +2356,7 @@ export class Im extends Service {
         ...(draft.engine ? { engine: draft.engine } : {}), ...(draft.options ? { options: draft.options } : {}),
         ...(draft.permissionMode && !general ? { permissionMode: draft.permissionMode } : {}), ...(draft.playbook && general ? { playbook: draft.playbook } : {}),
         ...(draft.allowBlocked ? { allowBlocked: true } : {}), ...(draft.releaseBranch ? { releaseBranch: true } : {}), ...(draft.task ? { message: draft.task } : {}),
+        ...(this.maySetMode(b, actorId) ? {} : { asIs: true }),
         source: { connection: b.connection_id, tenant: address.tenantId, conversation: address.conversationId, actor: actorId } });
     } catch (e) { settle(b, w("notStarted", { key: item.key })); throw e; }
     if (!result.ok) {

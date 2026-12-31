@@ -1609,7 +1609,8 @@ export class CodeLink extends Service implements CodeLinkReader {
       if (!result.continued) contract(this.home, "analytics")?.activate("code.link", "start");
       // What a role chose is the project's way, not this person's habit on this machine: it is not remembered as theirs.
       const byRole = rest.role ? this.home.get("roles")?.get(projectId, rest.role) : null;
-      if (!byRole || (!byRole.engines.length && !byRole.permission)) {
+      // Nor is a start by someone who may not choose for this machine.
+      if (!rest.asIs && (!byRole || (!byRole.engines.length && !byRole.permission))) {
         this.defaults.write({ mode: rest.mode, engine: result.engine, options: rest.options, permissionMode: rest.permissionMode, playbook: rest.playbook });
         // A start from a conversation, MCP or another window: every open Start button names the new choice at once.
         this.home.emit("codeLink/start-defaults");
@@ -1621,6 +1622,11 @@ export class CodeLink extends Service implements CodeLinkReader {
       this.followOnStore.add({ projectId, itemId: then, afterItemId: itemId, options: { mode: rest.mode, engine: result.engine, options: rest.options, permissionMode: rest.permissionMode, playbook: rest.playbook }, at: Date.now() });
     }
     return result;
+  }
+
+  /** The conversation a start on this ticket would go on with, or null when it would open one. */
+  ticketThread(projectId: string, itemId: string): ThreadSummary | null {
+    return this.starter.ticketThread(projectId, itemId);
   }
 
   /** A coding agent started on the person's words with no ticket, in the project's repository folder (else the home folder). */

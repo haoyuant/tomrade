@@ -47,6 +47,7 @@ class FakeCode extends Service {
   summary() { return { links: [], session: null, proposals: [] }; }
   resolve() { return { state: "accepted" }; }
   startDefaults() { return { engine: "test" }; }
+  ticketThread() { return null; }
   async start(projectId: string, itemId: string, opts: { engine?: string; source?: Record<string, string> }) {
     this.starts.push(opts);
     if (!(this.ctx.get("repos") as unknown as FakeRepos).placed) return { ok: false, gate: "checkout", message: "No checkout of app on this machine", remote: this.remote, repo: { id: "r1", name: "app" } };

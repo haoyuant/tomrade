@@ -70,6 +70,11 @@ export interface StartOptions {
   claim?: boolean;
   /** Another session beside the one at work: a conversation of its own, on a branch and so in a folder of its own. */
   apart?: boolean;
+  /**
+   * Headless runs only: asked for by someone who may not choose for this machine (a group's member who is not paired
+   * with it). The conversation the ticket already has keeps its agent and permission mode, and nothing is remembered.
+   */
+  asIs?: boolean;
 }
 
 export type StartResult =
@@ -182,11 +187,38 @@ export class Starter {
     });
   }
 
-  async start(projectId: string, itemId: string, opts: StartOptions): Promise<StartResult> {
+  /** The conversation a start on this ticket would go on with, or null when it would open one. */
+  ticketThread(projectId: string, itemId: string): ThreadSummary | null {
+    const { ctx, store } = this.host;
+    const agent = ctx.get("agent");
+    const item = ctx.items.get(projectId, itemId);
+    const delivery = store.activeDelivery(projectId, itemId);
+    if (!agent || !item || !delivery) return null;
+    if (item.workType === "general") return agent.store.threadsForItem(projectId, itemId).find((t) => !t.archived && t.execution?.deliveryId === delivery.id) ?? null;
+    const repoId = ctx.boards.get(projectId, item.boardId)?.repoId;
+    return repoId ? this.linkedThread(agent, projectId, itemId, repoId, delivery.sequence) : null;
+  }
+
+  private linkedThread(agent: Agent, projectId: string, itemId: string, repoId: string, sequence: number): ThreadSummary | null {
+    const links = this.host.store.links(projectId, itemId).filter((l) => l.repoId === repoId && l.delivery === sequence && l.branch);
+    return links.map((l) => (l.threadId ? agent.store.thread(projectId, l.threadId) : null)).find((t) => !!t) ?? null;
+  }
+
+  /** `asIs` over what was named: the agent and mode of the ticket's own conversation, and its settings unless they were named for that agent. */
+  private keepingOwn(projectId: string, itemId: string, opts: StartOptions): StartOptions {
+    const own = this.ticketThread(projectId, itemId);
+    if (!own) return opts;
+    const agent = this.host.ctx.get("agent")!;
+    const same = !!opts.engine && agent.answering(opts.engine) === agent.answering(own.engine);
+    return { ...opts, engine: own.engine, permissionMode: own.permissionMode ?? undefined, options: (same ? opts.options : own.options) ?? undefined };
+  }
+
+  async start(projectId: string, itemId: string, request: StartOptions): Promise<StartResult> {
     const { ctx, store } = this.host;
     const found = ctx.items.get(projectId, itemId);
     if (!found) throw new Error(`unknown item ${itemId}`);
     let item: Item = found;
+    const opts = request.asIs ? this.keepingOwn(projectId, itemId, request) : request;
     if (!OPEN.has(item.status)) throw new Error(`Reopen ${item.key} before starting another delivery`);
     if (item.humanLocked) return { ok: false, gate: "locked", message: `${item.key} is human-locked — unlock it before starting work on it` };
     if (item.workType === "general") return this.startGeneral(projectId, item, opts);
@@ -304,7 +336,7 @@ export class Starter {
 
     // An open thread on this ticket is continued, not duplicated.
     const links = store.links(projectId, item.id).filter((l) => l.repoId === repo.id && l.delivery === delivery.sequence && l.branch);
-    const linked = opts.apart ? null : (links.map((l) => (l.threadId ? agent.store.thread(projectId, l.threadId) : null)).find((t) => !!t) ?? null);
+    const linked = opts.apart ? null : this.linkedThread(agent, projectId, item.id, repo.id, delivery.sequence);
     // A conversation from an earlier delivery comes along on this delivery's own branch: the old one is delivered.
     const named = !linked && !opts.apart && opts.threadId ? agent.store.thread(projectId, opts.threadId) : null;
     const carried = named?.itemId === item.id ? named : null;

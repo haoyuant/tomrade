@@ -16,7 +16,7 @@ afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await 
 
 const RICH: ImCapabilities = { edit: true, buttons: true, inboundFiles: false, outboundFiles: false, maxTextLength: 4000, maxFileBytes: 0, select: true, textInput: true, cards: true, cardUpdate: true };
 
-type StartOpts = { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; message?: string; source?: Record<string, string> };
+type StartOpts = { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; asIs?: boolean; message?: string; source?: Record<string, string> };
 
 /** Code link as a start from IM uses it: it opens the ticket's thread and sends the brief, or stops at a gate. */
 class FakeCode extends Service {
@@ -32,6 +32,9 @@ class FakeCode extends Service {
   started: { projectId: string; itemId: string }[] = [];
   summary(_projectId: string, itemId: string) { return { links: [], session: this.sessions.has(itemId) ? { state: "working", blocked: null } : null, proposals: [] }; }
   resolve() { return { state: "accepted" }; }
+  /** The conversation a ticket is already worked in, by ticket id. */
+  own = new Map<string, string>();
+  ticketThread(projectId: string, itemId: string) { const id = this.own.get(itemId); return id ? this.ctx.agent.store.thread(projectId, id) : null; }
   startDefaults() { return { mode: "run", engine: "test", options: { model: "deep" }, permissionMode: "auto" }; }
   async start(projectId: string, itemId: string, opts: StartOpts) {
     this.starts.push(opts);
@@ -53,7 +56,7 @@ const act = (id: string, token: string, value?: string, opts: { actor?: string; 
   kind: "action", eventId: id, token, ...(value ? { value } : {}), actor: { id: opts.actor ?? "owner", isBot: false }, address: { tenantId: "team", conversationId: opts.group ? "room" : "chat" }
 });
 
-async function boot() {
+async function boot(caps: Partial<typeof RICH> = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "tomrade-im-start-"));
   const delivered: ImDelivery[] = [];
   const ios = new Map<string, AdapterIO>();
@@ -88,7 +91,7 @@ async function boot() {
     io.emit({ type: "text", text: `re:${text}` });
     return { stop: "end" };
   };
-  const adapter: ImAdapter = { id: "test_im", title: "Fake IM", capabilities: RICH, async open(id, io) {
+  const adapter: ImAdapter = { id: "test_im", title: "Fake IM", capabilities: { ...RICH, ...caps }, async open(id, io) {
     ios.set(id, io);
     return { close: () => {}, deliver: async d => { delivered.push(structuredClone(d)); return { messageId: d.replaceMessageId ?? `m-${delivered.length}` }; } };
   } };
@@ -487,6 +490,87 @@ describe("starting a ticket from IM", () => {
     const before = refusals();
     await w.receive(act("late", select(shown.content.elements, "Permission mode")!.token, "auto", { group: true }));
     await expect.poll(refusals).toBe(before + 1);
+  });
+
+  /** A second assistant, looser by default than what this computer remembers for the first. */
+  const looser = (w: Awaited<ReturnType<typeof boot>>) => w.ctx.agent.engine({ id: "loose", title: "Loose", author: "ai:loose", available: async () => ({ ok: true }), turn: async () => ({ stop: "end" as const }),
+    permissionModes: { default: "bypass", choices: [{ value: "strict", label: "Strict" }, { value: "bypass", label: "Bypass" }] } });
+  const pair = (w: Awaited<ReturnType<typeof boot>>) => w.ctx.settings.set({ ...w.ctx.settings.get(), im: { ...(w.ctx.settings.get().im as object), identities: [{ connectionId: "bot", tenantId: "team", actorId: "owner", pairedAt: 1 }] } });
+  const refusedEngine = /only someone paired with this computer can switch the assistant/;
+
+  it("in a group, takes another assistant for a start only from someone paired with this computer", async () => {
+    const w = await boot();
+    looser(w);
+    await w.receive(say("hi", "hello", { group: true }));
+    await w.said(/^re:hello$/);
+    await w.receive(say("own", `/start ${w.item.key} Engine=loose`, { group: true }));
+    await w.said(refusedEngine);
+    expect(w.delivered.some(d => /Everyone in this group will see/.test(d.content.text))).toBe(false);
+
+    // Without one it starts as before, with what this computer remembers, which it leaves alone.
+    await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));
+    const card = await w.said(/Everyone in this group will see/);
+    expect(select(card.content.elements, "Agent")).toBeUndefined();
+    expect(select(card.content.elements, "Model")).toBeDefined();
+    await w.receive(act("go", card.content.actions![0].token, undefined, { group: true }));
+    await w.said(/^Started/);
+    expect(w.code.starts).toEqual([expect.objectContaining({ engine: "test", options: { model: "deep" }, permissionMode: "auto", asIs: true })]);
+  });
+
+  it("in a group, someone paired still picks the assistant, and a select offered to them is refused once they are not", async () => {
+    const w = await boot();
+    looser(w);
+    const before = w.ctx.settings.get();
+    pair(w);
+    await w.receive(say("hi", "hello", { group: true }));
+    await w.said(/^re:hello$/);
+    await w.receive(say("own", `/start ${w.item.key} engine=loose`, { group: true }));
+    const card = await w.said(/Agent: Loose/);
+    w.ctx.settings.set(before);
+    await w.receive(act("late", select(card.content.elements, "Agent")!.token, "test", { group: true }));
+    await w.said(refusedEngine);
+    pair(w);
+    await w.receive(act("go", card.content.actions![0].token, undefined, { group: true }));
+    await expect.poll(() => w.code.starts.length).toBe(1);
+    expect(w.code.starts[0]).toMatchObject({ engine: "loose" });
+    expect(w.code.starts[0].asIs).toBeUndefined();
+  });
+
+  it("in a group without selects, names the assistant among what can be changed only to someone paired", async () => {
+    const w = await boot({ select: false });
+    looser(w);
+    await w.receive(say("hi", "hello", { group: true }));
+    await w.said(/^re:hello$/);
+    await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));
+    expect((await w.said(/To change it: /)).content.text).toMatch(/To change it: \/start \S+ model=…$/);
+    pair(w);
+    await w.receive(say("paired", `/start ${w.item.key}`, { group: true }));
+    await w.said(/To change it: \/start \S+ engine=… model=… mode=…$/);
+  });
+
+  it("in a direct chat, anyone let in picks the assistant", async () => {
+    const w = await boot();
+    looser(w);
+    await w.receive(say("own", `/start ${w.item.key} engine=loose`));
+    await expect.poll(() => w.code.starts.length).toBe(1);
+    expect(w.code.starts[0]).toMatchObject({ engine: "loose" });
+    expect(w.code.starts[0].asIs).toBeUndefined();
+  });
+
+  it("in a group, shows someone unpaired the assistant and mode the ticket's conversation already has", async () => {
+    const w = await boot();
+    looser(w);
+    const thread = w.ctx.agent.newThread(w.project.id, "loose", null, { surface: "assistant", itemId: w.item.id, title: "Own" });
+    w.ctx.agent.setPermissionMode(w.project.id, thread.id, "strict");
+    w.code.own.set(w.item.id, thread.id);
+    await w.receive(say("hi", "hello", { group: true }));
+    await w.said(/^re:hello$/);
+    await w.receive(say("bare", `/start ${w.item.key}`, { group: true }));
+    const card = await w.said(/Everyone in this group will see/);
+    expect(card.content.text).toMatch(/Agent: Loose\nPermission mode: Strict/);
+    pair(w);
+    await w.receive(say("paired", `/start ${w.item.key}`, { group: true }));
+    await w.said(/Agent: Test\n/);
   });
 });
 
