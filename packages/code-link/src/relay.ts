@@ -339,10 +339,10 @@ export class Relay {
     if (agent.parked(projectId, threadId)) return { state: "waiting", on: "limit" };
     // Said before the person stopped the work: that stop stands until the conversation goes on.
     if (!this.asked && !agent.store.mayWake(projectId, threadId)) return { state: "waiting", on: "stopped" };
-    // A guest's begin a turn of their own, as those of anyone not paired: refused, they take nobody else's with them.
-    const others = messages.filter((m) => !m.guest && !m.unpaired);
+    // A turn goes as the least trusted of those it speaks for, so each kind has its own: one that is refused, or held to less, takes nobody else's with it.
     const all = messages;
-    if (others.length) messages = others;
+    const kinds = [all.filter((m) => !m.guest && !m.unpaired), all.filter((m) => !m.guest && m.unpaired), all.filter((m) => m.guest)];
+    messages = kinds.find((kind) => kind.length)!;
     const from = messages.at(-1)!.from;
     agent.send(projectId, threadId, { kind: "text", text: promptOf(messages) }, { requestId: messages.map((m) => m.id).join("+"), source: { kind: "relay", ...(from ? { from } : {}), ...askerMarks({ guest: messages.some((m) => m.guest), unpaired: messages.some((m) => m.unpaired) }) } });
     if (messages.length < all.length) {

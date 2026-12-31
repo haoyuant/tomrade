@@ -446,7 +446,7 @@ export class Schedules extends Service {
           } else {
             const codeLink = this.home.get("codeLink");
             if (!codeLink) throw new Error(`Made "${item.title}", but starting coding work needs the Code link plugin`);
-            const started = await codeLink.start(projectId, item.id, { mode: "run", ...(opts.guest ? { guest: true } : {}), ...(opts.unpaired ? { unpaired: true } : {}) });
+            const started = await codeLink.start(projectId, item.id, { mode: "run", ...(opts.guest ? { guest: true } : {}), ...(opts.unpaired ? { unpaired: true, remember: false } : {}) });
             if (!started.ok) throw new Error(`Made "${item.title}", but it could not start: ${started.message}`);
             run.threadId = started.threadId;
           }
@@ -520,8 +520,8 @@ export class Schedules extends Service {
 
   private registerTools(ctx: Context): void {
     const ask = async (inv: Pick<ToolInvocation, "ask" | "run">, question: string): Promise<boolean> => {
-      // What runs later runs with nobody's mode but its agent's default, so a guest of a group chat does not set it up.
-      if (inv.run && this.home.agent.store.guestAsked(inv.run.projectId, inv.run.id)) throw new Error("Only someone paired with this computer can set this up from a group. Tell the user so.");
+      // What runs later runs as the person's own, with its agent's default mode: nobody else sets it up.
+      if (inv.run && this.home.agent.store.unpairedAsked(inv.run.projectId, inv.run.id)) throw new Error("Only someone paired with this computer can set this up from a chat. Tell the user so.");
       if (!inv.ask) throw new Error("Nobody here can confirm this. Tell the user they can do it under Routines in the sidebar.");
       const w = SCHEDULE_WORDS(this.locale());
       return (await inv.ask(question, [w("askYes"), w("askNo")])) === w("askYes");

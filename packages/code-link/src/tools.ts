@@ -106,7 +106,7 @@ export interface ToolHost {
   /** A link with an open pull request was handed over, again perhaps: a merge on the person's word is for the commit it is at now. */
   pullHandedOver(projectId: string, link: CodeLinkView): void;
   /** On the person's word: the ticket's pull request through gh, or its branch here without a remote; a conflict goes back to its session by itself. */
-  land(projectId: string, itemId: string, opts: { guest?: boolean }): Promise<MergeLocalResult & { resolving?: boolean }>;
+  land(projectId: string, itemId: string, opts?: Asker): Promise<MergeLocalResult & { resolving?: boolean }>;
   /** How tickets asked for in this conversation run, or that the person has to pick. */
   startConfigFor(projectId: string, threadId: string): Promise<StartConfig>;
   /** Start several tickets headless with one configuration. */
@@ -436,7 +436,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         if (!inv.run) throw new Error("merge_ticket: only a conversation in Tomrade can merge on the user's word");
         const item = ctx.items.getByKey(projectId, args.key.toUpperCase());
         if (!item) throw new Error(`merge_ticket: no ticket ${args.key} in this project`);
-        const result = await host.land(projectId, item.id, { guest: !!ctx.get("agent")?.store.guestAsked(inv.run.projectId, inv.run.id) });
+        const result = await host.land(projectId, item.id, ctx.get("agent")?.store.asker(inv.run.projectId, inv.run.id));
         const next =
           result.merged ? undefined
           : result.resolving ? "the branch conflicted with the default branch, so the ticket's session is bringing it up to date by itself, and Tomrade merges once it hands over: say so in one line and end your turn"
@@ -463,8 +463,8 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         if (!inv.run) throw new Error("resolve_merge: only a conversation in Tomrade can send a session back");
         const item = ctx.items.getByKey(projectId, args.key.toUpperCase());
         if (!item) throw new Error(`resolve_merge: no ticket ${args.key} in this project`);
-        const guest = !!ctx.get("agent")?.store.guestAsked(inv.run.projectId, inv.run.id);
-        const entry = await host.resolveMerge(projectId, item.id, inv.run.threadId, {}, { guest, asked: true });
+        const by = ctx.get("agent")?.store.asker(inv.run.projectId, inv.run.id);
+        const entry = await host.resolveMerge(projectId, item.id, inv.run.threadId, {}, { ...by, asked: true });
         return entry.ok
           ? { key: item.key, started: true, branch: entry.branch, engine: entry.engine, note: "The session is bringing its branch up to date; the conversation hears when it hands over. End your turn." }
           : { key: item.key, started: false, gate: entry.gate, message: entry.message, note: "Nothing started: say why, and where a gate names a fix, offer it." };

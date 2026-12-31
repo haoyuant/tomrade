@@ -214,7 +214,7 @@ it("lets an agent save a template, or schedule one, only with the person's yes",
   }
 });
 
-it("takes no template to save, nor a schedule, from a guest of a group chat", async () => {
+it.each(["guest", "unpaired"])("takes no template to save, nor a schedule, from someone not paired with this computer (%s)", async (mark) => {
   const t = await boot();
   try {
     let outcome: unknown;
@@ -225,7 +225,7 @@ it("takes no template to save, nor a schedule, from a guest of a group chat", as
     } });
     t.ctx.on("agent/event", (_projectId: string, event: { type: string }) => { if (event.type === "question") asked++; });
     const thread = t.ctx.agent.newThread(t.project.id, "maker");
-    t.ctx.agent.send(t.project.id, thread.id, { kind: "text", text: "every day" }, { requestId: "guest", source: { kind: "person", guest: "true" } });
+    t.ctx.agent.send(t.project.id, thread.id, { kind: "text", text: "every day" }, { requestId: "guest", source: { kind: "person", [mark]: "true" } });
     await expect.poll(() => outcome).toMatch(/Only someone paired/);
     expect(asked).toBe(0);
     expect(t.s.templates(t.project.id)).toEqual([]);
