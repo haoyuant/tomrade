@@ -42,7 +42,8 @@ export default defineConfig({
     // Windows starts a process an order slower (git: 30-36 ms a call against a few on macOS), so a test that drives git a
     // few hundred times takes 10-30 s there under a full run's load and outgrows the 5 s that fits elsewhere. It gets
     // the time; a hang still fails. A test that sets its own limit scales it with testkit's spawnBudget.
-    ...(process.platform === "win32" ? { testTimeout: 60_000, hookTimeout: 60_000 } : {}),
+    // CI's machines vary too: the same suite takes 5 to 13 minutes there, and tests of 1-4 s ran out on the slow ones.
+    ...(process.platform === "win32" || process.env.CI ? { testTimeout: 60_000, hookTimeout: 60_000 } : {}),
     // A poll waits on work the test started; 1 s is too tight on a loaded machine, and the test's own timeout stays the ceiling.
     expect: { poll: { timeout: 30_000 } }
   }
