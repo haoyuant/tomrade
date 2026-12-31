@@ -521,10 +521,16 @@ export class Schedules extends Service {
   private registerTools(ctx: Context): void {
     const ask = async (inv: Pick<ToolInvocation, "ask" | "run">, question: string): Promise<boolean> => {
       // What runs later runs as the person's own, with its agent's default mode: nobody else sets it up.
-      if (inv.run && this.home.agent.store.unpairedAsked(inv.run.projectId, inv.run.id)) throw new Error("Only someone paired with this computer can set this up from a chat. Tell the user so.");
+      const paired = () => {
+        if (inv.run && this.home.agent.store.unpairedAsked(inv.run.projectId, inv.run.id)) throw new Error("Only someone paired with this computer can set this up from a chat. Tell the user so.");
+      };
+      paired();
       if (!inv.ask) throw new Error("Nobody here can confirm this. Tell the user they can do it under Routines in the sidebar.");
       const w = SCHEDULE_WORDS(this.locale());
-      return (await inv.ask(question, [w("askYes"), w("askNo")])) === w("askYes");
+      const yes = (await inv.ask(question, [w("askYes"), w("askNo")])) === w("askYes");
+      // Whoever else is in the chat may have pressed it.
+      if (yes) paired();
+      return yes;
     };
     ctx.tools.kit("routines", "recurring tickets or prompts, now or scheduled");
     ctx.tools.register(
