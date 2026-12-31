@@ -328,7 +328,13 @@ export class Storage extends Service implements StorageReader {
     });
     this.home.on("db/opened", (projectId) => this.takeInLate(projectId));
     // A destination switched on late may be the one a waiting project needs.
-    this.home.on("storage/registered", (providerId) => this.requeue((e) => e.state === "needs-provider" && e.provider?.id === providerId));
+    this.home.on("storage/registered", (providerId) => {
+      this.requeue((e) => e.state === "needs-provider" && e.provider?.id === providerId);
+      for (const entry of this.hub.catalog.projects()) if (entry.remote?.provider === providerId && this.lastState.get(entry.id) === "offline") void this.reconcile(entry.id).catch((error) => this.warn(entry.id, error));
+    });
+    this.home.on("storage/unregistered", (providerId) => {
+      for (const entry of this.hub.catalog.projects()) if (entry.remote?.provider === providerId) this.notify(entry.id);
+    });
 
     if (this.config.reconcileMs > 0) {
       // A pass slower than the interval is not joined by another: their turns would pile up, and a write's publish would wait behind them all.
@@ -1063,16 +1069,29 @@ export class Storage extends Service implements StorageReader {
 
   private async askVisibility(projectId: string, remote: RemoteRef): Promise<RemoteVisibility | null> {
     const provider = this.get(remote.provider);
-    if (!provider.visibility) return "unknown";
     try {
-      return await Promise.race([
-        provider.visibility(provider.configSchema.parse(remote.config)),
+      const said = await Promise.race<RemoteVisibility>([
+        provider.visibility?.(provider.configSchema.parse(remote.config)) ?? "unknown",
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error("no answer in 10 s")), 10_000).unref?.())
       ]);
+      return await this.recallPublic(projectId, remote, said);
     } catch (error) {
       this.home.logger.warn(`storage: could not tell who can read the remote of ${projectId} — ${errorMessage(error)}`);
       return null;
     }
+  }
+
+  /** Keeps which repositories a host said are public, for when it is not a host that is asked. */
+  private async recallPublic(projectId: string, remote: RemoteRef, said: RemoteVisibility): Promise<RemoteVisibility> {
+    const url = await this.urlOf(remote);
+    const { dir, publicRemotes } = this.mustEntry(projectId);
+    if (!url || !dir) return said;
+    const others: string[] = [];
+    for (const each of publicRemotes) if (!(await this.reaches(this.git(dir), each, url, true))) others.push(each);
+    const known = others.length < publicRemotes.length;
+    if (said === "unknown") return known ? "public" : said;
+    if (known !== (said === "public")) this.hub.catalog.patchProject(projectId, { publicRemotes: said === "public" ? [...others, cleanRemote(url)] : others });
+    return said;
   }
 
   /** A public remote has its `private` namespaces unticked. `asked` is the question this answers. */
@@ -1743,7 +1762,7 @@ export class Storage extends Service implements StorageReader {
     await g.commit(summary);
     this.pushFailed.delete(projectId);
     const remote = await this.remoteOf(entry);
-    if (!remote) return true;
+    if (!remote) return !entry.remote; // its plugin is off: the commit waits
     recorder?.locate({ remote: remote.url, branch: remote.branch });
     const probe = await this.askRemote(entry.dir!, remote.branch, "act", recorder);
     if (probe === "offline") return false; // the commit waits
@@ -1854,7 +1873,7 @@ export class Storage extends Service implements StorageReader {
     await g.refuseUnderWay();
     const committed = await g.commit(summary);
     const remote = await this.remoteOf(entry);
-    if (!remote) return true;
+    if (!remote) return !entry.remote;
     // Against the last-known remote tip; without one, assume there is something to push.
     const counts = await g.aheadBehind(remote.branch);
     if (!committed && counts?.ahead === 0) return true;
@@ -2631,6 +2650,7 @@ export class Storage extends Service implements StorageReader {
       try {
         if (!(await this.ownBy(entry, entry.dir))) return this.remember(projectId, { state: "error", location, detail: await this.notOwn(entry, entry.dir), lastSyncAt: entry.lastSyncAt });
         const remote = await this.remoteOf(entry);
+        if (!remote && entry.remote) transport = { state: "offline", detail: STORAGE_WORDS(localeOf(this.home))("remoteOff", { provider: entry.remote.provider }) };
         if (remote) {
           location = `${shownRemote(remote.url).replace(/^https?:\/\//, "").replace(/\.git$/, "")} · ${remote.branch}`;
           const g = this.git(entry.dir);
@@ -3378,6 +3398,8 @@ export class Storage extends Service implements StorageReader {
     if (!hasArtifact(entry.dir)) {
       await this.publish(projectId, "create");
     } else {
+      // An earlier version did not keep which repository it was that a host said is public.
+      if (entry.visibility === "public" && !entry.publicRemotes.length) await this.checkVisibility(projectId, true);
       await this.refresh(projectId);
       const status = await this.statusFor(projectId);
       const waiting = entry.git === "dedicated" && status.state === "synced" && (this.pending(projectId)?.count ?? 0) > 0;

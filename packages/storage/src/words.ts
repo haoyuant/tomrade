@@ -36,6 +36,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "There is no git repository in this folder any more, so nothing is committed or pushed. Forget the remote under Remote, then set it again, or choose this folder again to go on without one.",
     providerOff:
       "The plugin that connects this project's remote ({{provider}}) is off, and without it Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. Turn the plugin on again.",
+    remoteOff:
+      "The plugin that connects this project's remote ({{provider}}) is off, so nothing is pushed or taken in. What you change is kept on this computer, and goes there once the plugin is on again.",
     unclaimedRepository:
       "Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. If it is, confirm it under Folder: Tomrade then commits and pushes everything in the folder. If it is your own code, choose this folder again: Tomrade then writes only .tomrade, and your own git carries it.",
     otherOrigin:
@@ -86,6 +88,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "这个文件夹里已经没有 git 仓库了，所以不会提交也不会推送。请在“远端”处先忘记远端，再重新设置；不需要远端的话，请重新选择这个文件夹。",
     providerOff:
       "连接这个项目远端的插件（{{provider}}）没有启用，Tomrade 因此无法确定这个文件夹里的仓库是不是项目专用的，所以不在这里提交也不推送。请重新启用这个插件。",
+    remoteOff:
+      "连接这个项目远端的插件（{{provider}}）没有启用，所以现在既不推送，也不接收远端的内容。你的修改会留在这台电脑上，重新启用插件后再推送。",
     unclaimedRepository:
       "Tomrade 无法确定这个文件夹里的仓库是不是这个项目专用的，所以不在这里提交也不推送。如果是，请在“文件夹”处确认：之后 Tomrade 会提交并推送这个文件夹里的所有内容。如果这是你自己的代码，请重新选择这个文件夹：之后 Tomrade 只写入 .tomrade，由你自己的 git 带走。",
     otherOrigin:

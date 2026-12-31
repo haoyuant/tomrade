@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Context } from "cordis";
 import { fresh, settle } from "@tomradex/testkit";
@@ -68,7 +68,8 @@ const plugins = {
 async function machine(label: string, storage: Record<string, unknown> = {}) {
   const hubDir = path.join(root, `${label}-${n++}`);
   fs.mkdirSync(hubDir, { recursive: true });
-  const bag = await fresh({ hubDir, plugins: [[Storage, { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0, ...storage }], storageGit, hosted, plugins] });
+  const bag = await fresh({ hubDir, plugins: [[Storage, { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0, ...storage }], storageGit, plugins] });
+  const plugged = new Map([["hosted", (await bag.ctx.plugin(hosted)) as unknown as { dispose(): Promise<void> }]]);
   await settle();
   await bag.ctx.storage.ready;
   const id = bag.project.id;
@@ -77,7 +78,7 @@ async function machine(label: string, storage: Record<string, unknown> = {}) {
   db.prepare("INSERT INTO plugin_notes_pages (id, project_id, body) VALUES ('p1', ?, 'a page')").run(id);
   await bag.ctx.storage.setExports(id, ["notes", "talk"]);
   const talk = () => db.prepare("SELECT id, body FROM plugin_talk_lines ORDER BY id").all();
-  return { ...bag, storage: bag.ctx.storage, dir: bag.hub.catalog.project(id)!.dir!, talk };
+  return { ...bag, plugged, storage: bag.ctx.storage, dir: bag.hub.catalog.project(id)!.dir!, talk };
 }
 
 const pushed = (remote: string, ref = "main") => git(["ls-tree", "-r", "--name-only", ref, `${ARTIFACT_DIR}/plugins/`], remote).split("\n").filter(Boolean);
@@ -193,4 +194,92 @@ describe("a remote only some can read", () => {
     expect((await a.storage.info(a.project.id)).visibility).toBe("public");
     expect(pushed(remote)).toEqual([NOTES]);
   });
+});
+
+describe("a repository a host said is public", () => {
+  const plain = (a: Awaited<ReturnType<typeof machine>>, remote: string) => a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+  const tickAndSync = async (a: Awaited<ReturnType<typeof machine>>) => {
+    const { exports } = await a.storage.setExports(a.project.id, ["notes", "talk"]);
+    await a.storage.sync(a.project.id);
+    return exports;
+  };
+
+  it.each(["right after", "disconnected in between", "with the host's plugin off", "known from a version that kept no address"])("stays so when it is connected by plain git: %s", async (how) => {
+    answer.value = "public";
+    const a = await machine("public-then-plain");
+    const id = a.project.id;
+    const remote = bareRemote();
+    await a.storage.bind(id, "hosted", { remote, branch: "main" });
+    if (how === "disconnected in between") await a.storage.unbind(id);
+    if (how === "with the host's plugin off") await a.plugged.get("hosted")!.dispose();
+    if (how.startsWith("known from")) {
+      a.hub.catalog.patchProject(id, { publicRemotes: [] });
+      await a.storage.reconcile(id);
+    }
+    await plain(a, remote);
+    expect((await a.storage.info(id)).visibility).toBe("public");
+    expect(await tickAndSync(a)).toEqual(["notes"]);
+    expect(pushed(remote)).toEqual([NOTES]);
+    expect(git(["log", "-p", "--all"], remote)).not.toContain("what we said");
+  }, 20_000);
+
+  it("is known by its other spellings", async () => {
+    answer.value = "public";
+    const a = await machine("public-spelled");
+    const remote = bareRemote();
+    const config = path.join(root, "gitconfig");
+    fs.writeFileSync(config, `[url "${remote}"]\n\tinsteadOf = https://git.invalid/Acme/App.git\n\tinsteadOf = git@git.invalid:acme/app\n`);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    await a.storage.bind(a.project.id, "hosted", { remote: "https://git.invalid/Acme/App.git", branch: "main" });
+    expect(pushed(remote)).toEqual([NOTES]);
+    await plain(a, "git@git.invalid:acme/app");
+    expect(await tickAndSync(a)).toEqual(["notes"]);
+    expect(pushed(remote)).toEqual([NOTES]);
+    vi.unstubAllEnvs();
+  }, 20_000);
+
+  it("says nothing of another repository, nor of itself once the host says it is private", async () => {
+    answer.value = "public";
+    const a = await machine("public-other", { visibilityMs: 0 });
+    const [remote, other] = [bareRemote(), bareRemote()];
+    await a.storage.bind(a.project.id, "hosted", { remote, branch: "main" });
+    await plain(a, other);
+    expect((await a.storage.info(a.project.id)).visibility).toBe("unknown");
+    expect(await tickAndSync(a)).toEqual(["notes", "talk"]);
+    expect(pushed(other)).toEqual([NOTES, TALK]);
+
+    answer.value = "private";
+    await a.storage.bind(a.project.id, "hosted", { remote, branch: "main" });
+    await plain(a, remote);
+    expect((await a.storage.info(a.project.id)).visibility).toBe("unknown");
+  }, 20_000);
+});
+
+describe("while the plugin that connects the remote is off", () => {
+  it.each(["published", "at a quit"])("what is written counts as not sent, the status says why, and it goes once the plugin is back: %s", async (how) => {
+    answer.value = "private";
+    const a = await machine("provider-off");
+    const id = a.project.id;
+    const remote = bareRemote();
+    await a.storage.bind(id, "hosted", { remote, branch: "main" });
+    expect(a.storage.pending(id)?.count).toBe(0);
+    const told = vi.spyOn(a.storage as unknown as { notify(id: string): void }, "notify");
+    await a.plugged.get("hosted")!.dispose();
+    await settle();
+    expect(told).toHaveBeenCalledWith(id);
+
+    a.items.create({ title: "Written meanwhile", projectId: id, boardId: a.board.id, by: "human" });
+    if (how === "published") await a.storage.publish(id);
+    else await a.storage.flushAll();
+    const status = await a.storage.statusFor(id);
+    expect(status).toMatchObject({ state: "offline", detail: expect.stringContaining("hosted") });
+    expect(a.storage.pending(id)?.count).toBeGreaterThan(0);
+    const items = () => git(["show", `main:${ARTIFACT_DIR}/state/items.jsonl`], remote);
+    expect(items()).not.toContain("Written meanwhile");
+
+    await a.ctx.plugin(hosted);
+    await vi.waitFor(() => expect(items()).toContain("Written meanwhile"), { timeout: 10_000 });
+    await vi.waitFor(async () => expect((await a.storage.statusFor(id)).state).toBe("synced"), { timeout: 5_000 });
+    expect(a.storage.pending(id)?.count).toBe(0);
+  }, 30_000);
 });
