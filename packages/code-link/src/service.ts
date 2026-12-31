@@ -156,6 +156,7 @@ export interface StartBatchRequest {
   /** As in `StartOptions`. */
   keep?: boolean;
   guest?: boolean;
+  asked?: boolean;
   remember?: false;
   /** The card in that conversation that asked for the configuration; it shows the outcome once started. */
   cardId?: string;
@@ -954,7 +955,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       ctx.ipc.handle("codeLink.setRepoPolicy", (projectId, repoId, patch) => ctx.codeLink.setRepoPolicy(projectId, repoId, patch));
       ctx.ipc.handle("codeLink.mergeChecks", (projectId, repoId) => ctx.codeLink.mergeChecks(projectId, repoId));
       ctx.ipc.handle("codeLink.allowMerge", (projectId, repoId, engineId) => ctx.codeLink.allowMerge(projectId, repoId, engineId));
-      ctx.ipc.handle("codeLink.start", (projectId, itemId, opts) => ctx.codeLink.start(projectId, itemId, opts));
+      ctx.ipc.handle("codeLink.start", (projectId, itemId, opts) => ctx.codeLink.start(projectId, itemId, { ...opts, asked: true }));
       ctx.ipc.handle("codeLink.sessions", (projectId, itemId) => ctx.codeLink.sessionsOf(projectId, itemId));
       ctx.ipc.handle("codeLink.recentSessions", (projectId) => ctx.codeLink.recentSessions(projectId));
       ctx.ipc.handle("codeLink.sessionCells", (projectId) => ctx.codeLink.sessionCells(projectId));
@@ -962,8 +963,8 @@ export class CodeLink extends Service implements CodeLinkReader {
       ctx.ipc.handle("codeLink.mergeLocal", (projectId, itemId) => ctx.codeLink.mergeLocal(projectId, itemId));
       ctx.ipc.handle("codeLink.prChecks", (projectId, itemId) => ctx.codeLink.openPrChecks(projectId, itemId));
       ctx.ipc.handle("codeLink.merge", (projectId, itemId) => ctx.codeLink.land(projectId, itemId));
-      ctx.ipc.handle("codeLink.startTickets", (projectId, request) => ctx.codeLink.startTickets(projectId, request));
-      ctx.ipc.handle("codeLink.resolveMerge", (projectId, itemId, requestedBy) => ctx.codeLink.resolveMerge(projectId, itemId, requestedBy));
+      ctx.ipc.handle("codeLink.startTickets", (projectId, request) => ctx.codeLink.startTickets(projectId, { ...request, asked: true }));
+      ctx.ipc.handle("codeLink.resolveMerge", (projectId, itemId, requestedBy) => ctx.codeLink.resolveMerge(projectId, itemId, requestedBy, {}, { asked: true }));
       ctx.ipc.handle("codeLink.worktree", (projectId, itemId) => ctx.codeLink.worktreeOf(projectId, itemId));
       ctx.ipc.handle("codeLink.worktrees", (projectId) => ctx.codeLink.worktreesOf(projectId));
       ctx.ipc.handle("codeLink.leftBranches", (projectId) => ctx.codeLink.leftBranchesOf(projectId));
@@ -2561,7 +2562,7 @@ export class CodeLink extends Service implements CodeLinkReader {
    * the merge wish the session had, so a merge the person asked for up front still happens by itself.
    * `how` says how it runs, for a caller whose tickets do not run in the background: a terminal agent goes on in its pane.
    */
-  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean; guest?: boolean; late?: StartOptions["late"] } = {}): Promise<StartBatchEntry> {
+  async resolveMerge(projectId: string, itemId: string, requestedBy: string | null, how: Pick<StartBatchRequest, "mode" | "engine" | "options" | "permissionMode"> = {}, opts: { autoMerge?: boolean; guest?: boolean; asked?: boolean; late?: StartOptions["late"] } = {}): Promise<StartBatchEntry> {
     const item = this.ctx.items.get(projectId, itemId);
     if (!item) throw new Error(`unknown item ${itemId}`);
     const link = primaryOf(this.currentLinks(projectId, itemId).filter((l) => l.branch));
@@ -2580,7 +2581,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const talked = this.mergeThreadsOf(projectId, itemId);
     const resolving = talked && this.mergeCard(projectId, item, "resolving");
     if (talked && resolving) this.placeMergeCard(projectId, item, talked, resolving, true);
-    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(Object.keys(how).length ? { remember: false as const } : { keep: true }), ...(opts.guest ? { guest: true } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
+    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(Object.keys(how).length ? { remember: false as const } : { keep: true }), ...(opts.guest ? { guest: true } : {}), ...(opts.asked ? { asked: true } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
     if (!entry!.ok) {
       const refused = talked && this.mergeCard(projectId, item, "refused", entry!.message ?? `${item.key} could not be started`, "refused");
       if (talked && refused) this.placeMergeCard(projectId, item, talked, refused, true);
@@ -2640,6 +2641,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       ...(request.requestedBy ? { requestedBy: request.requestedBy } : {}),
       ...(request.keep ? { keep: true } : {}),
       ...(request.guest ? { guest: true } : {}),
+      ...(request.asked ? { asked: true } : {}),
       ...(request.remember === false ? { remember: false } : {}),
       ...(late ? { late } : {})
     };

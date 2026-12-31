@@ -440,7 +440,7 @@ export class AgentStore {
    */
   guestAsked(projectId: string, runId: string): boolean {
     const db = this.db(projectId);
-    const asked = `json_extract(source_json, '$.via') IS NULL AND json_extract(source_json, '$.auto') IS NULL AND COALESCE(json_extract(source_json, '$.kind'), '') NOT IN ('onward', 'wakeup', 'limit', 'pr-feedback', 'hold')`;
+    const asked = `json_extract(source_json, '$.via') IS NULL AND json_extract(source_json, '$.auto') IS NULL AND COALESCE(json_extract(source_json, '$.kind'), '') NOT IN ('auto-start', 'onward', 'wakeup', 'limit', 'pr-feedback', 'hold')`;
     const guest = "COALESCE(json_extract(source_json, '$.guest'), '') = 'true'";
     const own = db.prepare(`SELECT ${guest} AS guest, ${asked} AS asked FROM plugin_agent_inputs WHERE run_id = ?`).all(runId) as { guest: number; asked: number }[];
     if (own.some((input) => input.guest)) return true;

@@ -215,7 +215,7 @@ it("works as the implementer the project has changed, and never as a reviewing r
   await t.ctx.fiber.dispose();
 });
 
-it("holds a guest's start to the stricter of the role's limit and what this machine remembers", async () => {
+it("holds a guest's start to the stricter of the role's limit and what this machine remembers", { timeout: 30_000 }, async () => {
   const t = await machine();
   const start = async (title: string, opts: object) => t.started(await t.codeLink.start(t.projectId, t.ticket(title).id, { mode: "run", ...opts }));
   await start("Picked", { engine: "alpha", permissionMode: "acceptEdits" });

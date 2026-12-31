@@ -1672,7 +1672,7 @@ export class Im extends Service {
       this.listed.delete(b.id);
       return this.store.binding(b.id)!;
     }
-    const target = home ?? this.openThread(this.settings.routes.find(r => r.id === b.route_id)!, { like: this.guestArchived.get(b.thread_id) });
+    const target = home ?? this.openThread(this.settings.routes.find(r => r.id === b.route_id)!, { like: this.guestArchived.get(b.home_thread ?? b.thread_id) ?? this.guestArchived.get(b.thread_id) });
     const cursor = target === back ? this.home.agent.thread(b.project_id, target.id).messages.at(-1)?.seq ?? 0 : 0;
     const item = left?.itemId ? this.items()?.get(b.project_id, left.itemId) : null;
     const { w } = this;
@@ -1728,8 +1728,9 @@ export class Im extends Service {
   }
 
   /**
-   * What a guest's next conversation goes on with: the chat's own, else that of the group the topic is in. Never that
-   * of a ticket's session shown or followed there, which runs as its ticket was given to; with neither, the route decides.
+   * What a guest's next conversation goes on with: the chat's own, else that of the group the topic is in. Not that of
+   * a ticket's session shown or followed there, which runs as its ticket was given to, unless someone paired put the
+   * chat itself on it; with none, the route decides.
    */
   private likeHere(b: Binding, actorId: string): ThreadSummary | undefined {
     return this.maySetMode(b, actorId) ? undefined : this.ownOf(b);
@@ -1745,7 +1746,7 @@ export class Im extends Service {
     if (own) return own;
     const { topicId, ...room } = JSON.parse(b.address_json) as ImAddress;
     const group = topic ? this.store.binding(topic.parent_id) : topicId ? this.store.binding(hash([b.connection_id, room, b.route_hash])) : undefined;
-    return group && this.ownOf(group);
+    return group ? this.ownOf(group) : bound;
   }
 
   /** Whether two conversations run with the same assistant in the same permission mode. */
@@ -2456,7 +2457,7 @@ export class Im extends Service {
     if (this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id)) this.refuse(this.w("stopFirst"));
     const cursor = this.home.agent.thread(b.project_id, threadId).messages.at(-1)?.seq ?? 0;
     // Back to where this began once the ticket's thread is archived; from one ticket's thread, where that one began.
-    const home = this.home.agent.store.thread(b.project_id, b.thread_id)?.itemId ? b.home_thread ?? undefined : b.thread_id;
+    const home = this.home.agent.store.thread(b.project_id, b.thread_id)?.itemId ? b.home_thread ?? b.thread_id : b.thread_id;
     const key = target.itemId ? this.items()?.get(b.project_id, target.itemId)?.key : undefined;
     this.rebind(b, threadId, cursor, actorId, rebound => {
       if (runId) this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", rebound.id, runId);

@@ -338,8 +338,16 @@ export class Relay {
     if (agent.parked(projectId, threadId)) return { state: "waiting", on: "limit" };
     // Said before the person stopped the work: that stop stands until the conversation goes on.
     if (!this.asked && !agent.store.mayWake(projectId, threadId)) return { state: "waiting", on: "stopped" };
+    // A guest's begin a turn of their own: refused, they take nobody else's with them.
+    const others = messages.filter((m) => !m.guest);
+    const all = messages;
+    if (others.length) messages = others;
     const from = messages.at(-1)!.from;
     agent.send(projectId, threadId, { kind: "text", text: promptOf(messages) }, { requestId: messages.map((m) => m.id).join("+"), source: { kind: "relay", ...(from ? { from } : {}), ...(messages.some((m) => m.guest) ? { guest: "true" } : {}) } });
+    if (messages.length < all.length) {
+      this.settle(projectId, messages, "relayDelivered");
+      return { state: "waiting", on: "turn" };
+    }
     return { state: "delivered" };
   }
 

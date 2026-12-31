@@ -74,6 +74,8 @@ export interface StartOptions {
   apart?: boolean;
   /** Headless runs only: a conversation the ticket already has keeps its agent, mode and settings, and nothing is remembered. */
   keep?: boolean;
+  /** Someone asked for this start just now: pressed for it, or said so. Without it, it is one that came by itself. */
+  asked?: boolean;
   /** False for a start nobody picked the agent and mode for just then: they are not remembered. */
   remember?: false;
   /**
@@ -162,7 +164,7 @@ export interface StartHost {
 
 const OPEN = new Set(["backlog", "todo", "doing", "verifying"]);
 
-const sourced = (opts: StartOptions) => ({ requestId: `start:${randomUUID()}`, source: { ...(opts.source ?? { kind: "start" }), ...(opts.guest ? { guest: "true" } : {}) } });
+const sourced = (opts: StartOptions) => ({ requestId: `start:${randomUUID()}`, source: { ...(opts.source ?? { kind: opts.asked ? "start" : "auto-start" }), ...(opts.guest ? { guest: "true" } : {}) } });
 
 /** A mode whose limit is known: "local" is whatever the agent's own configuration says. */
 const placed = (mode: string) => isKnown(mode) && mode !== "local";
@@ -259,14 +261,16 @@ export class Starter {
    * default; undefined when the agent has no mode that holds it to what was picked.
    */
   guestMode(agent: Agent, engineId: string, fresh: boolean): string | null | undefined {
-    const memory = this.remembered(agent);
+    // Also with an agent of the person's own remembered, which no guest's start takes.
+    const memory = this.host.startDefaults();
     const modes = agent.engineOf(engineId)?.permissionModes;
     const picked = memory?.permissionMode ?? memory?.heldMode;
-    if (!memory || !picked || !modes) return null;
+    if (!picked || !modes) return null;
+    const same = !!memory!.permissionMode && !!memory!.engine && agent.answering(memory!.engine) === engineId;
     const offered = modes.choices.map((choice) => choice.value);
     const known = placed(picked);
     const mode = offered.includes(picked) ? picked
-      : known && (memory.engine !== engineId || !memory.permissionMode) ? modeWithin(levelOf(picked), offered.filter(placed)) : null;
+      : known && !same ? modeWithin(levelOf(picked), offered.filter(placed)) : null;
     if (!mode) return undefined;
     // One nobody can place is taken where the default holds nothing anyway, and nowhere else.
     const preset = placed(modes.default) ? levelOf(modes.default) : "full";
@@ -276,7 +280,10 @@ export class Starter {
   /** Before a guest's words begin a turn in a ticket's conversation: one nobody gave a mode gets what `guestMode` says, else why not. */
   holdForGuest(thread: ThreadSummary): string | undefined {
     const agent = this.host.ctx.get("agent");
-    if (!agent || !thread.itemId || thread.permissionMode) return undefined;
+    if (!agent || (!thread.itemId && !thread.permissionMode)) return undefined;
+    // Another would answer for it, in a mode of its own.
+    if (!agent.engineOf(thread.engine)) return `${thread.engine}, which this conversation runs on, is not here: someone paired with this computer has to pick another`;
+    if (thread.permissionMode) return undefined;
     const mode = this.guestMode(agent, thread.engine, false);
     if (mode) agent.changePermissionMode(thread.projectId, thread.id, mode, { later: true });
     return mode === undefined ? noModeAsStrict(agent, thread.engine) : undefined;
@@ -448,7 +455,7 @@ export class Starter {
     }
     // The role's limit holds beside it: the stricter of the two, or than the default of a conversation there already.
     const without = held ?? (choice && thread && !thread.permissionMode ? agent.engineOf(engineId)?.permissionModes?.default : undefined);
-    if (without && roleMode && rankOf(levelOf(roleMode)) < rankOf(levelOf(without))) held = roleMode;
+    if (without && roleMode && rankOf(levelOf(roleMode)) < rankOf(without === "local" ? "full" : levelOf(without))) held = roleMode;
     if (thread) {
       continued = true;
       // continuing a conversation someone archived brings it back, so the run is not out of sight;

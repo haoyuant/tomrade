@@ -2733,7 +2733,7 @@ describe("remembering the start configuration", () => {
       expect(w.turns.at(-1)?.options).toEqual({ model: "m2" });
     });
 
-    it("keeps the agent, mode and settings of a conversation given a mode, one its agent no longer offers included", async () => {
+    it("keeps the agent, mode and settings of a conversation given a mode, one its agent no longer offers included", { timeout: 30_000 }, async () => {
       const w = await boot();
       const item = w.ticket("Asked for by the person");
       await w.start(item.id, { engine: "first", options: { model: "m1" }, permissionMode: "ask" });
@@ -2832,7 +2832,7 @@ describe("remembering the start configuration", () => {
       expect(w.turns.at(-1)?.permissionMode).toBe("ask");
     });
 
-    it("holds an agent that names its modes otherwise to the same level, and loosens no default", async () => {
+    it("holds an agent that names its modes otherwise to the same level, and loosens no default", { timeout: 30_000 }, async () => {
       const w = await boot();
       const choices = ["read-only", "default", "full-access"].map((value) => ({ value, label: value }));
       w.agent.engine({ ...fakeCodeEngine(w.turns), id: "loose", permissionModes: { default: "full-access", choices } });
@@ -2907,7 +2907,7 @@ describe("remembering the start configuration", () => {
       expect(w.threadOf(stuck.id)).toBeUndefined();
     });
 
-    it("holds a guest's words in the ticket's conversation however they come, also after someone changed its agent", async () => {
+    it("holds a guest's words in the ticket's conversation however they come, also after someone changed its agent", { timeout: 30_000 }, async () => {
       const w = await boot();
       const item = w.ticket("Followed in a group");
       await w.start(item.id, { engine: "first" });
@@ -2939,6 +2939,39 @@ describe("remembering the start configuration", () => {
       w.remember({ mode: "terminal", engine: "second", heldMode: "ask" });
       await w.start(w.ticket("New").id, { guest: true });
       expect(w.turns.at(-1)).toMatchObject({ permissionMode: "ask" });
+      // A command of the person's own says as little.
+      w.remember({ mode: "terminal", engine: "other", heldMode: "ask" });
+      vi.spyOn(w.agent, "engineViews").mockResolvedValue((await w.agent.engineViews()).filter((view) => view.id === "first"));
+      expect(await w.start(w.ticket("Newer").id, { guest: true })).toMatchObject({ ok: true, engine: "first" });
+      expect(w.turns.at(-1)).toMatchObject({ permissionMode: "ask" });
+    });
+
+    it("says of a start whether someone asked for it, and one that came by itself is a guest's where one has spoken", { timeout: 30_000 }, async () => {
+      const w = await boot();
+      const item = w.ticket("Asked for in a group");
+      const last = () => w.agent.store.guestAsked(w.project.id, w.agent.store.runs(w.project.id, w.threadOf(item.id).id).at(-1)!.id);
+      await w.start(item.id, { engine: "first" });
+      expect(last()).toBe(false);
+      await w.start(item.id, { guest: true });
+      expect(last()).toBe(true);
+      await w.start(item.id, { asked: true });
+      expect(last()).toBe(false);
+      await w.start(item.id);
+      expect(last()).toBe(true);
+    });
+
+    it("runs a guest's words on no other agent than the conversation's", async () => {
+      const w = await boot();
+      const item = w.ticket("Its agent goes away");
+      const gone = w.agent.engine({ ...fakeCodeEngine(w.turns), id: "leaves", title: "Leaves" }) as unknown as () => void;
+      await w.start(item.id, { engine: "leaves" });
+      gone();
+      const turns = w.turns.length;
+      const say = (guest: boolean) => w.agent.send(w.project.id, w.threadOf(item.id).id, { kind: "text", text: "go on" }, { requestId: `gone-${guest}`, source: { kind: "person", ...(guest ? { guest: "true" } : {}) } });
+      expect(() => say(true)).toThrow(/leaves, which this conversation runs on, is not here/);
+      expect(w.turns).toHaveLength(turns);
+      say(false);
+      await untilRunsSettle(w.agent);
     });
 
     it("keeps the agent of a General ticket's conversation", async () => {

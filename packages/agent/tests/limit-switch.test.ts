@@ -62,6 +62,21 @@ const code = (id: string, title: string, extra: Partial<EngineRegistration> = {}
 afterEach(() => vi.useRealTimers());
 
 describe("offering the next engine", () => {
+  it("goes on with a guest's request as theirs, whoever says yes to the engine", async () => {
+    const t = await boot();
+    try {
+      const heard: boolean[] = [];
+      t.ctx.on("agent/before-send", (_thread, asked) => void heard.push(!!asked?.guest));
+      t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "build it" }, { requestId: "theirs", source: { kind: "person", guest: "true" } });
+      await t.settled(1);
+      await t.asked();
+      const { runId } = t.answer("Switch to Second");
+      await t.settled(2);
+      expect(heard).toEqual([true, false, true]);
+      expect(t.ctx.agent.store.guestAsked(t.project.id, runId)).toBe(true);
+    } finally { await t.ctx.fiber.dispose(); }
+  });
+
   it("asks when the balance runs out, naming the engine, the reason and where it would go", async () => {
     const t = await boot();
     try {

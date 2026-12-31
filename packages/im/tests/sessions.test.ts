@@ -330,6 +330,15 @@ describe("IM sessions and options", () => {
       expect(w.here()).toMatchObject({ permissionMode: "auto", options: null });
     });
 
+    it("goes on like the group's conversation also once that one works on a ticket", async () => {
+      const w = await group();
+      const old = w.bound("room");
+      w.ctx.agent.store.touchThread(w.project.id, old, { itemId: "claimed" });
+      await w.receive(mate("m", "/new"));
+      await expect.poll(() => w.bound("room")).not.toBe(old);
+      expect(w.here()).toMatchObject({ permissionMode: "ask", options: { model: "deep" } });
+    });
+
     it("switches only to a conversation with the same assistant in the same mode", async () => {
       const w = await group();
       const make = (title: string, engine: string, mode?: string) => {

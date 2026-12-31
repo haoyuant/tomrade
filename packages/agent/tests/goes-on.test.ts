@@ -638,6 +638,8 @@ it("tells whether a guest asked for what a run does: in it, said into it, or bef
     expect(guest(mine)).toBe(false);
     // Whose work these go on with, nothing says: a guest's, as soon as one has spoken.
     expect(guest(await ask("woken later", { kind: "wakeup" }))).toBe(true);
+    expect(guest(await ask("started by itself", { kind: "auto-start" }))).toBe(true);
+    expect(guest(await ask("pressed", { kind: "start" }))).toBe(false);
     expect(guest(await ask("sent back", { kind: "change-review", auto: "true" }))).toBe(true);
     expect(guest(await ask("passed on", { kind: "relay" }))).toBe(false);
     expect(guest(await ask("passed on for them", { kind: "relay", guest: "true" }))).toBe(true);
@@ -653,7 +655,11 @@ it("holds what it begins to what a listener gives the conversation first, and mo
   try {
     const { agent } = t.ctx;
     const heard: boolean[] = [];
+    const began: (string | null | undefined)[] = [];
+    let refuse = false;
+    t.ctx.on("agent/run-started", (_run, thread) => void began.push(thread.permissionMode));
     t.ctx.on("agent/before-send", (thread, asked) => {
+      if (refuse) return "not here";
       heard.push(!!asked?.guest);
       if (asked?.guest && !thread.permissionMode) agent.changePermissionMode(t.project.id, thread.id, "plan", { later: true });
     });
@@ -663,6 +669,13 @@ it("holds what it begins to what a listener gives the conversation first, and mo
     await t.idle();
     expect(heard).toEqual([false, true]);
     expect(t.turns.map((turn) => turn.permissionMode)).toEqual(["default", "plan"]);
+    expect(began.at(-1)).toBe("plan");
+    // Refused, nothing is stopped or opened for it.
+    refuse = true;
+    const threads = agent.store.threads(t.project.id, null).length;
+    await expect(agent.toBackground(t.project.id, t.thread.id)).rejects.toThrow("not here");
+    expect(agent.store.threads(t.project.id, null)).toHaveLength(threads);
+    refuse = false;
     const { runId } = await agent.toBackground(t.project.id, t.thread.id);
     await t.idle();
     expect(agent.store.guestAsked(t.project.id, runId)).toBe(true);

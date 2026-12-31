@@ -112,7 +112,7 @@ export interface ToolHost {
   /** Start several tickets headless with one configuration. */
   startTickets(projectId: string, request: StartBatchRequest): Promise<StartBatchEntry[]>;
   /** A merge refused for a conflict: the ticket's session is sent back to bring its branch up to date. */
-  resolveMerge(projectId: string, itemId: string, requestedBy: string, how: {}, opts: { guest?: boolean }): Promise<StartBatchEntry>;
+  resolveMerge(projectId: string, itemId: string, requestedBy: string, how: {}, opts: { guest?: boolean; asked?: boolean }): Promise<StartBatchEntry>;
 }
 
 /** The ticket, repository and branch a call is about: named by key, or implied by the session or the run's thread. */
@@ -361,7 +361,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         }
         const goesWith = agent.store.guestAsked(inv.run.projectId, inv.run.id) ? { guest: true }
           : { engine: config.engine, ...(config.options ? { options: config.options } : {}), ...(config.permissionMode ? { permissionMode: config.permissionMode } : {}), remember: false as const };
-        const results = await host.startTickets(projectId, { itemIds: items.map((i) => i.id), requestedBy: inv.run.threadId, ...goesWith, ...(task ? { task } : {}), ...(args.allowBlocked ? { allowBlocked: true } : {}), ...(args.autoMerge ? { autoMerge: true } : {}) });
+        const results = await host.startTickets(projectId, { itemIds: items.map((i) => i.id), requestedBy: inv.run.threadId, asked: true, ...goesWith, ...(task ? { task } : {}), ...(args.allowBlocked ? { allowBlocked: true } : {}), ...(args.autoMerge ? { autoMerge: true } : {}) });
         const card: StartBatchCard = {
           tickets: items.map((i) => ({ itemId: i.id, key: i.key, title: i.title })),
           ...(task ? { task } : {}),
@@ -464,7 +464,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         const item = ctx.items.getByKey(projectId, args.key.toUpperCase());
         if (!item) throw new Error(`resolve_merge: no ticket ${args.key} in this project`);
         const guest = !!ctx.get("agent")?.store.guestAsked(inv.run.projectId, inv.run.id);
-        const entry = await host.resolveMerge(projectId, item.id, inv.run.threadId, {}, { guest });
+        const entry = await host.resolveMerge(projectId, item.id, inv.run.threadId, {}, { guest, asked: true });
         return entry.ok
           ? { key: item.key, started: true, branch: entry.branch, engine: entry.engine, note: "The session is bringing its branch up to date; the conversation hears when it hands over. End your turn." }
           : { key: item.key, started: false, gate: entry.gate, message: entry.message, note: "Nothing started: say why, and where a gate names a fix, offer it." };

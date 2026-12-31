@@ -376,6 +376,17 @@ describe("starting a ticket from IM", () => {
     expect(w.delivered.some(d => /archived|Cannot process/i.test(d.content.text))).toBe(false);
   });
 
+  it("keeps the chat's own conversation to go back to also when that one works on a ticket", async () => {
+    const w = await boot();
+    await w.receive(say("hi", "hello"));
+    await w.said(/^re:hello$/);
+    const home = w.bound()!;
+    w.ctx.agent.store.touchThread(w.project.id, home, { itemId: "claimed" });
+    await w.receive(say("go", `/start ${w.item.key} model=fast`));
+    await w.follow();
+    expect(w.ctx.im.store.bindings().find(b => JSON.parse(b.address_json).conversationId === "chat")).toMatchObject({ home_thread: home });
+  });
+
   it("opens a new conversation when the one it left can't be continued either", async () => {
     const w = await boot();
     await w.receive(say("hi", "hello"));
