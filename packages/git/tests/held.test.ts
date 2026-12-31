@@ -284,6 +284,37 @@ describe("what a remote's commit made no longer ignored", { timeout: spawnBudget
     expect((await names(r.g)).asked).toEqual(["inner/"]);
   });
 
+  it("is what lies in a repository of the person's own, once the remote brings a file of that folder", async () => {
+    for (const committed of [false, true])
+      for (const local of [{}, { ".env": "s" }] as Files[]) {
+        const r = repo({ ".gitignore": ".env\n" }, { ".gitignore": "x\n" }, { ...local, "inner/private.txt": "s" });
+        const inner = path.join(r.dir, "inner");
+        git(["init", "-q"], inner);
+        if (committed) {
+          git(["add", "-A"], inner);
+          git(["commit", "-q", "-m", "own"], inner);
+        }
+        await r.take();
+        await push(r, { "inner/readme": "r" });
+        put(r.dir, { mine: "m" });
+        await r.g.commit("next");
+        expect(tracked(r.dir).sort()).toEqual([".gitignore", "inner/readme", "keep", "mine"]);
+        expect((await r.g.heldBack()).asked).toContainEqual({ path: "inner/", count: 1, some: ["inner/private.txt"] });
+      }
+  });
+
+  it("is no submodule for the remote to declare", async () => {
+    const r = repo({ ".gitignore": "inner/\n" }, { ".gitignore": "x\n", ".gitmodules": '[submodule "i"]\n\tpath = inner\n\turl = ./i\n' }, { "inner/a": "s" });
+    const inner = path.join(r.dir, "inner");
+    git(["init", "-q"], inner);
+    git(["add", "-A"], inner);
+    git(["commit", "-q", "-m", "own"], inner);
+    await r.take();
+    put(r.dir, { mine: "m" });
+    await r.g.commit("next");
+    expect(tracked(r.dir).sort()).toEqual([".gitignore", ".gitmodules", "keep", "mine"]);
+  });
+
   it("is asked about once where a folder comes to be left out around a part of it", async () => {
     const r = repo({ ".gitignore": "a/sub/\n" }, { ".gitignore": "x\n" }, { "a/sub/s": "s" });
     await r.take();

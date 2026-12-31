@@ -109,7 +109,9 @@ export async function beforeLanding(git: Git, dir: string): Promise<void> {
   const ignored = list(status.stdout).flatMap((line) => (line.startsWith("!! ") ? [line.slice(3)] : []));
   // Git tells nothing of what lies in the folder of a repository's entry.
   const entries = list(index.stdout).flatMap((line) => (line.startsWith("160000 ") ? [`${line.slice(line.indexOf("\t") + 1)}/`] : []));
-  writeNote(file, { ...note, landing: { left: [...entries, ...ignored], loose } });
+  // Nor of what lies in a repository, until the remote brings one file of that folder.
+  const repositories = loose.filter((rel) => rel.endsWith("/"));
+  writeNote(file, { ...note, landing: { left: [...entries, ...ignored, ...repositories], loose } });
 }
 
 /** The note as it stands, with what last landed worked out: also called once something has landed, or could not. */
@@ -132,7 +134,7 @@ async function asOfNow(git: Git, dir: string): Promise<{ note: Note; held: Map<s
 export async function looseButHeld(git: Git, dir: string, within: string[]): Promise<{ top: string; files: string[] } | null> {
   const { held, top } = await asOfNow(git, dir);
   if (!held.size) return null;
-  return { top, files: (await looseIn(git, dir, within)).filter((rel) => rel.endsWith("/") || under(held, rel) === undefined) };
+  return { top, files: (await looseIn(git, dir, within)).filter((rel) => under(held, rel) === undefined) };
 }
 
 /** Of what is held back, that which a commit would take now if it were not. */

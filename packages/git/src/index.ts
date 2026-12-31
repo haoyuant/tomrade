@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
 import { heldBack, hold, looseButHeld, noted, settleHeld, type Held } from "./held.js";
-import { land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
+import { LITTER, land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
 export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, type Landing } from "./landing.js";
 export type { Held, HeldEntry } from "./held.js";
 
@@ -452,7 +452,9 @@ export class GitFolder {
     return (rel) => {
       for (let end = rel.lastIndexOf("/"); end > 0; end = rel.lastIndexOf("/", end - 1)) {
         const folder = folders.get(rel.slice(0, end).toLowerCase());
-        if (folder) return folder + rel.slice(end);
+        if (!folder) continue;
+        // Said to ignore case, and does not.
+        return fs.existsSync(path.join(top, folder)) ? folder + rel.slice(end) : rel;
       }
       return rel;
     };
@@ -490,7 +492,7 @@ export class GitFolder {
     const bare = strays.filter((p) => {
       const at = path.join(this.dir, p);
       if (!fs.lstatSync(at, { throwIfNoEntry: false })?.isDirectory()) return false;
-      const inIt = fs.readdirSync(at);
+      const inIt = fs.readdirSync(at).filter((name) => !LITTER.has(name.toLowerCase()));
       return inIt.length > 0 && !inIt.includes(".git");
     });
     if (bare.length) await hold(this.git, this.dir, bare.map((p) => `${p}/`));
