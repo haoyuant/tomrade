@@ -88,6 +88,7 @@ export const keys = {
 
   agent: {
     threads: (projectId: string) => ["agent", "threads", projectId] as const,
+    threadsAll: ["agent", "threads"] as const,
     threadAll: (projectId: string) => ["agent", "thread", projectId] as const,
     thread: (projectId: string, threadId: string) => ["agent", "thread", projectId, threadId] as const,
     /** What waiting conversations ask, for the session bar's cards: keyed by which wait, so a new ask reads it again. */

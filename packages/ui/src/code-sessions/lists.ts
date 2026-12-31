@@ -25,7 +25,7 @@ export const sessionStatus = (s: SessionRow): BarStatus => (!live(s) ? "done" : 
 export function statusOf(r: HereRow): BarStatus {
   if (r.kind === "thread") {
     const s = r.session && live(r.session) ? r.session : null;
-    return r.thread.wait || s?.needsYou ? "wait" : r.thread.running || s?.state === "running" ? "run" : "idle";
+    return r.thread.wait || s?.needsYou ? "wait" : r.thread.running || s?.state === "running" || r.thread.tasks?.agents ? "run" : "idle";
   }
   // A plain terminal goes by how herdr reads the agent in it.
   if (r.kind === "terminal" && !r.session) {

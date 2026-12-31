@@ -16,7 +16,7 @@ import { languageName, type Author, type Item, type Patch, type UndoRunResult } 
 import type { LlmService } from "@tomradex/llm";
 import type { SettingsSection } from "@tomradex/settings";
 import { defineTool, requireProjectId, type RunHandle, type LedgerEntry } from "@tomradex/tools";
-import { loadPlaybookDir, missingPlaybookCapabilities, resolvePlaybook, type PlaybookVariants } from "./playbooks.js";
+import { VERSIONS_DIR, loadPlaybookDir, missingPlaybookCapabilities, resolvePlaybook, type PlaybookVariants } from "./playbooks.js";
 import { installPlaybook, PlaybookImportError, readSkills, uninstallLatest, validateSkill, type SkillPreview } from "./playbook-import.js";
 import { composeSkill, DRAFT_SYSTEM, draftPrompt, draftSchema, renameSkill } from "./playbook-draft.js";
 import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, type PendingRecord } from "./store.js";
@@ -27,14 +27,14 @@ import type { AgentPolicy } from "./hooks.js";
 import type { CliCheck, Engine, EngineAvailability, EngineCapability, EngineRegistration, EngineTry, EngineView, McpLinkView } from "./engine.js";
 import { normalizeEngine } from "./engine-shape.js";
 import { PANEL_SURFACES, type AgentEvent, type Block, type CardView, type FocusRef, type ParkView, type PendingView, type RunView, type ThreadMessage, type ThreadSummary, type ThreadSurface, type UserInput } from "./thread.js";
-import type { OpenDependency, RetryState, SteerInput, TurnInput, TurnIO, TurnResult } from "./turn.js";
+import type { AgentTask, OpenDependency, RetryState, SteerInput, TurnInput, TurnIO, TurnResult } from "./turn.js";
 import { isSuspended, type GeneralExecution, type Playbook, type PlaybookIndexEntry, type PlaybookSource, type Suspended, type TurnFollowUp, type WorkflowIO, type WorkflowSpec } from "./workflow.js";
 import { AGENT_WORDS, type AgentWords } from "./words.js";
 import { limitCause, untilLabel, type LimitCause } from "./limits.js";
 import { describeFailure, readableError, redactSecrets } from "./failure.js";
 import { conversationRecap, firstSentence, handoffRecap } from "./recap.js";
 import { ticketSpend, usageSummary, windowStart, type EngineUsage, type TicketSpend, type UsageRun, type UsageSummary } from "./usage.js";
-import { type AgentReader, bestEffort, contract, errorMessage, localeOf, quotaProblem, settleQuota, type QuotaView } from "@tomradex/contracts";
+import { type AgentReader, LinkedPathError, bestEffort, contract, errorMessage, localeOf, quotaProblem, refuseLinksOut, settleQuota, type QuotaView } from "@tomradex/contracts";
 
 /** Where a thread's engine would run, or the one reason it cannot yet. `code` is stable for the renderer to translate. */
 /** Which of these threads a plugin opened, and what to call that: thread id → label. */
@@ -84,6 +84,8 @@ export interface ThreadDetail {
   cards: CardView[];
   pending: PendingView | null;
   activePermissionMode?: string;
+  /** What its agent has going besides its own reply: subagents and background work, with a run or between two. */
+  tasks: AgentTask[];
 }
 
 /** How a General ticket is to be run: which engine, which method, and the engine knobs for this delivery. */
@@ -437,6 +439,26 @@ type RecordInput = (runId: string, how?: { via: "permission" } | { declined: "tr
 /** The delivery of an input the person made here; another transport passes its own request id with the same kind. */
 const fromPerson = () => ({ requestId: `person:${randomUUID()}`, source: { kind: "person" } });
 
+/** At most this many of a conversation's tasks are kept, each text at most this long. */
+const TASKS_KEPT = 100;
+const TASK_CHARS = 200;
+
+/** What an engine said is going, copied and in shape: it comes from a plugin, on every step, and goes to every window. */
+function tidyTasks(given: unknown, before: AgentTask[] | undefined): AgentTask[] {
+  const line = (text: unknown) => {
+    const said = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+    return said.length > TASK_CHARS ? `${said.slice(0, TASK_CHARS - 1)}…` : said;
+  };
+  const out = new Map<string, AgentTask>();
+  for (const task of Array.isArray(given) ? given : []) {
+    if (typeof task?.id !== "string" || !task.id) continue;
+    if (out.size === TASKS_KEPT) break;
+    const startedAt = Number.isFinite(task.startedAt) ? task.startedAt : before?.find((one) => one.id === task.id)?.startedAt ?? Date.now();
+    out.set(task.id, { id: task.id, kind: task.kind === "agent" ? "agent" : "other", title: line(task.title) || line(task.id), doing: line(task.doing) || null, startedAt });
+  }
+  return [...out.values()];
+}
+
 export class Agent extends Service implements AgentReader {
   static provide = "agent";
   static inject = ["db", "tools", "oplog", "settings"];
@@ -455,6 +477,8 @@ export class Agent extends Service implements AgentReader {
   private projectPlaybooks = new Map<string, Map<string, Playbook>>();
   private playbookMisses = 0;
   private playbookPausedUntil = 0;
+  /** The engine that took each conversation's last run here, until the conversation is over for it, and what it last said its agent has going besides the reply. */
+  private tasks = new Map<string, { projectId: string; engineId: string; list: AgentTask[] }>();
   private permissions = new Map<string, { pending: PendingView; answer(value: string | null): void }>();
   private permissionQueues = new Map<string, Promise<unknown>>();
   private activeByThread = new Map<string, RunCtx>();
@@ -496,6 +520,7 @@ export class Agent extends Service implements AgentReader {
     // A project closing (removed from this machine) stops the runs working in it.
     this.ctx.on("db/closed", (projectId) => {
       for (const rc of this.activeById.values()) if (rc.projectId === projectId) rc.abort.abort();
+      this.endTasks((held) => held.projectId === projectId);
     });
     this.ctx.effect(() => () => {
       for (const timer of this.parkTimers.values()) clearTimeout(timer);
@@ -549,11 +574,12 @@ export class Agent extends Service implements AgentReader {
         const running = new Set(ctx.agent.activeRuns().map((a) => a.thread.id));
         const parked = new Map(ctx.agent.store.allParked(projectId).map((p) => [p.threadId, p.until]));
         const interrupted = new Set(ctx.agent.store.interruptedThreads(projectId, PANEL_SURFACES).map((th) => th.id));
-        return ctx.agent.withOrigins(projectId, ctx.agent.store.threads(projectId, PANEL_SURFACES)).map((th) =>
-          running.has(th.id) || parked.has(th.id) || interrupted.has(th.id)
-            ? { ...th, ...(running.has(th.id) ? { running: true } : {}), ...(parked.has(th.id) ? { parkedUntil: parked.get(th.id) } : {}), ...(interrupted.has(th.id) && !running.has(th.id) ? { interrupted: true } : {}) }
-            : th
-        );
+        return ctx.agent.withOrigins(projectId, ctx.agent.store.threads(projectId, PANEL_SURFACES)).map((th) => {
+          const tasks = ctx.agent.taskCounts(th.id);
+          return running.has(th.id) || parked.has(th.id) || interrupted.has(th.id) || tasks
+            ? { ...th, ...(tasks ? { tasks } : {}), ...(running.has(th.id) ? { running: true } : {}), ...(parked.has(th.id) ? { parkedUntil: parked.get(th.id) } : {}), ...(interrupted.has(th.id) && !running.has(th.id) ? { interrupted: true } : {}) }
+            : th;
+        });
       });
       ctx.ipc.handle("agent.thread", (projectId, threadId, afterSeq) => ctx.agent.thread(projectId, threadId, afterSeq));
       ctx.ipc.handle("agent.quota", (engineId) => ctx.agent.quota(engineId));
@@ -684,7 +710,10 @@ export class Agent extends Service implements AgentReader {
       this.engines.set(engine.id, engine);
       if (engine.usesModels) this.forgetRemovedProfiles();
       this.ctx.emit("agent/engine-added", engine);
-      return () => this.engines.delete(engine.id);
+      return () => {
+        this.engines.delete(engine.id);
+        this.endTasks((held) => held.engineId === engine.id);
+      };
     }, `agent.engine(${engine.id})`);
   }
 
@@ -783,8 +812,43 @@ export class Agent extends Service implements AgentReader {
       messages: this.store.messages(projectId, threadId, afterSeq),
       runs: this.store.runs(projectId, threadId),
       cards: this.store.cards(projectId, threadId),
-      pending: this.permissions.get(threadId)?.pending ?? (pending ? this.pendingView(pending) : null)
+      pending: this.permissions.get(threadId)?.pending ?? (pending ? this.pendingView(pending) : null),
+      tasks: this.tasks.get(threadId)?.list ?? []
     };
+  }
+
+  /** How many subagents and other background tasks a conversation's agent has going; undefined for none. */
+  taskCounts(threadId: string): ThreadSummary["tasks"] {
+    const tasks = this.tasks.get(threadId)?.list;
+    if (!tasks?.length) return undefined;
+    const agents = tasks.filter((task) => task.kind === "agent").length;
+    return { agents, others: tasks.length - agents };
+  }
+
+  private setTasks(threadId: string, engineId: string, given: AgentTask[]): void {
+    const held = this.tasks.get(threadId);
+    // an engine may still tell of a conversation that was archived, deleted or handed to another one
+    if (held?.engineId !== engineId) return;
+    const tasks = tidyTasks(given, held.list);
+    if (!tasks.length && !held.list.length) return;
+    this.tasks.set(threadId, { ...held, list: tasks });
+    const ids = (list: AgentTask[]) => list.map((task) => task.id).sort().join("|");
+    const changed = ids(held.list) !== ids(tasks);
+    // An engine tells of these also while its process closes: a listener that fails must not reach it.
+    try {
+      this.broadcast(threadId, { type: "tasks", tasks, changed });
+    } catch (error) {
+      this.ctx.logger.warn(`could not tell of a conversation's subagents: ${errorMessage(error)}`);
+    }
+  }
+
+  /** The work is over, whether or not its engine says so; unless only the work is, nothing more is heard of it before another run. */
+  private endTasks(which: (held: { projectId: string; engineId: string }, threadId: string) => boolean, only?: { working?: boolean }): void {
+    for (const [threadId, held] of [...this.tasks]) {
+      if (!which(held, threadId)) continue;
+      this.setTasks(threadId, held.engineId, []);
+      if (!only) this.tasks.delete(threadId);
+    }
   }
 
   /** The thread the assistant panel last showed; it outlives the panel, so leaving a project keeps it. */
@@ -935,8 +999,18 @@ export class Agent extends Service implements AgentReader {
     return resolved?.winner.body ?? null;
   }
 
-  /** Where playbooks of a scope live: the Hub's folder for this person, `.tomrade/playbooks` for a project. */
-  playbookRoot(scope: "user" | "project", projectId?: string): string {
+  /** Throws, in the person's words, when a link leads `file` under `.tomrade/` out of the project's folder. */
+  private inProject(artifactDir: string, file: string): string {
+    try {
+      refuseLinksOut(path.dirname(artifactDir), file);
+    } catch (error) {
+      throw error instanceof LinkedPathError ? new Error(this.words()("linked", { at: error.at })) : error;
+    }
+    return file;
+  }
+
+  /** Where playbooks of a scope live: the Hub's folder for this person, `.tomrade/playbooks` for a project. `ids`: the ones about to be written there. */
+  playbookRoot(scope: "user" | "project", projectId?: string, ids: string[] = []): string {
     if (scope === "user") {
       const dir = this.userPlaybooksDir();
       if (!dir) throw new Error("No folder for your playbooks on this machine");
@@ -944,7 +1018,9 @@ export class Agent extends Service implements AgentReader {
     }
     const dir = projectId ? contract(this.ctx, "storage")?.artifactDirFor(projectId) : null;
     if (typeof dir !== "string") throw new Error(this.words()("importNoProject"));
-    return path.join(dir, "playbooks");
+    const root = this.inProject(dir, path.join(dir, "playbooks"));
+    for (const id of ids) this.inProject(dir, path.join(root, id, VERSIONS_DIR));
+    return root;
   }
 
   async previewPlaybookImport(source: string, fetchImpl?: Parameters<typeof readSkills>[1]): Promise<(SkillPreview & { problem?: string })[]> {
@@ -980,6 +1056,7 @@ export class Agent extends Service implements AgentReader {
     const ids = chosen.map((s) => s.preview.id);
     const twice = ids.find((id, i) => ids.indexOf(id) !== i);
     if (twice) throw new PlaybookImportError("invalid", `two skills in ${input.source} are both named "${twice}"`);
+    this.playbookRoot(input.scope, input.projectId, ids);
     const importedAt = Date.now();
     const imported = chosen.map(({ files, preview }) => ({ ...installPlaybook(root, preview.id, files.files, { source: input.source.trim(), importedAt }), title: preview.title }));
     if (input.scope === "user") this.loadUserPlaybooks();
@@ -1023,6 +1100,7 @@ export class Agent extends Service implements AgentReader {
     const id = input.id?.trim() || first.id;
     const text = id === first.id ? input.text : renameSkill(input.text, id);
     validateSkill({ name: id, files: new Map([["SKILL.md", Buffer.from(text)]]) });
+    this.playbookRoot(input.scope, input.projectId, [id]);
     const saved = installPlaybook(root, id, new Map([["SKILL.md", Buffer.from(text)]]), { from: { ticket: item.key, ...(input.runId ? { runId: input.runId } : {}) }, importedAt: Date.now() });
     if (input.scope === "user") this.loadUserPlaybooks();
     else void this.refreshProjectPlaybooks(input.projectId);
@@ -1041,7 +1119,7 @@ export class Agent extends Service implements AgentReader {
 
   /** Puts back what an import replaced, newest first — the import tool's undo. */
   async revertPlaybookImport(input: Pick<PlaybookImportInput, "scope" | "projectId">, result: PlaybookImportResult): Promise<void> {
-    const root = this.playbookRoot(input.scope, input.projectId);
+    const root = this.playbookRoot(input.scope, input.projectId, result.imported.map((entry) => entry.id));
     for (const entry of [...result.imported].reverse()) uninstallLatest(root, entry.id);
     if (input.scope === "user") this.loadUserPlaybooks();
     else await this.refreshProjectPlaybooks(input.projectId!);
@@ -1068,7 +1146,7 @@ export class Agent extends Service implements AgentReader {
     let loaded: Playbook[] = [];
     try {
       const dir = storage?.artifactDirFor ? await storage.artifactDirFor(projectId) : null;
-      if (dir) loaded = loadPlaybookDir(path.join(dir, "playbooks"), (file, err) => this.ctx.logger.warn(`playbook ${file} failed to load: ${errorMessage(err)}`));
+      if (dir) loaded = loadPlaybookDir(this.inProject(dir, path.join(dir, "playbooks")), (file, err) => this.ctx.logger.warn(`playbook ${file} failed to load: ${errorMessage(err)}`), (file) => this.inProject(dir, file));
     } catch (err) {
       this.ctx.logger.warn(`project playbooks for ${projectId} failed to load: ${errorMessage(err)}`);
     }
@@ -1146,16 +1224,17 @@ export class Agent extends Service implements AgentReader {
   /** `<project folder>/.tomrade/rules.md`: text beside the project's playbooks and decisions, travelling with it. */
   rulesFile(projectId: string): string | null {
     const dir = contract(this.ctx, "storage")?.artifactDirFor(projectId);
-    return typeof dir === "string" ? path.join(dir, "rules.md") : null;
+    return typeof dir === "string" ? this.inProject(dir, path.join(dir, "rules.md")) : null;
   }
 
   /** The project's rules for every agent, as the person wrote them; null when there are none. */
   rules(projectId: string): string | null {
-    const file = this.rulesFile(projectId);
     try {
+      const file = this.rulesFile(projectId);
       const body = file ? fs.readFileSync(file, "utf8").trim() : "";
       return body || null;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.ctx.logger.warn(`rules of ${projectId} not read: ${errorMessage(error)}`);
       return null;
     }
   }
@@ -1720,7 +1799,7 @@ export class Agent extends Service implements AgentReader {
     const thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error(`unknown thread ${threadId}`);
     if (this.activeByThread.has(threadId)) throw new Error("a run is in progress on this thread");
-    this.engines.get(this.answering(thread.engine))?.release?.({ projectId, threadId });
+    this.dropRuntime(thread);
   }
 
   /** The session to resume: the engine's own, else one an engine it took in left on the thread. */
@@ -1868,6 +1947,10 @@ export class Agent extends Service implements AgentReader {
     this.activeByThread.set(thread.id, rc);
     this.activeById.set(run.id, rc);
     LIVE_RUNS.add(run.id);
+    if (this.tasks.get(thread.id)?.engineId !== engine.id) {
+      this.endTasks((_held, threadId) => threadId === thread.id);
+      this.tasks.set(thread.id, { projectId: thread.projectId, engineId: engine.id, list: [] });
+    }
     this.broadcast(thread.id, { type: "run", run });
     this.ctx.emit("agent/run-started", run, thread);
     return rc;
@@ -1909,7 +1992,15 @@ export class Agent extends Service implements AgentReader {
 
   /** The conversation is over, or goes on elsewhere: what its agent left going in the background ends with it. */
   private dropRuntime(thread: ThreadSummary, only?: { working?: boolean }): void {
-    this.engines.get(this.answering(thread.engine))?.release?.({ projectId: thread.projectId, threadId: thread.id }, only);
+    // another engine stands in for one that is not there
+    const engine = this.engines.get(this.tasks.get(thread.id)?.engineId ?? this.answering(thread.engine));
+    try {
+      engine?.release?.({ projectId: thread.projectId, threadId: thread.id }, only);
+    } catch (error) {
+      this.ctx.logger.warn(`${engine!.id} could not end its work: ${errorMessage(error)}`);
+    }
+    // An engine that cannot end its work may go on with it in a conversation that is only held.
+    if (!only || engine?.release) this.endTasks((_held, threadId) => threadId === thread.id, only);
   }
 
   /** The stored files a message names, each one the thread's agent takes. */
@@ -2245,6 +2336,7 @@ export class Agent extends Service implements AgentReader {
         if (label) settleRetry(true);
         progress({ activity: label });
       },
+      tasks: (tasks) => this.setTasks(thread.id, engine.id, tasks),
       retry: (state) => {
         if (!state) return settleRetry(true);
         retrying = { ...state, since: Date.now(), first: retrying?.first ?? Date.now() };
@@ -2402,7 +2494,11 @@ export class Agent extends Service implements AgentReader {
       if (rc.abort.signal.aborted || (onward && !reached)) this.dropRuntime(rc.thread, { working: true });
       // a mode picked too late for this turn holds for what goes on after it
       const mode = this.ctx.db.has(rc.projectId) ? this.store.thread(rc.projectId, rc.threadId)?.permissionMode : null;
-      if (mode) rc.engine.follow?.({ projectId: rc.projectId, threadId: rc.threadId }, mode);
+      try {
+        if (mode) rc.engine.follow?.({ projectId: rc.projectId, threadId: rc.threadId }, mode);
+      } catch (error) {
+        this.ctx.logger.warn(`${rc.engine.id} did not take the ${mode} mode: ${errorMessage(error)}`);
+      }
       this.finish(rc, final);
     }
   }
@@ -2728,8 +2824,12 @@ export class Agent extends Service implements AgentReader {
   }
 
   private broadcast(threadId: string, event: AgentEvent): void {
-    this.ctx.emit("agent/event", threadId, event);
-    this.ctx.get("ipc")?.send("agent.event", threadId, event);
+    try {
+      this.ctx.emit("agent/event", threadId, event);
+    } finally {
+      // a listener here that fails does not keep it from the window
+      this.ctx.get("ipc")?.send("agent.event", threadId, event);
+    }
   }
 
   // ── platform tools ─────────────────────────────────────────────────────────
@@ -2859,7 +2959,7 @@ export class Agent extends Service implements AgentReader {
         revert: (args, result, inv) => {
           const r = result as { saved?: boolean; id?: string };
           if (!r.saved || !r.id) return;
-          uninstallLatest(this.playbookRoot(args.scope, inv.projectId), r.id);
+          uninstallLatest(this.playbookRoot(args.scope, inv.projectId, [r.id]), r.id);
           if (args.scope === "user") this.loadUserPlaybooks();
           else if (inv.projectId) void this.refreshProjectPlaybooks(inv.projectId);
         }

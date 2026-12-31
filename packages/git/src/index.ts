@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
+import { land, planLanding, refuseUnderWay, type Landing } from "./landing.js";
+export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, type Landing } from "./landing.js";
 
 export interface ExecGitOptions {
   cwd?: string;
@@ -85,7 +87,7 @@ export const GIT_ENV = {
 };
 
 export interface Git {
-  (args: string[], opts?: { cwd?: string; ok?: boolean; stdin?: string; onStderr?: (text: string) => void; timeout?: number; maxBuffer?: number }): Promise<{ stdout: string; stderr?: string; code: number; timedOut?: boolean }>;
+  (args: string[], opts?: { cwd?: string; ok?: boolean; stdin?: string; onStderr?: (text: string) => void; timeout?: number; maxBuffer?: number; env?: Record<string, string> }): Promise<{ stdout: string; stderr?: string; code: number; timedOut?: boolean }>;
 }
 
 /**
@@ -121,7 +123,7 @@ export function gitRunner(binary: string, defaultCwd?: string, credentials?: () 
     const argv = [...credentialArgs(credentials?.() ?? []), ...args];
     for (let attempt = 0; ; attempt++) {
       try {
-        const { stdout, stderr } = await execGit(binary, argv, { cwd, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, stdin: opts.stdin, onStderr: opts.onStderr, timeout: opts.timeout });
+        const { stdout, stderr } = await execGit(binary, argv, { cwd, maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024, stdin: opts.stdin, onStderr: opts.onStderr, timeout: opts.timeout, env: opts.env });
         return { stdout, stderr, code: 0 };
       } catch (error) {
         const e = error as { code?: number | string | null; signal?: string | null; killed?: boolean; stderr?: string | Buffer; stdout?: string | Buffer };
@@ -177,9 +179,6 @@ function splitBatch(stdout: string, count: number): string[] | null {
   }
   return at === buf.length ? bodies : null;
 }
-
-/** Paths in command-line-sized batches. */
-const chunks = (paths: string[], size = 200): string[][] => Array.from({ length: Math.ceil(paths.length / size) }, (_, i) => paths.slice(i * size, (i + 1) * size));
 
 const realpath = (p: string): string => {
   try {
@@ -489,8 +488,24 @@ export class GitFolder {
     return { ahead: ahead || 0, behind: behind || 0 };
   }
 
-  async fastForward(branch: string, name = "origin"): Promise<void> {
-    await this.git(["merge", "-q", "--ff-only", `${name}/${branch}`], { cwd: this.dir });
+  /** Throws while a merge, a rebase or a conflict that is not Tomrade's own is not finished here. */
+  refuseUnderWay(): Promise<void> {
+    return refuseUnderWay(this.git, this.dir);
+  }
+
+  /** What it would do here to go on to a commit that has all of ours (`forward`), or to merge one. Throws where that would cost something only this computer has. */
+  plan(theirs: string, forward: boolean): Promise<Landing> {
+    return planLanding(this.git, this.dir, theirs, forward);
+  }
+
+  /**
+   * Does what was planned. A merge is left without its commit: their files outside `.tomrade/` come along (a README GitHub
+   * wrote when the repository was made, say), and the caller writes the merged artifact over `.tomrade/` and commits, so
+   * history records both parents and the push fast-forwards the remote. Two machines that each started a repository
+   * share no commit yet, hence unrelated histories are allowed.
+   */
+  land(landing: Landing): Promise<void> {
+    return land(this.git, this.dir, landing);
   }
 
   /**
@@ -550,8 +565,8 @@ export class GitFolder {
     return one;
   }
 
-  async mergeBase(branch: string, name = "origin"): Promise<string | null> {
-    const r = await this.git(["merge-base", "HEAD", `${name}/${branch}`], { cwd: this.dir, ok: true });
+  async mergeBase(theirs: string): Promise<string | null> {
+    const r = await this.git(["merge-base", "HEAD", theirs], { cwd: this.dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;
   }
 
@@ -678,47 +693,12 @@ export class GitFolder {
     return r.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
   }
 
-  /**
-   * Start a merge commit with the remote: their files outside `.tomrade/` come
-   * along (a README GitHub wrote when the repository was made, say), and the
-   * caller then writes the merged artifact over `.tomrade/` and commits, so
-   * history records both parents and the push fast-forwards the remote. Two
-   * machines that each started a repository share no commit yet, hence
-   * unrelated histories are allowed.
-   */
-  async beginMerge(branch: string, name = "origin"): Promise<void> {
-    const theirs = `${name}/${branch}`;
-    const r = await this.git(["merge", "-q", "--no-ff", "--no-commit", "--allow-unrelated-histories", theirs], { cwd: this.dir, ok: true });
-    if (r.code === 0) return;
-    const conflicted = await this.paths(["diff", "--name-only", "-z", "--diff-filter=U"]);
-    if (!conflicted.length) {
-      // Not a content clash (a local edit or an untracked file in the way): record both parents over our tree, then take
-      // what only they changed. Our tree outright would undo their side, the shared files beside the artifact included.
-      await this.git(["merge", "--abort"], { cwd: this.dir, ok: true });
-      const base = await this.mergeBase(branch, name);
-      await this.git(["merge", "-q", "--no-ff", "--no-commit", "--allow-unrelated-histories", "-s", "ours", theirs], { cwd: this.dir });
-      await this.takeOneSided(base, theirs);
-      return;
-    }
-    // A clash outside the artifact keeps ours; inside it, the caller's merged files overwrite whatever git left.
-    for (const part of chunks(conflicted)) await this.git(["--literal-pathspecs", "checkout", "--ours", "--", ...part], { cwd: this.dir, ok: true });
-    for (const part of chunks(conflicted)) await this.git(["--literal-pathspecs", "add", "-A", "--", ...part], { cwd: this.dir, ok: true });
-  }
-
-  /** Every path they changed since the base and we did not, as theirs; a path with a local edit stays as it is. */
-  private async takeOneSided(base: string | null, theirs: string): Promise<void> {
-    const changed = (from: string) => (base ? this.paths(["diff", "--name-only", "-z", "--no-renames", base, from]) : this.paths(["ls-tree", "-r", "-z", "--name-only", from]));
-    const ours = new Set(base ? await changed("HEAD") : await this.paths(["ls-tree", "-r", "-z", "--name-only", "HEAD"]));
-    const local = new Set((await this.paths(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"])).map((entry) => entry.slice(3)));
-    const present = new Set(await this.paths(["ls-tree", "-r", "-z", "--name-only", theirs]));
-    const take: string[] = [];
-    const drop: string[] = [];
-    for (const p of await changed(theirs)) {
-      if (ours.has(p) || local.has(p)) continue;
-      (present.has(p) ? take : drop).push(p);
-    }
-    for (const part of chunks(take)) await this.git(["--literal-pathspecs", "checkout", theirs, "--", ...part], { cwd: this.dir });
-    for (const part of chunks(drop)) await this.git(["--literal-pathspecs", "rm", "-q", "--ignore-unmatch", "--", ...part], { cwd: this.dir });
+  /** Everything a commit holds at or under the top-level names `named` says yes to, folders aside, and whether it is a link. */
+  async entriesAt(commit: string, named: (name: string) => boolean): Promise<{ path: string; link: boolean }[]> {
+    const tops = (await this.git(["ls-tree", "-z", "--name-only", commit], { cwd: this.dir })).stdout.split("\0").filter((name) => name && named(name));
+    if (!tops.length) return [];
+    const { stdout } = await this.git(["ls-tree", "-r", "-z", commit, "--", ...tops], { cwd: this.dir });
+    return stdout.split("\0").filter(Boolean).map((entry) => ({ path: entry.slice(entry.indexOf("\t") + 1), link: entry.startsWith("120000 ") }));
   }
 
   private async paths(args: string[]): Promise<string[]> {

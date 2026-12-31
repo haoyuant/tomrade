@@ -186,4 +186,50 @@ describe("import_playbook", () => {
     const preview = await agent.previewPlaybookImport(parent);
     expect(preview.find((p) => p.id === "bad")?.problem).toMatch(/no description/);
   });
+
+  it("keeps a project's playbooks and rules out of what a link there leads to", async () => {
+    const project = tmp("linked-project");
+    const artifact = path.join(project, ".tomrade");
+    const outside = tmp("outside");
+    writeSkill(outside, "good", "Theirs.");
+    fs.mkdirSync(path.join(outside, "good", ".versions", "1"), { recursive: true });
+    const files = () => (fs.readdirSync(outside, { recursive: true }) as string[]).sort();
+    const before = files();
+    const { agent, project: { id } } = await boot(artifact);
+    const src = tmp("src-linked");
+    writeSkill(src, "good", "Ours.");
+    const load = () => agent.importPlaybooks({ source: src, scope: "project", projectId: id });
+
+    fs.mkdirSync(artifact);
+    fs.symlinkSync(outside, path.join(artifact, "playbooks"), "junction");
+    await expect(load()).rejects.toThrow(/playbooks is a link/);
+    await agent.refreshProjectPlaybooks(id);
+    expect(agent.openPlaybook("good", id)).toBeNull();
+    fs.rmSync(path.join(artifact, "playbooks"));
+
+    fs.mkdirSync(path.join(artifact, "playbooks"));
+    fs.symlinkSync(path.join(outside, "good"), path.join(artifact, "playbooks", "good"), "junction");
+    await expect(load()).rejects.toThrow(/good is a link/);
+    fs.rmSync(path.join(artifact, "playbooks", "good"));
+    expect(files()).toEqual(before);
+
+    // One that stays in the project is the person's own.
+    fs.mkdirSync(path.join(project, "skills"));
+    fs.rmdirSync(path.join(artifact, "playbooks"));
+    fs.symlinkSync(path.join(project, "skills"), path.join(artifact, "playbooks"), "junction");
+    await load();
+    expect(agent.openPlaybook("good", id)).toBe("Ours.");
+
+    if (process.platform === "win32") return;
+    const secret = path.join(outside, "good", "SKILL.md");
+    fs.symlinkSync(secret, path.join(artifact, "rules.md"));
+    expect(agent.rules(id)).toBeNull();
+    expect(() => agent.setRules(id, "- Mine")).toThrow(/rules\.md is a link/);
+    fs.mkdirSync(path.join(project, "skills", "leak"));
+    fs.symlinkSync(secret, path.join(project, "skills", "leak", "SKILL.md"));
+    await agent.refreshProjectPlaybooks(id);
+    expect(agent.openPlaybook("good", id)).toBe("Ours.");
+    expect(agent.playbookIndex(id).filter((e) => e.source === "project").map((e) => e.id)).toEqual(["good"]);
+    expect(fs.readFileSync(secret, "utf8")).toContain("Theirs.");
+  });
 });

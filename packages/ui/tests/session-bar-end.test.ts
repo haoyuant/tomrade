@@ -16,6 +16,7 @@ vi.mock("~/lib/domain", () => ({ clockLabel: () => "", timeAgo: () => "" }));
 vi.mock("~/lib/i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("~/lib/keybindings", () => ({ keyLabel: () => "" }));
 vi.mock("~/lib/review", () => ({ outcomeLine: () => "" }));
+vi.mock("~/lib/sessionBar", () => import("../src/lib/sessionBar"));
 vi.mock("~/lib/sessionTime", () => import("../src/lib/sessionTime"));
 vi.mock("~/lib/terminalSession", () => import("../src/lib/terminalSession"));
 
@@ -77,4 +78,11 @@ it("offers on each row's right-click only what fits it: its ticket, its pane, wh
   expect(of("session:ended").flat()).not.toContain("end");
   expect(of("thread:t").flat()).toEqual(expect.arrayContaining(["open", "copyTitle", "archive", "delete"]));
   expect(of("thread:t").flat()).not.toContain("openTicket");
+});
+
+it("can still put away a conversation that only waits for its subagents, unlike one whose run goes", () => {
+  const rows = sessionBarRows({ threads: [{ ...thread("waits"), tasks: { agents: 1, others: 0 } }, { ...thread("busy"), running: true, tasks: { agents: 1, others: 0 } }], sessions: [], attention: [], itemTitle: () => null, openThreadId: null });
+  const of = (key: string) => barRowActions(rows.find((r) => r.key === key)!).flat();
+  expect(of("thread:waits")).toContain("archive");
+  expect(of("thread:busy")).not.toContain("archive");
 });

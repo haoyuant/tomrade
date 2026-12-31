@@ -79,6 +79,8 @@ export function createTomradeEngine(ctx: Context, config: TomradeEngineConfig): 
     const borrowed = await borrowable();
     return borrowed ? { engine: borrowed, borrowed: true } : { engine: either(), borrowed: false };
   };
+  /** Whoever may have taken a turn of a conversation, and so may still work for it. */
+  const takers = () => [...new Set([...own, config.work, ...config.fallback])].map(part).filter((engine) => !!engine);
   const hold = (held: { engine: Engine | undefined; borrowed: boolean }) => { holder = held.engine ? { engine: held.engine, borrowed: held.borrowed } : undefined; };
   return {
     id: "tomrade",
@@ -120,6 +122,12 @@ export function createTomradeEngine(ctx: Context, config: TomradeEngineConfig): 
       const state = backlog ?? work ?? { ok: false, need: "service", reason: "No in-app agent is installed" };
       // With the built-in pi switched off, there is no ticket work to wait for.
       return work ? state : { ...state, capabilities: ["backlog"] };
+    },
+    release(thread, only) {
+      for (const engine of takers()) {
+        try { engine.release?.(thread, only); }
+        catch (error) { ctx.logger("engine-tomrade").warn(`${engine.id} could not end its work: ${errorMessage(error)}`); }
+      }
     },
     async turn(input, io) {
       const { engine, borrowed } = input.purpose === "backlog" ? await backlogPart(input.options) : { engine: part(config.work), borrowed: false };

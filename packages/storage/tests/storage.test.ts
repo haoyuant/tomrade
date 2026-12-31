@@ -11,6 +11,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Service, type Context } from "cordis";
 import { z } from "zod";
+import { LinkedPathError } from "@tomradex/contracts";
 import { ProjectDb } from "@tomradex/db";
 import { FolderTakenError } from "@tomradex/hub";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
@@ -63,6 +64,100 @@ async function machine(opts: { cacheDir?: string; device?: string; storage?: Rec
 
 const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, ARTIFACT_DIR, rel), "utf8");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe("a link among a project's data", () => {
+  const FILES = ["a.txt", "deep/b.txt", "items.jsonl", "project.json"];
+  const linked = async (at: string) => {
+    const a = await machine();
+    a.items.create({ title: "Mine", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    await a.storage.publish(a.project.id);
+    const other = tmp("other");
+    fs.mkdirSync(path.join(other, "deep"));
+    for (const name of FILES) fs.writeFileSync(path.join(other, name), "theirs");
+    const link = path.join(a.dir, ARTIFACT_DIR, at.replace("OWN", a.hub.deviceId)).replace(/[\\/]$/, "");
+    const isFile = /\.(jsonl?|tmp|md)$/.test(at);
+    const real = path.join(tmp("aside"), "real");
+    const had = fs.existsSync(link);
+    if (had) fs.renameSync(link, real);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(isFile ? path.join(other, "items.jsonl") : other, link, isFile ? "file" : "junction");
+    const untouched = () => {
+      expect((fs.readdirSync(other, { recursive: true }) as string[]).map((name) => name.split(path.sep).join("/")).sort()).toEqual(["a.txt", "deep", "deep/b.txt", "items.jsonl", "project.json"]);
+      for (const name of FILES) expect(fs.readFileSync(path.join(other, name), "utf8")).toBe("theirs");
+    };
+    const all = async () => {
+      a.items.create({ title: "Later", projectId: a.project.id, boardId: a.board.id, by: "human" });
+      for (const step of ["publish", "refresh", "sync", "rebuild"] as const) await a.storage[step](a.project.id).catch(() => {});
+      untouched();
+      expect(a.items.list({ projectId: a.project.id }).map((i) => i.title).sort()).toEqual(["Later", "Mine"]);
+    };
+    const mend = () => {
+      fs.rmSync(link);
+      if (had) fs.renameSync(real, link);
+    };
+    return { ...a, link, all, untouched, mend };
+  };
+  const places = ["", "state", "plugins", "plugins/talk", "log", "project.json", "state/items.jsonl", "log/OWN.jsonl", "log/other.jsonl", "log/OWN.jsonl.tmp"];
+  for (const at of places) {
+    it.skipIf(process.platform === "win32" && at.includes(".json"))(`at .tomrade/${at} is refused by name, and what it leads to stays as it is`, async () => {
+      const a = await linked(at);
+      await a.all();
+      const status = await a.storage.statusFor(a.project.id);
+      expect(status.state).toBe("error");
+      expect(status.detail).toContain(a.link);
+      expect(() => writeArtifact(a.dir, exportState(a.ctx.db.for(a.project.id), a.project.id))).toThrow(LinkedPathError);
+      a.untouched();
+      // Gone, everything goes on by itself.
+      a.mend();
+      await a.storage.sync(a.project.id);
+      expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+      expect(readArtifact(a.dir)!.tables.items.map((row) => row.title).sort()).toEqual(["Later", "Mine"]);
+    });
+  }
+  for (const at of ["project.json.tmp", "README.md.tmp", ".gitignore.tmp", "README.md"]) {
+    it.skipIf(process.platform === "win32")(`at .tomrade/${at} is replaced rather than written through`, async () => {
+      const a = await linked(at);
+      // Out of date, so that it is written again.
+      if (at.endsWith(".tmp")) fs.writeFileSync(a.link.slice(0, -".tmp".length), at.startsWith("project") ? read(a.dir, "project.json").replace("{", "{ ") : "old");
+      await a.all();
+      expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+    });
+  }
+  for (const at of ["", "project.json"]) {
+    it.skipIf(process.platform === "win32")(`at .tomrade/${at} is named when it leads nowhere, and nothing is made where it leads`, async () => {
+      const a = await linked(at);
+      const nowhere = path.join(root, `nowhere-${n++}`);
+      fs.rmSync(a.link);
+      fs.symlinkSync(nowhere, a.link);
+      await a.all();
+      expect(await a.storage.statusFor(a.project.id)).toMatchObject({ state: "error", detail: expect.stringContaining(a.link) });
+      await expect(a.storage.rebuild(a.project.id)).rejects.toThrow(/is a link/);
+      expect(fs.existsSync(nowhere)).toBe(false);
+      a.mend();
+      await a.storage.sync(a.project.id);
+      expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+    });
+  }
+  it("does not stop at a folder named like a temporary file", async () => {
+    const a = await machine();
+    fs.mkdirSync(path.join(a.dir, ARTIFACT_DIR, "project.json.tmp", "x"), { recursive: true });
+    a.items.create({ title: "Later", projectId: a.project.id, boardId: a.board.id, by: "human" });
+    await a.storage.sync(a.project.id);
+    expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+  });
+  it("at .tomrade/docs is the person's own, and nothing stops for it", async () => {
+    const a = await linked("docs");
+    await a.all();
+    expect((await a.storage.statusFor(a.project.id)).state).toBe("synced");
+  });
+  it("stops that project alone", async () => {
+    const a = await linked("state");
+    const other = a.ctx.projects.create({ name: "Other" });
+    await a.storage.reconcileAll("test");
+    expect((await a.storage.statusFor(other.id)).state).toBe("synced");
+    a.untouched();
+  });
+});
 
 describe("the artifact", () => {
   it("round-trips a project through text without losing anything", async () => {

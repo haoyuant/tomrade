@@ -3025,7 +3025,7 @@ export class Im extends Service {
     if (this.stopped) return;
     if (event.type === "done") queueMicrotask(() => this.turns.delete(threadId));
     this.heard(threadId, event);
-    if (event.type !== "delta" && event.type !== "progress") this.dirty.add(threadId);
+    if (event.type !== "delta" && event.type !== "progress" && event.type !== "tasks") this.dirty.add(threadId);
     const runId = event.type === "progress" || event.type === "delta" ? event.runId : event.type === "done" ? event.run.id : event.type === "message" ? event.message.runId : null;
     for (const b of this.store.bindings().filter(b => b.thread_id === threadId && this.authorizedBinding(b))) {
       const caps = this.capsOf(b);

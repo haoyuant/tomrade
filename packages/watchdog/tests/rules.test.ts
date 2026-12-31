@@ -18,6 +18,7 @@ describe("heard", () => {
     heard(w, { type: "delta", runId: "r", text: "hi" }, 5);
     expect(w.lastAt).toBe(5);
     heard(w, { type: "permission-mode", mode: "plan" }, 9);
+    heard(w, { type: "tasks", tasks: [], changed: true }, 9);
     expect(w.lastAt).toBe(5);
   });
 

@@ -286,3 +286,28 @@ it("takes the pictures a borrowed local agent takes while no model is connected,
     expect(ctx.agent.mediaFor("tomrade").input).toEqual([]);
   } finally { await done(); }
 });
+
+it("ends what a borrowed agent left working when the conversation is over, also when another part fails to, and leaves it alone at the end of a turn", async () => {
+  const { ctx, project, done } = await setup({ ok: false, need: "model" }, { ok: false, need: "model" });
+  try {
+    const heard: unknown[] = [];
+    const modes = (...values: string[]) => ({ default: values[0]!, choices: values.map((value) => ({ value, label: value })) });
+    const engine = (id: string, more: object) => ctx.agent.engine({ id, title: id, author: `ai:${id}`, capabilities: ["backlog"], available: async () => ({ ok: true }), turn: async () => ({ stop: "end" }), ...more });
+    engine("claude-code", {
+      permissionModes: modes("default", "plan"),
+      release: ({ threadId }: { threadId: string }, only?: { working?: boolean }) => void heard.push(["release", threadId, !!only?.working]),
+      turn: async (_input: unknown, io: TurnIO) => { heard.push("turn"); io.tasks!([{ id: "a1", kind: "agent", title: "Review", doing: null, startedAt: 5 }]); return { stop: "end" }; }
+    });
+    const { id } = ctx.agent.newThread(project.id);
+    // a mode only the work part has
+    ctx.agent.store.touchThread(project.id, id, { permissionMode: "read-only" });
+    ctx.agent.send(project.id, id, { kind: "text", text: "Go" });
+    await expect.poll(() => heard.length > 0 && !ctx.agent.activeRuns().length).toBe(true);
+    expect(heard).toEqual(["turn"]);
+    expect(ctx.agent.taskCounts(id)).toEqual({ agents: 1, others: 0 });
+    ctx.agent.engineOf("pi-builtin")!.release = () => { throw new Error("boom"); };
+    ctx.agent.archiveThread(project.id, id);
+    expect(heard).toEqual(["turn", ["release", id, false]]);
+    expect(ctx.agent.taskCounts(id)).toBeUndefined();
+  } finally { await done(); }
+});

@@ -69,6 +69,16 @@ export interface SteerInput {
   media?: import("./media.js").MediaContent[];
 }
 
+/** Work an agent handed out and has not had back: a subagent, or a command or other task it left running. */
+export interface AgentTask {
+  id: string;
+  kind: "agent" | "other";
+  title: string;
+  /** What it does right now, in the agent's words; null when it does not say. */
+  doing: string | null;
+  startedAt: number;
+}
+
 export interface TurnIO {
   media?: {
     read(id: string): import("./media.js").MediaContent;
@@ -90,6 +100,11 @@ export interface TurnIO {
   progress(usage: { inputTokens?: number; outputTokens?: number }): void;
   /** A tool the engine runs itself is under way (Tomrade's own tools report through `tools`); null when it ends. */
   activity?(label: string | null): void;
+  /**
+   * What the agent's subagents and background work are, the whole list each time it changes; empty when none is left.
+   * Call it also after this turn ended, for as long as the agent's process lives, and with an empty list when that ends.
+   */
+  tasks?(tasks: AgentTask[]): void;
   /** A model request failed and will be tried again; null once one goes through. */
   retry?(state: RetryState | null): void;
   tools: {

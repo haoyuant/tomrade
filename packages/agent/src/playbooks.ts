@@ -49,7 +49,7 @@ export const frontmatter = (raw: string): { meta: Record<string, unknown>; body:
  * Tomrade-only `tools` list. A file that fails to parse is reported and skipped,
  * never fatal — one broken playbook must not take the rest down.
  */
-export function loadPlaybookDir(dir: string, onError?: (file: string, err: unknown) => void): Playbook[] {
+export function loadPlaybookDir(dir: string, onError?: (file: string, err: unknown) => void, check?: (file: string) => void): Playbook[] {
   if (!fs.existsSync(dir)) return [];
   const out: Playbook[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -58,6 +58,8 @@ export function loadPlaybookDir(dir: string, onError?: (file: string, err: unkno
     const file = path.join(dir, entry.name, "SKILL.md");
     if (!fs.existsSync(file)) continue;
     try {
+      check?.(file);
+      check?.(path.join(dir, entry.name, ORIGIN_FILE));
       const { meta, body } = frontmatter(fs.readFileSync(file, "utf8"));
       const origin = readOrigin(path.join(dir, entry.name));
       out.push({

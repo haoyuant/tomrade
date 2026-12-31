@@ -50,6 +50,7 @@ export function createGitBackend<C>(opts: GitBackendOptions<C>): FilesBackend<C>
         }),
         gitBinary: o.env.gitBinary,
         dir: o.dir,
+        guard: o.guard,
         remote: shared ? () => opts.remote!(config) : null,
         ensureRemote: shared && opts.ensureRemote ? () => opts.ensureRemote!(config) : undefined,
         projectRepository: o.projectRepository,
