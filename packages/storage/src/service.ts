@@ -2633,7 +2633,9 @@ export class Storage extends Service implements StorageReader {
    * `snapshotMaxMs` — so writes it lacks are published first, and a folder that
    * cannot take them refuses the rebuild rather than lose them. A cache that
    * lost rows without an op for it is what the rebuild is for: nothing is
-   * published then, and only the window's undo goes. One that cannot be opened
+   * published then, and only the window's undo goes. What plugins write is in no
+   * log: what they added or changed since is put back (`staying`), and written
+   * out after. One that cannot be opened
    * has nothing to publish from either; it is kept, and said to be.
    */
   async rebuild(projectId: string): Promise<RebuildResult> {
@@ -2774,10 +2776,11 @@ export class Storage extends Service implements StorageReader {
   }
 
   /**
-   * Plugin data only this cache holds, for a rebuild to put back: what is not ticked here, less the rows the folder gave
-   * (`published`) and still has the table of, and what is ticked but not in the folder, or changed since. Each table is
-   * read on its own, since the cache may be damaged; `lost` names the plugins with rows that cannot be read, or that are
-   * switched off, so nothing here knows their tables. All of them when the cache is not open.
+   * Plugin data only this cache holds, for a rebuild to put back, ticked or not: every row but those the folder gave or was
+   * given last (`published`), where it still has the table. A row gone from here is not told from one lost, so the folder's
+   * comes back. Each table is read on its own, since the cache may be damaged; `lost` names the plugins with rows that
+   * cannot be read, or that are switched off, so nothing here knows their tables. When the cache is not open, all of them
+   * the folder does not have.
    */
   private staying(projectId: string, state: ProjectState, published: ProjectState | null): { plugins: Record<string, Record<string, Record<string, unknown>[]>>; lost: string[] } {
     const pool = this.ctx.db as Db;
@@ -2785,17 +2788,14 @@ export class Storage extends Service implements StorageReader {
     const plugins: Record<string, Record<string, Record<string, unknown>[]>> = {};
     const listed = listOf(state.manifest);
     const ticked = this.mustEntry(projectId).exports;
-    // A change of the brief is in no log, so one not written out yet is told by its text alone.
-    const unlogged = (ns: string) => MOVED.some((m) => m.to === ns);
-    const exports = this.exportable().map((e) => e.namespace).filter((ns) => !ticked.includes(ns) || !listed.includes(ns) || unlogged(ns));
-    if (!pool.has(projectId)) return { plugins, lost: exports };
+    const exports = this.exportable().map((e) => e.namespace);
+    if (!pool.has(projectId)) return { plugins, lost: exports.filter((ns) => !ticked.includes(ns) || !listed.includes(ns)) };
     const db = this.db(projectId);
     const lost = new Set<string>();
     for (const part of stateParts(db, projectId, { registrations, exports })) {
       // The copy for earlier Tomrades has nothing of its own.
       if (!part.namespace || part.from || !exports.includes(part.namespace)) continue;
       const there = state.plugins?.[part.namespace]?.[part.table];
-      if (there && ticked.includes(part.namespace) && !unlogged(part.namespace)) continue;
       try {
         const rows = readPart(db, projectId, part).map((r) => r.row);
         (plugins[part.namespace] ??= {})[part.table] = !there ? rows : without(rows, published?.plugins?.[part.namespace]?.[part.table]);

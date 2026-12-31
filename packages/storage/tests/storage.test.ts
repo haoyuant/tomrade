@@ -1206,6 +1206,70 @@ describe("ctx.storage", () => {
     expect((await storage.statusFor(project.id)).state).toBe("synced");
   });
 
+  describe("a rebuild before what is ticked was written out", () => {
+    /** A plugin whose rows are in no log, ticked, with two lines in the folder. */
+    async function talking() {
+      const bag = await machine({ cacheDir: tmp("cache") });
+      const { ctx, storage, project, dir } = bag;
+      ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
+        tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+      });
+      const db = () => ctx.db.for(project.id);
+      const say = (id: string, body: string) => void db().prepare("INSERT OR REPLACE INTO plugin_talk_lines (id, project_id, body) VALUES (?, ?, ?)").run(id, project.id, body);
+      say("t1", "one");
+      say("t2", "two");
+      await storage.setExports(project.id, ["talk"]);
+      const lines = () => Object.fromEntries((db().prepare("SELECT id, body FROM plugin_talk_lines ORDER BY id").all() as { id: string; body: string }[]).map((r) => [r.id, r.body]));
+      const inFolder = () => Object.fromEntries(readArtifact(dir)!.plugins!.talk!.plugin_talk_lines!.map((r) => [r.id, r.body]));
+      return { ...bag, db, say, lines, inFolder };
+    }
+
+    it("keeps what was added and changed, and writes it out", async () => {
+      const { storage, project, say, lines, inFolder } = await talking();
+      say("t2", "two, changed");
+      say("t3", "three");
+      const all = { t1: "one", t2: "two, changed", t3: "three" };
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+      expect(lines()).toEqual(all);
+      await storage.publish(project.id);
+      expect(inFolder()).toEqual(all);
+    });
+
+    it("goes by the folder where that has moved on, and for what only it has", async () => {
+      const { storage, project, dir, say, db, lines } = await talking();
+      say("t2", "two, as here");
+      say("t3", "three, as here");
+      // Gone from the cache with nothing to tell why: what a rebuild is there to bring back.
+      db().prepare("DELETE FROM plugin_talk_lines WHERE id = 't1'").run();
+      const state = readArtifact(dir)!;
+      const rows = [["t1", "one"], ["t2", "two, as there"], ["t4", "four, as there"]].map(([id, body]) => ({ id, project_id: project.id, body }));
+      const theirs = { ...state, plugins: { ...state.plugins, talk: { plugin_talk_lines: rows } } } as typeof state;
+      writeArtifact(dir, { ...theirs, manifest: { ...state.manifest, snapshot: { ...state.manifest.snapshot!, digest: digestState(theirs) } } });
+      await storage.rebuild(project.id);
+      expect(lines()).toEqual({ t1: "one", t2: "two, as there", t3: "three, as here", t4: "four, as there" });
+    });
+
+    it("does not bring back what another machine deleted and nobody changed here", async () => {
+      const { storage, project, dir, say, lines } = await talking();
+      say("t3", "three");
+      const state = readArtifact(dir)!;
+      const theirs = { ...state, plugins: { ...state.plugins, talk: { plugin_talk_lines: state.plugins!.talk!.plugin_talk_lines!.filter((r) => r.id !== "t1") } } } as typeof state;
+      writeArtifact(dir, { ...theirs, manifest: { ...state.manifest, snapshot: { ...state.manifest.snapshot!, digest: digestState(theirs) } } });
+      await storage.rebuild(project.id);
+      expect(lines()).toEqual({ t2: "two", t3: "three" });
+    });
+
+    it("says so and keeps the old cache when that cannot be read", async () => {
+      const { ctx, storage, project, db, lines } = await talking();
+      db().exec("DROP TABLE plugin_talk_lines; CREATE VIEW plugin_talk_lines AS SELECT 1 AS rowid, id, id AS project_id, abs(-9223372036854775807 - 1) AS body FROM projects");
+      const { unkept } = await storage.rebuild(project.id);
+      expect(unkept?.plugins).toEqual(["talk"]);
+      expect(fs.existsSync(path.join(unkept!.at!, "project.db"))).toBe(true);
+      expect(ctx.db.has(project.id)).toBe(true);
+      expect(lines()).toEqual({ t1: "one", t2: "two" });
+    });
+  });
+
   describe("a rebuild of a cache that is broken", () => {
     const talk = (up: string) => [{ version: 1, up }];
     const tables = { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } };
