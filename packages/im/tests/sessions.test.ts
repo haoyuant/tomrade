@@ -300,6 +300,123 @@ describe("IM sessions and options", () => {
     expect(w.bound("room")).toBe(desk.id);
   });
 
+  describe("a guest, someone in a group who is not paired with this computer", () => {
+    const mate = (id: string, text: string) => say(id, text, { group: true, actor: "mate" });
+    /** A group whose conversation someone paired set to another assistant's settings than its route opens with. */
+    const group = async () => {
+      const w = await boot();
+      w.ctx.agent.engine({ id: "loose", title: "Loose", author: "ai:test", available: async () => ({ ok: true }), turn: async (_input, io) => { io.emit({ type: "text", text: "loose" }); return { stop: "end" }; },
+        permissionModes: { default: "bypass", choices: [{ value: "strict", label: "Strict" }, { value: "bypass", label: "Bypass" }] } });
+      const im = ImSettings.parse(w.ctx.settings.get().im);
+      w.ctx.settings.set({ ...w.ctx.settings.get(), im: { ...im, routes: im.routes.map(r => r.id === "group" ? { ...r, permissionMode: "auto", allowAnyone: false } : r) } });
+      await w.receive(say("hi", "hello", { group: true }));
+      await w.said(/^re:hello$/);
+      await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
+      w.ctx.agent.setPermissionMode(w.project.id, w.bound("room"), "ask");
+      w.ctx.agent.setOptions(w.project.id, w.bound("room"), { model: "deep" });
+      return { ...w, here: () => w.ctx.agent.store.thread(w.project.id, w.bound("room"))! };
+    };
+
+    it.each([["/new", /^New conversation started$/], ["/archive", /new conversation started$/]])("goes on after %s with what the conversation had, and someone paired with what the group opens with", async (command, answer) => {
+      const w = await group();
+      const old = w.bound("room");
+      await w.receive(mate("m", command));
+      await expect.poll(() => w.bound("room")).not.toBe(old);
+      await w.said(answer);
+      expect(w.here()).toMatchObject({ engine: "test", permissionMode: "ask", options: { model: "deep" } });
+      const theirs = w.bound("room");
+      await w.receive(say("o", command, { group: true }));
+      await expect.poll(() => w.bound("room")).not.toBe(theirs);
+      expect(w.here()).toMatchObject({ permissionMode: "auto", options: null });
+    });
+
+    it("goes on like the group's conversation also once that one works on a ticket", async () => {
+      const w = await group();
+      const old = w.bound("room");
+      w.ctx.agent.store.touchThread(w.project.id, old, { itemId: "claimed" });
+      await w.receive(mate("m", "/new"));
+      await expect.poll(() => w.bound("room")).not.toBe(old);
+      expect(w.here()).toMatchObject({ permissionMode: "ask", options: { model: "deep" } });
+    });
+
+    it("switches only to a conversation with the same assistant in the same mode", async () => {
+      const w = await group();
+      const make = (title: string, engine: string, mode?: string) => {
+        const th = w.ctx.agent.newThread(w.project.id, engine, null, { title });
+        if (mode) w.ctx.agent.setPermissionMode(w.project.id, th.id, mode);
+        return th;
+      };
+      w.ctx.agent.engine({ id: "twin", title: "Twin", author: "ai:test", available: async () => ({ ok: true }), turn: async () => ({ stop: "end" as const }), permissionModes: { default: "ask", choices: [{ value: "ask", label: "Ask first" }] } });
+      const [same, looser, another] = [make("Same", "test"), make("Freer", "test", "auto"), make("Elsewhere", "twin")];
+      const numbered = async (id: string, title: string) => {
+        const before = w.delivered.length;
+        await w.receive(mate(id, "/sessions"));
+        await expect.poll(() => w.delivered.slice(before).some(d => d.content.text.includes(title))).toBe(true);
+        return w.delivered.slice(before).find(d => d.content.text.includes(title))!.content.text.split("\n").findIndex(l => l.includes(title)) + 1;
+      };
+      const refused = () => w.delivered.filter(d => /only someone paired with this computer can switch to it/.test(d.content.text)).length;
+      for (const [i, th] of [looser, another].entries()) {
+        const n = await numbered(`s${i}`, th.title);
+        await w.receive(mate(`w${i}`, `/switch ${n} confirm`));
+        await expect.poll(refused).toBe(i + 1);
+        expect([looser.id, another.id]).not.toContain(w.bound("room"));
+      }
+      // Following a ticket that runs freer opens nothing more: the group's own conversation is what counts.
+      const room = w.ctx.im.store.bindings().find(b => b.thread_id === w.bound("room"))!;
+      w.ctx.im.store.run("UPDATE plugin_im_bindings SET home_thread = ?, thread_id = ? WHERE id = ?", room.thread_id, w.ctx.agent.newThread(w.project.id, "test", null, { title: "Ticket" }).id, room.id);
+      w.ctx.agent.setPermissionMode(w.project.id, w.bound("room"), "auto");
+      await w.receive(mate("w9", `/switch ${await numbered("s9", looser.title)} confirm`));
+      await expect.poll(refused).toBe(3);
+      const n = await numbered("s2", same.title);
+      await w.receive(mate("w2", `/switch ${n} confirm`));
+      await expect.poll(() => w.bound("room")).toBe(same.id);
+      const m = await numbered("s3", looser.title);
+      await w.receive(say("list", "/sessions", { group: true }));
+      await w.receive(say("w3", `/switch ${m} confirm`, { group: true }));
+      await expect.poll(() => w.bound("room")).toBe(looser.id);
+    });
+
+    it("has in a thread of the group what the group has, and leaves it so where another chat's conversation is archived", async () => {
+      const w = await group();
+      const at = (id: string, text: string, topicId: string, actor = "mate"): ImInbound => ({ ...say(id, text, { group: true, actor }), address: { tenantId: "team", conversationId: "room", topicId } } as ImInbound);
+      const threadIn = (topicId: string) => w.ctx.agent.store.thread(w.project.id, w.ctx.im.store.bindings().find(b => JSON.parse(b.address_json).topicId === topicId)!.thread_id)!;
+      await w.receive(at("t1", "in a thread", "one"));
+      await w.said(/^re:in a thread$/);
+      expect(threadIn("one")).toMatchObject({ permissionMode: "ask", options: { model: "deep" } });
+      await w.receive(at("t2", "mine", "two", "owner"));
+      await w.said(/^re:mine$/);
+      expect(threadIn("two")).toMatchObject({ permissionMode: "auto" });
+      // A second thread on the group's own conversation, put away there.
+      await expect.poll(() => w.ctx.agent.activeRuns().length).toBe(0);
+      const shared = w.bound("room");
+      w.ctx.im.store.run("UPDATE plugin_im_bindings SET thread_id = ? WHERE id = ?", shared, w.ctx.im.store.bindings().find(b => JSON.parse(b.address_json).topicId === "one")!.id);
+      await w.receive(at("t3", "/archive", "one"));
+      await expect.poll(() => threadIn("one").id).not.toBe(shared);
+      const main = () => w.ctx.im.store.bindings().find(b => !JSON.parse(b.address_json).topicId && JSON.parse(b.address_json).conversationId === "room")!.thread_id;
+      await expect.poll(main).not.toBe(shared);
+      expect(w.ctx.agent.store.thread(w.project.id, main())).toMatchObject({ permissionMode: "ask", options: { model: "deep" } });
+    });
+
+    it("is marked in what the agent was asked, and someone paired is not", async () => {
+      const w = await group();
+      const last = () => w.ctx.agent.store.runs(w.project.id, w.bound("room")).at(-1)!.id;
+      const asked = (runId: string) => w.ctx.agent.store.guestAsked(w.project.id, runId);
+      expect(asked(last())).toBe(false);
+      await w.receive(mate("m1", "ask"));
+      await w.said(/Which first\?/);
+      expect(asked(last())).toBe(true);
+      await w.receive(say("o1", "A", { group: true }));
+      await w.said(/^re:answer:A|^re:A/);
+      expect(asked(last())).toBe(false);
+      await w.receive(say("o2", "ask", { group: true }));
+      await expect.poll(() => w.delivered.filter(d => /Which first\?/.test(d.content.text)).length).toBeGreaterThan(1);
+      const question = last();
+      await w.receive(mate("m2", "B"));
+      await expect.poll(last).not.toBe(question);
+      expect(asked(last())).toBe(true);
+    });
+  });
+
   it("opens conversations in the route's permission mode", async () => {
     const w = await boot();
     const im = ImSettings.parse(w.ctx.settings.get().im);

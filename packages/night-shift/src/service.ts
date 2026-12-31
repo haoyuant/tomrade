@@ -15,7 +15,7 @@ import type {} from "@tomradex/items";
 import type { LlmService } from "@tomradex/llm";
 import type {} from "@tomradex/settings";
 import { contract, errorMessage, localeOf } from "@tomradex/contracts";
-import { defineTool, requireProjectId } from "@tomradex/tools";
+import { defineTool, requireProjectId, type ToolInvocation } from "@tomradex/tools";
 import { agentWords, HANDOVER_CHARS, Judgement, approveSystem, approveUser, judgeSystem, judgeUser, leftToPerson, renderBrief, type BriefSpend, type Delivery, type HandoverFile, type SpendLine, type AgentWords } from "./brief.js";
 import { aheadFacts } from "./digest.js";
 import { applyEdit, cannotRemove, cannotRetry, type ShiftEdit } from "./edit.js";
@@ -634,8 +634,9 @@ export class NightShifts extends Service {
   /**
    * An agent found something outside its ticket. A ticket is filed unless the backlog already has it; whether it joins
    * the run is for the limits and then the worker model, never the agent that found it. Anything less than a clear yes stays in the backlog.
+   * `files`: it is only filed, as what a guest of a group chat asked for is.
    */
-  async report(projectId: string, fromKey: string, input: { title: string; body: string; workType?: "coding" | "general" }): Promise<{ outcome: "inserted" | "later" | "duplicate"; key: string; why: string }> {
+  async report(projectId: string, fromKey: string, input: { title: string; body: string; workType?: "coding" | "general" }, { files = false } = {}): Promise<{ outcome: "inserted" | "later" | "duplicate"; key: string; why: string }> {
     const shift = this.running(projectId);
     const from = shift?.tickets.find((t) => t.key === fromKey.toUpperCase());
     if (!shift || !from) throw new Error(`No auto run is working on ${fromKey}: file it with create_item instead`);
@@ -664,6 +665,7 @@ export class NightShifts extends Service {
       arrive({ finding: { itemId: item.id, key: item.key, title: item.title, fromKey: from.key, why, duplicate: false } });
       return { outcome: "later" as const, key: item.key, why };
     };
+    if (files) return later(w("notInserted_declined"));
     const gateWord = (gate: NotInserted) => w(`notInserted_${gate}`);
     const gate = insertGate(shift, from, pending().filter((a) => "ticket" in a).length);
     if (gate) return later(gateWord(gate));
@@ -797,6 +799,11 @@ export class NightShifts extends Service {
     this.save(next);
     this.tell(next, steps);
     return next;
+  }
+
+  /** Whether a guest, someone in a group chat not paired with this computer, asked for what the calling run does. */
+  private byGuest(inv: ToolInvocation): boolean {
+    return !!inv.run && this.home.agent.store.guestAsked(inv.run.projectId, inv.run.id);
   }
 
   /** Whether a shift going anywhere wants the computer kept awake. */
@@ -1810,7 +1817,7 @@ export class NightShifts extends Service {
       return down?.state === "limited" ? patch(down) : failTicket(patch({}), ticket.itemId, { kind: "gate", text });
     };
     try {
-      const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, late: (late) => this.cameLate(shift, ticket, late) });
+      const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, ...(ticket.switches?.length ? { remember: false as const } : {}), late: (late) => this.cameLate(shift, ticket, late) });
       if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, sessionId: result.threadId ? undefined : result.sessionId, branch: result.branch || ticket.branch, ...fields });
       // Something filed a dependency since the look: it waits like any other blocked ticket.
       if (result.gate === "blocked") return patch({ state: "queued", startedAt: null, nudgedAt: null });
@@ -2022,7 +2029,8 @@ export class NightShifts extends Service {
           };
           const w = NIGHT_SHIFT_WORDS(this.locale());
           // Where the run can ask, the person answers here, in the conversation; a null is a cancelled call, and starts nothing.
-          if (inv.ask) {
+          // Not from a guest of a group chat: which agent runs, and how freely, is the person's to say.
+          if (inv.ask && !this.byGuest(inv)) {
             const { parsed, tickets } = this.checked(projectId, input);
             const { text } = this.describe(projectId, parsed, tickets);
             if ((await inv.ask(text, [w("askYes"), w("askNo")])) !== w("askYes")) return { started: false, why: "The person said no. Nothing started." };
@@ -2087,10 +2095,12 @@ export class NightShifts extends Service {
             read?.();
             return made;
           };
-          if (!reasons.length) return { changed: true, ...make(), note: EDIT_NOTE };
+          // What joins the run runs as the run does, which a guest of a group chat does not get to decide.
+          const byGuest = this.byGuest(inv);
+          if (!reasons.length && !byGuest) return { changed: true, ...make(), note: EDIT_NOTE };
           const w = NIGHT_SHIFT_WORDS(this.locale());
           const why = reasons.map((reason) => w(`askFirst_${reason}`));
-          if (!inv.ask) {
+          if (!inv.ask || byGuest) {
             const proposal = this.proposeChange(projectId, shift.id, [...why, ...lines], () => void make());
             return { changed: false, awaiting: "the person", asked: proposal.text, expiresAt: new Date(proposal.expiresAt).toISOString(), note: "Nothing has changed and you cannot make it so: tell the person it waits for their word, in the app or in their direct chat. If they want anything different, call this again; that replaces what they were asked." };
           }
@@ -2114,7 +2124,7 @@ export class NightShifts extends Service {
           workType: z.enum(["coding", "general"]).optional().describe("general: no code, such as a document to write or something only a person can do"),
           projectId: z.string().optional()
         }),
-        execute: (args, inv) => this.report(requireProjectId("report_finding", args.projectId, inv), args.from, { title: args.title, body: args.body, ...(args.workType ? { workType: args.workType } : {}) })
+        execute: (args, inv) => this.report(requireProjectId("report_finding", args.projectId, inv), args.from, { title: args.title, body: args.body, ...(args.workType ? { workType: args.workType } : {}) }, { files: this.byGuest(inv) })
       })
     );
     ctx.tools.register(

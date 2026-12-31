@@ -100,6 +100,8 @@ export interface GeneralStartOptions {
   external?: boolean;
   /** Start although tickets this one waits on are still open; the agent is told which. */
   allowBlocked?: boolean;
+  /** The ticket's conversation, when it has one, keeps its engine whatever is named. */
+  keep?: boolean;
 }
 
 /** A General delivery ready to run: the thread is bound to the delivery and the playbook, nothing has been sent yet. */
@@ -1442,7 +1444,7 @@ export class Agent extends Service implements AgentReader {
     let thread = active ? this.store.threadsForItem(projectId, itemId).find(t => !t.archived && t.execution?.deliveryId === active.id) : undefined;
     if (thread && this.activeByThread.has(thread.id)) throw new Error("An agent is already working on this ticket");
     // A CLI the user runs themselves needs no engine plugin here; the thread keeps whatever engine it has.
-    const asked = opts.engine && this.answering(opts.engine);
+    const asked = opts.engine && !(opts.keep && thread) ? this.answering(opts.engine) : undefined;
     let engineId = asked && this.engines.has(asked) ? asked : thread?.engine ?? this.answering(this.settingsOf().defaultEngine);
     if (!opts.external) {
       engineId = (await this.generalEngine(asked || thread?.engine)).id;
@@ -1465,7 +1467,7 @@ export class Agent extends Service implements AgentReader {
     const surface = opts.surface ?? "assistant";
     if (!thread) thread = this.newThread(projectId, engineId, item.boardId, { itemId, title: `${item.key} ${item.title}`, surface });
     else {
-      if (!opts.external && thread.engine !== engineId) this.setEngine(projectId, thread.id, engineId);
+      if (!opts.external && !opts.keep && thread.engine !== engineId) this.setEngine(projectId, thread.id, engineId);
       if (thread.surface !== surface) this.store.touchThread(projectId, thread.id, { surface });
     }
     if (opts.options !== undefined) this.store.touchThread(projectId, thread.id, { options: opts.options });
@@ -1719,10 +1721,15 @@ export class Agent extends Service implements AgentReader {
     if (thread.execution) throw new Error("A General delivery's conversation does its work itself; it cannot move it to the background");
     // what goes on here moves in its mode; with nothing going the work begins there, in the mode picked last
     const mode = this.activeByThread.has(threadId) || this.taskCounts(threadId) ? this.modeUnderWay(thread) : thread.permissionMode;
-    // with no turn to stop, nothing else says the work left
-    this.hold(projectId, threadId);
     const active = this.activeByThread.get(threadId);
     const rc = active?.within ?? active;
+    // Whoever asked for the work asked for it there too; what may not begin there is not stopped here.
+    const last = rc?.run.id ?? this.store.runs(projectId, threadId).at(-1)?.id;
+    const guest = !!last && this.store.guestAsked(projectId, last);
+    const refused = guest && this.ctx.bail("agent/before-send", { ...thread, permissionMode: mode }, { guest });
+    if (refused) throw new Error(refused);
+    // with no turn to stop, nothing else says the work left
+    this.hold(projectId, threadId);
     if (rc) {
       rc.abort.abort();
       const deadline = Date.now() + 15_000;
@@ -1738,7 +1745,7 @@ export class Agent extends Service implements AgentReader {
     if (mode) this.store.touchThread(projectId, child.id, { permissionMode: mode });
     this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: w("movedToBackground", { title }), threadFor: child.id }, null);
     const opener = backgroundOpener(thread.title, handoffRecap(this.store.messages(projectId, threadId)));
-    const { runId } = this.send(projectId, child.id, { kind: "text", text: opener });
+    const { runId } = this.send(projectId, child.id, { kind: "text", text: opener }, { requestId: `background:${child.id}`, source: { kind: "start", ...(guest ? { guest: "true" } : {}) } });
     return { threadId: child.id, runId };
   }
 
@@ -1903,11 +1910,14 @@ export class Agent extends Service implements AgentReader {
 
   /**
    * A transport retries the same request id without starting a second run, even after restart.
-   * A text is the person's only when its source says `kind: "person"`; an answer always is.
+   * A text is the person's only when its source says `kind: "person"`; an answer always is. `guest: "true"` marks what
+   * someone not paired with this computer asked for in a group.
    */
   send(projectId: string, threadId: string, input: UserInput, delivery?: { requestId: string; source?: Record<string, string> }): { runId: string } {
     if (input.kind === "answer") delivery ??= fromPerson();
-    const fingerprint = createHash("sha256").update(JSON.stringify([threadId, input, delivery?.source ?? null])).digest("hex");
+    // Someone may be paired between a try and the next.
+    const { guest: _guest, ...unmarked } = delivery?.source ?? {};
+    const fingerprint = createHash("sha256").update(JSON.stringify([threadId, input, delivery?.source ? unmarked : null])).digest("hex");
     if (delivery) {
       if (!delivery.requestId.trim() || delivery.requestId.length > 512) throw new Error("Invalid input request id");
       const receipt = this.store.inputReceipt(projectId, delivery.requestId);
@@ -1919,7 +1929,7 @@ export class Agent extends Service implements AgentReader {
     const record: RecordInput = (runId, how) => {
       if (delivery) this.store.recordInput(projectId, delivery.requestId, threadId, fingerprint, runId, how ? { ...delivery.source, ...how } : delivery.source);
     };
-    const thread = this.store.thread(projectId, threadId);
+    let thread = this.store.thread(projectId, threadId);
     if (!thread) throw new Error(`unknown thread ${threadId}`);
     if (thread.archived && !this.activeByThread.has(threadId)) throw new Error(this.words()("archivedReadOnly"));
     // Two machines on one conversation would each resume the other's session: this one goes on only once it took over.
@@ -1948,8 +1958,10 @@ export class Agent extends Service implements AgentReader {
     if (!engine) throw new Error("No engine installed — enable one in the Plugins sheet");
     if (engine.terminal?.mode === "only") throw new Error(`${engine.title} runs only in a terminal — start the ticket "In a terminal", or pick another engine`);
     // Another plugin may hold the thread's session elsewhere (its CLI resuming it in a terminal): a second process on it is refused.
-    const refused = this.ctx.bail("agent/before-send", thread);
+    const refused = this.ctx.bail("agent/before-send", thread, { guest: !!delivery?.source?.guest });
     if (refused) throw new Error(refused);
+    // What was asked first may have given it a permission mode.
+    thread = this.store.thread(projectId, threadId)!;
     const waiting = this.store.pending(projectId, threadId);
     if (waiting?.kind === "switch") {
       const answered = this.answerSwitch(thread, waiting, input, record);
@@ -1978,7 +1990,8 @@ export class Agent extends Service implements AgentReader {
 
     if (tries !== undefined) this.limitTries.set(run.id, tries);
     const rc = this.begin(run, thread, engine);
-    if (!GOES_ON.has(delivery?.source?.kind ?? "") && !delivery?.source?.auto) {
+    // Words passed on for a guest are asked for now, so they do not go on in the mode of what was there before.
+    if (delivery?.source?.guest || (!GOES_ON.has(delivery?.source?.kind ?? "") && !delivery?.source?.auto)) {
       rc.keptBefore = this.keptModes.get(threadId);
       this.keptModes.delete(threadId);
     }
@@ -2095,7 +2108,7 @@ export class Agent extends Service implements AgentReader {
   }
 
   /** A message for the running turn: held until the engine reaches a point where the model reads it. */
-  async steer(projectId: string, threadId: string, steerId: string, text: string, attachments?: MediaRef[], from: "person" | "relay" = "person"): Promise<boolean> {
+  async steer(projectId: string, threadId: string, steerId: string, text: string, attachments?: MediaRef[], from: "person" | "relay" = "person", guest = false): Promise<boolean> {
     const active = this.activeByThread.get(threadId);
     // while the agent does something for itself first, a word is for the run that waits
     const rc = active?.within ?? active;
@@ -2112,7 +2125,7 @@ export class Agent extends Service implements AgentReader {
       // an agent that queues them itself takes it once its turn is under way (steerTo)
       rc.held.push(steer);
     }
-    this.store.recordSteer(projectId, threadId, rc.run.id, from, steerId);
+    this.store.recordSteer(projectId, threadId, rc.run.id, from, steerId, guest);
     return true;
   }
 
@@ -2809,7 +2822,9 @@ export class Agent extends Service implements AgentReader {
     // A session it kept from earlier on this thread stops before what happened since; a new one gets all of it as a recap.
     for (const id of [offer.to, ...(to?.includes ?? [])]) this.store.setExternal(projectId, threadId, id, null);
     this.setEngine(projectId, threadId, offer.to);
-    const started = this.send(projectId, threadId, { kind: "text", text: this.words()("continueAfterSwitch", { from, to: to?.title ?? offer.to }) });
+    // The yes was to another agent, not to what it may do: a guest's work goes on as theirs.
+    const delivery = this.store.guestAsked(projectId, offer.runId) ? { requestId: `switch:${randomUUID()}`, source: { kind: "switch", guest: "true" } } : undefined;
+    const started = this.send(projectId, threadId, { kind: "text", text: this.words()("continueAfterSwitch", { from, to: to?.title ?? offer.to }) }, delivery);
     record(started.runId);
     return started;
   }

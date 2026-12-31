@@ -21,6 +21,8 @@ const StartDefaults = z.object({
   options: z.record(z.string(), z.unknown()).optional(),
   /** Headless runs only: the permission mode. */
   permissionMode: z.string().min(1).optional(),
+  /** The permission mode picked before a start in a terminal, with another agent, that has none: what a guest's start is held to. */
+  heldMode: z.string().min(1).optional(),
   /** General tickets only: the delivery method. */
   playbook: z.string().min(1).optional(),
   updatedAt: z.number()
@@ -56,15 +58,16 @@ export class StartDefaultsStore {
     if (!mode) return null;
     const engine = typeof raw.engine === "string" && raw.engine.trim() ? raw.engine.trim() : undefined;
     const permissionMode = typeof raw.permissionMode === "string" && raw.permissionMode.trim() ? raw.permissionMode.trim() : undefined;
+    const heldMode = !permissionMode && typeof raw.heldMode === "string" && raw.heldMode.trim() ? raw.heldMode.trim() : undefined;
     const playbook = typeof raw.playbook === "string" && raw.playbook.trim() ? raw.playbook.trim() : undefined;
     const options = isRecord(raw.options) ? usableOptions(raw.options) : undefined;
     // Nothing but the surface is not a memory: the dialog's own defaults say as much.
     if (!engine && !permissionMode && !playbook && !options) return null;
-    return { mode, ...(engine ? { engine } : {}), ...(options ? { options } : {}), ...(permissionMode ? { permissionMode } : {}), ...(playbook ? { playbook } : {}) };
+    return { mode, ...(engine ? { engine } : {}), ...(options ? { options } : {}), ...(permissionMode ? { permissionMode } : {}), ...(heldMode ? { heldMode } : {}), ...(playbook ? { playbook } : {}) };
   }
 
   /** Remember what a start used. Best-effort: a failure to write is not a failure to start. */
-  write(memory: { mode: StartMode; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string }): void {
+  write(memory: { mode: StartMode; engine?: string; options?: Record<string, unknown>; permissionMode?: string; heldMode?: string; playbook?: string }): void {
     if (!this.file) return;
     const options = usableOptions(memory.options);
     const next = {
@@ -72,6 +75,7 @@ export class StartDefaultsStore {
       ...(memory.engine ? { engine: memory.engine } : {}),
       ...(options ? { options } : {}),
       ...(memory.permissionMode ? { permissionMode: memory.permissionMode } : {}),
+      ...(memory.heldMode ? { heldMode: memory.heldMode } : {}),
       ...(memory.playbook ? { playbook: memory.playbook } : {}),
       updatedAt: Date.now()
     };

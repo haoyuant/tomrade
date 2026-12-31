@@ -578,6 +578,22 @@ describe("a message to a background session", () => {
     }
   });
 
+  it("gives a guest's words a turn of their own, so refusing them loses nobody else's", async () => {
+    const w = await background(false);
+    await w.start();
+    await w.relay.send(w.p, w.item, "from a guest", { threadId: "asker", title: "Room", guest: true });
+    await w.tell("from the person");
+    w.ctx.on("agent/before-send", (_thread, asked) => (asked?.guest ? "no mode as strict" : undefined));
+    w.turns[0]!.end();
+    await expect.poll(() => w.heard.length).toBe(2);
+    expect(w.heard[1]).toContain("from the person");
+    expect(w.heard[1]).not.toContain("from a guest");
+    w.turns[1]!.end();
+    await expect.poll(() => w.said).toEqual([expect.stringContaining("Passed on"), expect.stringMatching(/Not passed on.*from a guest/s)]);
+    expect(w.heard).toHaveLength(2);
+    expect(w.relay.pending(w.p, w.item.id)).toEqual([]);
+  });
+
   it("goes on a resting conversation at once, but does not undo the person's stop", async () => {
     const w = await background(false);
     await w.start();

@@ -312,7 +312,7 @@ export class Queue {
       await this.call(cloud, "tomrade_update_dispatch", { p_id: row.id, p_device: this.me, p_state: "refused", p_reason: admission.detail ? `${admission.reason}: ${admission.detail}` : admission.reason });
       return;
     }
-    const opts = { mode: "run" as const, engine: engine.id, ...(admission.permissionMode ? { permissionMode: admission.permissionMode } : {}), ...(role ? { role: role.id } : {}), source: { dispatch: row.id, device: row.fromDevice, ...(row.fromEmail ? { from: row.fromEmail } : {}) } };
+    const opts = { mode: "run" as const, remember: false as const, engine: engine.id, ...(admission.permissionMode ? { permissionMode: admission.permissionMode } : {}), ...(role ? { role: role.id } : {}), source: { dispatch: row.id, device: row.fromDevice, ...(row.fromEmail ? { from: row.fromEmail } : {}) } };
     let started: Started;
     // Getting the work going can take a while (a repository to clone): the claim is kept alive meanwhile.
     const keep = setInterval(() => void this.call(cloud, "tomrade_update_dispatch", { p_id: row.id, p_device: this.me, p_state: "accepted" }).catch(() => {}), KEEP_MS);

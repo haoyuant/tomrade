@@ -64,7 +64,7 @@ it("a ticket from that person waits for the owner's yes, and then starts within 
   await mine.queue.approve(sent.id);
   expect(mine.queue.asks()).toEqual([]);
   // The machine allows edits, the owner lets this person's tickets ask before each change: the lower holds.
-  expect(mine.code.starts).toEqual([{ projectId, itemId: ticket.id, opts: { mode: "run", engine: "claude-code", permissionMode: "default", source: { dispatch: sent.id, device: "guest-mac", from: email } } }]);
+  expect(mine.code.starts).toEqual([{ projectId, itemId: ticket.id, opts: { mode: "run", remember: false, engine: "claude-code", permissionMode: "default", source: { dispatch: sent.id, device: "guest-mac", from: email } } }]);
   expect(mine.s.recent()).toMatchObject([{ from: email, key: ticket.key, accepted: true, permissionMode: "default" }]);
   await theirs.queue.tick();
   expect(theirs.queue.list()).toMatchObject([{ id: sent.id, state: "running", claimedBy: "owner-win" }]);

@@ -1596,6 +1596,13 @@ describe("a run an agent asks for", () => {
       expect(t.s.current(t.project.id)).toBeNull();
       expect(t.s.proposal(t.project.id)).toBeNull();
       expect(questions[0]).toContain(a.key);
+      // A guest of a group chat is not who may say yes: it waits for the person.
+      const guest = vi.spyOn(t.ctx.agent.store, "guestAsked").mockReturnValue(true);
+      const run = { id: "run", projectId: t.project.id, threadId: "thread" } as never;
+      expect(await t.ctx.tools.execute("start_night_shift", { keys: [a.key], permissionMode: "bypassPermissions" }, { ...inRun("Start it"), run })).toMatchObject({ started: false, awaiting: "the person" });
+      expect(questions).toHaveLength(2);
+      expect(t.s.proposal(t.project.id)).not.toBeNull();
+      guest.mockRestore();
       expect(await t.ctx.tools.execute("start_night_shift", { keys: [a.key] }, inRun("Start it"))).toMatchObject({ started: true });
     } finally {
       await t.ctx.fiber.dispose();
@@ -2477,6 +2484,19 @@ describe("what an agent finds along the way", () => {
     const t = await scene();
     try {
       expect(t.code.starts[0]!.opts.message).toContain(`from: "${t.a.key}"`);
+    } finally {
+      await t.f.ctx.fiber.dispose();
+    }
+  });
+
+  it("only files it for a guest of a group chat, whatever the model says", async () => {
+    const t = await scene();
+    try {
+      t.llm.triageReply = { decision: "now", why: "It stops the export working" };
+      vi.spyOn(t.f.ctx.agent.store, "guestAsked").mockReturnValue(true);
+      const run = { id: "run", projectId: t.f.project.id, threadId: "thread" } as never;
+      const told = await t.f.ctx.tools.execute("report_finding", { from: t.a.key, ...finding }, { by: "ai:test", projectId: t.f.project.id, run });
+      expect(told).toMatchObject({ outcome: "later" });
     } finally {
       await t.f.ctx.fiber.dispose();
     }
@@ -3811,6 +3831,22 @@ describe("a ticket that stopped goes back in the queue", () => {
       const applied = applyEdit(stored, { add: [], remove: [], nodes: {}, retry: [a.id] }, 5);
       expect(applied.shift.tickets.find((x) => x.itemId === a.id)).toMatchObject({ state: "running" });
       expect(applied.steps).toMatchObject([{ kind: "edit-refused", why: { kind: "edit-late" } }]);
+    } finally {
+      await t.ctx.fiber.dispose();
+    }
+  });
+
+  it("changes nothing for a guest of a group chat until the person says so", async () => {
+    const t = await boot();
+    try {
+      await going(t);
+      const other = t.make("Asked for in a group");
+      vi.spyOn(t.ctx.agent.store, "guestAsked").mockReturnValue(true);
+      const run = { id: "run", projectId: t.project.id, threadId: "thread" } as never;
+      const inv = { by: "ai:test" as const, projectId: t.project.id, run, ask: async () => "Change it" };
+      expect(await t.ctx.tools.execute("edit_night_shift", { add: [other.key] }, inv)).toMatchObject({ changed: false, awaiting: "the person" });
+      expect(ticketOf(t, other.id)).toBeUndefined();
+      expect(t.s.proposal(t.project.id)).not.toBeNull();
     } finally {
       await t.ctx.fiber.dispose();
     }
