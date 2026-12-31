@@ -4009,7 +4009,7 @@ describe("the last hook event this machine heard from each agent", () => {
 
     const registrations = ctx.db.registrations("project");
     const digest = () => digestState(exportState(db, project.id, { registrations, exports: ["code_link"] }));
-    // Setting the checkout started a scan that writes the exported repository state; joining it keeps that out of the comparison.
+    // Setting the checkout started a scan that writes the exported repository state; waiting it out keeps that out of the comparison.
     await scanAfresh(codeLink, project.id);
     const exported = digest();
     const writes = vi.spyOn(codeLink.store, "noteHookHeard");
