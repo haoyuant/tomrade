@@ -803,7 +803,12 @@ export class Agent extends Service implements AgentReader {
     const changed = ids(this.tasks.get(threadId) ?? []) !== ids(tasks);
     if (tasks.length) this.tasks.set(threadId, tasks);
     else if (!this.tasks.delete(threadId)) return;
-    this.broadcast(threadId, { type: "tasks", tasks, changed });
+    // An engine tells of these also while its process closes: a listener that fails must not reach it.
+    try {
+      this.broadcast(threadId, { type: "tasks", tasks, changed });
+    } catch (error) {
+      this.ctx.logger.warn(`could not tell of a conversation's subagents: ${errorMessage(error)}`);
+    }
   }
 
   /** The thread the assistant panel last showed; it outlives the panel, so leaving a project keeps it. */

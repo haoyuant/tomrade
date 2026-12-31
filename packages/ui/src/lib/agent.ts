@@ -285,11 +285,12 @@ export function useAgentEvents(
   const qc = useQueryClient();
   useEffect(() => {
     return subscribe("agent.event", (eventThreadId: string, event: AgentEvent) => {
-      // the thread list says which conversations wait for a subagent
-      if (event.type === "tasks" && event.changed) void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId), exact: true });
+      // The thread lists say which conversations run or wait for a subagent; the event does not name its project, which may
+      // be one the person just left, whose list would still say so on their return.
+      if (event.type === "run" || event.type === "done" || (event.type === "tasks" && event.changed)) void qc.invalidateQueries({ queryKey: keys.agent.threadsAll });
       if (eventThreadId !== threadId) {
-        // another conversation's list entry changes when a run starts or ends, or a message lands — not per streamed word
-        if (event.type === "run" || event.type === "done" || event.type === "message") void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId) });
+        // another conversation's list entry also changes when a message lands — not per streamed word
+        if (event.type === "message") void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId) });
         // a ticket's spend is read with its items
         if (event.type === "done" && event.run.costUsd) void qc.invalidateQueries({ queryKey: keys.items(projectId) });
         return;
@@ -325,14 +326,11 @@ export function useAgentEvents(
           break;
         case "run":
           patch((d) => ({ ...d, runs: [...d.runs.filter((r) => r.id !== event.run.id), event.run] }));
-          // the thread list says which conversations are running
-          void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId), exact: true });
           break;
         case "done":
           onDelta(event.run.id, null);
           onProgress(null);
           void qc.invalidateQueries({ queryKey: key });
-          void qc.invalidateQueries({ queryKey: keys.agent.threads(projectId) });
           if (event.run.changes > 0) invalidateWorkspace(qc, projectId);
           else if (event.run.costUsd) void qc.invalidateQueries({ queryKey: keys.items(projectId) });
           break;

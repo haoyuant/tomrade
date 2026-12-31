@@ -1,7 +1,7 @@
 import type { ThreadSummary } from "@tomradex/agent";
 import type { SessionAsk, SessionOutcome, SessionView } from "@tomradex/code-link";
 import type { AttentionEntry } from "~/lib/attention";
-import { isApprovalAsk } from "./terminalSession";
+import { doingText, isApprovalAsk, type AskWords } from "./terminalSession";
 
 export type BarStatus = "wait" | "run" | "idle" | "done";
 
@@ -74,15 +74,19 @@ export interface BarRow {
   depth: 0 | 1;
 }
 
+export type TaskWords = (key: TaskKey, vars: { n: number }) => string;
 type TaskKey = "sessionBar.agentsAwaited" | "sessionBar.agentsAwaitedOne" | "sessionBar.agentsWork" | "sessionBar.agentsWorkOne" | "sessionBar.tasksLeft" | "sessionBar.tasksLeftOne";
 
 /** The subagents a conversation waits for, or has beside its own turn; else, with no turn on, the background tasks left. Null when neither says more than its activity. */
-export function tasksText(row: { tasks?: ThreadSummary["tasks"] | null; turnOn: boolean }, w: (key: TaskKey, vars: { n: number }) => string): string | null {
+export function tasksText(row: { tasks?: ThreadSummary["tasks"] | null; turnOn: boolean }, w: TaskWords): string | null {
   const { agents = 0, others = 0 } = row.tasks ?? {};
   const one = (n: number, key: "sessionBar.agentsAwaited" | "sessionBar.agentsWork" | "sessionBar.tasksLeft") => w(n === 1 ? `${key}One` : key, { n });
   if (agents) return one(agents, row.turnOn ? "sessionBar.agentsWork" : "sessionBar.agentsAwaited");
   return others && !row.turnOn ? one(others, "sessionBar.tasksLeft") : null;
 }
+
+/** What a row that neither waits nor ended does now: the subagents it waits for, else its activity. */
+export const rowDoing = (r: BarRow, w: TaskWords & AskWords): string | null => tasksText({ tasks: r.tasks, turnOn: r.status === "run" && !r.resting }, w) ?? doingText(r, w);
 
 /** A conversation the app's closing interrupted, when the desktop's attention list (where its words come from) does not list it: a browser tab. */
 const INTERRUPTED_WAIT: Pick<AttentionEntry, "kind" | "text"> & { since?: undefined } = { kind: "stuck", text: null };

@@ -211,7 +211,10 @@ it("keeps what the agent has going after its run ended, for the conversation and
     tasks([{ ...review, doing: "Reading a.ts" }, upload]);
     expect(ctx.agent.thread(project.id, thread.id).tasks).toEqual([{ ...review, doing: "Reading a.ts" }, upload]);
     expect(ctx.agent.taskCounts(thread.id)).toEqual({ agents: 1, others: 1 });
-    tasks([]);
+    // a listener that fails does not reach the engine
+    const off = ctx.on("agent/event", (_id, event) => { if (event.type === "tasks") throw new Error("listener"); });
+    expect(() => tasks([])).not.toThrow();
+    off();
     tasks([]);
     expect(ctx.agent.thread(project.id, thread.id).tasks).toEqual([]);
     expect(ctx.agent.taskCounts(thread.id)).toBeUndefined();
