@@ -74,6 +74,8 @@ export interface LessonsView {
   /** How many are kept that do not read, and which, to name them by. */
   broken: number;
   brokenSeen: string;
+  /** How many a newer Tomrade may know, and this one does not. */
+  unknown: number;
 }
 
 /** What one conversation had written, on the word it passed on. */
@@ -134,7 +136,7 @@ export class Screens {
       unread: unread.includes(RULES_FILE),
       broken: broken.length,
       brokenSeen: seenOf(broken),
-      unknown: this.keeper.unknown(projectId),
+      unknown: this.keeper.unknown(projectId, "rules"),
       secrets: entries.filter((entry) => entry.kind === "rule" && hasSecret(entry.body)).map((entry) => entry.title)
     };
   }
@@ -187,7 +189,7 @@ export class Screens {
       };
     });
     const broken = this.keeper.broken(projectId, "lessons");
-    return { on: this.host.lessonsOn(), lessons: lessons.sort((a, b) => b.at - a.at), used: lessons.filter((lesson) => lesson.standing !== "withdrawn").length, max: LESSONS_TOLD_MAX, broken: broken.length, brokenSeen: seenOf(broken) };
+    return { on: this.host.lessonsOn(), lessons: lessons.sort((a, b) => b.at - a.at), used: lessons.filter((lesson) => lesson.standing !== "withdrawn").length, max: LESSONS_TOLD_MAX, broken: broken.length, brokenSeen: seenOf(broken), unknown: this.keeper.unknown(projectId, "lessons") };
   }
 
   private recorded(projectId: string): RecordedView[] {

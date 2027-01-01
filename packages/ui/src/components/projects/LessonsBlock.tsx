@@ -39,6 +39,7 @@ export function LessonsBlock({ projectId }: { projectId: string }) {
       {!view.on && <p className="meta-txt dense" role="status">{t("lessons.off")}</p>}
       <MemoryWaiting projectId={projectId} of="lessons" />
       <MemoryBroken projectId={projectId} of="lessons" n={view.broken} seen={view.brokenSeen} />
+      {view.unknown > 0 && <p className="meta-txt dense" role="status">{t("lessons.unknown", { n: view.unknown })}</p>}
       {view.used > view.max && <p className="meta-txt dense" role="status">{t("lessons.full", { n: view.used, max: view.max })}</p>}
       {view.lessons.length === 0 && <p className="meta-txt">{t("lessons.empty")}</p>}
       {rows.length > 0 && <ul className="role-list">

@@ -13,7 +13,7 @@ export function MemoryBroken({ projectId, of, n, seen }: { projectId: string; of
   const drop = useDropBroken(projectId, of);
   if (!n) return null;
   const remove = async () => {
-    if (await confirm({ body: t("memory.dropBrokenConfirm"), yes: t("common.remove") })) drop.mutate(seen, { onError: (err) => toast(errorSpec(err)) });
+    if (await confirm({ body: t(of === "rules" ? "memory.dropBrokenConfirm" : "lessons.dropBrokenConfirm"), yes: t("common.remove") })) drop.mutate(seen, { onError: (err) => toast(errorSpec(err)) });
   };
   return (
     <div className="row memory-actions" role="alert">

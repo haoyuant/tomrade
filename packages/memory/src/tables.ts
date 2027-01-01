@@ -96,16 +96,14 @@ function readEntries({ db, table, owner }: Rows): Loaded {
   const unreadable: Problem[] = [];
   for (const row of db.prepare(`SELECT * FROM ${table} WHERE project_id = ?`).all(owner) as Row[]) {
     const rev = hashOf(JSON.stringify(row));
-    let entry: Entry;
     try {
-      entry = toEntry(row);
+      const entry = toEntry(row);
+      const flaw = flawOf(entry);
+      if (flaw) unreadable.push({ at: row.id, kind: row.kind, why: flaw, rev });
+      else entries.push(fixed(stored(entry)));
     } catch {
       unreadable.push({ at: row.id, kind: row.kind, why: "its fields do not read", rev });
-      continue;
     }
-    const flaw = flawOf(entry);
-    if (flaw) unreadable.push({ at: row.id, kind: row.kind, why: flaw, rev });
-    else entries.push(fixed(stored(entry)));
   }
   return { entries: inOrder(entries), unreadable };
 }

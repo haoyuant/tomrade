@@ -69,9 +69,13 @@ A **lesson** is what cost one agent a detour, or a fact the person corrected,
 left for the next. It is reference and never an instruction, so it is told at
 once, marked **unconfirmed** until the person confirms it; one from a
 conversation with an outsider's words in it, or that nobody can name, waits
-like a rule. Lessons stay on the computer they were left on.
+like a rule. So does one from a conversation that may have read them: on a
+ticket rewritten or reported on by one that had, or in the conversation it goes
+on from, where Tomrade does not know that one. Lessons stay on the computer they
+were left on, and go when the project's folder is deleted with it.
 The outsider's words Tomrade knows of are those in its own tickets and chats:
-what an agent reads on the web or with `gh` is not seen.
+what an agent reads on the web or with `gh` is not seen, and a title in a list
+does not count.
 _Avoid_: knowledge base (it is not a store of documents to search).
 
 **Dependency**:

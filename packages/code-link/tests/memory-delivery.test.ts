@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Context } from "cordis";
 import { Agent, RULES_INSTRUCTIONS_MAX, type Engine, type TurnInput } from "@tomradex/agent";
-import { CodeLink, HANDOFF_PROMPT } from "@tomradex/code-link";
+import { CodeLink, HANDOFF_PROMPT, sessionContext } from "@tomradex/code-link";
 import { Contributions } from "@tomradex/contributions";
 import GitHubAccount from "@tomradex/github";
 import { Herdr } from "@tomradex/herdr";
@@ -349,6 +349,25 @@ it("tells a session of the person's own the decisions and the lessons in its ope
   expect(heard).toContain("(unconfirmed) “Start redis first”");
   const read = await client.callTool({ name: "get_project_rules", arguments: {} });
   expect(JSON.parse((read.content as { text: string }[])[0]!.text)).toEqual({ rules });
+}, LIMIT);
+
+it("tells a session that Tomrade opened on the person's own words what its agent does not take as it opens", async () => {
+  const t = await machine();
+  const run = { id: "r", projectId: t.projectId, threadId: "t1" };
+  await t.remember({});
+  await t.ctx.memory.remember({ kind: "lesson", projectId: t.projectId, input: { title: "Start redis first", body: "The tests hang.", from: "found" } }, { by: "ai:x", via: "remember", run });
+  const store = t.codeLink.store;
+  const read = store.session.bind(store);
+  for (const [agent, opens] of [["claude-code", true], ["pi", false]] as const) {
+    const started = await t.codeLink.startLoose(t.projectId, { engine: "fake-code", prompt: "Tidy up" });
+    if (!started.ok) throw new Error(started.message);
+    const { sessionId } = started;
+    // The engine is a stand-in: its session is read as one of this agent's.
+    store.session = (projectId, id) => { const s = read(projectId, id); return s && id === sessionId ? { ...s, agent } : s; };
+    const opened = JSON.stringify(await t.codeLink["sessions"].hook(t.projectId, sessionId, { hook_event_name: "SessionStart", session_id: `own-${agent}`, cwd: t.checkout }, true));
+    const claimed = JSON.stringify(await sessionContext.run({ projectId: t.projectId, sessionId }, () => t.tool("claim_ticket", { key: t.ticket("Add a cart").key })));
+    expect([agent, t.promptOf(sessionId), opened, claimed].map((text) => text.includes("Start redis first"))).toEqual([false, false, opens, !opens]);
+  }
 }, LIMIT);
 
 it("records decisions as numbered notes, and lists them with where each stands", async () => {

@@ -17,7 +17,8 @@ declare module "cordis" {
   }
   interface Events {
     "projects/created"(project: Project): void;
-    "projects/removed"(projectId: string): void;
+    /** `forGood`: its folder goes too, so nothing on this machine can bring it back. */
+    "projects/removed"(projectId: string, how: { forGood: boolean }): void;
     /** A project's rows changed underneath the app (import, rebuild); caches for it are stale. */
     "projects/changed"(projectId: string): void;
   }
@@ -253,9 +254,10 @@ export class Projects extends Service implements ProjectsReader {
   /** Forget the project on this machine and delete its cache. Its folder, where the truth is, stays unless asked, and while another project is in it. */
   remove(id: string, opts: { deleteFolder?: boolean } = {}): void {
     const dir = this.hub.catalog.project(id)?.dir;
-    this.home.emit("projects/removed", id);
+    const forGood = !!opts.deleteFolder && !!dir && !this.hub.othersIn(dir, id).length;
+    this.home.emit("projects/removed", id, { forGood });
     this.db.remove(id);
-    if (opts.deleteFolder && dir && fs.existsSync(dir) && !this.hub.othersIn(dir, id).length) fs.rmSync(dir, { recursive: true, force: true });
+    if (forGood && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
     this.hub.catalog.removeProject(id);
     this.notify();
   }

@@ -462,9 +462,9 @@ export class Keeper {
     return this.now(projectId).unreadable.filter(({ kind }) => (of === "lessons" ? kind === "lesson" : kind === "rule" || kind === "decision"));
   }
 
-  /** How many of the project's rows are of no kind this version knows. Another may: nobody is offered to remove them. */
-  unknown(projectId: string): number {
-    return this.now(projectId).unreadable.filter(({ kind }) => kind === "other").length;
+  /** How many rows do not belong where they are, or are of no kind this version knows. Another may: nobody is offered to remove them. */
+  unknown(projectId: string, of: BrokenOf): number {
+    return this.now(projectId).unreadable.filter(({ kind, here }) => kind === "other" && !!here === (of === "lessons")).length;
   }
 
   /** All that a run or a conversation recorded, newest first; what was changed since stays, and is named. */

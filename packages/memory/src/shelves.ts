@@ -18,7 +18,7 @@ export class Shelves {
   peek(projectId: string): Loaded {
     const here = only(this.on.here.peek(scopeOf(projectId)), "here");
     const project = only(this.on.project.peek(scopeOf(projectId)), "project", new Set(here.entries.map((entry) => entry.id)));
-    return { entries: inOrder([...project.entries, ...here.entries]), unreadable: [...project.unreadable, ...here.unreadable] };
+    return { entries: inOrder([...project.entries, ...here.entries]), unreadable: [...project.unreadable, ...here.unreadable.map((problem) => ({ ...problem, here: true }))] };
   }
 
   /** All of it or none: so whatever a commit changes is kept in one place. */
@@ -38,17 +38,18 @@ export class Shelves {
 
 /**
  * What belongs on a shelf. The project's rows are anybody's to write who has it: a lesson among them is none, whoever
- * put it there, nor is a row with the id of an entry kept here.
+ * put it there, nor is a row with the id of an entry kept here. What is of no kind this version knows is another's to
+ * read, here as well: `other`, which nobody is offered to remove.
  */
 function only({ entries, unreadable }: Loaded, shelf: Shelf, taken: ReadonlySet<string> = new Set()): Loaded {
   const belongs = (kind: string | undefined) => (shelf === "here" ? kind === "lesson" : kind === "rule" || kind === "decision");
   const isOurs = (entry: Stored) => belongs(entry.kind) && !taken.has(entry.id);
-  const stray = shelf === "here" ? "lesson" : "other";
+  const stray = (kind: string | undefined) => (shelf === "here" && (kind === "rule" || kind === "decision") ? "lesson" : "other");
   return {
     entries: entries.filter(isOurs),
     unreadable: [
-      ...unreadable.map((problem) => (belongs(problem.kind) ? problem : { ...problem, kind: stray })),
-      ...entries.filter((entry) => !isOurs(entry)).map((entry) => ({ at: entry.id, kind: stray, rev: entry.rev, why: `a ${entry.kind} that does not belong here` }))
+      ...unreadable.map((problem) => (belongs(problem.kind) ? problem : { ...problem, kind: stray(problem.kind) })),
+      ...entries.filter((entry) => !isOurs(entry)).map((entry) => ({ at: entry.id, kind: stray(entry.kind), rev: entry.rev, why: `a ${entry.kind} that does not belong here` }))
     ]
   };
 }

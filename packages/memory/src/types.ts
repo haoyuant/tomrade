@@ -46,6 +46,8 @@ export interface Problem {
   /** What it says it is, for what that is worth; `other` where that is nothing that is kept there. */
   kind?: string;
   why: string;
+  /** Kept on this computer, and not with the project. */
+  here?: boolean;
   /** As an entry's: one that has it can be removed, though not read. */
   rev?: string;
 }

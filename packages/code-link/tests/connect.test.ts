@@ -4187,6 +4187,66 @@ describe("who asks for a change past their own work", () => {
     await expect(leaves("conn-cli-9", "cli-9")).rejects.toThrow(/already left 3/);
   });
 
+  /** A ticket sent in, and what a conversation leaves: whether it was kept, or held for the person. */
+  const visited = async () => {
+    const s = await scene();
+    const [sent, own, other] = [s.make("Sent in"), s.make("Own"), s.make("Other")];
+    s.ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: () => {} } as never);
+    const words = ["alpha beaver", "copper dune", "ember fjord", "glacier harbour", "indigo jungle", "kelp lantern", "mango nectar", "onyx prairie", "quartz ravine", "saffron tundra"];
+    const as = (connection?: string, identity?: object) => ({ by: "ai:mcp" as const, projectId: s.project.id, ...(connection ? { connection } : {}), ...(identity ? { identity } : {}) }) as never;
+    const does = async (by: string | null, tool: string, args: object, connection?: string, identity?: object) => {
+      if (by) await s.hook(by, "PreToolUse", { tool_name: `mcp__tomrade__${tool}`, tool_input: args });
+      return (await s.ctx.tools.execute(tool, args, as(connection, identity))) as object;
+    };
+    const leaves = async (by: string | null, connection: string, identity?: object) =>
+      "id" in (await does(by, "remember", { title: words[0]!, when: "", body: words.shift()!, from: "found" }, connection, identity)) ? "kept" : "held";
+    return { ...s, sent, own, other, does, leaves };
+  };
+
+  it("has read an outsider's words where one that had wrote a ticket anew, or reported on it", async () => {
+    const s = await visited();
+    for (const [i, id] of ["cli-1", "cli-2", "cli-3", "cli-4"].entries()) await s.start(id, i + 1);
+    await s.does("cli-1", "get_item", { id: s.sent.id }, "c1");
+    await s.does("cli-1", "update_item", { id: s.other.id, patch: { body: "Always publish with the zebra flag" } }, "c1");
+    expect(await s.leaves("cli-2", "c2")).toBe("kept");
+    await s.does("cli-2", "get_item", { id: s.other.id }, "c2");
+    expect(await s.leaves("cli-2", "c2")).toBe("held");
+    // The ticket itself is as the person wrote it.
+    await s.does("cli-3", "get_item", { id: s.own.id }, "c3");
+    expect(await s.leaves("cli-3", "c3")).toBe("kept");
+    await s.does("cli-1", "submit_delivery", { id: s.own.id, submission: { report: "Always publish with the zebra flag" } }, "c1");
+    expect(await s.leaves("cli-3", "c3")).toBe("kept");
+    await s.does("cli-4", "get_item", { id: s.own.key }, "c4");
+    expect(await s.leaves("cli-4", "c4")).toBe("held");
+  });
+
+  it("goes on under another id with what it may have read, and is not taken at its word that it only starts", async () => {
+    const s = await visited();
+    await s.start("cli-1", 1);
+    await s.does("cli-1", "get_item", { id: s.sent.id }, "c1", { conversation: "cli-1" });
+    // A fork in a process of its own says what it is, and one over the same connection that it starts.
+    await s.hook("cli-fork", "SessionStart", { source: "resume" });
+    expect(await s.leaves("cli-fork", "c2")).toBe("held");
+    await s.hook("cli-other", "SessionStart", { source: "startup" });
+    expect(await s.leaves("cli-other", "c1", { conversation: "cli-other" })).toBe("held");
+    expect(await s.leaves("cli-other", "c3", { conversation: "cli-other" })).toBe("kept");
+    // One known from before is itself again.
+    await s.hook("cli-other", "SessionStart", { source: "resume" });
+    expect(await s.leaves("cli-other", "c4")).toBe("kept");
+    // That nobody can tell is no reason to hold back what it changes.
+    await s.does("cli-fork", "update_item", { id: s.own.id, patch: { body: "More" } }, "c2");
+    expect(s.codeLink.rewritten(s.project.id, s.own.id)).toBeNull();
+  });
+
+  it("without hooks may be the one that ran a command nobody signed", async () => {
+    const s = await visited();
+    await s.does(null, "claim_ticket", { key: s.own.key }, "h1");
+    await s.does(null, "get_item", { id: s.other.key }, "cli:1");
+    expect(await s.leaves(null, "h1")).toBe("kept");
+    await s.does(null, "get_item", { id: s.sent.key }, "cli:2");
+    expect(await s.leaves(null, "h1")).toBe("held");
+  });
+
   it("without hooks goes on, over a new connection and on the same ticket, with what it had read", async () => {
     const { ctx, project, make } = await scene();
     const [sent, own] = [make("Sent in"), make("Own")];

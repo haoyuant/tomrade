@@ -755,8 +755,8 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         // An agent the person runs themselves took the ticket: not a session Tomrade started, nor a repeated claim.
         if (!tokened && !started && !again) contract(ctx, "analytics")?.activate("code.link", "claim_external");
         const outside = contract(ctx, "inbox")?.fromOutside(item) ?? false;
-        // One that Tomrade started has them in its prompt already.
-        const memory = inv.run || tokened ? [] : host.remembered(projectId, session, item.title);
+        // A run, and a terminal Tomrade opened for a conversation of its own, have them in their prompt already.
+        const memory = inv.run || tokened?.threadId ? [] : host.remembered(projectId, session, item.title);
         return {
           key: item.key,
           title: item.title,

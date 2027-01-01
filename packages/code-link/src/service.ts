@@ -459,6 +459,9 @@ export interface Origin {
   identity?: CallIdentity;
 }
 
+/** How an outsider's words came to who read a ticket: as they wrote them, or through somebody who had read them. */
+type WordsIn = "outside" | "maybe";
+
 /** A session a restart lost still counts as live in the store, and is nobody at work; one speaking from aside is not at its own. */
 const atWork = (s: Speaker): boolean => !s.aside && s.endedAt === null && s.state !== "ended" && s.state !== "lost";
 
@@ -550,8 +553,8 @@ export class CodeLink extends Service implements CodeLinkReader {
   private readonly subjects = new Set<(projectId: string, threadId: string) => string | null>();
   /** Edits under way by conversations that had read an outsider's ticket, with the ticket as it was. */
   private readonly rewriting = new WeakMap<ToolCall, Item>();
-  /** The clients' connections an outsider's ticket was read over, for those whose hooks do not say which conversation did. */
-  private readonly outsideOver = new Map<string, "named" | "unnamed">();
+  /** The clients' connections an outsider's words were read over, for those whose hooks do not say which conversation did. */
+  private readonly readsOver: Record<WordsIn, Map<string, "named" | "unnamed">> = { outside: new Map(), maybe: new Map() };
   private remembered!: Remembered;
   /** Machine-local: each thread's worktree, for the section and the terminal. */
   private readonly worktrees = new Map<string, string>();
@@ -591,7 +594,8 @@ export class CodeLink extends Service implements CodeLinkReader {
       onFirstPrompt: (session, prompt) => void this.guess(session, prompt),
       onRead: (session, id, projectId) => this.heardRead(session, id, projectId),
       onReadAside: (externalId, id, projectId) => {
-        if (this.isOutsiders(id, projectId)) this.readAside(externalId);
+        const read = this.wordsOf(id, projectId);
+        if (read) this.readAside(read, externalId);
       },
       opening: (session) => this.remembered.opening(session, CLI_HOOK_COVERAGE["session-start"].answers.includes(session.agent)),
       promptNotes: (session) => [...this.promptNotes].flatMap((note) => note(session) ?? []),
@@ -749,7 +753,10 @@ export class CodeLink extends Service implements CodeLinkReader {
       ctx.on("tools/result", (call, outcome) => {
         try {
           this.settleRewrite(call, outcome.ok);
-          if (outcome.ok) this.noteRead(call, outcome.result);
+          if (outcome.ok) {
+            this.noteReport(call, outcome.result);
+            this.noteRead(call, outcome.result);
+          }
         } catch (err) {
           // The tool has done its work: an error here must not say it failed.
           this.ctx.logger.warn(`${call.name}: whose text was read could not be recorded: ${errorMessage(err)}`);
@@ -810,7 +817,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       ctx.mcp.onEvent((payload) => this.connections.externalEvent(payload));
       ctx.on("mcp/closed", (connection) => {
         // One without hooks is known by its connection alone; what it read stays with what it claimed.
-        if (this.outsideOver.delete(connection)) this.readOver(connection);
+        for (const read of ["outside", "maybe"] as const) if (this.readsOver[read].delete(connection)) this.readOver(read, connection);
         this.connections.disconnected(connection);
       });
       ctx.mcp.prompt({
@@ -1980,24 +1987,50 @@ export class CodeLink extends Service implements CodeLinkReader {
     this.notify(projectId);
   }
 
+  /** What who reads a ticket has read of an outsider's: the ticket itself, or what one that had read such wrote or reported on it. */
+  private wordsIn(item: Item): WordsIn | null {
+    const inbox = contract(this.home, "inbox");
+    if (!inbox) return null;
+    if (inbox.fromOutside(item)) return "outside";
+    const { projectId, id } = item;
+    return this.rewritten(projectId, id) || (item.evidence.submissions.length > 0 && (this.store.hasReportOutside(projectId, id) || this.heardOutsider(projectId, id))) ? "maybe" : null;
+  }
+
+  private noteReport(call: ToolCall, result: unknown): void {
+    if (call.name !== "submit_delivery" || call.by === "human" || !contract(this.home, "inbox")) return;
+    const { id, projectId } = result as Item;
+    if (this.readOutside(projectId, call, [])) this.store.reportedOutside(projectId, id);
+  }
+
   /** A tool that answers with a ticket hands its text over, whatever else it does; claim_ticket's answer has it in its brief. */
   private noteRead(call: ToolCall, result: unknown): void {
     const given = result as { id?: unknown; projectId?: unknown; body?: unknown } | null;
     const claimed = call.name === "claim_ticket" ? (call.args as { key?: unknown }).key : undefined;
     const item = typeof claimed === "string" && call.projectId ? this.ctx.items.getByKey(call.projectId, claimed.trim().toUpperCase())
       : given && typeof given === "object" && typeof given.id === "string" && typeof given.projectId === "string" && "body" in given ? this.ctx.items.get(given.projectId, given.id) : null;
-    if (!item || !contract(this.home, "inbox")?.fromOutside(item)) return;
-    if (call.run) return this.store.readOutside(call.run.projectId, [call.run.threadId]);
+    const read = item && this.wordsIn(item);
+    if (!read) return;
+    if (call.run) return this.noteReaders(read, call.run.projectId, [call.run.threadId]);
     const token = sessionContext.getStore() ?? endedContext.getStore();
-    if (token) return this.store.readOutside(token.projectId, this.readersOf(this.store.session(token.projectId, token.sessionId)));
+    if (token) return this.noteReaders(read, token.projectId, this.readersOf(this.store.session(token.projectId, token.sessionId)));
     // A command says whose it is even where the hooks could not tell which ticket it would read.
     const named = this.namedBy(call);
-    if (named) this.readAside(named);
+    if (named) this.readAside(read, named);
+    // An agent without hooks may have run it, and nothing tells which.
+    else if (!call.connection || call.connection.startsWith("cli:")) {
+      for (const s of this.store.sessions(item.projectId, { live: true })) if (!s.externalId && !s.threadId && atWork(s)) this.noteReaders("maybe", item.projectId, [s.id]);
+    }
     if (!call.connection) return;
     // A shell's word may be inherited. One a call names itself is marked, and the next on its connection may be another.
-    const sure = !!this.sessions.conversationOf(call.identity) && this.outsideOver.get(call.connection) !== "unnamed";
-    this.outsideOver.set(call.connection, sure ? "named" : "unnamed");
-    this.readOver(call.connection);
+    const over = this.readsOver[read];
+    const sure = !!this.sessions.conversationOf(call.identity) && over.get(call.connection) !== "unnamed";
+    over.set(call.connection, sure ? "named" : "unnamed");
+    this.readOver(read, call.connection);
+  }
+
+  private noteReaders(read: WordsIn, projectId: string, readers: readonly string[]): void {
+    if (read === "outside") this.store.readOutside(projectId, readers);
+    else this.store.mayHaveReadOutside(projectId, readers);
   }
 
   /** The conversation a call says it is of, by its agent's own id. */
@@ -2006,27 +2039,29 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /** Which project a conversation goes on in is not known yet. */
-  private readAside(externalId: string): void {
-    for (const projectId of this.ctx.db.openIds()) this.store.readOutside(projectId, [externalId]);
+  private readAside(read: WordsIn, externalId: string): void {
+    for (const projectId of this.ctx.db.openIds()) this.noteReaders(read, projectId, [externalId]);
   }
 
   /** What went over a connection was read by those it alone tells of; hooks tell of the others themselves. */
-  private readOver(connection: string): void {
-    for (const s of this.connections.everClaimed(connection)) if (!s.externalId) this.store.readOutside(s.projectId, [s.id]);
+  private readOver(read: WordsIn, connection: string): void {
+    for (const s of this.connections.everClaimed(connection)) if (!s.externalId) this.noteReaders(read, s.projectId, [s.id]);
   }
 
   /** The same from a terminal's hooks, which name the conversation where its connection does not, or changes under it. */
   private heardRead(session: Speaker, id: string, projectId = session.projectId): void {
-    if (this.isOutsiders(id, projectId)) this.store.readOutside(session.projectId, this.readersOf(session));
+    const read = this.wordsOf(id, projectId);
+    if (read) this.noteReaders(read, session.projectId, this.readersOf(session));
   }
 
-  /** Whether a ticket an agent named, by id or key, is an outsider's. The call may go to another project than the one that holds its row, and names none. */
-  private isOutsiders(id: string, projectId?: string): boolean {
+  /** What is an outsider's in a ticket an agent named, by id or key. The call may go to another project than the one that holds its row, and names none. */
+  private wordsOf(id: string, projectId?: string): WordsIn | null {
     const key = id.trim().toUpperCase();
-    return this.ctx.db.openIds().some((p) => {
+    const found = this.ctx.db.openIds().map((p) => {
       const item = this.ctx.items.get(p, id) ?? (p === projectId || key.startsWith(`${this.prefixOf(p)}-`) ? this.ctx.items.getByKey(p, key) : null);
-      return !!item && !!contract(this.home, "inbox")?.fromOutside(item);
+      return item && this.wordsIn(item);
     });
+    return found.includes("outside") ? "outside" : found.includes("maybe") ? "maybe" : null;
   }
 
   /** What a conversation is known by, now and once its agent goes on with it in a new row or in the assistant's panel. */
@@ -2073,7 +2108,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const speaking = [...announced, ...(token ? [this.store.session(token.projectId, token.sessionId)] : [])].filter((s) => s !== null);
     if (speaking.some((s) => this.hasHeard(s))) return true;
     // Its hooks tell what the conversation read; what went over the connection may be from before its context was cleared.
-    if (announced.every((s) => s.aside) && call.connection && this.outsideOver.has(call.connection)) return true;
+    if (announced.every((s) => s.aside) && call.connection && this.readsOver.outside.has(call.connection)) return true;
     return !!inbox && this.readBefore(projectId, call, announced, named).some((read) => {
       const item = this.ctx.items.get(read.projectId, read.itemId);
       return !item || inbox.fromOutside(item);
@@ -2138,7 +2173,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (call.run) {
       const itemId = this.home.get("agent")?.store.thread(call.run.projectId, call.run.threadId)?.itemId;
       const ticket = itemId ? keyOf([itemId]) : undefined;
-      return { outside: this.readOutside(projectId, call, []), session: call.run.threadId, ...(ticket ? { ticket } : {}) };
+      const doubt = this.lineOf(call.run.projectId, call.run.threadId).some((id) => this.store.inDoubt(call.run!.projectId, [id]));
+      return { outside: doubt || this.readOutside(projectId, call, []) || this.tookOn(projectId, call, []), session: call.run.threadId, ...(ticket ? { ticket } : {}) };
     }
     const own = this.boundSession();
     const announced = own || call.args === undefined ? [] : (this.announcers.get(call) ?? this.sessions.recorders(call.args));
@@ -2153,14 +2189,31 @@ export class CodeLink extends Service implements CodeLinkReader {
     const tickets = new Set(speakers[0]?.itemIds.length ? speakers[0].itemIds : [...known.flatMap((s) => s.itemIds), ...(folder ? [folder.itemId] : [])]);
     const ticket = speakers[0]?.itemIds.length || tickets.size === 1 ? keyOf([...tickets]) : undefined;
     // An id no hook ever told of names nobody, but may have been heard to read.
-    const outside = (!!named && this.ctx.db.openIds().some((p) => this.store.hasReadOutside(p, [named]))) || known.some((s) => this.hasHeard(s) || this.leftOff(projectId, s)) || this.passedOn(call, speakers) || (speakers.length ? speakers.some((s) => this.readOutside(projectId, call, [s], true)) : this.readOutside(projectId, call, []));
+    const outside = (!!named && this.ctx.db.openIds().some((p) => this.store.hasReadOutside(p, [named]) || this.store.inDoubt(p, [named]))) || known.some((s) => this.inDoubt(s)) || known.some((s) => this.hasHeard(s) || this.leftOff(projectId, s)) || this.passedOn(call, speakers) || (speakers.length ? speakers.some((s) => this.readOutside(projectId, call, [s], true)) : this.readOutside(projectId, call, [])) || this.tookOn(projectId, call, speakers);
     return { outside, ...(known[0] ? { session: known[0].id, sessions: this.connections.conversationOf(known[0]).map((s) => s.id) } : {}), ...(ticket ? { ticket } : {}) };
   }
 
-  /** Whether what was read over a call's connection may have come to who speaks now: one that goes on under another id has it all, one that began empty has not. */
+  /** Whether a ticket a conversation took on has words that came by one that had read an outsider's. */
+  private tookOn(projectId: string, call: Origin, speakers: Speaker[]): boolean {
+    return this.readBefore(projectId, call, speakers, speakers.length > 0).some((read) => {
+      const item = this.ctx.items.get(read.projectId, read.itemId);
+      return !!item && this.wordsIn(item) !== null;
+    });
+  }
+
+  /**
+   * Whether a conversation may have read an outsider's words: at second hand, by a command nobody signed, or as what it
+   * goes on from, which Tomrade does not know. It is enough to hold back what it leaves for every later session, and
+   * not what it changes on a ticket.
+   */
+  private inDoubt(speaker: Speaker): boolean {
+    return this.connections.conversationOf(speaker).some((s) => this.ctx.db.openIds().some((p) => this.store.inDoubt(p, this.readersOf(s))));
+  }
+
+  /** Whether what was read over a call's connection may have come to who speaks now: one that goes on under another id has it all, one that was cleared has not. */
   private passedOn({ connection }: Pick<Origin, "connection">, speakers: Speaker[]): boolean {
-    const read = connection && this.outsideOver.get(connection);
-    return read === "unnamed" || (read === "named" && !speakers.every((s) => this.connections.beganEmpty(s.externalId)));
+    const reads = connection ? [this.readsOver.outside.get(connection), this.readsOver.maybe.get(connection)] : [];
+    return reads.includes("unnamed") || (reads.includes("named") && !speakers.every((s) => this.connections.wasCleared(s.externalId)));
   }
 
   /** The rows of a conversation by its agent's own id, those at work in this project first. */

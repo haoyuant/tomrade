@@ -802,6 +802,24 @@ export class CodeLinkStore {
     for (const reader of readers) this.db(projectId).prepare("INSERT OR IGNORE INTO plugin_code_link_outside_readers (reader, project_id, at) VALUES (?, ?, ?)").run(reader, projectId, Date.now());
   }
 
+  /** These may have read one, which nobody can tell: enough to have the person look at what they leave for others, and no more. */
+  mayHaveReadOutside(projectId: string, readers: readonly string[]): void {
+    this.readOutside(projectId, readers.map((reader) => `maybe:${reader}`));
+  }
+
+  inDoubt(projectId: string, readers: readonly string[]): boolean {
+    return this.hasReadOutside(projectId, readers.map((reader) => `maybe:${reader}`));
+  }
+
+  /** What was delivered on a ticket came from a conversation that had read an outsider's. */
+  reportedOutside(projectId: string, itemId: string): void {
+    this.readOutside(projectId, [`report:${itemId}`]);
+  }
+
+  hasReportOutside(projectId: string, itemId: string): boolean {
+    return this.hasReadOutside(projectId, [`report:${itemId}`]);
+  }
+
   hasReadOutside(projectId: string, readers: readonly string[]): boolean {
     return readers.some((reader) => !!this.db(projectId).prepare("SELECT 1 FROM plugin_code_link_outside_readers WHERE reader = ?").get(reader));
   }

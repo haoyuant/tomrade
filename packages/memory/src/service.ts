@@ -19,7 +19,7 @@ import { LEDGER_TABLES, Ledger, type Origin } from "./ledger.js";
 import { LESSONS_PER_SESSION, UNCHECKED_MAX, lessonEntry, lessonLine, lessonWords, lessonsToTell, sameLesson, whenOf, type LessonInput } from "./lessons.js";
 import { copyPrivate, openPrivate } from "./private.js";
 import { RULES_FILE } from "./rules.js";
-import { Shelves, shelfOf } from "./shelves.js";
+import { Shelves } from "./shelves.js";
 import { ENTRIES, MIGRATIONS, NAMESPACE, OWN_TABLE, TABLES, entryOf, ownStore, projectStore } from "./tables.js";
 import { clip, oneLine, quoted, shown, visible } from "./text.js";
 import { lessonFacts } from "./news.js";
@@ -218,9 +218,9 @@ export class Memory extends Service {
     copying.unref();
     const inTurn = <T>(projectId: string, run: () => Promise<T>) => this.inTurn(projectId, run);
     ctx.oplog.provide(undoing(ctx, keeper, inTurn));
-    ctx.on("projects/removed", (projectId) => {
+    ctx.on("projects/removed", (projectId, { forGood }) => {
       this.turns.delete(projectId);
-      ledger.forget(projectId);
+      ledger.forget(projectId, forGood);
     });
     ctx.inject(["storage"], (inner) => {
       inner.storage.writesCopies?.(folder);
@@ -468,7 +468,7 @@ export class Memory extends Service {
       for (const side of [row.ours, row.theirs]) {
         const entry = side && entryOf(side);
         const stands = entry && now.get(entry.id);
-        if (entry && shelfOf(entry.kind) === "project" && (!stands || stands.body !== entry.body)) this.keeper.lost(projectId, entry);
+        if (entry && (entry.kind === "rule" || entry.kind === "decision") && (!stands || stands.body !== entry.body)) this.keeper.lost(projectId, entry);
       }
     }
   }

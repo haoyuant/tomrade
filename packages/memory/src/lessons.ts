@@ -1,5 +1,5 @@
 import { hasSecret, overlap } from "@tomradex/domain";
-import { LESSON_MAX, isConfirmed, isTicket } from "./entry.js";
+import { LESSON_LINES_MAX, LESSON_MAX, hasManyLines, isConfirmed, isTicket } from "./entry.js";
 import { oneLine, quoted, visible } from "./text.js";
 import type { Memory, Outlet, Reader } from "./service.js";
 import type { Entry } from "./types.js";
@@ -33,6 +33,7 @@ export function lessonWords(input: LessonInput): Required<Pick<LessonInput, "tit
   for (const [part, max] of Object.entries(LESSON_MAX) as [keyof typeof LESSON_MAX, number][]) {
     if (said[part].length > max) throw new Error(`The ${part} is ${said[part].length} characters, and at most ${max} are kept. Say the lesson in fewer words; what you did belongs on the ticket.`);
   }
+  if (hasManyLines(said.body)) throw new Error(`The body has more than ${LESSON_LINES_MAX} lines. Say the lesson in fewer; what you did belongs on the ticket.`);
   if (Object.values(said).some((text) => text.includes("<!--"))) throw new Error("Leave HTML comments out; the person who checks the lesson would not see them.");
   if (hasSecret(Object.values(said).join("\n"))) throw new Error("This reads as if it holds a key, token or password, so nothing was kept: every agent on this project would be given it. If it only says where one is kept, say so in a sentence, not as “password: …”.");
   return said;

@@ -3,6 +3,8 @@ export const lessons = {
     label: "Lessons",
     lede: "What one agent learned the hard way, left for the next one: a trap in this project, a fact you corrected. Every new session is given the titles, whichever agent or account it runs under.",
     broken: "{{n}} kept lessons cannot be read, so no agent is given them.",
+    dropBrokenConfirm: "They are removed from this computer and cannot be brought back. If a newer Tomrade wrote them, update this one first: it may be able to read them.",
+    unknown: "{{n}} entries are of a kind this version of Tomrade does not know. Agents are not given them, and they are left as they are.",
     empty: "No lessons yet. An agent leaves one when something cost it a detour, or when you correct a fact the next one would get wrong too.",
     off: "Lessons are turned off on this computer, in Settings → Project memory: agents neither leave any nor are given these.",
     full: "{{n}} lessons are in use, and agents are given {{max}}: the ones you confirmed first, then what is nearest to their work. Withdraw what no longer holds.",
@@ -21,12 +23,14 @@ export const lessons = {
     restore: "Use again",
     confirmToast: "Confirmed. New sessions are given it as checked.",
     withdrawToast: "Withdrawn. No new session is given it. It stays in this list, and you can use it again.",
-    here: "Lessons stay on this computer."
+    here: "Lessons are kept on this computer and do not go with the project. A digest sent to you elsewhere names new ones."
   },
   zh: {
     label: "教训",
     lede: "一个智能体踩过的坑、被你纠正过的事实，留给下一个。每个新会话都会收到这些标题，不管是哪个智能体、用哪个账号。",
     broken: "有 {{n}} 条教训读不了，所以不会给任何智能体。",
+    dropBrokenConfirm: "它们会从这台电脑上移除，无法恢复。如果是更新版本的 Tomrade 写下的，请先更新：新版本也许能读出它们。",
+    unknown: "有 {{n}} 条内容，这个版本的 Tomrade 不认识它们的类型。不会给智能体，也不会动它们。",
     empty: "还没有教训。智能体绕了弯路，或者你纠正了一个后来者也会弄错的事实时，它会在这里留下一条。",
     off: "这台电脑在「设置 → 项目记忆」里关掉了教训：智能体不会再留，也不会收到这里的内容。",
     full: "生效的教训有 {{n}} 条，智能体只会收到 {{max}} 条：先是你确认过的，然后是和手头工作最相关的。请撤掉已经不成立的。",
@@ -45,6 +49,6 @@ export const lessons = {
     restore: "重新启用",
     confirmToast: "已确认。之后的新会话会把它当作核实过的。",
     withdrawToast: "已撤掉。新会话不会再收到它。它仍在列表里，可以重新启用。",
-    here: "教训只留在这台电脑上。"
+    here: "教训只存在这台电脑上，不随项目走。发到你手机或聊天里的摘要会提到新教训的标题。"
   }
 };

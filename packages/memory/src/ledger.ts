@@ -178,10 +178,10 @@ export class Ledger {
     return (row as { n: number }).n;
   }
 
-  /** The project is no longer on this computer. */
-  forget(projectId: string): void {
+  /** The project is no longer on this computer. Its lessons are nowhere else, and go only when its folder goes too: with that it can be opened again. */
+  forget(projectId: string, forGood: boolean): void {
     this.transaction(() => {
-      for (const table of ["waiting", "placed", "agreed", "written", "read"]) this.db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
+      for (const table of ["waiting", "placed", "agreed", "written", "read", ...(forGood ? ["entries"] : [])]) this.db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
     });
   }
 
