@@ -2699,7 +2699,7 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
       await settledOn(both, [...lines]);
     }, spawnBudget(30_000));
 
-    it.each(["news is put in the folder", "news is merged", "news is merged, which fails"])("is there though that is while %s", async (when) => {
+    it.each(["news is put in the folder", "news is merged", "news is merged, which fails", "news is merged that somebody merged by hand, which fails"])("is there though that is while %s", async (when) => {
       const both = await two();
       const { a, b, remote } = both;
       const storage = a.storage as unknown as { changing(...args: unknown[]): Promise<unknown> };
@@ -2711,6 +2711,16 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
       };
       b.say("b1");
       await b.sync();
+      if (when.includes("by hand")) {
+        const work = tmp("work");
+        const someone = ["-c", "user.email=o@localhost", "-c", "user.name=O"];
+        git(["clone", "-q", remote, "."], work);
+        git(["checkout", "-q", "-b", "side", "HEAD~1"], work);
+        edit(work, (state) => void (state.plugins.notes!.plugin_notes_pages![0]!.body = "aside"));
+        git([...someone, "commit", "-qam", "aside"], work);
+        git([...someone, "merge", "-q", "-s", "ours", "-m", "by hand", "main"], work);
+        git(["push", "-q", remote, "HEAD:main"], work);
+      }
       if (when.startsWith("news is merged")) {
         fs.renameSync(remote, `${remote}.away`);
         a.ticket("Here");
@@ -2775,6 +2785,29 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
       expect(a.said()).toEqual(["a1", "a2"]);
     }, spawnBudget(30_000));
   });
+
+  it.each(["--ours", "--theirs"])("has the rows of both where a person merged by hand and kept one side's files: %s", async (side) => {
+    const { a, b, remote } = await apart([x], [x], [x, z]);
+    for (const m of [a, b]) await m.sync();
+    const someone = ["-c", "user.email=o@localhost", "-c", "user.name=O"];
+    fs.renameSync(remote, `${remote}.away`);
+    put(a.dir(), [x, y, z]);
+    await a.storage.publish(a.id);
+    fs.renameSync(`${remote}.away`, remote);
+    put(b.dir(), [x, z, row("w")]);
+    await b.sync();
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    expect(() => git([...someone, "merge", "-q", "origin/main"], a.dir())).toThrow();
+    git(["checkout", side, "--", ARTIFACT_DIR], a.dir());
+    git(["add", "-A"], a.dir());
+    git([...someone, "commit", "-q", "-m", "by hand"], a.dir());
+    for (const m of [a, b, a]) await m.sync();
+    for (const m of [a, b]) {
+      expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+      expect(new Set(pins(m.dir())!.map(({ id }) => id))).toEqual(new Set(["w", "x", "y", "z"]));
+      expect(m.items.list({ projectId: m.id }).map((i) => i.title)).toContain("From the mate");
+    }
+  }, spawnBudget(30_000));
 
   it("does not go back and forth with a machine that has the plugin and orders its rows another way", async () => {
     const queue = {
