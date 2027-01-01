@@ -56,6 +56,9 @@ export interface Landing {
   tracked: string[];
 }
 
+/** Where theirs is kept when both sides have a path and git cannot settle it, so that ours stands there; null keeps it nowhere. */
+export type Beside = (rel: string) => string | null;
+
 /** Listings of a whole repository. */
 export const WHOLE = { maxBuffer: 512 * 1024 * 1024 };
 /** What a system leaves in any folder; nobody misses it. */
@@ -68,14 +71,20 @@ const UNREADABLE = "\uFFFD";
 /** Whose version of a path a merge has, or lacks, whatever git would make of the two. Null leaves it to git. */
 export type Sided = (rel: string) => "ours" | "theirs" | null;
 
-export async function planLanding(git: Git, dir: string, commit: string, forward: boolean, side?: Sided): Promise<Landing> {
+/** How a merge is made where git's own way is not the one. */
+export interface Settling {
+  side?: Sided;
+  beside?: Beside;
+}
+
+export async function planLanding(git: Git, dir: string, commit: string, forward: boolean, how: Settling = {}): Promise<Landing> {
   const oid = async (rev: string) => {
     const r = await git(["rev-parse", "-q", "--verify", rev], { cwd: dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;
   };
   const [theirs, head] = await Promise.all([oid(`${commit}^{commit}`), oid("HEAD^{commit}")]);
   if (!theirs) throw new Error(`${commit} is not there`);
-  const tree = forward || !head ? (await oid(`${theirs}^{tree}`))! : await mergedTree(git, dir, head, theirs, side);
+  const tree = forward || !head ? (await oid(`${theirs}^{tree}`))! : await mergedTree(git, dir, head, theirs, how);
   const from = head ?? (await git(["hash-object", "-t", "tree", "--stdin"], { cwd: dir, stdin: "" })).stdout.trim();
   // A pushed `.gitmodules`, or the person's settings, could keep a repository's entry out of the list.
   const raw = list((await git(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", from, tree], { cwd: dir, ...WHOLE })).stdout);
@@ -83,7 +92,7 @@ export async function planLanding(git: Git, dir: string, commit: string, forward
   const tracked: string[] = [];
   for (let i = 0; i + 1 < raw.length; i += 2) {
     const [before, mode, was, now] = raw[i]!.split(" ") as [string, string, string, string];
-    if (mode === "000000" && side?.(raw[i + 1]!) === "theirs") tracked.push(`${before.slice(1)} ${was}\t${raw[i + 1]}\0`);
+    if (mode === "000000" && how.side?.(raw[i + 1]!) === "theirs") tracked.push(`${before.slice(1)} ${was}\t${raw[i + 1]}\0`);
     changes.push({ path: raw[i + 1]!, kind: mode === "000000" ? "gone" : mode === "120000" ? "link" : mode === "160000" ? "repository" : "file", was, oid: now });
   }
   const odd = changes.find((c) => c.path.includes(UNREADABLE));
@@ -94,7 +103,7 @@ export async function planLanding(git: Git, dir: string, commit: string, forward
 }
 
 /** The merge of two commits as git makes it; where it cannot settle a path, ours stands, or theirs where we have none. */
-async function mergedTree(git: Git, dir: string, head: string, theirs: string, side?: Sided): Promise<string> {
+async function mergedTree(git: Git, dir: string, head: string, theirs: string, { side, beside = () => null }: Settling): Promise<string> {
   // Files of ours are not moved after a folder they renamed: that would be a path neither side has.
   const answer = git(["-c", "merge.directoryRenames=false", "merge-tree", "--write-tree", "-z", "--no-messages", "--allow-unrelated-histories", head, theirs], { cwd: dir, ...WHOLE });
   const { stdout, clean } = await answer.then((r) => ({ stdout: r.stdout, clean: true }), (error) => {
@@ -110,7 +119,7 @@ async function mergedTree(git: Git, dir: string, head: string, theirs: string, s
   const env = { GIT_INDEX_FILE: path.join(scratch, "index") };
   try {
     await git(["read-tree", tree], { cwd: dir, env });
-    if (stages.length) await settle(git, dir, stages, env);
+    if (stages.length) await settle(git, dir, stages, env, beside);
     if (side) {
       const paths = async (args: string[], from?: "ours" | "theirs") => list((await git(args, { cwd: dir, env, ...WHOLE })).stdout).filter((line) => {
         const whose = side(line.slice(line.indexOf("\t") + 1));
@@ -128,19 +137,26 @@ async function mergedTree(git: Git, dir: string, head: string, theirs: string, s
   }
 }
 
-/** Puts one side of each conflict (`mode oid stage<tab>path`) in an index: ours, or theirs where we have none. */
-async function settle(git: Git, dir: string, stages: string[], env: Record<string, string>): Promise<void> {
+/** Puts one side of each conflict (`mode oid stage<tab>path`) in an index: ours, or theirs where we have none. Theirs of a path both have goes `beside`. */
+async function settle(git: Git, dir: string, stages: string[], env: Record<string, string>, beside: Beside): Promise<void> {
   const kept = new Map<string, string | null>();
+  const sides = { ours: new Set<string>(), theirs: new Map<string, string>() };
   for (const line of stages) {
     const tab = line.indexOf("\t");
     const [mode, oid, stage] = line.slice(0, tab).split(" ");
     const rel = line.slice(tab + 1);
+    if (stage === "2") sides.ours.add(rel);
+    if (stage === "3" && mode !== "160000") sides.theirs.set(rel, `${mode === "120000" ? "100644" : mode} ${oid}`);
     if (stage === "2" || (stage === "3" && !kept.get(rel))) kept.set(rel, `${mode} ${oid}`);
     else if (!kept.has(rel)) kept.set(rel, null);
   }
   const none = "0".repeat(stages[0]!.split(" ")[1]!.length);
   // Taken out first: a file may stand where a folder was to be.
   const lines = [...[...kept.keys()].map((p) => `0 ${none}\t${p}\0`), ...[...kept].flatMap(([p, side]) => (side ? [`${side}\t${p}\0`] : []))];
+  for (const [rel, side] of sides.theirs) {
+    const at = sides.ours.has(rel) ? beside(rel) : null;
+    if (at) lines.push(`${side}\t${at}\0`);
+  }
   await git(["update-index", "-z", "--index-info"], { cwd: dir, env, stdin: lines.join("") });
 }
 

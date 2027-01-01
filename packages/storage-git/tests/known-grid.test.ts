@@ -170,6 +170,27 @@ const ORDERS: Record<string, (p: Pair) => Promise<unknown>> = {
     await a.storage.setFolder(id, dir!);
     await a.storage.claim(id);
     await a.storage.bind(id, "git", config);
+  },
+  "its push was refused and its plugin switched off until after the merge": async ({ a, b, id, change, refused }) => {
+    change(a, "a");
+    await refused(() => a.storage.publish(id));
+    await a.off();
+    change(b, "b");
+    await b.storage.publish(id);
+    await a.storage.sync(id);
+    await a.on();
+  },
+  "its plugin was off for a merge that could not be sent, and a snapshot without them came then": async ({ a, b, id, change, silent, refused }) => {
+    change(a, "a");
+    await refused(() => a.storage.publish(id));
+    await a.off();
+    change(b, "b");
+    await b.storage.publish(id);
+    await refused(() => a.storage.sync(id));
+    await a.on();
+    await b.storage.sync(id);
+    silent();
+    await a.storage.sync(id);
   }
 };
 
