@@ -343,6 +343,18 @@ const ledgerId = (): number => Number(randomBytes(8).readBigUInt64BE() >> 12n);
 const NOT_WITHIN = `AND NOT EXISTS (SELECT 1 FROM plugin_agent_inputs i JOIN plugin_agent_runs o ON o.thread_id = r.thread_id AND o.id <> r.id AND o.started_at <= r.started_at
   AND (o.ended_at IS NULL OR o.ended_at > r.started_at) WHERE i.request_id = 'onward:' || r.id)`;
 
+/**
+ * Who set something going, where that is not the person at this computer or someone paired with it: `unpaired`, and
+ * `guest` as well in a group chat, whose guests do not decide how freely the agent works either.
+ */
+export interface Asker {
+  guest?: boolean;
+  unpaired?: boolean;
+}
+
+/** An asker as an input's source carries it. */
+export const askerMarks = (by: Asker): Record<string, string> => ({ ...(by.guest ? { guest: "true" } : {}), ...(by.unpaired ? { unpaired: "true" } : {}) });
+
 /** Threads live in their project's file, so every read and write names the project first. */
 export class AgentStore {
   constructor(
@@ -429,8 +441,8 @@ export class AgentStore {
   }
 
   /** A word sent into a running turn, by the person or relayed: no run of its own and nothing to retry. */
-  recordSteer(projectId: string, threadId: string, runId: string, kind: "person" | "relay", steer: string, guest = false): void {
-    this.recordInput(projectId, `steer:${randomUUID()}`, threadId, "", runId, { kind, steer, ...(guest ? { guest: "true" } : {}) });
+  recordSteer(projectId: string, threadId: string, runId: string, kind: "person" | "relay", steer: string, by: Asker = {}): void {
+    this.recordInput(projectId, `steer:${randomUUID()}`, threadId, "", runId, { kind, steer, ...askerMarks(by) });
   }
 
   /**
@@ -439,15 +451,32 @@ export class AgentStore {
    * back) goes on from earlier work and does not say whose, so it is a guest's wherever one has spoken before.
    */
   guestAsked(projectId: string, runId: string): boolean {
+    return this.askedMarked(projectId, runId, ["guest"]);
+  }
+
+  /**
+   * As `guestAsked`, of anyone not paired with this computer, someone let into a direct chat included. Told for what a
+   * run may write, so a word from someone paired does not make their own what began by itself after such a person's.
+   */
+  unpairedAsked(projectId: string, runId: string): boolean {
+    return this.askedMarked(projectId, runId, ["guest", "unpaired"], true);
+  }
+
+  /** Who asked for what this run does, for what it sets going to be marked the same. */
+  asker(projectId: string, runId: string): Asker {
+    return { ...(this.guestAsked(projectId, runId) ? { guest: true } : {}), ...(this.unpairedAsked(projectId, runId) ? { unpaired: true } : {}) };
+  }
+
+  private askedMarked(projectId: string, runId: string, marks: (keyof Asker)[], lookBack = false): boolean {
     const db = this.db(projectId);
     const asked = `json_extract(source_json, '$.via') IS NULL AND json_extract(source_json, '$.auto') IS NULL AND COALESCE(json_extract(source_json, '$.kind'), '') NOT IN ('auto-start', 'onward', 'wakeup', 'limit', 'pr-feedback', 'hold')`;
-    const guest = "COALESCE(json_extract(source_json, '$.guest'), '') = 'true'";
-    const own = db.prepare(`SELECT ${guest} AS guest, ${asked} AS asked FROM plugin_agent_inputs WHERE run_id = ?`).all(runId) as { guest: number; asked: number }[];
-    if (own.some((input) => input.guest)) return true;
-    if (own.some((input) => input.asked)) return false;
+    const marked = `(${marks.map((mark) => `COALESCE(json_extract(source_json, '$.${mark}'), '') = 'true'`).join(" OR ")})`;
+    const own = db.prepare(`SELECT ${marked} AS marked, ${asked} AS asked, json_extract(source_json, '$.via') IS NULL AS began FROM plugin_agent_inputs WHERE run_id = ?`).all(runId) as { marked: number; asked: number; began: number }[];
+    if (own.some((input) => input.marked)) return true;
+    if (own.some((input) => input.asked) && !(lookBack && own.some((input) => input.began && !input.asked))) return false;
     // What was asked after it began is for a later run.
     return !!db.prepare(`SELECT 1 FROM plugin_agent_inputs WHERE thread_id = (SELECT thread_id FROM plugin_agent_runs WHERE id = @runId)
-      AND rowid < COALESCE((SELECT MIN(rowid) FROM plugin_agent_inputs WHERE run_id = @runId), 9223372036854775807) AND ${guest} LIMIT 1`).pluck().get({ runId });
+      AND rowid < COALESCE((SELECT MIN(rowid) FROM plugin_agent_inputs WHERE run_id = @runId), 9223372036854775807) AND ${marked} LIMIT 1`).pluck().get({ runId });
   }
 
   /** Whether the person wrote what started the run, or into it while it went; a permission pressed is no word of theirs. */

@@ -15,11 +15,11 @@ import { writeContext } from "@tomradex/write";
 import { languageName, type Author, type Item, type Patch, type UndoRunResult } from "@tomradex/domain";
 import type { LlmService } from "@tomradex/llm";
 import type { SettingsSection } from "@tomradex/settings";
-import { defineTool, requireProjectId, type RunHandle, type LedgerEntry } from "@tomradex/tools";
+import { defineTool, requireProjectId, type RunHandle, type LedgerEntry, type ToolInvocation } from "@tomradex/tools";
 import { VERSIONS_DIR, loadPlaybookDir, missingPlaybookCapabilities, resolvePlaybook, type PlaybookVariants } from "./playbooks.js";
 import { installPlaybook, PlaybookImportError, readSkills, uninstallLatest, validateSkill, type SkillPreview } from "./playbook-import.js";
 import { composeSkill, DRAFT_SYSTEM, draftPrompt, draftSchema, renameSkill } from "./playbook-draft.js";
-import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, type PendingRecord } from "./store.js";
+import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, askerMarks, type Asker, type PendingRecord } from "./store.js";
 import { AgentMediaStore, type MediaRef, type MediaUpload, type MediaContent } from "./media.js";
 import { RULES_MAX_CHARS, afterInterruption, backgroundOpener, generalOpener, generalPrompt, rulesInstructions, BRIEF_MAX_CHARS } from "./prompt.js";
 import { COMPACT_SYSTEM, briefTooLong, parseBrief, withSection } from "./brief.js";
@@ -1264,6 +1264,18 @@ export class Agent extends Service implements AgentReader {
     this.ctx.emit("agent/rules-changed", projectId);
   }
 
+  /**
+   * Throws where someone who is neither the person nor paired with this computer had the calling run write what every
+   * agent of the project goes by, or answered for it: asked again after a question, whose answer may be theirs. A run
+   * nobody asked for is told apart no further than `guestAsked` does, so there it errs on the side of not writing.
+   */
+  refuseUnpaired(inv: Pick<ToolInvocation, "run">, tool: string): void {
+    if (!inv.run || !this.store.unpairedAsked(inv.run.projectId, inv.run.id)) return;
+    throw new Error(
+      `${tool}: nothing was written. What every agent of this project goes by is set by the owner of this computer or someone paired with it, and this was asked for or answered by someone who is neither, or goes on from what such a person asked. Say so in your reply; the owner can ask for it themselves.`
+    );
+  }
+
   settingsOf(): AgentSettings {
     return (this.ctx.settings.get().agent as AgentSettings | undefined) ?? AGENT_SECTION.defaults;
   }
@@ -1725,8 +1737,8 @@ export class Agent extends Service implements AgentReader {
     const rc = active?.within ?? active;
     // Whoever asked for the work asked for it there too; what may not begin there is not stopped here.
     const last = rc?.run.id ?? this.store.runs(projectId, threadId).at(-1)?.id;
-    const guest = !!last && this.store.guestAsked(projectId, last);
-    const refused = guest && this.ctx.bail("agent/before-send", { ...thread, permissionMode: mode }, { guest });
+    const by = last ? this.store.asker(projectId, last) : {};
+    const refused = by.guest && this.ctx.bail("agent/before-send", { ...thread, permissionMode: mode }, { guest: true });
     if (refused) throw new Error(refused);
     // with no turn to stop, nothing else says the work left
     this.hold(projectId, threadId);
@@ -1745,7 +1757,7 @@ export class Agent extends Service implements AgentReader {
     if (mode) this.store.touchThread(projectId, child.id, { permissionMode: mode });
     this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: w("movedToBackground", { title }), threadFor: child.id }, null);
     const opener = backgroundOpener(thread.title, handoffRecap(this.store.messages(projectId, threadId)));
-    const { runId } = this.send(projectId, child.id, { kind: "text", text: opener }, { requestId: `background:${child.id}`, source: { kind: "start", ...(guest ? { guest: "true" } : {}) } });
+    const { runId } = this.send(projectId, child.id, { kind: "text", text: opener }, { requestId: `background:${child.id}`, source: { kind: "start", ...askerMarks(by) } });
     return { threadId: child.id, runId };
   }
 
@@ -1916,7 +1928,7 @@ export class Agent extends Service implements AgentReader {
   send(projectId: string, threadId: string, input: UserInput, delivery?: { requestId: string; source?: Record<string, string> }): { runId: string } {
     if (input.kind === "answer") delivery ??= fromPerson();
     // Someone may be paired between a try and the next.
-    const { guest: _guest, ...unmarked } = delivery?.source ?? {};
+    const { guest: _guest, unpaired: _unpaired, ...unmarked } = delivery?.source ?? {};
     const fingerprint = createHash("sha256").update(JSON.stringify([threadId, input, delivery?.source ? unmarked : null])).digest("hex");
     if (delivery) {
       if (!delivery.requestId.trim() || delivery.requestId.length > 512) throw new Error("Invalid input request id");
@@ -2108,7 +2120,7 @@ export class Agent extends Service implements AgentReader {
   }
 
   /** A message for the running turn: held until the engine reaches a point where the model reads it. */
-  async steer(projectId: string, threadId: string, steerId: string, text: string, attachments?: MediaRef[], from: "person" | "relay" = "person", guest = false): Promise<boolean> {
+  async steer(projectId: string, threadId: string, steerId: string, text: string, attachments?: MediaRef[], from: "person" | "relay" = "person", by: Asker = {}): Promise<boolean> {
     const active = this.activeByThread.get(threadId);
     // while the agent does something for itself first, a word is for the run that waits
     const rc = active?.within ?? active;
@@ -2125,7 +2137,7 @@ export class Agent extends Service implements AgentReader {
       // an agent that queues them itself takes it once its turn is under way (steerTo)
       rc.held.push(steer);
     }
-    this.store.recordSteer(projectId, threadId, rc.run.id, from, steerId, guest);
+    this.store.recordSteer(projectId, threadId, rc.run.id, from, steerId, by);
     return true;
   }
 
@@ -2823,7 +2835,8 @@ export class Agent extends Service implements AgentReader {
     for (const id of [offer.to, ...(to?.includes ?? [])]) this.store.setExternal(projectId, threadId, id, null);
     this.setEngine(projectId, threadId, offer.to);
     // The yes was to another agent, not to what it may do: a guest's work goes on as theirs.
-    const delivery = this.store.guestAsked(projectId, offer.runId) ? { requestId: `switch:${randomUUID()}`, source: { kind: "switch", guest: "true" } } : undefined;
+    const by = askerMarks(this.store.asker(projectId, offer.runId));
+    const delivery = Object.keys(by).length ? { requestId: `switch:${randomUUID()}`, source: { kind: "switch", ...by } } : undefined;
     const started = this.send(projectId, threadId, { kind: "text", text: this.words()("continueAfterSwitch", { from, to: to?.title ?? offer.to }) }, delivery);
     record(started.runId);
     return started;
@@ -3076,6 +3089,7 @@ export class Agent extends Service implements AgentReader {
         input: z.object({ body: z.string().optional(), section: z.string().min(1).optional(), text: z.string().optional(), remove: z.boolean().optional(), compact: z.boolean().optional() }),
         execute: async ({ body, section, text, remove, compact }, inv) => {
           const projectId = requireProjectId("update_project_brief", undefined, inv);
+          this.refuseUnpaired(inv, "update_project_brief");
           const view = compact
             ? await this.compactBrief(projectId)
             : section
@@ -3113,12 +3127,14 @@ export class Agent extends Service implements AgentReader {
         }),
         execute: async ({ projectId: given, rule, userSaid }, inv) => {
           const projectId = requireProjectId("propose_rule", given, inv);
+          this.refuseUnpaired(inv, "propose_rule");
           const w = this.words();
           const line = rule.replace(/\s+/g, " ").trim().replace(/^[-*]\s*/, "");
           if (inv.ask) {
             const [addRule, skipRule] = [w("addRule"), w("skipRule")];
             const answer = await inv.ask(w("proposeRule", { rule: line }), [addRule, skipRule]);
             if (answer !== addRule) return { added: false, note: "The user did not add it. Follow it for this conversation only if they asked you to." };
+            this.refuseUnpaired(inv, "propose_rule");
           } else if (!userSaid) {
             throw new Error(
               "Tomrade cannot ask the user to confirm a rule from here. Show them the rule and ask whether to add it to the project's rules; once they agree, call propose_rule again with their words in userSaid. They can also add it themselves in Project settings → Rules."

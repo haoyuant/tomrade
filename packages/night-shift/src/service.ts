@@ -139,6 +139,8 @@ interface GoalAnswer {
 const RUN_GOING =
   "Tomrade: an auto run is going in this project. When the person asks for something new that agents can do on their own, it goes into that run, unless they want it done in this session: look for tickets that cover it (find_similar) and for what it depends on (night_shift_status, get_item), then make one edit_night_shift call with the tickets to create, the ones to add and what waits on what, and tell them what changed. When it changes what the run is for, pass the goal too. More of what this session already works on stays here, and so do questions.";
 
+/** A yes pressed in a chat by someone not paired with this computer. */
+const NOT_THEIRS = (what: "started" | "changed") => ({ [what]: false, why: "The yes came from someone not paired with this computer, so nothing was done. Only the person, or someone paired, can agree to this: say so." });
 const EDIT_NOTE = "It reaches the run at its next pass; night_shift_status shows the plan as it stands. Tell the person what changed.";
 
 /** A ticket the run is through with, however it went. */
@@ -801,9 +803,9 @@ export class NightShifts extends Service {
     return next;
   }
 
-  /** Whether a guest, someone in a group chat not paired with this computer, asked for what the calling run does. */
-  private byGuest(inv: ToolInvocation): boolean {
-    return !!inv.run && this.home.agent.store.guestAsked(inv.run.projectId, inv.run.id);
+  /** Whether someone not paired with this computer asked for what the calling run does: what a run works on goes as the person's own. */
+  private byUnpaired(inv: ToolInvocation): boolean {
+    return !!inv.run && this.home.agent.store.unpairedAsked(inv.run.projectId, inv.run.id);
   }
 
   /** Whether a shift going anywhere wants the computer kept awake. */
@@ -2029,11 +2031,12 @@ export class NightShifts extends Service {
           };
           const w = NIGHT_SHIFT_WORDS(this.locale());
           // Where the run can ask, the person answers here, in the conversation; a null is a cancelled call, and starts nothing.
-          // Not from a guest of a group chat: which agent runs, and how freely, is the person's to say.
-          if (inv.ask && !this.byGuest(inv)) {
+          // Not from someone who is not paired: which agent runs, on what, and how freely, is the person's to say.
+          if (inv.ask && !this.byUnpaired(inv)) {
             const { parsed, tickets } = this.checked(projectId, input);
             const { text } = this.describe(projectId, parsed, tickets);
             if ((await inv.ask(text, [w("askYes"), w("askNo")])) !== w("askYes")) return { started: false, why: "The person said no. Nothing started." };
+            if (this.byUnpaired(inv)) return NOT_THEIRS("started");
             return { started: true, shift: this.start(projectId, input) };
           }
           const proposal = this.propose(projectId, input);
@@ -2095,16 +2098,17 @@ export class NightShifts extends Service {
             read?.();
             return made;
           };
-          // What joins the run runs as the run does, which a guest of a group chat does not get to decide.
-          const byGuest = this.byGuest(inv);
-          if (!reasons.length && !byGuest) return { changed: true, ...make(), note: EDIT_NOTE };
+          // What joins the run runs as the run does, which someone who is not paired does not get to decide.
+          const byUnpaired = this.byUnpaired(inv);
+          if (!reasons.length && !byUnpaired) return { changed: true, ...make(), note: EDIT_NOTE };
           const w = NIGHT_SHIFT_WORDS(this.locale());
           const why = reasons.map((reason) => w(`askFirst_${reason}`));
-          if (!inv.ask || byGuest) {
+          if (!inv.ask || byUnpaired) {
             const proposal = this.proposeChange(projectId, shift.id, [...why, ...lines], () => void make());
             return { changed: false, awaiting: "the person", asked: proposal.text, expiresAt: new Date(proposal.expiresAt).toISOString(), note: "Nothing has changed and you cannot make it so: tell the person it waits for their word, in the app or in their direct chat. If they want anything different, call this again; that replaces what they were asked." };
           }
           if ((await inv.ask([w("askEdit"), ...why, "", ...lines].join("\n"), [w("editYes"), w("askNo")])) !== w("editYes")) return { changed: false, why: "The person said no. The plan stays as it was." };
+          if (this.byUnpaired(inv)) return NOT_THEIRS("changed");
           // The run moved on while they read: the change is checked again as it is made.
           return { changed: true, ...make(), note: EDIT_NOTE };
         }
@@ -2124,7 +2128,7 @@ export class NightShifts extends Service {
           workType: z.enum(["coding", "general"]).optional().describe("general: no code, such as a document to write or something only a person can do"),
           projectId: z.string().optional()
         }),
-        execute: (args, inv) => this.report(requireProjectId("report_finding", args.projectId, inv), args.from, { title: args.title, body: args.body, ...(args.workType ? { workType: args.workType } : {}) }, { files: this.byGuest(inv) })
+        execute: (args, inv) => this.report(requireProjectId("report_finding", args.projectId, inv), args.from, { title: args.title, body: args.body, ...(args.workType ? { workType: args.workType } : {}) }, { files: this.byUnpaired(inv) })
       })
     );
     ctx.tools.register(
@@ -2182,7 +2186,7 @@ export class NightShifts extends Service {
             });
             return { ...stopped, awaiting: "the person", asked: proposal.text, note: "The run is stopping: nothing new starts. Its agents still work, and you cannot end them: tell the person it waits for their word, in the app or in their direct chat." };
           }
-          return (await inv.ask([w("askEdit"), ...lines].join("\n"), [w("editYes"), w("askNo")])) === w("editYes") ? now() : { ...stopped, why: "The person said no. The run is stopping, and what is at work finishes." };
+          return (await inv.ask([w("askEdit"), ...lines].join("\n"), [w("editYes"), w("askNo")])) === w("editYes") && !this.byUnpaired(inv) ? now() : { ...stopped, why: "The person said no. The run is stopping, and what is at work finishes." };
         }
       })
     );

@@ -5,7 +5,7 @@ import type { Context } from "cordis";
 import type { Agent, Engine, EngineAvailability, EngineCapability, ThreadSummary } from "@tomradex/agent";
 import { isKnown, levelOf, modeWithin, rankOf } from "@tomradex/roles/permission";
 import type { StartDefaultsView } from "./defaults.js";
-import { rulesSection } from "@tomradex/agent";
+import { askerMarks, rulesSection } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/hub";
 import type {} from "@tomradex/items";
@@ -84,6 +84,8 @@ export interface StartOptions {
    * the default.
    */
   guest?: boolean;
+  /** Headless runs only: asked for by someone not paired with this machine, in a direct chat too. Only marked, see `Asker`. */
+  unpaired?: boolean;
 }
 
 /** What a guest's start runs with. `ready`: that agent can run here now. */
@@ -164,7 +166,7 @@ export interface StartHost {
 
 const OPEN = new Set(["backlog", "todo", "doing", "verifying"]);
 
-const sourced = (opts: StartOptions) => ({ requestId: `start:${randomUUID()}`, source: { ...(opts.source ?? { kind: opts.asked ? "start" : "auto-start" }), ...(opts.guest ? { guest: "true" } : {}) } });
+const sourced = (opts: StartOptions) => ({ requestId: `start:${randomUUID()}`, source: { ...(opts.source ?? { kind: opts.asked ? "start" : "auto-start" }), ...askerMarks(opts) } });
 
 /** A mode whose limit is known: "local" is whatever the agent's own configuration says. */
 const placed = (mode: string) => isKnown(mode) && mode !== "local";

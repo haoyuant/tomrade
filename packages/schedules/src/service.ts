@@ -3,7 +3,7 @@ import { Context, Service } from "cordis";
 import { z } from "zod";
 import type {} from "@tomradex/write";
 import { languageTag, wordsLocale, type Author, type Item, type LanguageTag, type Priority } from "@tomradex/domain";
-import type {} from "@tomradex/agent";
+import { askerMarks, type Asker } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/code-link";
 import type {} from "@tomradex/db";
@@ -416,7 +416,7 @@ export class Schedules extends Service {
   }
 
   /** Runs it now. A failure is recorded and returned, never thrown: whatever was made before it stays. */
-  async runTemplate(projectId: string, templateId: string, opts: { trigger?: RunTrigger; scheduleId?: string | null; now?: number; guest?: boolean } = {}): Promise<TemplateRun> {
+  async runTemplate(projectId: string, templateId: string, opts: { trigger?: RunTrigger; scheduleId?: string | null; now?: number } & Asker = {}): Promise<TemplateRun> {
     const template = this.template(projectId, templateId);
     if (!template) throw new Error("No such template");
     const now = opts.now ?? Date.now();
@@ -441,12 +441,12 @@ export class Schedules extends Service {
           });
           run.itemIds.push(item.id);
           if (!spec.start) continue;
-          if (spec.workType === "general" && !(opts.guest && this.home.get("codeLink"))) {
+          if (spec.workType === "general" && !((opts.guest || opts.unpaired) && this.home.get("codeLink"))) {
             run.threadId = (await this.home.agent.startGeneral(projectId, item.id, {})).threadId;
           } else {
             const codeLink = this.home.get("codeLink");
             if (!codeLink) throw new Error(`Made "${item.title}", but starting coding work needs the Code link plugin`);
-            const started = await codeLink.start(projectId, item.id, { mode: "run", ...(opts.guest ? { guest: true } : {}) });
+            const started = await codeLink.start(projectId, item.id, { mode: "run", ...(opts.guest ? { guest: true } : {}), ...(opts.unpaired ? { unpaired: true, remember: false } : {}) });
             if (!started.ok) throw new Error(`Made "${item.title}", but it could not start: ${started.message}`);
             run.threadId = started.threadId;
           }
@@ -454,7 +454,7 @@ export class Schedules extends Service {
       } else {
         const thread = this.home.agent.newThread(projectId, action.engine ?? undefined, null, { title: template.name, ...(action.options ? { options: action.options } : {}) });
         run.threadId = thread.id;
-        this.home.agent.send(projectId, thread.id, { kind: "text", text: fillTemplate(action.prompt, now, locale) }, opts.guest ? { requestId: `template:${run.id}`, source: { guest: "true" } } : undefined);
+        this.home.agent.send(projectId, thread.id, { kind: "text", text: fillTemplate(action.prompt, now, locale) }, opts.guest || opts.unpaired ? { requestId: `template:${run.id}`, source: askerMarks(opts) } : undefined);
       }
     } catch (err) {
       run.ok = false;
@@ -520,11 +520,17 @@ export class Schedules extends Service {
 
   private registerTools(ctx: Context): void {
     const ask = async (inv: Pick<ToolInvocation, "ask" | "run">, question: string): Promise<boolean> => {
-      // What runs later runs with nobody's mode but its agent's default, so a guest of a group chat does not set it up.
-      if (inv.run && this.home.agent.store.guestAsked(inv.run.projectId, inv.run.id)) throw new Error("Only someone paired with this computer can set this up from a group. Tell the user so.");
+      // What runs later runs as the person's own, with its agent's default mode: nobody else sets it up.
+      const paired = () => {
+        if (inv.run && this.home.agent.store.unpairedAsked(inv.run.projectId, inv.run.id)) throw new Error("Only someone paired with this computer can set this up from a chat. Tell the user so.");
+      };
+      paired();
       if (!inv.ask) throw new Error("Nobody here can confirm this. Tell the user they can do it under Routines in the sidebar.");
       const w = SCHEDULE_WORDS(this.locale());
-      return (await inv.ask(question, [w("askYes"), w("askNo")])) === w("askYes");
+      const yes = (await inv.ask(question, [w("askYes"), w("askNo")])) === w("askYes");
+      // Whoever else is in the chat may have pressed it.
+      if (yes) paired();
+      return yes;
     };
     ctx.tools.kit("routines", "recurring tickets or prompts, now or scheduled");
     ctx.tools.register(
@@ -565,7 +571,7 @@ export class Schedules extends Service {
         title: "Run a template",
         description: "Run one of the project's templates now, by id: it makes its tickets or sends its prompt, as if the user pressed Run.",
         input: z.object({ id: z.string() }),
-        execute: async ({ id }, inv) => this.runTemplate(requireProjectId("run_template", undefined, inv), id, { guest: !!inv.run && this.home.agent.store.guestAsked(inv.run.projectId, inv.run.id) })
+        execute: async ({ id }, inv) => this.runTemplate(requireProjectId("run_template", undefined, inv), id, inv.run ? this.home.agent.store.asker(inv.run.projectId, inv.run.id) : {})
       })
     );
     ctx.tools.register(

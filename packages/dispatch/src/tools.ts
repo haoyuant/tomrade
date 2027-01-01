@@ -123,8 +123,10 @@ export function registerTools(ctx: Context, queue: () => Queue): void {
       }),
       execute: async (args, inv) => {
         const projectId = requireProjectId("dispatch_ticket", args.projectId, inv);
-        // Its question would be answered in the group, by whoever asked.
-        if (inv.run && ctx.get("agent")?.store.guestAsked(inv.run.projectId, inv.run.id)) return { sent: false, why: "In a group, only someone paired with this computer can send a ticket to another one." };
+        // Its question would be answered in the chat, by whoever asked, and the other computer takes it as the person's own.
+        const unpaired = () => !!inv.run && !!ctx.get("agent")?.store.unpairedAsked(inv.run.projectId, inv.run.id);
+        const refused = { sent: false, why: "From a chat, only someone paired with this computer can send a ticket to another one." };
+        if (unpaired()) return refused;
         const role = args.role ? roleOf(projectId, args.role) : null;
         // What the role asks of a computer stands in where the call names none.
         const to = args.to ?? (!args.platform ? role?.needs.device : undefined);
@@ -160,6 +162,8 @@ export function registerTools(ctx: Context, queue: () => Queue): void {
         if (inv.ask) {
           const w = words();
           if ((await inv.ask(w("askSend", { key: item.key, title: item.title, where }), [w("askYes"), w("askNo")])) !== w("askYes")) return { sent: false, why: "The person said no. Nothing was sent." };
+          // Whoever else is in the chat may have pressed it.
+          if (unpaired()) return refused;
         } else if (!args.userSaid) {
           throw new Error(
             "Tomrade cannot ask the person from here. Sending starts a coding agent on another computer: tell them which ticket goes to which computer and ask; once they agree, call dispatch_ticket again with their words in userSaid. They can also send it themselves from the ticket's Start, under Run on."
