@@ -56,7 +56,7 @@ async function delivered(seen: string | null) {
   const repo = bag.ctx.repos.create({ projectId, remote: "https://github.com/acme/app.git" });
   bag.boards.update(projectId, bag.board.id, { repoId: repo.id });
   vi.spyOn(bag.ctx.repos, "checkout").mockReturnValue({ checkout } as never);
-  vi.spyOn(codeLink, "scan").mockResolvedValue(undefined as never);
+  vi.spyOn(codeLink, "rescan").mockResolvedValue(undefined as never);
   const item = bag.items.create({ projectId, boardId: bag.board.id, title: "Cart badge", workType: "coding", status: "verifying", by: "human" });
   const link = codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: "tom-1/cart" }, { headSha: seen, prUrl: PR, prNumber: 7, prState: "open", lastSeenAt: Date.now() });
   return { ctx: bag.ctx, codeLink, projectId, itemId: item.id, key: item.key, scanned: (sha: string) => codeLink.store.patchLink(projectId, link.id, { headSha: sha }) };

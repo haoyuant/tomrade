@@ -337,7 +337,7 @@ export function contribute(ctx: Context, host: ContribHost): void {
     group,
     run: async ({ projectId }) => {
       if (!projectId) return { toast: words()("openProject") };
-      const s = await self.scan(projectId);
+      const s = await self.rescan(projectId);
       const w = words();
       return { toast: w("scanned", { scanned: s.scanned, repos: s.repos, changed: s.changed, proposals: s.proposals, skipped: s.skipped.length ? w("scannedSkipped", { n: s.skipped.length }) : "" }) };
     }
