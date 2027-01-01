@@ -1547,6 +1547,8 @@ export class Storage extends Service implements StorageReader {
   private keepLeaving(entry: CatalogProject, namespace: string): void {
     if (this.closing || !entry.dir || !(this.ctx.db as Db).has(entry.id)) return;
     try {
+      const ahead = this.keptCommon(entry.id) !== undefined;
+      if (!ahead && this.statusDigest(entry.id, entry) === entry.lastPublishedDigest) return;
       const now = this.exportFor(entry.id, entry);
       const rows = now.plugins[namespace];
       if (!rows) return;
@@ -1554,7 +1556,7 @@ export class Storage extends Service implements StorageReader {
       const held = { ...(last ?? now), plugins: { ...(last ?? now).plugins, [namespace]: rows } };
       const digest = digestState(held);
       if (last && digest === digestState(last)) return;
-      if (this.keptCommon(entry.id) === undefined) this.setCommon(entry.id, last);
+      if (!ahead) this.setCommon(entry.id, last);
       this.writePublished(entry.id, { ...held, manifest: { ...held.manifest, snapshot: { ...held.manifest.snapshot!, digest } } });
       this.schedule(entry.id);
     } catch (error) {
@@ -1757,7 +1759,6 @@ export class Storage extends Service implements StorageReader {
     const entry = this.mustEntry(projectId);
     const now = Date.now();
     const upTo = this.ownTop(projectId);
-    const running = new Set((this.ctx.db as Db).registrations("project").map((r) => r.namespace));
     const { state, files } = this.exportWithFiles(projectId, entry, now);
     const digest = state.manifest.snapshot!.digest;
     this.publishing.add(projectId);
@@ -1768,15 +1769,13 @@ export class Storage extends Service implements StorageReader {
       if (writing) {
         await this.changing(projectId, dir, stands, () => writeArtifact(dir, state, { mcpUrl: this.mcpUrl(projectId), files }));
         compactLog(dir, this.hub.deviceId, (state.manifest.logWindowDays ?? DEFAULT_LOG_WINDOW_DAYS) * DAY, now);
-        // A plugin that went meanwhile may have left more than was written.
-        const gone = Object.keys(state.plugins).filter((ns) => running.has(ns) && !this.loaded(ns));
-        const left = gone.length ? this.loadPublished(projectId)?.plugins : undefined;
-        if (left) this.keepUnread(projectId, state, Object.fromEntries(gone.map((ns) => [ns, left[ns] ?? {}])), entry.ticks);
-        else this.savePublished(projectId, state, files);
+        this.savePublished(projectId, state, files);
         // Written out, a table is known here, and to be emptied like any other.
         this.hub.catalog.patchProject(projectId, { lastPublishedDigest: digest, lastSyncAt: now, withheld: this.stillWithheld(entry, state) });
       } else {
         refreshSupportFiles(dir, { mcpUrl: this.mcpUrl(projectId) });
+        // What a plugin left in the published copy was taken back since: it must not go out the next time that is asked.
+        if (this.keptCommon(projectId) !== undefined) this.savePublished(projectId, state, files);
       }
       restoreLf(dir);
       // What was just written needs no reading back to tell the folder's digest.

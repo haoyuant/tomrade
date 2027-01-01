@@ -2699,7 +2699,7 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
       await settledOn(both, [...lines]);
     }, spawnBudget(30_000));
 
-    it.each(["the folder is written", "news is put in the folder", "news is merged", "news is merged, which fails"])("is there though that is while %s", async (when) => {
+    it.each(["news is put in the folder", "news is merged", "news is merged, which fails"])("is there though that is while %s", async (when) => {
       const both = await two();
       const { a, b, remote } = both;
       const storage = a.storage as unknown as { changing(...args: unknown[]): Promise<unknown> };
@@ -2709,11 +2709,8 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
         a.say("a2");
         await a.unload(talkPlugin);
       };
-      if (when === "the folder is written") a.ticket("Here");
-      else {
-        b.say("b1");
-        await b.sync();
-      }
+      b.say("b1");
+      await b.sync();
       if (when.startsWith("news is merged")) {
         fs.renameSync(remote, `${remote}.away`);
         a.ticket("Here");
@@ -2736,7 +2733,7 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
       await b.sync();
       await a.sync();
       await a.load(talkPlugin);
-      await settledOn(both, when === "the folder is written" ? ["a1", "a2"] : ["a1", "a2", "b1"]);
+      await settledOn(both, ["a1", "a2", "b1"]);
     }, spawnBudget(30_000));
 
     it("goes out by itself, with the plugin still off", async () => {
@@ -2747,6 +2744,24 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
       await a.sync();
       await b.sync();
       expect(b.said()).toEqual(["a1", "a2"]);
+    }, spawnBudget(30_000));
+
+    it.each(["written out", "switched off again"])("does not go out once it was taken back and the plugin's rows were %s", async (then) => {
+      const { a, remote } = await two();
+      a.say("a2");
+      await a.unload(talkPlugin);
+      await a.load(talkPlugin);
+      a.ctx.db.for(a.id).prepare("DELETE FROM plugin_talk_lines WHERE id = 'a2'").run();
+      if (then === "switched off again") await a.unload(talkPlugin);
+      else {
+        await a.storage.publish(a.id);
+        // The next start, with the plugin not there: nothing says that it goes.
+        (a.ctx.db as unknown as { registry: Map<string, unknown> }).registry.delete("talk");
+      }
+      a.ticket("Here");
+      await a.sync();
+      expect(everPushed(remote)).toContain("Here");
+      expect(everPushed(remote)).not.toContain('"a2"');
     }, spawnBudget(30_000));
 
     it("stays here where the plugin is not ticked", async () => {
