@@ -13,7 +13,7 @@ import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
 import { Takeover, buildEntries, issueNumbers, organize, ticketBody, type BranchFact, type Facts, type SessionFact, type TakeoverEntry } from "@tomradex/takeover";
-import { fresh, settle } from "@tomradex/testkit";
+import { REMEMBERED, fresh, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { TAKEOVER_WORDS } from "../src/words.js";
 
@@ -262,6 +262,26 @@ describe("taking over a repository", () => {
     expect(swapped.notes.join()).toContain("Model B");
     expect((await takeover.scan(project.id, { sessions: false, model: "Model A" })).model).toBe("Model A");
     expect(respond).toHaveBeenCalled();
+  });
+
+  it("tells the model the project's brief first as it looks for what the backlog already covers", async () => {
+    const { ctx, takeover, project, checkout } = await machine();
+    branches(checkout, ["feature/a"]);
+    ctx.items.create({ projectId: project.id, boardId: ctx.boards.list(project.id)[0]!.id, title: "Sell bread", by: "human" });
+    ctx.agent.setRules(project.id, REMEMBERED.rules);
+    ctx.agent.setBrief(project.id, REMEMBERED.brief);
+    const told: string[] = [];
+    const llm = new FakeLlm((_system, user) => {
+      told.push(user);
+      return { entries: [], missing: [], duplicates: [], related: [] };
+    });
+    ctx.provide("llm", Object.assign(llm, { worker: async () => ({ ok: true, title: "Model A" }) }));
+    await settle();
+    await takeover.scan(project.id, { sessions: false, model: "Model A" });
+    const covered = told.filter((user) => user.includes("REQUIREMENT:"));
+    expect(covered).toHaveLength(1);
+    expect(covered[0]!.slice(0, covered[0]!.indexOf("REQUIREMENT:"))).toBe(`PROJECT (what the code already is and does):\n${REMEMBERED.brief}\n\n`);
+    for (const user of told) expect(user).not.toContain("Never touch billing");
   });
 
   it("still lists the facts when the model fails", async () => {
