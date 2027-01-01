@@ -1,6 +1,7 @@
 import { commonRun } from "@tomradex/domain";
-import { contentHash } from "./entry.js";
+import { contentHash, isConfirmed } from "./entry.js";
 import { idsFor, isItem, join, splitWhole, type Piece } from "./split.js";
+import { visible } from "./text.js";
 import type { Change, Entry, Stored } from "./types.js";
 
 /** Where a project's rules have always been, in its `.tomrade`. */
@@ -39,10 +40,13 @@ export const rulesText = (entries: readonly Entry[]): string => join(entries.map
 
 /**
  * What changes when a person saves `text` over the rules `there`: an entry whose words still stand keeps all it is, one
- * that reads much like a new one is that one changed, and any other is taken away. `rulesText` is then `text`. One that
- * only moved is not agreed to by that: its words may have been changed without the person.
+ * that reads much like a new one is that one changed, and any other is taken away. `rulesText` is then `text`.
+ * `own`: the words that are the person's, where they did not have all of it before them. No other is agreed to by that:
+ * it may have been changed without them, and differ now only in how it was cleaned or cut.
  */
-export function rulesEdited(there: readonly Stored[], text: string, newId: () => string, now: number): Change[] {
+export function rulesEdited(there: readonly Stored[], text: string, newId: () => string, now: number, own?: ReadonlySet<string>): Change[] {
+  const confirmedAs = (entry: Entry, old: Stored | null): string | null =>
+    !own || own.has(entry.body) || (old && isConfirmed(old) && visible(old.body).trimEnd() === entry.body.trimEnd()) ? contentHash(entry) : (old?.confirmed ?? null);
   const pieces = splitWhole(tidy(text));
   const from = pair(there.map((entry) => entry.body), pieces.map((piece) => piece.body));
   const kept = new Set(from);
@@ -55,7 +59,8 @@ export function rulesEdited(there: readonly Stored[], text: string, newId: () =>
     const order = old && old.order > last ? old.order : next === null ? Math.floor(last) + 1 : (last + next) / 2;
     last = order;
     if (!old) {
-      changes.push({ op: "put", entry: ruleOf(newId(), piece, order, now), expected: null });
+      const entry = ruleOf(newId(), piece, order, now);
+      changes.push({ op: "put", entry: { ...entry, confirmed: confirmedAs(entry, null) }, expected: null });
       return;
     }
     // The first has nothing before it: what it had once stays with it.
@@ -63,10 +68,26 @@ export function rulesEdited(there: readonly Stored[], text: string, newId: () =>
     if (old.body === piece.body && old.order === order && (!i || leadOf(old, pieces[i - 1]!.body) === lead)) return;
     const { rev, ...entry } = old;
     const changed: Entry = { ...entry, ...said(piece), order, meta: { ...entry.meta, lead }, updatedAt: now };
-    changes.push({ op: "put", entry: { ...changed, confirmed: old.body === piece.body ? old.confirmed : contentHash(changed) }, expected: rev });
+    changes.push({ op: "put", entry: { ...changed, confirmed: confirmedAs(changed, old) }, expected: rev });
   });
   return changes;
 }
+
+/** The words `text` has that `was` had not, or not as often. */
+export function ownWords(was: string, text: string): Set<string> {
+  const left = new Map<string, number>();
+  for (const { body } of splitWhole(tidy(visible(was)))) left.set(body, (left.get(body) ?? 0) + 1);
+  const own = new Set<string>();
+  for (const { body } of splitWhole(tidy(visible(text)))) {
+    const times = left.get(body) ?? 0;
+    if (times) left.set(body, times - 1);
+    else own.add(body);
+  }
+  return own;
+}
+
+/** A rule as it was last agreed to, at the place it has now. */
+export const asAgreed = (last: Entry, { order, meta }: Entry): Entry => ({ ...last, order, meta: { ...last.meta, lead: meta.lead } });
 
 /**
  * The rules that hold (`now`), with what `text` changed of `was` done to them: a rule added, changed or taken away since
@@ -81,14 +102,15 @@ export function rulesMerged(was: string, text: string, now: string): string {
   const from = pair(bodies(old!), bodies(next!));
   const gone = new Set(old!.flatMap((_, i) => (from.includes(i) || !heldAt.has(i) ? [] : [heldAt.get(i)!])));
   const out = held!.map((piece, at) => ({ ...piece, at }));
-  // One that is another line of the old text says nothing of this one.
+  // The same words are this line only under the same heading, and not where they are another line of either text.
   const paired = new Set(heldAt.values());
-  const has = (body: string) => out.findIndex((piece) => piece.body === body && !paired.has(piece.at));
+  const headOf = (bodies: readonly { body: string }[], at: number) => bodies.slice(0, at).filter(({ body }) => isHead(body)).at(-1)?.body;
+  const has = (j: number) => out.findIndex(({ body, at }, k) => at >= 0 && !paired.has(at) && body === next![j]!.body && (isHead(body) || headOf(out, k) === headOf(next!, j)));
   let after = -1;
   next!.forEach((piece, j) => {
     const i = from[j] ?? null;
     const there = i === null || !heldAt.has(i) ? -1 : out.findIndex((other) => other.at === heldAt.get(i));
-    const same = there >= 0 ? -1 : has(piece.body);
+    const same = there >= 0 ? -1 : has(j);
     if (there >= 0) {
       out[there]!.body = piece.body;
       if (piece.lead !== old![i!]!.lead) out[there]!.lead = piece.lead;
@@ -99,6 +121,8 @@ export function rulesMerged(was: string, text: string, now: string): string {
   const left = out.filter((piece) => !gone.has(piece.at));
   return tidy(join(left.map((piece, i) => ({ body: piece.body, lead: i ? piece.lead || apart(left[i - 1]!.body, piece.body) : "" }))));
 }
+
+const isHead = (body: string): boolean => /^ {0,3}#/.test(body);
 
 /** What goes between two that did not stand together before: only list items may follow each other without a blank line. */
 const apart = (before: string, body: string): string => (isItem(before) && isItem(body) ? "\n" : "\n\n");

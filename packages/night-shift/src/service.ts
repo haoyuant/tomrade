@@ -827,18 +827,20 @@ export class NightShifts extends Service {
   }
 
   /**
-   * Whether nobody need be there to have said what a call says they did. While a run goes anywhere, that is every call
-   * from outside Tomrade: an agent can make itself look like the person's own terminal, so nothing tells the two apart.
-   * After it, a pane the run opened goes on, and is known by its conversation and not by the ticket it holds now.
+   * Whether nobody need be there to have said what a call says they did. While a run goes anywhere, or an agent it
+   * set going is still there, that is every call from outside Tomrade: an agent can make itself look like the person's own
+   * terminal, and can end the run, so nothing tells the two apart. Later its conversation still tells it, not the ticket it
+   * holds now.
    */
   private unattended(projectId: string, call: Origin): boolean {
     if (call.run && this.home.agent.store.personSpokeIn(call.run.projectId, call.run.id)) return false;
     if (!call.run && this.going.size) return true;
     const started = (of: string, threadId: string) => this.home.db.has(of) && !!this.home.db.for(of).prepare("SELECT 1 FROM plugin_nightshift_agents WHERE project_id = ? AND thread_id = ?").get(of, threadId);
-    if (this.home.codeLink.threadsBehind(call).some((thread) => started(thread.projectId, thread.threadId))) return true;
+    const { codeLink } = this.home;
+    if ([...codeLink.threadsBehind(call), ...(call.run ? [] : codeLink.threadsAtWork())].some((thread) => started(thread.projectId, thread.threadId))) return true;
     const at = call.run?.projectId;
     if (!at || !this.going.has(at)) return false;
-    const working = this.home.codeLink.callerOf(projectId, call, null)?.working ?? [];
+    const working = codeLink.callerOf(projectId, call, null)?.working ?? [];
     return !!this.running(at)?.tickets.some((ticket) => working.includes(ticket.itemId));
   }
 

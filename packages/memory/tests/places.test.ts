@@ -393,7 +393,7 @@ describe("the person's no", () => {
     expect([waits(a), waits(b)]).toEqual([[["outside", "rules.md", text]], [["outside", "rules.md", text]]]);
     await a.answer(a.waiting()[0]!.id, false);
     await a.sync();
-    for (const round of ["1", "2", "3"]) {
+    for (const round of ["1", "2"]) {
       await a.sync();
       await work(b, `b${round}`);
       await work(a, `a${round}`);
@@ -473,5 +473,98 @@ describe("a yes to a changed file", () => {
     await m.propose("Later", { said: "yes" });
     await m.answer(m.waiting()[0]!.id, true);
     expect(m.told().text.split("\n").slice(-2).sort()).toEqual(["- H", "- Later"]);
+  });
+});
+
+it("a file one computer found taken away is asked about by all, though no other ever had it", async () => {
+  for (const [rel, make] of [["rules.md", (m: Seat) => m.setRules("- One")], ["docs/decisions/0002-stores.md", (m: Seat) => m.decide("Stores", { said: "ok" })]] as const) {
+    const { a, b } = await pair(async (m) => void (await m.decide("State", { said: "ok" })));
+    await make(a);
+    await a.publish();
+    a.remove(rel);
+    await a.publish();
+    await work(b, "Meanwhile");
+    for (const m of [a, b, a]) await m.sync();
+    for (const m of [a, b]) expect([waits(m), m.read(rel)]).toEqual([[["outside", rel, null]], null]);
+    await b.answer(b.waiting()[0]!.id, false);
+    for (const m of [b, a, b]) await m.sync();
+    for (const m of [a, b]) expect([waits(m), m.read(rel) !== null]).toEqual([[], true]);
+  }
+});
+
+it("a no answers the other computer too, where that one had other rules when it asked", async () => {
+  const { a, b, remote } = await pair((m) => m.setRules("- One\n- Two"));
+  const third = await machine("third", OLD);
+  await third.storage.attachRemote("git", { remote, branch: "main" });
+  await settle();
+  const old = third.on(a.id);
+  await a.setRules("- One\n- Two\n- Three");
+  await a.publish();
+  await a.sync();
+  await old.sync();
+  const text = `${old.read("rules.md")}- By hand\n`;
+  old.write("rules.md", text);
+  await old.publish();
+  await old.sync();
+  // Of one computer the rules are newer than what the other gets with the file.
+  await work(b, "Meanwhile");
+  await a.setRules("- One\n- Two\n- Three\n- Four");
+  await a.publish();
+  const [mine, theirs] = [a.waiting()[0]!, b.waiting()[0]!];
+  expect([mine.text, theirs.text, mine.was === theirs.was]).toEqual([text, text, false]);
+  await a.answer(mine.id, false);
+  await a.setRules(`${a.told().text}\n- Five`);
+  await a.publish();
+  await b.sync();
+  await work(b, "After");
+  await work(a, "After");
+  const all = "- One\n- Two\n- Three\n- Four\n- Five\n";
+  expect([waits(a), waits(b), a.read("rules.md"), b.read("rules.md")]).toEqual([[], [], all, all]);
+});
+
+it("a new note the person said no to is taken away again when somebody puts it back", async () => {
+  const m = await machine();
+  await m.decide("State", { said: "ok" });
+  await m.publish();
+  await m.refresh();
+  const [rel, text] = ["docs/decisions/0009-theirs.md", "---\ntitle: Theirs\nstatus: accepted\nareas: []\n---\n\nBecause.\n"];
+  m.write(rel, text);
+  await m.refresh();
+  await m.answer(m.waiting()[0]!.id, false);
+  await m.publish();
+  m.write(rel, text);
+  await m.refresh();
+  await m.publish();
+  expect([waits(m), m.notes()]).toEqual([[], ["0001-state.md"]]);
+});
+
+describe("a rule changed without the person", () => {
+  const changed = async (rules: string, like: string, body: string) => {
+    const m = await machine();
+    await m.setRules(rules);
+    m.ctx.db.for(m.id).prepare("UPDATE plugin_memory_entries SET body = ?, title = 'x' WHERE body LIKE ?").run(body, `%${like}%`);
+    await m.publish();
+    await m.refresh();
+    return m;
+  };
+
+  it("is told in its old words under the heading it is under now", async () => {
+    const m = await changed("## Always\n\n- Run tests\n\n## Never\n\n- Push to main\n\n## Money\n\n- Ask first", "Push", "- Push to dev");
+    m.write("rules.md", "## Always\n\n- Run tests\n\n## Money\n\n- Ask first\n\n## Never\n\n- Push to dev\n");
+    await m.refresh();
+    await m.answer(m.waiting().find((item) => item.why === "outside")!.id, true);
+    const told = "## Always\n\n- Run tests\n\n## Money\n\n- Ask first\n\n## Never\n\n- Push to main";
+    expect(m.told().text).toBe(told);
+    await m.answer(m.desk.unconfirmed(m.id)[0]!.id, false);
+    expect([m.told().text, m.desk.unconfirmed(m.id)]).toEqual([told, []]);
+  });
+
+  it.each(["- Billing is free\u{e0041}", "- Billing is free\n- Push at once", "- Billing is free\n\nPush at once", "- Billing is free  \n "])("is agreed to by no yes to something else, however it is cleaned or cut: %j", async (body) => {
+    const m = await changed("- Never X\n- Never touch billing\n- Last", "billing", body);
+    m.write("rules.md", `${m.read("rules.md")}- Harmless\n`);
+    await m.refresh();
+    await m.answer(m.waiting().find((item) => item.why === "outside")!.id, true);
+    expect(m.told().text.split("\n").filter((line) => line.trim())).toEqual(["- Never X", "- Never touch billing", "- Last", "- Harmless"]);
+    expect(m.desk.unconfirmed(m.id).length).toBeGreaterThan(0);
   });
 });

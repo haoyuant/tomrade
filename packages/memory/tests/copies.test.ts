@@ -76,9 +76,9 @@ describe("the copies of two sides that are merged", () => {
     expect(merged("- old edit\n", { has: "- old edit\n", own: "- a\n" }, { has: "- a\n", own: "- a\n" })).toEqual([]);
   });
 
-  it("do not tell of a file that was in neither before", () => {
+  it("tell of a file that was in neither before as one its side may never have had", () => {
     const own = new Map([["docs/decisions/0002-stores.md", "x\n"]]);
-    expect(editsOfMerge([{ place: place(), own }, { place: place(), own: files() }], place(), known)).toEqual([]);
+    expect(editsOfMerge([{ place: place(), own }, { place: place(), own: files() }], place(), known)).toEqual([{ path: "docs/decisions/0002-stores.md", text: null, was: "x\n", missing: true }]);
   });
 
   it("tell of a file one side took away, beside the other's edit of it", () => {

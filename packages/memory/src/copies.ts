@@ -11,6 +11,8 @@ export interface OutsideEdit {
   was: string | null;
   /** Put back to words some machine once wrote, so that they are known says nothing. */
   undone?: true;
+  /** Gone from a side that may never have had it: its disk may have refused it. */
+  missing?: true;
 }
 
 /** A checkout may change every line's ending; that is nobody's edit. */
@@ -21,6 +23,10 @@ export const copyId = (path: string, text: string): string => hashOf(JSON.string
 const same = (a: string | undefined, b: string | undefined): boolean => a !== undefined && b !== undefined && textHash(a) === textHash(b);
 /** The person's no to an edit: known on every machine, the same is asked by none again. */
 export const declinedId = ({ path, text, was }: OutsideEdit): string => hashOf(JSON.stringify(["declined", path, was === null ? null : textHash(was), text === null ? null : textHash(text)]));
+/** The same whatever it was made from: two machines may ask about one text, each with other rules before it. */
+export const declinedTextId = ({ path, text }: Pick<OutsideEdit, "path" | "text">): string => hashOf(JSON.stringify(["declined", path, text === null ? null : textHash(text)]));
+/** A file some machine had, and found taken away. */
+export const takenAwayId = (path: string): string => hashOf(JSON.stringify(["taken away", path]));
 
 /** There, and not to be read just now: nothing is known of it. */
 export const hidden = (place: FoundCopies, path: string): boolean => place.unread.some((at) => path === at || path.startsWith(`${at}/`));
@@ -61,12 +67,11 @@ export function editsOfMerge(sides: readonly { place: FoundCopies; own: Copies |
     for (const path of pathsOf(place.files.keys(), (own ?? base.files).keys())) {
       if (hidden(place, path)) continue;
       const [text, should, before] = [place.files.get(path), (own ?? base.files).get(path), base.files.get(path)];
-      // A file that was never there may be one the disk refused.
-      if (text === undefined ? should === undefined || before === undefined : same(text, should) || same(text, before)) continue;
+      if (text === undefined ? should === undefined : same(text, should) || same(text, before)) continue;
       const undone = text !== undefined && known.has(copyId(path, text));
       // Its own rows still say what both had: the file was changed there, and by no Tomrade.
       if (undone && !(own && same(should, before))) continue;
-      edits.set(JSON.stringify([path, text === undefined ? null : textHash(text)]), { path, text: text ?? null, was: before ?? should ?? null, ...(undone ? { undone } : {}) });
+      edits.set(JSON.stringify([path, text === undefined ? null : textHash(text)]), { path, text: text ?? null, was: before ?? should ?? null, ...(undone ? { undone } : {}), ...(text === undefined && before === undefined ? { missing: true as const } : {}) });
     }
   }
   return [...edits.values()];

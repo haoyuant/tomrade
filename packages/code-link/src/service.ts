@@ -2078,6 +2078,12 @@ export class CodeLink extends Service implements CodeLinkReader {
     return [...known, ...known.flatMap((s) => this.connections.conversationOf(s)), ...(said ? this.connections.rowsOf(said) : [])].flatMap((s) => this.threadsOf(s)).concat(said ? this.connections.threadsOf(said) : []);
   }
 
+  /** The threads of Tomrade's whose agent may be calling now, in any open project: one in a terminal until that is closed, one in Tomrade while it works. */
+  threadsAtWork(): { projectId: string; threadId: string }[] {
+    const open = this.ctx.db.openIds().flatMap((projectId) => this.store.sessions(projectId, { live: true }));
+    return open.filter((s) => s.state !== "lost" && (s.mode === "terminal" || s.state === "running" || s.state === "waiting")).flatMap((s) => this.threadsOf(s));
+  }
+
   /** The session whose own token a call came in on, over or not. */
   private boundSession(): SessionView | null {
     const token = sessionContext.getStore() ?? endedContext.getStore();

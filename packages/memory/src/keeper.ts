@@ -6,7 +6,7 @@ import { DECISIONS_DIR, decisionOf, fileOf, newNote, nextNumber, noteEntry, supe
 import { contentHash, inOrder, isConfirmed, revOf, stored } from "./entry.js";
 import { noteName, type Folder } from "./folder.js";
 import type { Ledger, Origin, Waiting, Whose, Written } from "./ledger.js";
-import { RULES_FILE, rulesEdited, rulesMerged, rulesText, tidy, titleOf } from "./rules.js";
+import { RULES_FILE, asAgreed, ownWords, rulesEdited, rulesMerged, rulesText, tidy, titleOf } from "./rules.js";
 import { hashOf } from "./split.js";
 import type { Taken } from "./tables.js";
 import { oneLine, visible } from "./text.js";
@@ -89,7 +89,7 @@ export class Keeper {
       if (isConfirmed(entry)) return [entry];
       const last = agreed(entry.id);
       if (!last) omitted++;
-      return last ? [last] : [];
+      return last ? [asAgreed(last, entry)] : [];
     });
     for (const row of unreadable.filter(({ kind }) => kind === "rule")) {
       const last = agreed(row.at);
@@ -198,23 +198,22 @@ export class Keeper {
 
   /** The rules as the person left them in the editor, which began from `seen`. */
   editRules(projectId: string, written: string, origin: Origin, seen?: string): Promise<void> {
-    return this.saveRules(projectId, written, origin, { seen, whole: true });
+    return this.saveRules(projectId, written, origin, { seen });
   }
 
-  /** `whole`: the person had all of it before them, and not only what is changed. */
-  private async saveRules(projectId: string, written: string, origin: Origin, { seen, whole }: { seen?: string | undefined; whole: boolean }): Promise<void> {
+  /** `own`: the words that are the person's, where they did not have all of it before them. */
+  private async saveRules(projectId: string, written: string, origin: Origin, { seen, own }: { seen?: string | undefined; own?: ReadonlySet<string> }): Promise<void> {
     await this.ready(projectId, "rules");
     const there = this.inForce(projectId);
     if (seen !== undefined && tidy(seen) !== tidy(rulesText(there))) throw new Error(this.words()("rulesMoved"));
     const text = visible(written);
     if (hasMarkers(text)) throw new Error(this.words()("markers"));
     if (tidy(text).length > RULES_MAX_CHARS) throw new Error(this.words()("rulesTooLong", { max: RULES_MAX_CHARS }));
-    const changes = rulesEdited(there, text, randomUUID, Date.now());
+    const changes = rulesEdited(there, text, randomUUID, Date.now(), own);
     const touched = new Set(changes.map((change) => (change.op === "put" ? change.entry.id : change.id)));
     // Saved as it stands, it is agreed to as it stands.
-    const agreed = !whole ? [] : there.filter((rule) => !touched.has(rule.id) && !isConfirmed(rule)).map((rule) => this.agreedTo(rule));
-    const saved = !whole ? changes : changes.map((change) => (change.op === "put" ? { ...change, entry: { ...change.entry, confirmed: contentHash(change.entry) } } : change));
-    await this.commit(projectId, [...saved, ...agreed], this.words()("rules"), origin);
+    const agreed = own ? [] : there.filter((rule) => !touched.has(rule.id) && !isConfirmed(rule)).map((rule) => this.agreedTo(rule));
+    await this.commit(projectId, [...changes, ...agreed], this.words()("rules"), origin);
   }
 
   private agreedTo({ rev, ...entry }: Stored): Extract<Change, { op: "put" }> {
@@ -231,12 +230,12 @@ export class Keeper {
     return stored(entry);
   }
 
-  /** Proposals are told, marked as that: one conversation does not crowd out the others'. */
+  /** Proposals are told, marked as that: one conversation does not crowd out the others', nor do those of other computers. */
   private roomForProposal(projectId: string, session: string | null): void {
     const open = new Set(this.unconfirmed(projectId).filter((entry) => entry.kind === "decision").map((entry) => entry.id));
-    if (open.size >= PROPOSALS_MAX) throw new Error("Too many proposed decisions are still open. Have the user look at those in Project settings → Rules before you record another.");
-    const theirs = this.ledger.history(projectId, HISTORY).filter((row) => row.undoneAt === null && row.origin.session === session && row.changes.some(({ before, after }) => !before && after && open.has(after.id)));
-    if (theirs.length >= WAITING_MAX) throw new Error(`${WAITING_MAX} decisions this conversation proposed are still open. Have the user look at those in Project settings → Rules before you record another.`);
+    const made = this.ledger.history(projectId, HISTORY).filter((row) => row.undoneAt === null && row.changes.some(({ before, after }) => !before && after && open.has(after.id)));
+    if (made.length >= PROPOSALS_MAX) throw new Error("Too many proposed decisions are still open. Have the user look at those in Project settings → Rules before you record another.");
+    if (made.filter((row) => row.origin.session === session).length >= WAITING_MAX) throw new Error(`${WAITING_MAX} decisions this conversation proposed are still open. Have the user look at those in Project settings → Rules before you record another.`);
   }
 
   /** Files that are no entries have their number all the same. */
@@ -341,7 +340,7 @@ export class Keeper {
     const { about, text, was } = item;
     const origin: Origin = { ...PERSON, via: "file" };
     if (text !== null && hasMarkers(text)) throw new Error(this.words()("markers"));
-    if (about === RULES_FILE) return this.saveRules(projectId, this.rulesWith(projectId, { text, was }), origin, { whole: false });
+    if (about === RULES_FILE) return this.saveRules(projectId, this.rulesWith(projectId, { text, was }), origin, { own: ownWords(was ?? "", text ?? "") });
     await this.ready(projectId, "decisions");
     const old = this.changedBy(projectId, item);
     if (text === null) return old ? this.commit(projectId, [{ op: "remove", id: old.id, expected: old.rev }], old.title, origin) : undefined;
@@ -372,7 +371,7 @@ export class Keeper {
       return this.commit(projectId, yes ? [this.standing(entry, "accepted"), ...(supersedes ? this.superseding(projectId, supersedes) : [])] : [drop], entry.title, PERSON);
     }
     const last = this.ledger.agreed(projectId).get(id);
-    const back: Change = last ? { op: "put", entry: { ...last, order: entry.order, updatedAt: Date.now() }, expected: entry.rev } : drop;
+    const back: Change = last ? { op: "put", entry: { ...asAgreed(last, entry), updatedAt: Date.now() }, expected: entry.rev } : drop;
     return this.commit(projectId, [yes ? this.agreedTo(entry) : back], entry.title, PERSON);
   }
 

@@ -113,6 +113,9 @@ describe("the person's word", () => {
 
   it("is asked for no more decisions than that of all conversations together", async () => {
     const m = await machine();
+    // Those that came with the project crowd out none of this computer's.
+    for (let i = 0; i < 50; i++) row(m, { kind: "decision", title: `Theirs ${i}`, body: `---\ntitle: Theirs ${i}\nstatus: proposed\nareas: []\n---\n\nx\n`, meta: { file: `1${String(i).padStart(3, "0")}-theirs.md`, number: `1${String(i).padStart(3, "0")}`, date: "" } });
+    m.ctx.db.for(m.id).prepare("UPDATE plugin_memory_entries SET status = 'proposed'").run();
     for (let i = 0; i < 50; i++) await m.decide(`Decision ${i}`, { connection: `c${Math.floor(i / 10)}` });
     await expect(m.decide("One more", { connection: "c9" })).rejects.toThrow(/still open/);
     expect(await m.decide("Agreed to", { connection: "c9", said: "yes" })).toMatchObject({ state: "kept" });

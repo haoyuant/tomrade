@@ -292,12 +292,15 @@ it.skipIf(herdrUnsupported)("in terminal panes: what an agent says the person sa
   await ctx.tools.execute("claim_ticket", { key: t.ticket("Another").key }, { by: "ai:fake-code", projectId: project.id, connection: "conn-8" });
   expect(await propose("Took another ticket", { connection: "conn-8" })).toMatchObject({ added: false, waits: true });
   await own(() => ctx.tools.execute("change_status", { id: first.key, status: "doing" }, { by: "ai:fake-code", projectId: project.id }));
-  // Once no run is going, a person's own terminal is taken at its word again.
+  // Nor does the end of the run, which an agent can bring about: the pane it opened is still there.
   t.s.stop(project.id, t.s.current(project.id)!.id, true);
   await until(async () => (await t.s.tick(), !t.s.current(project.id)));
-  expect(await propose("Small steps", { connection: "conn-9" })).toMatchObject({ added: true });
-  // The pane the run opened is still not theirs.
   expect(await own(() => propose("Outlived the run"))).toMatchObject({ added: false, waits: true });
+  expect(await propose("Ended the run", { connection: "conn-9" })).toMatchObject({ added: false, waits: true });
+  // Once that is closed, a person's own terminal is taken at its word again.
+  await ctx.codeLink.stopSession(project.id, session.id);
+  await settle();
+  expect(await propose("Small steps", { connection: "conn-9" })).toMatchObject({ added: true });
 });
 
 it.skipIf(herdrUnsupported)("while a run goes, no call from outside is taken for the person's own, and its agents stay its agents after it", { timeout: 60_000 }, async () => {
