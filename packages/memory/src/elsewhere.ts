@@ -30,7 +30,6 @@ const ITEM = /^(\s*)(?:[-*+]|\d{1,9}[.)])\s+(.*)$/;
 /** Quoted, a row of a table, or another file's name: nothing to keep, but what follows may stand under it. */
 const ASIDE = /^\s*(?:\||>|@)/;
 const LEADS = /[:：]$/;
-const ENDS = /[.!?。！？；;][)"'”’）]*$/;
 const PEM_BEGIN = /^\s*-----BEGIN [A-Z0-9 ]+-----/;
 const PEM_LINE = /^\s*(?:[A-Za-z0-9+/=]*|[A-Za-z-]+: .*)\s*$/;
 
@@ -116,8 +115,16 @@ function pointsOf(text: string): Point[] {
       else [lead, near, last] = [said, null, null];
       return;
     }
-    const apart = !item && lines.length > 1 && (said.length > PERSONAL_TEXT_MAX || lines.every((line) => ENDS.test(line)));
-    points.push(...(apart ? lines.map(plain).filter(Boolean) : [said]).map(at));
+    if (item || said.length <= PERSONAL_TEXT_MAX) points.push(at(said));
+    else {
+      // Too long to be kept whole: its lines, each with the first and the last beside it, one of which may turn what it says around.
+      const parts = lines.map(plain).filter(Boolean);
+      const ends = [...new Set([parts[0]!, parts.at(-1)!])];
+      for (const part of parts) {
+        const { text, under } = at(part);
+        points.push({ text, under: [under, ...ends.filter((end) => end !== part).map((end) => end.slice(0, LEAD_MAX))].filter(Boolean).join(" › ") || null });
+      }
+    }
     if (item) last = null;
     else near = said.slice(0, LEAD_MAX);
   };
@@ -141,11 +148,20 @@ function pointsOf(text: string): Point[] {
     }
     if (RULE.test(line)) {
       close();
-      lead = near = last = null;
+      near = last = null;
       continue;
     }
     if (ASIDE.test(line)) {
       close();
+      if (line.trimStart().startsWith("|")) {
+        const cells = line.split("|").map((cell) => cell.trim()).filter(Boolean);
+        // The line under a table's head, and a row of several cells, lead nothing in.
+        if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue;
+        if (cells.length > 1) {
+          near = null;
+          continue;
+        }
+      }
       const said = plain(line.replace(/^[\s>|@]+/, "").replace(/\s*\|\s*$/, "")).slice(0, LEAD_MAX);
       if (LEADS.test(said)) [lead, near] = [said, null];
       else near = said || null;
@@ -174,7 +190,10 @@ function pointsOf(text: string): Point[] {
 }
 
 /** A word alone may be the value of what stands before it, or above. */
-const isValueOf = (point: string, before: string | null): boolean => !!before && /^[!-~]+$/.test(point) && !hasSecret(before) && hasSecret(`${before.replace(/\s*[:：]?$/, "")}: ${point}`);
+const isValueOf = (point: string, before: string | null): boolean => {
+  const value = /^(?:.{1,60}[:：=]\s*)?([!-~]+)$/.exec(point)?.[1];
+  return !!before && !!value && !hasSecret(before) && hasSecret(`${before.replace(/\s*[:：]?$/, "")}: ${value}`);
+};
 
 /** What of it could be kept, each once; `skipped` are those too long to be, or with a secret in or about them. */
 export function pointsIn(texts: readonly Elsewhere[], known: readonly string[]): { found: Found[]; skipped: number } {
@@ -185,7 +204,8 @@ export function pointsIn(texts: readonly Elsewhere[], known: readonly string[]):
   for (const { from, text } of texts) {
     let before: string | null = null;
     for (const { text: point, under } of pointsOf(text)) {
-      const secret = hasSecret(point) || isValueOf(point, before) || isValueOf(point, under);
+      // With one in what it stands under, it cannot be shown with that, nor without.
+      const secret = hasSecret(point) || (!!under && hasSecret(under)) || isValueOf(point, before) || isValueOf(point, under);
       before = point;
       if (secret || point.length > PERSONAL_TEXT_MAX) {
         skipped += 1;
@@ -201,7 +221,7 @@ export function pointsIn(texts: readonly Elsewhere[], known: readonly string[]):
       const as = `${words.toLowerCase()}\0${under ?? ""}`;
       if (kept.has(words.toLowerCase()) || seen.has(as) || found.length >= FOUND_MAX) continue;
       seen.add(as);
-      found.push({ text: words, from, under: under && !hasSecret(under) ? under : null });
+      found.push({ text: words, from, under });
     }
   }
   return { found, skipped };

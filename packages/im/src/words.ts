@@ -249,6 +249,7 @@ export const IM_WORDS = defineWords("im", {
     checkoutCloned: "Cloned {{repo}} into {{dir}}.",
     checkoutOther: "{{dir}} is a checkout of another repository; nothing was changed.",
     gateMode: "the assistant has no permission mode as strict as the one this computer remembers. Someone paired with it can pick one",
+    gateBusy: "another conversation on it is at work in the same folder. Try again once that is done",
     // English reads the gate's own message.
     gateLocked: "",
     gateWorkstream: "",
@@ -595,6 +596,7 @@ export const IM_WORDS = defineWords("im", {
     checkoutCloned: "已把 {{repo}} 克隆到 {{dir}}。",
     checkoutOther: "{{dir}} 是另一个仓库的检出，什么都没改。",
     gateMode: "助手没有和本机所记一样严格的权限模式，请与这台电脑配对的人选一个",
+    gateBusy: "它的另一段对话正在同一个文件夹里工作，请等它做完再试",
     gateLocked: "工单已被人工锁定，请先在桌面解锁",
     gateWorkstream: "工单所在的工作流还没有可用的仓库",
     gateCheckout: "本机没有该仓库的检出",

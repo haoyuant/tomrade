@@ -158,7 +158,7 @@ interface Startable { id: string; key: string; title: string; status: string; ki
 /** What a gate means, in the person's language; where the word is empty, the gate's own message. */
 const GATE: Partial<Record<string, ImPlainWord>> = {
   locked: "gateLocked", workstream: "gateWorkstream", checkout: "gateCheckout",
-  remote: "gateRemote", readiness: "gateReadiness", engine: "gateEngine", mcp: "gateMcp", mode: "gateMode"
+  remote: "gateRemote", readiness: "gateReadiness", engine: "gateEngine", mcp: "gateMcp", mode: "gateMode", busy: "gateBusy"
 };
 /** The part of `ctx.items` a delivery card reads and settles, the service review_delivery records through. */
 interface ReviewHost {
@@ -1750,16 +1750,16 @@ export class Im extends Service {
     if (forOthers(this.asker(b, actorId))) this.home.agent.store.setOverheard(b.project_id, threadId);
   }
 
-  /** Conversations from before it was noted who hears them: the chats they were in tell, as long as they are known here. */
+  /** Conversations from before it was noted who hears them: the chats they were in tell, as long as they are known here, and who wrote there. */
   private settleHeard(projectId: string) {
     const { store } = this.home.agent;
     const direct = new Map<string, boolean>();
-    for (const { threadId, connection, tenant, conversation } of store.heardUnsettled(projectId)) {
+    for (const { threadId, connection, tenant, conversation, actor } of store.heardUnsettled(projectId)) {
       const chats = this.store.bindings().filter(b => {
         const at = JSON.parse(b.address_json) as ImAddress;
         return b.connection_id === connection && at.tenantId === tenant && at.conversationId === conversation;
       });
-      direct.set(threadId, (direct.get(threadId) ?? true) && !!chats.length && chats.every(b => !this.isGroup(b)));
+      direct.set(threadId, (direct.get(threadId) ?? true) && !!actor && this.pairedOn(connection, actor) && !!chats.length && chats.every(b => !this.isGroup(b)));
     }
     for (const [threadId, alone] of direct) store.settleHeard(projectId, threadId, !alone);
   }
@@ -2474,7 +2474,7 @@ export class Im extends Service {
         const reason = result.gate === "workdir" ? this.workdirReason(result) : (gate && w(gate)) || result.message;
         // A branch held where nothing would be lost is freed by the person's say-so, here.
         const free = result.cause?.code === "branch-in-use" && result.cause.releasable;
-        this.enqueue(b, `start-gate:${row.id}`, { text: w(free || result.gate === "mode" ? "startGateHere" : "startGate", { key: item.key, reason }),
+        this.enqueue(b, `start-gate:${row.id}`, { text: w(free || result.gate === "mode" || result.gate === "busy" ? "startGateHere" : "startGate", { key: item.key, reason }),
           ...(free ? { actions: [{ label: w("freeAndStart"), token: this.offerValue(b, "start!", actorId, JSON.stringify({ ...draft, releaseBranch: true })), style: "primary" as const }] } : {}) }, reply);
       }
       this.accept(row); return;

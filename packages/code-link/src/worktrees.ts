@@ -519,18 +519,9 @@ export class Worktrees {
     const threads = agent?.store.threads(projectId, null) ?? [];
     const roots = new Map<string, string>();
     const rootOf = (thread: ThreadSummary): string => {
-      const known = roots.get(thread.id);
-      if (known) return known;
-      let root = thread;
-      const seen = new Set<string>([thread.id]);
-      while (root.parentId && !seen.has(root.parentId)) {
-        seen.add(root.parentId);
-        const parent = agent?.store.thread(projectId, root.parentId);
-        if (!parent) break;
-        root = parent;
-      }
-      roots.set(thread.id, root.id);
-      return root.id;
+      const root = roots.get(thread.id) ?? agent?.rootOf(projectId, thread) ?? thread.id;
+      roots.set(thread.id, root);
+      return root;
     };
     const running = new Set((agent?.activeRuns() ?? []).filter(({ thread }) => thread.projectId === projectId).map(({ thread }) => rootOf(thread)));
     const sessions = this.store.sessions(projectId);
@@ -579,10 +570,11 @@ export class Worktrees {
           continue;
         }
         const threadId = path.basename(found.dir);
-        const thread = agent?.store.thread(projectId, threadId) ?? null;
+        // The one it was made for, or with that gone one that shares it.
+        const thread = agent?.store.thread(projectId, threadId) ?? threads.find((other) => rootOf(other) === threadId) ?? null;
         // Another open project's conversation: that project lists it.
         if (!thread && openIds.some((id) => id !== projectId && agent?.store.thread(id, threadId))) continue;
-        const members = thread ? [thread, ...threads.filter((other) => other.id !== thread.id && rootOf(other) === thread.id)] : [];
+        const members = thread ? [thread, ...threads.filter((other) => other.id !== thread.id && rootOf(other) === threadId)] : [];
         const itemIds = [...new Set(members.flatMap((member) => (member.itemId ? [member.itemId] : [])))];
         const tickets = itemIds.flatMap((id) => {
           const item = this.ctx.items.get(projectId, id);

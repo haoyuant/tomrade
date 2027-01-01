@@ -35,7 +35,7 @@ export function lessonWords(input: LessonInput): Required<Pick<LessonInput, "tit
   }
   if (hasManyLines(said.body)) throw new Error(`The body has more than ${LESSON_LINES_MAX} lines. Say the lesson in fewer; what you did belongs on the ticket.`);
   if (Object.values(said).some((text) => text.includes("<!--"))) throw new Error("Leave HTML comments out; the person who checks the lesson would not see them.");
-  if (hasSecret(Object.values(said).join("\n"))) throw new Error("This reads as if it holds a key, token or password, so nothing was kept: every agent on this project would be given it. If it only says where one is kept, say so in a sentence, not as “password: …”.");
+  if (Object.values(said).some(hasSecret)) throw new Error("This reads as if it holds a key, token or password, so nothing was kept: every agent on this project would be given it. If it only says where one is kept, say so in a sentence, not as “password: …”.");
   return said;
 }
 

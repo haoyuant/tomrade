@@ -65,8 +65,8 @@ export const personalStanding = (entry: Entry): PersonalStanding =>
   entry.status === "active" ? (isConfirmed(entry) ? "inUse" : "changed") : entry.status === "withdrawn" ? "declined" : "waits";
 
 const isPersonal = (entry: Stored): boolean => PERSONAL_KINDS.includes(entry.kind as PersonalKind);
-/** Marks that end or part a sentence make no other one; those that name something, as in C++ and C#, do. */
-const bareWords = (text: string): string => text.toLocaleLowerCase().replace(/[\s.,;:!?'"`()[\]{}<>“”‘’「」『』（）【】《》。，；：！？、…–—-]+/gu, " ").trim()
+/** Marks that end or part a sentence make no other one; those that name or compare something, as in C++, C# and > 40, do. */
+const bareWords = (text: string): string => text.toLocaleLowerCase().replace(/[\s.,;:!?'"`()[\]{}“”‘’「」『』（）【】《》。，；：！？、…–—-]+/gu, " ").trim()
   // Beside a Chinese or Japanese word a space parts nothing.
   .replace(/(?<=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]) | (?=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}])/gu, "");
 const same = (a: string, b: string): boolean => bareWords(a) === bareWords(b);

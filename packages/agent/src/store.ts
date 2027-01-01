@@ -171,7 +171,9 @@ ALTER TABLE plugin_agent_threads ADD COLUMN told_personal INTEGER NOT NULL DEFAU
 UPDATE plugin_agent_threads SET overheard = 1 WHERE id IN (SELECT thread_id FROM plugin_agent_inputs
   WHERE json_extract(source_json, '$.guest') = 'true' OR json_extract(source_json, '$.unpaired') = 'true' OR json_extract(source_json, '$.others') = 'true'
     OR json_extract(source_json, '$.dispatch') IS NOT NULL);
-UPDATE plugin_agent_threads SET overheard = 2 WHERE overheard = 0 AND id IN (SELECT thread_id FROM plugin_agent_inputs WHERE json_extract(source_json, '$.connection') IS NOT NULL)` }
+UPDATE plugin_agent_threads SET overheard = 2 WHERE overheard = 0 AND id IN (SELECT thread_id FROM plugin_agent_inputs WHERE json_extract(source_json, '$.connection') IS NOT NULL)` },
+  // The conversation whose worktree this one shares, when it has none of its own.
+  { version: 23, up: "ALTER TABLE plugin_agent_threads ADD COLUMN works_in TEXT" }
 ];
 
 interface ThreadRow {
@@ -183,6 +185,7 @@ interface ThreadRow {
   item_id: string | null;
   branch: string | null;
   parent_id: string | null;
+  works_in: string | null;
   title: string;
   engine: string;
   surface: string;
@@ -245,6 +248,7 @@ const toThread = (r: ThreadRow, engineOf: (id: string) => string = (id) => id): 
   itemId: r.item_id ?? null,
   branch: r.branch ?? null,
   parentId: r.parent_id ?? null,
+  ...(r.works_in ? { worksIn: r.works_in } : {}),
   title: r.title,
   engine: engineOf(r.engine),
   surface: SURFACES.includes(r.surface as ThreadSurface) ? (r.surface as ThreadSurface) : "assistant",
@@ -460,10 +464,10 @@ export class AgentStore {
     }
   }
 
-  /** The conversations from a chat of which nothing told yet whether others hear it, a row for each chat they were in. */
-  heardUnsettled(projectId: string): { threadId: string; connection: string; tenant: string; conversation: string }[] {
-    return this.db(projectId).prepare(`SELECT DISTINCT t.id AS threadId, json_extract(i.source_json, '$.connection') AS connection, json_extract(i.source_json, '$.tenant') AS tenant, json_extract(i.source_json, '$.conversation') AS conversation
-      FROM plugin_agent_threads t JOIN plugin_agent_inputs i ON i.thread_id = t.id WHERE t.overheard = 2 AND json_extract(i.source_json, '$.connection') IS NOT NULL`).all() as { threadId: string; connection: string; tenant: string; conversation: string }[];
+  /** The conversations from a chat of which nothing told yet whether others hear it, a row for each chat they were in and each who wrote there. */
+  heardUnsettled(projectId: string): { threadId: string; connection: string; tenant: string; conversation: string; actor: string | null }[] {
+    return this.db(projectId).prepare(`SELECT DISTINCT t.id AS threadId, json_extract(i.source_json, '$.connection') AS connection, json_extract(i.source_json, '$.tenant') AS tenant, json_extract(i.source_json, '$.conversation') AS conversation, json_extract(i.source_json, '$.actor') AS actor
+      FROM plugin_agent_threads t JOIN plugin_agent_inputs i ON i.thread_id = t.id WHERE t.overheard = 2 AND json_extract(i.source_json, '$.connection') IS NOT NULL`).all() as { threadId: string; connection: string; tenant: string; conversation: string; actor: string | null }[];
   }
 
   settleHeard(projectId: string, threadId: string, heard: boolean): void {
@@ -640,12 +644,12 @@ export class AgentStore {
     this.db(projectId).prepare("UPDATE plugin_agent_runs SET playbooks_json = ? WHERE id = ?").run(JSON.stringify([...snapshots, playbook]), runId);
   }
 
-  createThread(projectId: string, engine: string, title = "", boardId: string | null = null, itemId: string | null = null, branch: string | null = null, surface: ThreadSurface = "assistant", parentId: string | null = null): ThreadSummary {
+  createThread(projectId: string, engine: string, title = "", boardId: string | null = null, itemId: string | null = null, branch: string | null = null, surface: ThreadSurface = "assistant", parentId: string | null = null, worksIn: string | null = null): ThreadSummary {
     const now = Date.now();
     const id = randomUUID();
     this.db(projectId)
-      .prepare("INSERT INTO plugin_agent_threads (id, project_id, board_id, item_id, branch, parent_id, title, engine, surface, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(id, projectId, boardId, itemId, branch, parentId, title, engine, surface, now, now);
+      .prepare("INSERT INTO plugin_agent_threads (id, project_id, board_id, item_id, branch, parent_id, works_in, title, engine, surface, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(id, projectId, boardId, itemId, branch, parentId, worksIn, title, engine, surface, now, now);
     return this.thread(projectId, id)!;
   }
 

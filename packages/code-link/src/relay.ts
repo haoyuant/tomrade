@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
-import { askerMarks, type Agent, type Asker } from "@tomradex/agent";
+import { askerMarks, forOthers, type Agent, type Asker } from "@tomradex/agent";
 import { errorMessage } from "@tomradex/contracts";
 import type { Item } from "@tomradex/domain";
 import type {} from "@tomradex/hub";
@@ -259,8 +259,7 @@ export class Relay {
 
   /** Whether it was told what is the person's own: then nobody else goes on with it. */
   private knowsThePerson(projectId: string, session: SessionView): boolean {
-    const heard = this.deps.ctx.get("agent")?.heard;
-    return !!heard && ((!!session.threadId && heard.told(projectId, session.threadId)) || (!!session.externalId && heard.toldSession(session.externalId)));
+    return !!this.deps.ctx.get("agent")?.heard.toldSession(projectId, session);
   }
 
   private inTurn(messages: RelayMessage[]): boolean {
@@ -347,6 +346,8 @@ export class Relay {
       }
       return { state: "waiting", on: "step" };
     }
+    const thread = agent.store.thread(projectId, threadId);
+    if (thread && agent.busyBeside(projectId, thread)) return { state: "waiting", on: "turn" };
     // An open question takes any message as its answer.
     if (agent.store.pending(projectId, threadId)) return { state: "waiting", on: "answer" };
     if (agent.parked(projectId, threadId)) return { state: "waiting", on: "limit" };
@@ -382,6 +383,8 @@ export class Relay {
     if (!this.open(projectId) || box === null) return { state: "waiting", on: "unclear" };
     if (this.asks(projectId, session.id, at)) return { state: "waiting", on: "answer" };
     if (box !== "") return { state: "waiting", on: "draft" };
+    // From here on it is told nothing more of the person's own, not even beside these words.
+    if (messages.some(forOthers)) for (const one of [session, this.paned(projectId, session)]) this.deps.ctx.get("agent")?.heard.joinSession(projectId, one);
     // Noted before it goes: from here on a lost answer must not have it typed twice.
     for (const m of messages) m.typed = at;
     this.keep(projectId, this.waiting(projectId));
@@ -417,6 +420,8 @@ export class Relay {
     if (this.asks(projectId, at, ...(typeof session === "string" ? [] : [session.id]))) return { state: "waiting", on: "answer" };
     if (box === null) return { state: "waiting", on: "typed" };
     if (typeof session === "string" || this.paned(projectId, session).id !== at) return { state: "unsure" };
+    // Told what is the person's own since it was typed: it is left there, for the person to send or not.
+    if (this.knowsThePerson(projectId, session) && messages.some((m) => m.guest || m.unpaired)) return { state: "unsure" };
     // Never seen right after the paste, and not plainly it now: it may be a long one's placeholder, or the person's own.
     if (bare(box) !== own) return messages[0]!.shown || this.graced(messages[0]!.itemId) ? { state: "waiting", on: "typed" } : { state: "unsure" };
     await panel.enter(projectId, at);

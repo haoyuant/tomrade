@@ -454,6 +454,45 @@ it("starts work for others in a conversation of its own where the ticket's knows
     await idle();
     expect(guest.threadId).toBe(theirs.threadId);
     expect(t.agent.heard.told(t.projectId, theirs.threadId)).toBe(false);
+    // And the person's next start goes on in the one that knows them.
+    const again = await t.start(item.id, { mode: "run", engine: "fake-code" });
+    await idle();
+    expect(again.threadId).toBe(mine.threadId);
+  }
+}, LIMIT);
+
+it("has work for others go on in the same worktree, as freely as before, and one of the two at a time", async () => {
+  const t = await machine();
+  await t.remember({});
+  await personalOf(t.ctx).save(null, null, { kind: "rule", text: "Always answer in Chinese.", projects: null });
+  const engine = t.agent.engineOf("fake-code")!;
+  Object.assign(engine, { permissionModes: { default: "bypassPermissions", choices: ["plan", "default", "bypassPermissions"].map((value) => ({ value, label: value })) } });
+  const idle = () => expect.poll(() => t.agent.activeRuns()).toEqual([]);
+  const general = t.ctx.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Write a menu", workType: "general", status: "todo", by: "human" });
+  for (const [item, by] of [[t.ticket("Add a cart"), { overheard: true, keep: true }], [t.ticket("Add a till"), { guest: true, unpaired: true }], [general, { overheard: true, keep: true }]] as const) {
+    const mine = await t.start(item.id, { mode: "run", engine: "fake-code" });
+    await idle();
+    // Neither added nor committed: work in progress.
+    fs.writeFileSync(path.join(mine.cwd, "cart.ts"), "export {};\n");
+    t.agent.setPermissionMode(t.projectId, mine.threadId!, "plan");
+    t.agent.setOptions(t.projectId, mine.threadId!, { model: "small" });
+    const theirs = await t.start(item.id, { mode: "run", message: "Do more", ...by });
+    await idle();
+    expect([theirs.threadId === mine.threadId, theirs.cwd, fs.existsSync(path.join(theirs.cwd, "cart.ts"))]).toEqual([false, mine.cwd, true]);
+    expect(t.agent.store.thread(t.projectId, theirs.threadId!)).toMatchObject({ permissionMode: "plan", options: { model: "small" } });
+    if (item !== general) expect(git(["rev-parse", "--abbrev-ref", "HEAD"], mine.cwd)).toBe(mine.branch);
+    const turn = engine.turn;
+    let over = () => {};
+    engine.turn = async () => { await new Promise<void>((done) => { over = done; }); return { stop: "end" }; };
+    t.agent.send(t.projectId, theirs.threadId!, { kind: "text", text: "go on" }, { requestId: `on:${item.id}`, source: { overheard: "true" } });
+    expect(() => t.agent.send(t.projectId, mine.threadId!, { kind: "text", text: "and me" })).toThrow(/same folder/);
+    const both = await t.codeLink.start(t.projectId, item.id, { mode: "run" }).catch((error: Error) => ({ ok: false, message: error.message }));
+    expect(both).toMatchObject({ ok: false, message: expect.stringMatching(/same folder|already working/) });
+    over();
+    engine.turn = turn;
+    await idle();
+    // The worktree is the ticket's still, with both of its conversations.
+    if (item !== general) expect((await t.codeLink.worktreesOf(t.projectId)).find((tree) => tree.threadId === mine.threadId)).toMatchObject({ owner: "ticket", tickets: [{ id: item.id }] });
   }
 }, LIMIT);
 
@@ -470,6 +509,31 @@ it("says whether others hear a call, by its run, by its session, and by what is 
   const release = t.agent.heard.atWork(() => [{ projectId: t.projectId, id: group.id }]);
   expect([t.codeLink.heardByOthers(t.projectId, inv({ connection: "nobody" })), await reads()]).toEqual([true, false]);
   release();
+}, LIMIT);
+
+it("counts a terminal as at work through what the person allowed it, and tells nothing beside the words of somebody else", async () => {
+  const t = await machine();
+  const says = "Lives in Lisbon.";
+  await personalOf(t.ctx).save(null, null, { kind: "fact", text: says, projects: null });
+  const hook = async (session: string, event: string, more: Record<string, unknown> = {}) => {
+    const answer = await fetch(t.ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: event, session_id: session, cwd: t.checkout, ...more }) });
+    return JSON.stringify(await answer.json()).includes(says);
+  };
+  const thread = t.agent.newThread(t.projectId, "fake-code");
+  t.agent.store.setExternal(t.projectId, thread.id, "fake-code", "cli-group");
+  t.agent.store.setOverheard(t.projectId, thread.id);
+  await hook("cli-group", "SessionStart");
+  await hook("cli-group", "UserPromptSubmit", { prompt: "go" });
+  const command = { tool_name: "Bash", tool_input: { command: "claude -p hi" } };
+  for (const event of ["PreToolUse", "PermissionRequest"]) {
+    await hook("cli-group", event, command);
+    expect(await hook(`nested-${event}`, "SessionStart")).toBe(false);
+  }
+  await hook("cli-group", "Stop");
+  // One held back would be told beside its next prompt, were that not somebody else's.
+  const row = t.codeLink.store.sessions(t.projectId, { live: true }).find((s) => s.externalId === "nested-PreToolUse")!;
+  t.agent.heard.joinSession(t.projectId, row);
+  expect([await hook("nested-PreToolUse", "UserPromptSubmit", { prompt: "Message from mate" }), await hook("nested-PermissionRequest", "UserPromptSubmit", { prompt: "go on" })]).toEqual([false, true]);
 }, LIMIT);
 
 it("records decisions as numbered notes, and lists them with where each stands", async () => {

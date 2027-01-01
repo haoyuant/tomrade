@@ -1,10 +1,13 @@
 import { personalTold, type Memory, type Outlet } from "@tomradex/memory";
 import type { AgentStore, Asker } from "./store.js";
+import type { ThreadSummary } from "./thread.js";
 
 /** Says of a conversation shown elsewhere whether others hear it, as in a group chat. */
 export type Hearer = (projectId: string, threadId: string) => boolean;
 /** Conversations at work: each may have an agent that connects or starts another. */
 export type AtWork = () => { projectId: string; id: string }[];
+/** A session of an agent's own, as in a terminal: by Tomrade's id for it, and by its agent's once that is known. */
+export interface OwnSession { id: string; threadId: string | null; externalId: string | null }
 
 /** Whether what someone sets going is for others than the person: they asked for it, or they hear what comes of it. */
 export const forOthers = (by: Asker): boolean => !!(by.guest || by.unpaired || by.overheard);
@@ -66,9 +69,20 @@ export class Heard {
     return this.store.marked("told", projectId, this.store.wholeOf(projectId, threadId));
   }
 
-  /** The same of a session of an agent's own, by its own id. */
-  toldSession(externalId: string): boolean {
-    return this.store.sessionMarked("told", externalId);
+  /** The same of a session of an agent's own, and of the conversation it goes on with. */
+  toldSession(projectId: string, { threadId, externalId }: OwnSession): boolean {
+    return (!!threadId && this.told(projectId, threadId)) || (!!externalId && this.store.sessionMarked("told", externalId));
+  }
+
+  /** Others have a part in a session of an agent's own from now on: noted before their words are in it. */
+  joinSession(projectId: string, { id, threadId, externalId }: OwnSession): void {
+    if (threadId) this.store.setOverheard(projectId, threadId);
+    for (const known of [id, externalId]) if (known) this.store.markSession("overheard", known);
+  }
+
+  /** Whether they had; it may have got its agent's id only since. */
+  joinedSession({ id, externalId }: Pick<OwnSession, "id" | "externalId">): boolean {
+    return [id, externalId].some((known) => !!known && this.store.sessionMarked("overheard", known));
   }
 
   /** Whether it is the person's alone to go on with, and `by` is somebody else. */
@@ -76,9 +90,19 @@ export class Heard {
     return !!(by.guest || by.unpaired) && this.told(projectId, threadId);
   }
 
-  /** Whether work for others needs a conversation of its own: this one knows what is the person's own. */
-  leavesOut(projectId: string, threadId: string, by: Asker): boolean {
-    return forOthers(by) && this.told(projectId, threadId);
+  /**
+   * Of the conversations on the same work, newest first, the one that what `by` asks for goes on in: for others never one
+   * that knows what is the person's own, for the person that one before any other, and `asked` where it may be had.
+   * `left` is the one a new conversation stands in for, when there is none to go on in.
+   */
+  choose(projectId: string, threads: readonly ThreadSummary[], by: Asker, asked?: string): { on: ThreadSummary | null; left: ThreadSummary | null } {
+    const wanted = [...threads].sort((a, b) => Number(b.id === asked) - Number(a.id === asked));
+    const knows = (one: ThreadSummary) => this.told(projectId, one.id);
+    if (forOthers(by)) {
+      const on = wanted.find((one) => !knows(one)) ?? null;
+      return { on, left: on ? null : wanted[0] ?? null };
+    }
+    return { on: wanted.find((one) => one.id === asked || knows(one)) ?? wanted[0] ?? null, left: null };
   }
 
   /** For what a terminal's agent is started with, which others at this computer may read: where to ask for it, not the words. */

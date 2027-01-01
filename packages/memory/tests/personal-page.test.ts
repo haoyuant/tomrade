@@ -58,7 +58,7 @@ it("counts nothing of a project that came back as left over", async () => {
   const { projects } = m.ctx;
   const get = projects.get.bind(projects);
   projects.get = (() => null) as never;
-  m.ctx.emit("projects/removed", m.id);
+  m.ctx.emit("projects/removed", m.id, { forGood: false });
   expect((await call("memory.personal")).left).toBe(1);
   m.ctx.emit("db/opened", m.id);
   expect((await call("memory.personal")).left).toBe(0);
@@ -127,7 +127,8 @@ it("takes the points of a text whole, not its tables or code, and each once", ()
   expect(said("```sh\nrm -rf build\n```js\nstill code\n```\n- This is read")).toEqual(["This is read"]);
   expect(said("Say `<!--` as it is\n\n- Small steps only\n\nAnd <!-- not this\nnor this --> this too")).toEqual(["Say <!-- as it is", "Small steps only", "And this too"].slice(1));
   expect(said("**Never use `rm`, ever**\n\nKeep my__name__here")).toEqual(["Never use rm, ever", "Keep my__name__here"]);
-  expect(said("Answer in Chinese.\nTake small steps.\nAsk before you push.")).toEqual(["Answer in Chinese.", "Take small steps.", "Ask before you push."]);
+  expect(said("Answer in Chinese.\nTake small steps.\nAsk before you push.")).toEqual(["Answer in Chinese. Take small steps. Ask before you push."]);
+  expect(said("Never do these.\nPush to main.\nForce push.")).toEqual(["Never do these. Push to main. Force push."]);
 });
 
 it("says what a point stands under, without which it may say the opposite", () => {
@@ -136,7 +137,26 @@ it("says what a point stands under, without which it may say the opposite", () =
   ]);
 });
 
+it("cuts a paragraph too long to keep whole at its lines, each with the first and the last beside it", () => {
+  const [long, last] = [`${"and so on ".repeat(18)}here.`, "All of it only when I say so."];
+  expect(points(`Never do these.\nPush to main.\n${long}\n${last}`).found.map(({ text, under }) => [text, under])).toEqual([
+    ["Never do these.", last], ["Push to main.", `Never do these. › ${last}`], [long, `Never do these. › ${last}`], [last, "Never do these."]
+  ]);
+});
+
 it.each([
+  ["a table of it", "| password | hunter2hunter2 |\n- small steps", [["small steps", null]], 0],
+  ["what is quoted above", "> The password for prod is hunter2hunter2\n\n- small steps", [], 1],
+  ["a few words on", "- password of staging: hunter2hunter2\n- small steps", [["small steps", null]], 1],
+  ["its heading", "## Passwords\n- hunter2hunter2\n- db: hunter2hunter3", [], 2]
+])("never shows a secret, by %s", (_what, text, found, skipped) => {
+  const all = points(text);
+  expect([all.found.map((one) => [one.text, one.under]), all.skipped]).toEqual([found, skipped]);
+});
+
+it.each([
+  ["a lead above a line across", "Never do these:\n\n---\n\n- push to main", "Never do these:"],
+  ["a table's head", "| Never |\n|---|\n- push to main", "Never"],
   ["a lead with no colon", "**Never**\n\n- push to main", "Never"],
   ["a heading underlined", "Never\n-----\n- push to main", "Never"],
   ["a heading in HTML", "<h2>Never</h2>\n\n- push to main", "Never"],

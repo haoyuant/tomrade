@@ -88,6 +88,7 @@ export class Handoff {
     const engine = this.engineOf(agent, thread);
     if (!engine || engine.terminal?.mode === "none") return "builtin";
     if (!this.externalOf(agent, thread, engine)) return "noSession";
+    if (agent.busyBeside(thread.projectId, thread)) return "running";
     if (agent.store.pending(thread.projectId, thread.id)) return "waiting";
     if (!this.host.ctx.get("mcp")?.url) return "noMcp";
     return null;
@@ -106,7 +107,8 @@ export class Handoff {
   /** The reason a send into the thread is refused while its agent is in a terminal; nothing otherwise. */
   refuseSend(thread: ThreadSummary): string | undefined {
     if (this.transfers.has(thread.id)) return this.host.words()("handoffTransferring");
-    const session = this.host.starter.liveTerminalSession(thread.projectId, thread.id);
+    const beside = this.agent()?.besides(thread.projectId, thread) ?? [];
+    const session = [thread, ...beside].map((one) => this.host.starter.liveTerminalSession(thread.projectId, one.id)).find((s) => !!s);
     if (!session) return undefined;
     const w = this.host.words();
     return w("handoffGoesOn", { agent: this.titleOf(session.agent), pane: session.herdrPane ? w("handoffPane", { pane: session.herdrPane }) : "" });

@@ -18,8 +18,14 @@ const SECRETS: [RegExp, string][] = [
 /** Keys and tokens never reach a block the person may paste into a bug report. */
 export const redactSecrets = (text: string): string => SECRETS.reduce((out, [pattern, to]) => out.replace(pattern, to), text);
 
-/** Said in a sentence, with or without a sign between: letters and at least two digits in one word is no word. */
-const SPOKEN = /(?:pass(?:word|wd|phrase|code)|\bpwd|api[ _-]?key|token|secret|credentials?|密码|口令|密钥|令牌)["'”’`]?\s{0,5}(?:is|are|=|:|：|是|为)?\s{0,5}["'“‘`]?(?=[^\s，。]{0,200}[A-Za-z])(?=(?:[^\s，。\d]{0,200}\d){2})[^\s"'“”‘’`，。]{8,}/i;
+const NAMED = String.raw`(?:pass(?:word|wd|phrase|code)|\bpwd|api[ _-]?key|token|secret|credential)s?|密码|口令|密钥|令牌`;
+const SIGN = String.raw`[^\S\n]{0,5}(?:[=:：|是为]|(?<=\s)(?:is|are|was)(?=\s))[^\S\n]{0,5}`;
+/** What is no key, though letters and digits stand in it: a way to encrypt, a name with a number after it, a file. */
+const NO_KEY = String.raw`(?:aes|sha|hmac|rsa|pbkdf|argon|bcrypt|scrypt|oauth|utf|[hrep]s|ed|md)-?\d|hmac-|\d+[a-z]{0,2}(?:-\d+[a-z]{0,2})?(?![!-~])|(?:[a-z]+[-_.])+\d+(?![!-~])|[!-~]*\.[a-z]{1,5}(?::\d+)?(?![!-~])`;
+/** Letters and at least two digits in one word is no word; with a slash or a bracket in it, it is a place or a remark. */
+const KEY = String.raw`["'“‘\`]?(?!${NO_KEY})(?![!-~]{0,200}[/()[\]{}<>])(?=[!-~]{0,200}[a-z])(?=(?:[!-/:-~]{0,200}\d){2})[^\s"',\`\u0080-\uffff]{8,}`;
+/** Said in a sentence: right after what it is, or a few words on, where a sign or a verb says so. */
+const SPOKEN = new RegExp(String.raw`(?:${NAMED})["'”’\`]?(?:[^\S\n]{1,5}|(?=["'“‘\`])|${SIGN}|(?:[^\S\n]{1,5}[\w()'’-]{1,20}){1,4}${SIGN})${KEY}`, "i");
 
 /** Whether a text holds what looks like a key or a token. */
 export const hasSecret = (text: string): boolean => redactSecrets(text) !== text || SPOKEN.test(text);

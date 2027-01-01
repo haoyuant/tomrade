@@ -329,6 +329,8 @@ export class PrFeedback extends Service {
     const threadId = session.threadId;
     // It hears at the look after this turn or question ends; what came meanwhile goes along.
     if (this.home.agent.activeRuns().some(({ thread }) => thread.id === threadId) || this.home.agent.store.pending(projectId, threadId)) return;
+    const thread = this.home.agent.store.thread(projectId, threadId);
+    if (thread && this.home.agent.busyBeside(projectId, thread)) return;
     if (this.store.wakes(projectId, target.itemId, target.delivery) >= this.prefs().maxWakes) return tell("capped", "capped");
     this.wake(projectId, target, watch, threadId, pending, tell);
   }

@@ -108,6 +108,8 @@ export interface GeneralStartOptions {
   allowBlocked?: boolean;
   /** The ticket's conversation, when it has one, keeps its engine whatever is named. */
   keep?: boolean;
+  /** Of the delivery's conversations, the one to go on in where that may be. */
+  threadId?: string;
 }
 
 /** A General delivery ready to run: the thread is bound to the delivery and the playbook, nothing has been sent yet. */
@@ -142,6 +144,8 @@ export interface NewThreadOptions {
   branch?: string | null;
   /** The conversation this one is opened under, to write its code in the background. */
   parentId?: string | null;
+  /** The conversation whose worktree this one works in, without being opened under it. */
+  worksIn?: string | null;
   title?: string;
   /** The UI that owns this thread. Defaults to the Assistant panel. */
   surface?: ThreadSurface;
@@ -521,7 +525,7 @@ export class Agent extends Service implements AgentReader {
     this.store = new AgentStore(this.ctx.db, (id) => this.answering(id), () => this.ctx.get("hub")?.deviceId ?? null, this.config.appVersion ?? null);
     this.heard = new Heard(this.store, () => this.ctx.memory, (error) => this.ctx.logger.warn(error));
     // What a turn left in the background is its agent's still.
-    this.heard.atWork(() => [...this.activeRuns().map(({ thread }) => thread), ...[...this.tasks].map(([id, { projectId }]) => ({ projectId, id }))]);
+    this.heard.atWork(() => [...this.activeRuns().map(({ thread }) => thread), ...[...this.tasks].filter(([, { list }]) => list.length).map(([id, { projectId }]) => ({ projectId, id }))]);
     for (const playbook of loadPlaybookDir(fileURLToPath(new URL("../playbooks", import.meta.url)))) this.playbook(playbook);
     // A run left "running" by a killed process has no controller; settle it in
     // every project file that is open now and in each one opened later. One still driven here is not touched.
@@ -1314,10 +1318,11 @@ export class Agent extends Service implements AgentReader {
 
   /** An engine's own account of a call may be of a tool of Tomrade's, by a name of the engine's making. */
   private traced(block: Extract<Block, { type: "trace" }>): Extract<Block, { type: "trace" }> {
-    const own = this.ctx.tools.describe().some(({ name }) => this.ctx.tools.get(name)?.ofThePerson === true && new RegExp(`(?:^|[^A-Za-z0-9])${name}(?![A-Za-z0-9_])`).test(block.tool));
+    const own = this.ctx.tools.describe().some(({ name }) => !!this.ctx.tools.get(name)?.ofThePerson && new RegExp(`(?:^|[^A-Za-z0-9])${name}(?![A-Za-z0-9_])`).test(block.tool));
     if (!own) return block;
+    // What it was answered is not to be read from here, so one that only may be the person's own is taken for it.
     const { tail: _tail, commandResult: _result, ...kept } = block;
-    return { ...kept, args: {} };
+    return { ...kept, args: {}, summary: kept.ok ? "done" : "failed" };
   }
 
   /** Has a plugin that shows conversations elsewhere say which of them others hear, as in a group chat. */
@@ -1331,7 +1336,7 @@ export class Agent extends Service implements AgentReader {
     const holds = (e: Engine | undefined) => !!e && (e.terminal?.mode !== "only" || !!opts.itemId);
     const known = holds(this.engines.get(chosen));
     const engineId = known ? chosen : ([...this.engines.values()].find((e) => holds(e))?.id ?? chosen);
-    const thread = this.store.createThread(projectId, engineId, opts.title ?? "", boardId, opts.itemId ?? null, opts.branch ?? null, opts.surface ?? "assistant", opts.parentId ?? null);
+    const thread = this.store.createThread(projectId, engineId, opts.title ?? "", boardId, opts.itemId ?? null, opts.branch ?? null, opts.surface ?? "assistant", opts.parentId ?? null, opts.worksIn ?? null);
     if (opts.overheard) this.store.setOverheard(projectId, thread.id);
     // The knobs the thread was opened from — a thread keeps the engine and effort it was started with
     // instead of falling back to the engine's defaults. Only when the engine asked for is the one that
@@ -1468,15 +1473,20 @@ export class Agent extends Service implements AgentReader {
     const active = deliveries.active(projectId, itemId);
     const there = active ? this.store.threadsForItem(projectId, itemId).filter(t => !t.archived && t.execution?.deliveryId === active.id) : [];
     if (there.some((one) => this.activeByThread.has(one.id))) throw new Error("An agent is already working on this ticket");
-    let thread = there.find((one) => !this.heard.leavesOut(projectId, one.id, opts));
+    const { on, left } = this.heard.choose(projectId, there, opts, opts.threadId);
+    let thread = on;
+    // A new conversation beside one it may not go on in starts as that one is.
+    const like = on ?? left;
     // A CLI the user runs themselves needs no engine plugin here; the thread keeps whatever engine it has.
-    const asked = opts.engine && !(opts.keep && thread) ? this.answering(opts.engine) : undefined;
-    let engineId = asked && this.engines.has(asked) ? asked : thread?.engine ?? this.answering(this.settingsOf().defaultEngine);
+    const asked = opts.engine && !(opts.keep && like) ? this.answering(opts.engine) : undefined;
+    let engineId = asked && this.engines.has(asked) ? asked : like?.engine ?? this.answering(this.settingsOf().defaultEngine);
     if (!opts.external) {
-      engineId = (await this.generalEngine(asked || thread?.engine)).id;
+      engineId = (await this.generalEngine(asked || like?.engine)).id;
     }
+    const mode = opts.external ? null : left?.permissionMode ?? null;
+    if (mode && !this.engines.get(engineId)?.permissionModes?.choices.some((choice) => choice.value === mode)) throw new Error(`The ticket's conversation works in the ${mode} mode, which ${engineId} does not have: start it with ${left!.engine}`);
     await this.refreshProjectPlaybooks(projectId);
-    let selected = thread?.execution?.playbook;
+    let selected = like?.execution?.playbook;
     if (!selected || (opts.playbook && opts.playbook !== selected.id)) {
       const id = opts.playbook ?? item.playbookId ?? "task.assist";
       const source = resolvePlaybook({ ...this.playbooks.get(id), project: this.projectPlaybooks.get(projectId)?.get(id) }, this.settingsOf().playbookChoices[id]);
@@ -1491,8 +1501,10 @@ export class Agent extends Service implements AgentReader {
     const delivery = deliveries.ensure(projectId, itemId);
     const continued = !!thread;
     const surface = opts.surface ?? "assistant";
-    if (!thread) thread = this.newThread(projectId, engineId, item.boardId, { itemId, title: `${item.key} ${item.title}`, surface });
-    else {
+    if (!thread) {
+      thread = this.newThread(projectId, engineId, item.boardId, { itemId, title: `${item.key} ${item.title}`, surface, ...(left?.engine === engineId ? { options: left.options } : {}) });
+      if (mode) this.store.touchThread(projectId, thread.id, { permissionMode: mode });
+    } else {
       if (!opts.external && !opts.keep && thread.engine !== engineId) this.setEngine(projectId, thread.id, engineId);
       if (thread.surface !== surface) this.store.touchThread(projectId, thread.id, { surface });
     }
@@ -1724,17 +1736,39 @@ export class Agent extends Service implements AgentReader {
     }
   }
 
-  /** The conversation a thread's worktree belongs to: itself, or the one at the top of the chain it was opened under. */
-  private rootOf(projectId: string, thread: ThreadSummary): string {
-    let root = thread;
+  /** The conversation a thread's worktree belongs to: itself, the one it was opened under, or the one it shares it with. */
+  rootOf(projectId: string, thread: ThreadSummary): string {
+    const top = this.topOf(projectId, thread);
+    return top.worksIn ?? top.id;
+  }
+
+  /** The conversation at the top of the chain a thread was opened under. */
+  private topOf(projectId: string, thread: ThreadSummary): ThreadSummary {
+    let top = thread;
     const seen = new Set<string>([thread.id]);
-    while (root.parentId && !seen.has(root.parentId)) {
-      seen.add(root.parentId);
-      const parent = this.store.thread(projectId, root.parentId);
+    while (top.parentId && !seen.has(top.parentId)) {
+      seen.add(top.parentId);
+      const parent = this.store.thread(projectId, top.parentId);
       if (!parent) break;
-      root = parent;
+      top = parent;
     }
-    return root.id;
+    return top;
+  }
+
+  /**
+   * The conversations on the same ticket that work in the same folder as this one, newest first, without those it was
+   * opened with: they know nothing of each other, so only one of them is at work at a time.
+   */
+  besides(projectId: string, thread: ThreadSummary): ThreadSummary[] {
+    if (!thread.itemId) return [];
+    const folder = (one: ThreadSummary) => (one.execution ? `delivery:${one.execution.deliveryId}` : this.rootOf(projectId, one));
+    const [here, top] = [folder(thread), this.topOf(projectId, thread).id];
+    return this.store.threadsForItem(projectId, thread.itemId).filter((one) => folder(one) === here && this.topOf(projectId, one).id !== top);
+  }
+
+  /** Whether another conversation is at work in this one's folder, with a turn or with agents it left going. */
+  busyBeside(projectId: string, thread: ThreadSummary): boolean {
+    return this.besides(projectId, thread).some(({ id }) => this.activeByThread.has(id) || !!this.taskCounts(id)?.agents);
   }
 
   /**
@@ -1967,6 +2001,7 @@ export class Agent extends Service implements AgentReader {
     // A done ticket's conversation changes nothing until the ticket is reopened.
     if (ticket?.status === "done") throw new Error(this.words()("reopenToContinue", { key: ticket.key }));
     if (thread.execution && this.generalTakeovers.has(`${projectId}:${thread.itemId}`)) throw new Error("Human takeover is in progress; wait for the agent to stop");
+    if (!this.activeByThread.has(threadId) && this.busyBeside(projectId, thread)) throw new Error(this.words()("folderBusy"));
     if (this.heard.closedTo(projectId, threadId, { guest: delivery?.source?.guest === "true", unpaired: delivery?.source?.unpaired === "true" })) throw new Error(this.words()("knowsThePerson"));
     const permission = this.permissions.get(threadId);
     if (permission && input.kind === "answer") {
@@ -2048,7 +2083,12 @@ export class Agent extends Service implements AgentReader {
   /** The thread's agent went on by itself after its turn (`TurnIO.goesOn`): a run of its own hears it, unless a turn does already. */
   private async goOn(projectId: string, threadId: string, engine: Engine, about: { what: string | null; still(): boolean }): Promise<boolean> {
     // The turn before is still being settled, or the person's next one is on its way to the engine.
-    while (this.activeByThread.has(threadId) && about.still()) await new Promise((resolve) => setTimeout(resolve, 25));
+    // Another conversation at work in this one's folder may take long, so that is looked at less often.
+    const beside = () => {
+      const thread = this.ctx.db.has(projectId) ? this.store.thread(projectId, threadId) : null;
+      return !!thread && this.busyBeside(projectId, thread);
+    };
+    for (let wait; about.still() && (wait = this.activeByThread.has(threadId) ? 25 : beside() ? 250 : 0);) await new Promise((resolve) => setTimeout(resolve, wait));
     if (!about.still()) return true;
     const thread = this.ctx.db.has(projectId) ? this.store.thread(projectId, threadId) : null;
     if (!thread || !this.mayGoOn(thread, engine)) return false;

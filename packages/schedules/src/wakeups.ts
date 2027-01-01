@@ -265,7 +265,7 @@ export class Wakeups {
 
   private busy(projectId: string, thread: ThreadSummary): boolean {
     const { agent } = this.ctx;
-    return agent.activeRuns().some((a) => a.thread.id === thread.id) || !!agent.store.runningElsewhere(projectId, thread.id);
+    return agent.activeRuns().some((a) => a.thread.id === thread.id) || !!agent.store.runningElsewhere(projectId, thread.id) || agent.busyBeside(projectId, thread);
   }
 
   /** The agent refuses a turn here: archived, or its ticket is done. */

@@ -175,3 +175,19 @@ it("takes an old conversation of a direct chat for the person's alone, and one o
   t.ctx.emit("db/opened", t.projectId);
   expect((["chat", "room"] as const).map((chat) => db.prepare("SELECT overheard FROM plugin_agent_threads WHERE id = ?").pluck().get(t.bound(chat)))).toEqual([0, 1]);
 });
+
+it("takes an old conversation of a direct chat for heard where somebody not paired wrote, or nobody knows who did", async () => {
+  const t = await boot();
+  const db = t.ctx.db.for(t.projectId);
+  await t.receive(say("1", "chat", "mate", "hello"));
+  await expect.poll(() => t.bound("chat") && t.agent.thread(t.projectId, t.bound("chat")!).messages.length).toBeTruthy();
+  await expect.poll(() => t.agent.activeRuns()).toEqual([]);
+  // As an earlier Tomrade left it, which told who wrote and not that they were not paired.
+  db.exec("UPDATE plugin_agent_inputs SET source_json = json_remove(source_json, '$.unpaired', '$.guest', '$.overheard')");
+  for (const gone of ["$.nothing", "$.actor"]) {
+    db.exec(`UPDATE plugin_agent_threads SET overheard = 2; UPDATE plugin_agent_inputs SET source_json = json_remove(source_json, '${gone}')`);
+    t.ctx.db.hub.exec("DELETE FROM plugin_heard_marks");
+    t.ctx.emit("db/opened", t.projectId);
+    expect(db.prepare("SELECT overheard FROM plugin_agent_threads WHERE id = ?").pluck().get(t.bound("chat"))).toBe(1);
+  }
+});

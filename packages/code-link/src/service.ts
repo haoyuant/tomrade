@@ -460,10 +460,13 @@ export interface Origin {
   identity?: CallIdentity;
 }
 
-/** A session a restart lost still counts as live in the store, and is nobody at work; one speaking from aside is not at its own. */
 /** How an outsider's words came to who read a ticket: as they wrote them, or through somebody who had read them. */
 type WordsIn = "outside" | "maybe";
 
+/** Whether a session in a terminal is in a turn: what the person allowed it, or a turn that ran into an error, may still be going. */
+const inTurn = (s: SessionView): boolean => s.state === "running" || (s.state === "waiting" && !!s.ask) || !!s.blocked;
+
+/** A session a restart lost still counts as live in the store, and is nobody at work; one speaking from aside is not at its own. */
 const atWork = (s: Speaker): boolean => !s.aside && s.endedAt === null && s.state !== "ended" && s.state !== "lost";
 
 /**
@@ -587,7 +590,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     });
     // One that goes on in a terminal is no run of its agent's there.
     this.ctx.inject(["agent"], (inner) => void inner.effect(() => inner.agent.heard.atWork(() => this.ctx.db.openIds().flatMap((projectId) =>
-      this.store.sessions(projectId, { live: true }).filter((s) => s.mode === "terminal" && s.state === "running").flatMap((s) => this.threadsOf(s).map(({ projectId, threadId }) => ({ projectId, id: threadId }))))), "codeLink.atWork"));
+      this.store.sessions(projectId, { live: true }).filter((s) => s.mode === "terminal" && inTurn(s)).flatMap((s) => this.threadsOf(s).map(({ projectId, threadId }) => ({ projectId, id: threadId }))))), "codeLink.atWork"));
     this.ctx.on("memory/personal-told", (projectId, call) => {
       if (!call.run) for (const speaker of this.behind(projectId, call).known) this.noteTold(speaker);
     });
@@ -2182,7 +2185,9 @@ export class CodeLink extends Service implements CodeLinkReader {
   private overheard(speaker: Speaker): boolean {
     const agent = this.home.get("agent");
     if (!agent) return false;
-    const threads = this.connections.conversationOf(speaker).flatMap((s) => this.threadsOf(s));
+    const rows = this.connections.conversationOf(speaker);
+    if (rows.some((s) => agent.heard.joinedSession(s))) return true;
+    const threads = rows.flatMap((s) => this.threadsOf(s));
     // The hooks of a conversation in Tomrade open a row of their own, which nothing ties to it before its first turn is over.
     if (!threads.length) return agent.heard.maybeOverheard();
     // One whose project is closed cannot be looked up, so it is not taken for the person's alone.

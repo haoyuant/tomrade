@@ -14,7 +14,7 @@ const SAYS = "Always answer in Chinese.";
 
 async function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-heard-"));
-  const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: path.join(root, "settings.json") }], [Agent, { mediaDir: path.join(root, "media") }]] });
+  const { ctx, project, board } = await fresh({ plugins: [Tools, [Settings, { path: path.join(root, "settings.json") }], [Agent, { mediaDir: path.join(root, "media") }]] });
   onTestFinished(async () => {
     await expect.poll(() => ctx.agent.activeRuns()).toEqual([]);
     await ctx.fiber.dispose();
@@ -23,7 +23,7 @@ async function setup() {
   const turns: TurnInput[] = [];
   let act: (io: TurnIO) => Promise<unknown> = async () => {};
   ctx.agent.engine({
-    id: "coder", title: "Coder", author: "ai:coder", available: async () => ({ ok: true }),
+    id: "coder", title: "Coder", author: "ai:coder", capabilities: ["backlog", "code"], available: async () => ({ ok: true }),
     async turn(input, io) {
       turns.push(input);
       await act(io);
@@ -39,7 +39,7 @@ async function setup() {
     return runId;
   };
   const save = () => personalOf(ctx).save(null, null, { kind: "rule", text: SAYS, projects: null });
-  return { ctx, agent, id: project.id, heard: agent.heard, store: agent.store, turns, open, send, save };
+  return { ctx, agent, id: project.id, boardId: board.id, heard: agent.heard, store: agent.store, turns, open, send, save };
 }
 
 it("tells a conversation the person's own and notes it, for the one it reports to as well", async () => {
@@ -97,10 +97,51 @@ it("goes on with nobody else once it knows the person's own", async () => {
 it("counts what a turn left in the background, in any project, as at work", async () => {
   const t = await setup();
   const thread = t.open({ overheard: true });
+  let tasks: TurnIO["tasks"];
+  await t.send(thread, async (io) => void (tasks = io.tasks));
+  // A turn that left nothing going is over.
   expect(t.heard.maybeOverheard()).toBe(false);
-  (t.agent as unknown as { tasks: Map<string, unknown> }).tasks.set(thread, { projectId: t.id, engineId: "coder", list: [] });
+  await t.send(thread, async (io) => void io.tasks!([{ id: "a1", kind: "agent", title: "Look around", doing: null, startedAt: 5 }]));
   expect(t.heard.maybeOverheard()).toBe(true);
-  (t.agent as unknown as { tasks: Map<string, unknown> }).tasks.delete(thread);
+  tasks!([]);
+  expect(t.heard.maybeOverheard()).toBe(false);
+});
+
+it("has one conversation at a time work in a folder that two share, and those opened under it as they like", async () => {
+  const t = await setup();
+  const itemId = t.ctx.items.create({ projectId: t.id, boardId: t.boardId, title: "Add a cart", workType: "code", by: "human" }).id;
+  const first = t.open({ itemId });
+  const second = t.open({ itemId, worksIn: first });
+  const under = t.open({ itemId, parentId: second });
+  const [own, apart] = [t.open({ itemId, parentId: first }), t.open({ itemId })];
+  const at = (id: string) => t.store.thread(t.id, id)!;
+  expect([first, second, under, own, apart].map((id) => t.agent.rootOf(t.id, at(id)))).toEqual([first, first, first, first, apart]);
+  expect(t.agent.besides(t.id, at(under)).map(({ id }) => id).sort()).toEqual([first, own].sort());
+  t.store.setTold(t.id, first);
+  expect(t.heard.told(t.id, second)).toBe(false);
+  await t.send(second, async () => {
+    for (const id of [first, own]) expect(() => t.agent.send(t.id, id, { kind: "text", text: "me too" })).toThrow(/at work in the same folder/);
+    expect([under, apart].map((id) => t.agent.busyBeside(t.id, at(id)))).toEqual([false, false]);
+  });
+  await t.send(first);
+  // Deleted, its worktree is still there.
+  t.agent.deleteThread(t.id, first);
+  expect(t.agent.rootOf(t.id, at(under))).toBe(first);
+});
+
+it("chooses the conversation to go on in: the person's own first, one that is asked for, and none that knows them for others", async () => {
+  const t = await setup();
+  const [told, heard] = [t.open(), t.open()].map((id) => t.store.thread(t.id, id)!);
+  t.store.setTold(t.id, told!.id);
+  const choose = (by: object, asked?: string, threads = [heard!, told!]) => {
+    const { on, left } = t.heard.choose(t.id, threads, by, asked);
+    return [on?.id, left?.id];
+  };
+  expect(choose({})).toEqual([told!.id, undefined]);
+  expect(choose({}, heard!.id)).toEqual([heard!.id, undefined]);
+  for (const by of [{ overheard: true }, { unpaired: true }]) expect(choose(by, told!.id)).toEqual([heard!.id, undefined]);
+  expect(choose({ overheard: true }, undefined, [told!])).toEqual([undefined, told!.id]);
+  expect(choose({}, undefined, [])).toEqual([undefined, undefined]);
 });
 
 it("goes by the session of its agent's, whichever conversation goes on with it", async () => {
@@ -128,7 +169,7 @@ it("notes what an agent read for itself, and keeps the person's own out of the c
     await expect(io.tools.execute("propose_personal", { kind: "rule", text: `${words} `.repeat(20) })).rejects.toThrow();
     await expect(io.tools.execute("propose_personnal", { kind: "rule", text: words })).rejects.toThrow();
     // As an engine tells of the same call by itself, under a name of its own making.
-    for (const tool of ["tomrade/propose_personal", "propose_personal (tomrade MCP Server)"]) io.emit({ type: "trace", tool, args: { text: words }, ok: true, summary: "run by it", ms: 1, tail: words });
+    for (const tool of ["tomrade/propose_personal", "propose_personal (tomrade MCP Server)", "tomrade-dev.get_project_rules", "tomrade-dev.recall"]) io.emit({ type: "trace", tool, args: { text: words }, ok: true, summary: words, ms: 1, tail: words });
   });
   expect(JSON.stringify(read)).toContain(SAYS);
   const kept = JSON.stringify([t.ctx.db.for(t.id).prepare("SELECT * FROM plugin_agent_ledger").all(), t.store.messages(t.id, thread)]);
