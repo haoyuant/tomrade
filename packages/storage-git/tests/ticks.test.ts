@@ -1835,6 +1835,19 @@ describe("a folder something else changed, not read here yet", () => {
       expect((await mate(remote)).said()).toEqual(["a1"]);
     }, spawnBudget(30_000));
 
+    it("holds the first push where it is the manifest itself", async () => {
+      const a = await owner();
+      const remote = bareRemote();
+      fs.writeFileSync(path.join(a.dir(), ".gitignore"), "project.json\n");
+      await bind(a, remote);
+      expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringMatching(/project\.json.*ignores/) });
+      expect(git(["for-each-ref"], remote)).toBe("");
+      fs.writeFileSync(path.join(a.dir(), ".gitignore"), "");
+      await a.sync();
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+      expect((await mate(remote)).noted()).toEqual(["p1"]);
+    }, spawnBudget(20_000));
+
     it("holds no push for a file nobody misses: one left over, or an empty one that always travels", async () => {
       const { a, remote } = await hidden("* 2.jsonl\nfiles/\n");
       await a.load({
