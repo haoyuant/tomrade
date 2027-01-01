@@ -28,6 +28,9 @@ export interface RulePolicy {
 
 export type Decision = { kind: "auto"; to: ItemStatus; reason: string } | { kind: "propose"; to: ItemStatus; reason: string } | { kind: "flag"; reason: string };
 
+/** How the question about branches left beside a merge begins; their names follow. */
+export const UNSETTLED = "merged, but not the commits on ";
+
 const BEFORE_DONE: ReadonlySet<ItemStatus> = new Set(["backlog", "todo", "doing", "verifying"]);
 
 /**
@@ -53,7 +56,7 @@ export function decide(status: ItemStatus, e: Evidence, policy: RulePolicy): Dec
     return out;
   }
   if (e.unsettled?.length && BEFORE_DONE.has(status)) {
-    propose("done", `merged, but not the commits on ${e.unsettled.join(", ")}`);
+    propose("done", `${UNSETTLED}${e.unsettled.join(", ")}`);
     return out;
   }
   if (status === "done") {

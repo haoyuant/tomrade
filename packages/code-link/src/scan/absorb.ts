@@ -5,7 +5,7 @@ import type { Author, Item, Repo } from "@tomradex/domain";
 import type { Git } from "@tomradex/git";
 import { deliveredKeys, keysInText, parseBranch, subjectPr } from "../keys.js";
 import { githubPull, type ForgePull } from "../forge.js";
-import { decide, type Decision, type Evidence } from "../rules.js";
+import { decide, UNSETTLED, type Decision, type Evidence } from "../rules.js";
 import { checkedOutBranches, GitMemo, scanRepo, uncommittedBranches, type MergedCommit, type ScanResult, type ScannedBranch } from "../scanner.js";
 import type { Sessions } from "../sessions.js";
 import type { CodeLinkStore, CodeLinkView, ProposalView, SessionView } from "../store.js";
@@ -103,6 +103,11 @@ export function currentLinks(store: CodeLinkStore, projectId: string, itemId: st
   return delivery ? store.links(projectId, itemId).filter((link) => link.delivery === delivery.sequence) : [];
 }
 
+/** What one pass made of a bare branch beside merged work, and the facts it went by. */
+type Weighed = Map<string, { by: string; is: "leftover" | "unsure" }>;
+
+const weighedBy = (link: CodeLinkView, links: CodeLinkView[]): string => [link.headSha, link.source, ...links.filter((l) => l.repoId === link.repoId && isMerged(l)).map((l) => l.id).sort()].join("|");
+
 export interface GitScanDeps {
   ctx: Context;
   store: CodeLinkStore;
@@ -159,25 +164,17 @@ export class GitScan {
   }
 
   /**
-   * What the last pass made of each bare branch beside merged work, at the head it had then. Kept here and not on the
-   * link: the branch did not merge, and nothing may read it as if it had.
+   * A bare branch as this pass weighed it. Nothing outlives the pass: a judgment made without one (a claim, a pull
+   * request just linked or merged) leaves the branch in the way, and the next scan settles it.
    */
-  private readonly bare = new Map<string, { sha: string | null; is: "leftover" | "unsure" }>();
-
-  private bareIs(link: CodeLinkView): "leftover" | "unsure" | null {
-    const seen = this.bare.get(link.id);
-    return seen && seen.sha === link.headSha ? seen.is : null;
+  private bareIs(projectId: string, link: CodeLinkView, links: CodeLinkView[], weighed: Weighed): "leftover" | "unsure" | "busy" | null {
+    const seen = weighed.get(link.id);
+    if (!seen || seen.by !== weighedBy(link, links)) return null;
+    return hasLiveSession(this.sessionsOn(projectId, link, true)) ? "busy" : seen.is;
   }
 
-  /** Whether the delivery these links make up has landed, by what the last pass knows of its branches. */
-  merged(links: CodeLinkView[]): boolean {
-    return deliveryMerged(links, this.underway, (l) => this.bareIs(l) === "leftover");
-  }
-
-  /** The branches that alone keep the delivery open, when whether they belong to it is for the person to say. */
-  private unsettled(links: CodeLinkView[]): string[] {
-    if (this.merged(links) || !deliveryMerged(links, this.underway, (l) => this.bareIs(l) !== null)) return [];
-    return links.filter((l) => isBare(l) && this.bareIs(l) === "unsure").map((l) => l.branch).sort();
+  private sessionsOn(projectId: string, link: CodeLinkView, live: boolean): SessionView[] {
+    return this.store.sessions(projectId, { itemId: link.itemId, ...(live ? { live } : { delivery: link.delivery }) }).filter((s) => s.branch === link.branch && s.repoId === link.repoId);
   }
 
   private readonly underway = (link: CodeLinkView): boolean => !!link.branch && !!this.uncommitted.get(link.repoId)?.has(link.branch);
@@ -250,6 +247,7 @@ export class GitScan {
     // Read before any repository is judged: one repository's merge waits on another's uncommitted work.
     const awaited = this.awaitedBranches(projectId, repos, prefix);
     const astray = new Set<string>();
+    const weighed: Weighed = new Map();
     for (const repo of repos) {
       const checkout = this.ctx.repos.checkout(repo.remote).checkout;
       if (await this.ctx.repos.checkoutAstray(repo.remote)) astray.add(repo.id);
@@ -264,7 +262,7 @@ export class GitScan {
         summary.skipped.push({ repoId: repo.id, reason });
         if (!this.store.repoState(projectId, repo.id)) this.store.upsertRepoState(projectId, repo.id, {});
         // Nothing here can be read from git, but GitHub can still say what became of its pull requests.
-        const outcome = await this.settlePulls(projectId, repo);
+        const outcome = await this.settlePulls(projectId, repo, undefined, weighed);
         this.releaseMerged(projectId, repo.id);
         summary.changed += outcome.changed;
         summary.proposals += outcome.proposals;
@@ -297,7 +295,7 @@ export class GitScan {
           if (session.repoId === repo.id && session.blocked === "credentials") this.store.patchSession(projectId, session.id, { blocked: null, state: "idle", activity: null });
         }
       }
-      const outcome = await this.absorb(projectId, repo, result, before?.autoDone ?? true, now, unlinked, keyed);
+      const outcome = await this.absorb(projectId, repo, result, before?.autoDone ?? true, now, unlinked, keyed, weighed);
       const held = new Set(this.store.linksForRepo(projectId, repo.id).map((l) => l.branch));
       for (const b of result.branches) if (b.ahead > 0 && !held.has(b.name)) unmerged.push({ repoId: repo.id, repoName: repo.name, branch: b.name, keyNum: b.keyNum, sha: b.sha, committedAt: b.committedAt, ahead: b.ahead, behind: b.behind });
       this.releaseMerged(projectId, repo.id);
@@ -358,7 +356,7 @@ export class GitScan {
   }
 
   /** Turn one repository's scan into links, then judge every ticket the repository touches. */
-  private async absorb(projectId: string, repo: Repo, result: ScanResult, autoDone: boolean, now: number, unlinked: UnlinkedBranch[], keyed: Map<number, string>): Promise<{ links: number; changed: number; proposals: number }> {
+  private async absorb(projectId: string, repo: Repo, result: ScanResult, autoDone: boolean, now: number, unlinked: UnlinkedBranch[], keyed: Map<number, string>, weighed: Weighed): Promise<{ links: number; changed: number; proposals: number }> {
     const ticketOf = (keyNum: number) => {
       const id = keyed.get(keyNum);
       return id ? this.ctx.items.get(projectId, id) : null;
@@ -593,12 +591,11 @@ export class GitScan {
 
     let changed = 0;
     let proposals = passed;
-    const weigh = this.weigher(projectId, repo, result);
+    await this.weigh(projectId, repo, result, touched, weighed);
     for (const itemId of touched) {
       const item = this.ctx.items.get(projectId, itemId);
       if (!item) continue;
-      await weigh(item);
-      const r = this.judge(projectId, item, repo.id, previous, seen, autoDone);
+      const r = this.judge(projectId, item, repo.id, previous, seen, autoDone, weighed);
       changed += r.changed;
       proposals += r.proposals;
     }
@@ -606,26 +603,36 @@ export class GitScan {
   }
 
   /**
-   * Weighs a ticket's bare branches in this repository once something of it merged here. A pull request is the
-   * delivery its author named; a branch only the scan found beside it, last committed to before the merge, that no one
-   * is on and that does not go on from what merged, is a backup, a draft or a trial. In doubt the person is asked.
+   * Weighs the bare branches of these tickets in this repository, where something of theirs merged. A pull request is
+   * the delivery its author named; a branch only the scan found beside it, last committed to before the merge, that no
+   * one was on and that does not go on from what merged, is a backup, a draft or a trial. In doubt the person is asked.
    */
-  private weigher(projectId: string, repo: Repo, result: ScanResult): (item: Item) => Promise<void> {
+  private async weigh(projectId: string, repo: Repo, result: ScanResult, itemIds: Iterable<string>, weighed: Weighed): Promise<void> {
     const cwd = this.ctx.repos.checkout(repo.remote).checkout!;
     const prefix = this.prefixOf(projectId);
+    const base = result.defaultSha;
     let out: Promise<Set<string> | null> | undefined;
-    const committedAt = (sha: string) => this.memo.once([cwd, "committed", sha].join("\u0000"), async () => {
-      const shown = await this.git(["show", "-s", "--format=%ct", sha], { cwd, ok: true });
-      return shown.code === 0 ? Number(shown.stdout.trim()) * 1000 || undefined : undefined;
+    const ask = (args: string[]) => this.memo.once([cwd, ...args].join("\u0000"), async () => {
+      const answer = await this.git(args, { cwd, ok: true });
+      return answer.code === 0 ? answer.stdout.trim() : undefined;
     });
-    /** Whether the branch carries on from a merged head with more of this ticket; true when git cannot tell. */
+    /**
+     * When a pull request's head came in. A merge commit read from git alone leaves the default branch's tip as
+     * `mergedSha`, so the first commit built on the head is what counts; a squash is its own commit.
+     */
+    const mergedAt = async (head: string, mergedSha: string): Promise<number> => {
+      const inside = await this.isAncestor(cwd, head, mergedSha);
+      if (inside > 1) return 0;
+      const times = inside === 0 ? (await ask(["log", "--ancestry-path", "--format=%ct", `${head}..${mergedSha}`])) || (await ask(["show", "-s", "--format=%ct", head])) : await ask(["show", "-s", "--format=%ct", mergedSha]);
+      return times ? Math.min(...times.split("\n").map(Number)) * 1000 : 0;
+    };
+    /** Whether the branch took up the pull request's commits, at any point of them, and has more of this ticket past them; true when git cannot tell. */
     const goesOn = async (item: Item, link: CodeLinkView, head: string): Promise<boolean> => {
-      const inside = await this.isAncestor(cwd, head, link.headSha!);
-      if (inside !== 0) return inside !== 1;
-      const past = await this.memo.once([cwd, "past", head, link.headSha, result.defaultSha].join("\u0000"), async () => {
-        const log = await this.git(["log", "--format=%s%x1f%b%x1e", link.headSha!, `^${head}`, `^${result.defaultSha}`], { cwd, ok: true });
-        return log.code === 0 ? log.stdout : undefined;
-      });
+      const fork = await ask(["merge-base", head, link.headSha!]);
+      if (!fork) return true;
+      const landed = await this.isAncestor(cwd, fork, base!);
+      if (landed !== 1) return landed !== 0;
+      const past = await ask(["log", "--format=%s%x1f%b%x1e", link.headSha!, `^${head}`, `^${base}`]);
       if (past === undefined) return true;
       const commits = past.split("\x1e").map((c) => c.trim()).filter(Boolean);
       if (parseBranch(link.branch, prefix) === item.keyNum) return commits.length > 0;
@@ -635,31 +642,34 @@ export class GitScan {
       });
     };
     const leftover = async (item: Item, link: CodeLinkView, landed: CodeLinkView[]): Promise<boolean> => {
-      if (link.source !== "scan" || link.threadId || !link.headSha || !link.headAt || !result.defaultSha) return false;
+      if (link.source !== "scan" || link.threadId || !link.headSha || !link.headAt || !base) return false;
       const pulls = landed.filter((l) => l.mergedSha && (l.prNumber !== null || l.prUrl));
-      if (!pulls.length || this.store.sessions(projectId, { itemId: item.id, delivery: link.delivery }).some((s) => s.branch === link.branch)) return false;
+      if (!pulls.length || this.sessionsOn(projectId, link, false).length) return false;
+      // Only on the remote: someone else may be at work on it, where nothing here shows.
+      const scanned = result.branches.find((b) => b.name === link.branch);
+      if (scanned && !scanned.local) return false;
       const checkedOut = await (out ??= checkedOutBranches(this.git, cwd));
       if (!checkedOut || checkedOut.has(link.branch)) return false;
-      const merges = await Promise.all(pulls.map((l) => committedAt(l.mergedSha!)));
-      if (!merges.some((at) => at !== undefined && link.headAt! <= at)) return false;
+      let before = false;
       for (const l of pulls) {
         // A pull request linked to a second ticket may have its head only on the first one's link.
         const head = l.headSha ?? this.store.linksForRepo(projectId, repo.id).find((o) => o.headSha && o.branch === l.branch && o.prNumber === l.prNumber)?.headSha;
         if (!head || (await goesOn(item, link, head))) return false;
+        before ||= link.headAt <= (await mergedAt(head, l.mergedSha!));
       }
-      return true;
+      return before;
     };
-    return async (item) => {
-      const links = this.currentLinks(projectId, item.id).filter((l) => l.repoId === repo.id);
-      const landed = links.filter(isMerged);
+    for (const itemId of itemIds) {
+      const item = this.ctx.items.get(projectId, itemId);
+      if (!item || !this.store.activeDelivery(projectId, itemId)) continue;
+      const links = this.currentLinks(projectId, itemId);
+      const landed = links.filter((l) => l.repoId === repo.id && isMerged(l));
+      if (!landed.length) continue;
       for (const link of links) {
-        this.bare.delete(link.id);
-        if (!landed.length || !isBare(link)) continue;
-        // Someone is on it: it is waited for, without a question.
-        if (this.store.sessions(projectId, { itemId: item.id, live: true }).some((s) => s.branch === link.branch)) continue;
-        this.bare.set(link.id, { sha: link.headSha, is: (await leftover(item, link, landed)) ? "leftover" : "unsure" });
+        if (link.repoId !== repo.id || !isBare(link)) continue;
+        weighed.set(link.id, { by: weighedBy(link, links), is: (await leftover(item, link, landed)) ? "leftover" : "unsure" });
       }
-    };
+    }
   }
 
   /**
@@ -700,7 +710,7 @@ export class GitScan {
    * A repository with no checkout here: GitHub alone settles its pull requests. Without the
    * default branch to look in, a merge counts only when GitHub says it went into that branch.
    */
-  private async settlePulls(projectId: string, repo: Repo, itemId?: string): Promise<{ changed: number; proposals: number; touched: number }> {
+  private async settlePulls(projectId: string, repo: Repo, itemId?: string, weighed?: Weighed): Promise<{ changed: number; proposals: number; touched: number }> {
     const touched = new Set<string>();
     for (const { link, item, pull } of await this.askPulls(projectId, repo, null, itemId)) {
       if (pull.merged && pull.mergeSha && pull.base === repo.defaultBranch) this.store.patchLink(projectId, link.id, { mergedSha: pull.mergeSha, prState: "merged" });
@@ -714,7 +724,7 @@ export class GitScan {
     for (const itemId of touched) {
       const item = this.ctx.items.get(projectId, itemId);
       if (!item) continue;
-      const r = this.judge(projectId, item, repo.id, new Map(), new Set(), autoDone);
+      const r = this.judge(projectId, item, repo.id, new Map(), new Set(), autoDone, weighed);
       changed += r.changed;
       proposals += r.proposals;
     }
@@ -741,7 +751,8 @@ export class GitScan {
     for (const session of this.store.sessions(projectId, { live: true })) {
       if (session.repoId !== repoId || session.blocked !== "merge") continue;
       const links = session.itemIds.flatMap((id) => this.currentLinks(projectId, id)).filter((l) => l.repoId === repoId);
-      if (!this.merged(links)) continue;
+      // A bare branch beside the merge asks nothing of this session, unless it is the one it works on.
+      if (!deliveryMerged(links, this.underway, (l) => l.branch !== session.branch)) continue;
       if (this.superseded(projectId, session)) this.sessions.end(projectId, session.id, "ended", true, "another session took over from it");
       else this.store.patchSession(projectId, session.id, { blocked: null, state: "idle", activity: null });
     }
@@ -829,7 +840,7 @@ export class GitScan {
     return repos.length && repos.every(id => this.store.repoState(projectId, id)?.autoDone ?? true) ? "merge" : "human";
   }
 
-  private judge(projectId: string, item: Item, repoId: string, previous: Map<string, CodeLinkView>, seen: Set<string>, autoDone: boolean): { changed: number; proposals: number } {
+  private judge(projectId: string, item: Item, repoId: string, previous: Map<string, CodeLinkView>, seen: Set<string>, autoDone: boolean, weighed: Weighed = new Map()): { changed: number; proposals: number } {
     if (item.workType === "general") return { changed: 0, proposals: 0 };
     const delivery = this.store.activeDelivery(projectId, item.id);
     if (!delivery) return { changed: 0, proposals: 0 };
@@ -839,12 +850,15 @@ export class GitScan {
     const present = links.filter((l) => l.branch && seen.has(l.id));
     const primary = primaryOf(links);
     const working = hasLiveSession(this.store.sessions(projectId, { itemId: item.id, delivery: delivery.sequence, live: true }));
-    const delivered = this.currentLinks(projectId, item.id);
+    const current = this.currentLinks(projectId, item.id);
+    const bare = new Map(current.filter(isBare).map((l) => [l.id, this.bareIs(projectId, l, current, weighed)]));
+    const merged = deliveryMerged(current, this.underway, (l) => bare.get(l.id) === "leftover");
+    const unsure = !merged && deliveryMerged(current, this.underway, (l) => bare.get(l.id) === "leftover" || bare.get(l.id) === "unsure") ? current.filter((l) => bare.get(l.id) === "unsure") : [];
     const evidence: Evidence = {
       branch: present.length > 0,
       ahead: present.reduce((max, l) => Math.max(max, l.ahead), 0),
-      merged: this.merged(delivered),
-      unsettled: this.unsettled(delivered),
+      merged,
+      unsettled: unsure.map((l) => l.branch).sort(),
       working,
       pr: primary?.prState ?? null,
       movedAfterDone:
@@ -880,14 +894,20 @@ export class GitScan {
       }
       const to = d.kind === "propose" ? d.to : null;
       standing.add(signature(d.kind, to, d.reason));
-      if (this.store.hasRecentProposal(projectId, item.id, delivery.sequence, d.kind, to, d.reason, evidenceSha)) continue;
-      this.store.addProposal(projectId, { itemId: item.id, delivery: delivery.sequence, linkId: primary?.id ?? null, kind: d.kind, fromStatus: item.status, toStatus: to, reason: d.reason, evidenceSha });
+      // What the person is asked about is those branches: a no holds until one of them moves.
+      const by = d.reason.startsWith(UNSETTLED) ? unsure.map((l) => l.headSha).sort().join(" ") : evidenceSha;
+      if (this.store.hasRecentProposal(projectId, item.id, delivery.sequence, d.kind, to, d.reason, by)) continue;
+      this.store.addProposal(projectId, { itemId: item.id, delivery: delivery.sequence, linkId: primary?.id ?? null, kind: d.kind, fromStatus: item.status, toStatus: to, reason: d.reason, evidenceSha: by });
       proposals += 1;
     }
     // A proposal the evidence no longer supports is withdrawn, not left for someone to reject.
     // A passing merge's proposal stands until the ticket's own merge or the person settles it.
     const passing = (p: ProposalView) => p.reason.startsWith(LANDED_ELSEWHERE) && !evidence.merged && BEFORE_DONE.has(this.ctx.items.get(projectId, item.id)?.status ?? "done");
-    for (const p of this.store.proposalsForDelivery(projectId, item.id, delivery.sequence, "open")) if (!standing.has(signature(p.kind, p.toStatus, p.reason)) && !passing(p)) this.store.setProposalState(projectId, p.id, "stale");
+    // Nor does one about branches go because this look did not weigh them.
+    const landedIn = new Set(current.filter(isMerged).map((l) => l.repoId));
+    const unweighed = !merged && current.some((l) => bare.get(l.id) === null && landedIn.has(l.repoId));
+    const asked = (p: ProposalView) => unweighed && p.reason.startsWith(UNSETTLED) && BEFORE_DONE.has(this.ctx.items.get(projectId, item.id)?.status ?? "done");
+    for (const p of this.store.proposalsForDelivery(projectId, item.id, delivery.sequence, "open")) if (!standing.has(signature(p.kind, p.toStatus, p.reason)) && !passing(p) && !asked(p)) this.store.setProposalState(projectId, p.id, "stale");
     if (evidence.merged && this.ctx.items.get(projectId, item.id)?.status === "done") this.store.finishActiveDelivery(projectId, item.id, "completed");
     return { changed, proposals };
   }

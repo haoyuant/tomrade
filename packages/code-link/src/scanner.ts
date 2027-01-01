@@ -293,7 +293,16 @@ export async function scanRepo(git: Git, checkout: string, opts: ScanOptions): P
 /** The branches checked out in the repository's worktrees; null when git cannot say. */
 export async function checkedOutBranches(git: Git, checkout: string): Promise<Set<string> | null> {
   const list = await git(["worktree", "list", "--porcelain"], { cwd: checkout, ok: true });
-  return list.code === 0 ? new Set([...list.stdout.matchAll(/^branch refs\/heads\/(.+)$/gm)].map((m) => m[1]!)) : null;
+  return list.code === 0 ? new Set(worktreesIn(list.stdout).map((w) => w.branch)) : null;
+}
+
+/** Each worktree with a branch. One whose folder was deleted by hand stays listed until git prunes it: it does not count. */
+function worktreesIn(porcelain: string): { dir: string; branch: string }[] {
+  return porcelain.split("\n\n").flatMap((entry) => {
+    const dir = /^worktree (.+)$/m.exec(entry)?.[1];
+    const branch = /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1];
+    return dir && branch && fs.existsSync(dir) ? [{ dir, branch }] : [];
+  });
 }
 
 /** The `wanted` branches checked out in a worktree with changes not yet committed: work under way, though nothing is ahead of the default branch. */
@@ -301,11 +310,8 @@ export async function uncommittedBranches(git: Git, checkout: string, wanted: (b
   const out = new Set<string>();
   const list = await git(["worktree", "list", "--porcelain"], { cwd: checkout, ok: true });
   if (list.code !== 0) return out;
-  for (const entry of list.stdout.split("\n\n")) {
-    const dir = /^worktree (.+)$/m.exec(entry)?.[1];
-    const branch = /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1];
-    // One whose folder was deleted by hand stays listed until git prunes it.
-    if (!dir || !branch || !wanted(branch) || !fs.existsSync(dir)) continue;
+  for (const { dir, branch } of worktreesIn(list.stdout)) {
+    if (!wanted(branch)) continue;
     const status = await git(["status", "--porcelain"], { cwd: dir, ok: true });
     if (status.code === 0 && status.stdout.trim()) out.add(branch);
   }

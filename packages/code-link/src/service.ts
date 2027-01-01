@@ -44,7 +44,7 @@ import { serveTicketCli } from "./ticket-cli.js";
 import { githubHttps } from "@tomradex/github";
 import { PLAYBOOKS } from "./playbooks.js";
 import { classifyRemoteFailure, probeRemote, readRemoteIdentity, type RemoteIdentity } from "./remote.js";
-import { AUTHOR, currentLinks, GitScan, LANDED_ELSEWHERE, primaryOf, type ScanSummary, type UnlinkedBranch, type UnmergedBranch } from "./scan/absorb.js";
+import { AUTHOR, currentLinks, deliveryMerged, GitScan, LANDED_ELSEWHERE, primaryOf, type ScanSummary, type UnlinkedBranch, type UnmergedBranch } from "./scan/absorb.js";
 import { Sessions, END_AFTER_MS, endedContext, folderContext, sessionContext, type PromptNote, type SessionChange, type SessionMoment, type Speaker } from "./sessions.js";
 import { firstWords, guessable, similarIds, type TicketGuess } from "./guess.js";
 import { CODE_WORDS, type CodeWords } from "./words.js";
@@ -682,7 +682,7 @@ export class CodeLink extends Service implements CodeLinkReader {
         // A person's acceptance always lands (TOM-129); only an agent or a sync waits for every link to merge.
         if (intent.by !== "human" && before?.status !== "done" && after?.status === "done" && after.workType === "coding" && mixed) {
           const links = this.currentLinks(intent.projectId, intent.id);
-          if (!this.scans.merged(links)) throw new Error("Merge all code links before accepting this mixed delivery");
+          if (!deliveryMerged(links)) throw new Error("Merge all code links before accepting this mixed delivery");
         }
       }
       return next();
@@ -2335,7 +2335,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     const read = busy() ? null : await this.landing.prStanding(projectId, itemId);
     if (this.asked.get(itemId) !== turn) return;
     const item = this.ctx.db.has(projectId) ? this.ctx.items.get(projectId, itemId) : null;
-    const landed = !!item && this.scans.merged(this.currentLinks(projectId, itemId));
+    // Done with a merge in it: what other branches it left behind were passed over.
+    const landed = !!item && deliveryMerged(this.currentLinks(projectId, itemId), undefined, () => item.status === "done");
     if (item?.status !== "verifying" || landed || !this.wantsMerge(projectId, itemId)) {
       this.asked.delete(itemId);
       if (!item) return;
