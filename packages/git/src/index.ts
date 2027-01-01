@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
 import { declaredIn, heldBack, hold, looseButHeld, noted, settleHeld, type Held } from "./held.js";
 import { LITTER, WHOLE, land, planLanding, refuseUnderWay, type Landing, type Settling } from "./landing.js";
-export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, type Landing } from "./landing.js";
+export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, underWayIn, type Landing } from "./landing.js";
 export type { Held, HeldEntry } from "./held.js";
 
 export interface ExecGitOptions {
@@ -543,8 +544,19 @@ export class GitFolder {
    * Said so, git would bring the tags along, and one that clashes with a tag here fails the whole fetch.
    */
   async fetch(branch: string, name = "origin", onStderr?: (text: string) => void): Promise<boolean> {
-    const r = await this.git(["fetch", NO_SUBMODULES, onStderr ? "--progress" : "-q", "--no-tags", "--", name, /[:/\\]/.test(name) ? branch : `+refs/heads/${branch}:refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    const r = await this.git(["fetch", NO_SUBMODULES, onStderr ? "--progress" : "-q", "--no-tags", "--", name, `+refs/heads/${branch}:refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
     return r.code === 0;
+  }
+
+  /** The commit a branch is at in a repository that is no remote here, brought over; null where it could not be. Not by FETCH_HEAD, which any other fetch writes over. */
+  async fetchFrom(url: string, branch: string): Promise<string | null> {
+    const ref = `refs/tomrade/${randomUUID()}`;
+    try {
+      const r = await this.git(["fetch", NO_SUBMODULES, "-q", "--no-tags", "--", url, `+refs/heads/${branch}:${ref}`], { cwd: this.dir, ok: true, timeout: REMOTE_TIMEOUT_MS.transfer });
+      return r.code === 0 ? (await this.git(["rev-parse", "--verify", ref], { cwd: this.dir })).stdout.trim() : null;
+    } finally {
+      await this.git(["update-ref", "-d", ref], { cwd: this.dir, ok: true });
+    }
   }
 
   async aheadBehind(branch: string, name = "origin"): Promise<{ ahead: number; behind: number } | null> {
@@ -653,9 +665,39 @@ export class GitFolder {
     return one;
   }
 
-  async mergeBase(theirs: string): Promise<string | null> {
-    const r = await this.git(["merge-base", "HEAD", theirs], { cwd: this.dir, ok: true });
+  async mergeBase(theirs: string, ours = "HEAD"): Promise<string | null> {
+    const r = await this.git(["merge-base", ours, theirs], { cwd: this.dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;
+  }
+
+  /** A commit's parents and subject, who wrote it when, and whether it was put where it lies only later (a rebase, `--amend`). Null where it is not here. */
+  async commitAt(id: string): Promise<{ parents: string[]; written: string; moved: boolean; subject: string } | null> {
+    if ((await this.git(["cat-file", "-e", `${id}^{commit}`], { cwd: this.dir, ok: true })).code !== 0) return null;
+    const { stdout } = await this.git([...WHOLE_LOG, "-1", "--format=%P%x09%at%x09%ct%x09%ae%x09%s", id, "--"], { cwd: this.dir });
+    const [parents, made, put, by, ...subject] = stdout.replace(/\n$/, "").split("\t") as [string, string, string, string, ...string[]];
+    return { parents: parents.split(" ").filter(Boolean), written: `${made} ${by}`, moved: made !== put, subject: subject.join("\t") };
+  }
+
+  /** Who wrote when what `tip` has and `other` has not: a commit put elsewhere keeps that. */
+  async writtenIn(tip: string, other: string): Promise<Set<string>> {
+    const { stdout } = await this.git([...WHOLE_LOG, "--format=%at %ae", `${other}..${tip}`, "--"], { cwd: this.dir });
+    return new Set(stdout.split("\n").filter(Boolean));
+  }
+
+  /** What a commit has at a path, by git's name for it; null where there is nothing. */
+  async idAt(commit: string, rel: string): Promise<string | null> {
+    const r = await this.git(["rev-parse", "-q", "--verify", `${commit}:${rel}`], { cwd: this.dir, ok: true });
+    return r.code === 0 ? r.stdout.trim() : null;
+  }
+
+  /** What HEAD was before what a person has not finished here began. */
+  async headBefore(): Promise<string> {
+    for (const name of ["rebase-merge/orig-head", "rebase-apply/orig-head"]) {
+      const at = path.resolve(this.dir, (await this.git(["rev-parse", "--git-path", name], { cwd: this.dir })).stdout.replace(/\r?\n$/, ""));
+      const id = fs.existsSync(at) ? fs.readFileSync(at, "utf8").trim() : "";
+      if (/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(id)) return id;
+    }
+    return this.headOrNone();
   }
 
   /** What a commit made now would stand on: HEAD, and every other side of a merge under way. */
