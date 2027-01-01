@@ -45,6 +45,11 @@ export interface RunHandle {
  */
 export type CallIdentity = { use: string } | { conversation: string } | { shell: string };
 
+/** How a question is put. `whole`: a yes is to all of its text, so none is offered beside a text cut short, and it is shown as it is written. */
+export interface Asking {
+  whole?: boolean;
+}
+
 export interface ToolInvocation {
   by: Author;
   /** The project the caller is scoped to; tools default their filters to it. */
@@ -68,7 +73,7 @@ export interface ToolInvocation {
   /** The folders an outside client says it works in (its MCP roots), as absolute paths. Absent when the client declares none. */
   roots?(): Promise<string[]>;
   /** Ask the person behind the call to pick one of `options`; null when the call was cancelled. Absent when nobody can be asked. */
-  ask?(text: string, options: string[]): Promise<string | null>;
+  ask?(text: string, options: string[], how?: Asking): Promise<string | null>;
 }
 
 export interface ToolDefinition<S extends z.ZodObject = z.ZodObject> {
@@ -110,6 +115,8 @@ export interface ToolCall {
   run?: RunHandle;
   /** The outside client's connection the call came over, when it came from one: that agent process's MCP session. */
   connection?: string;
+  /** The conversation it says it is of. */
+  identity?: CallIdentity;
 }
 
 export type ToolOutcome = { ok: true; result: unknown } | { ok: false; error: unknown };
@@ -323,7 +330,7 @@ export class Tools extends Service {
     if (!tool) throw new UnknownToolError(name);
     const parsed = strictInput(tool.input).safeParse(rawArgs ?? {});
     if (!parsed.success) throw new ToolInputError(name, parsed.error.issues);
-    const call: ToolCall = { name, args: parsed.data, by: invocation.by, projectId: invocation.projectId, run: invocation.run, ...(invocation.connection ? { connection: invocation.connection } : {}) };
+    const call: ToolCall = { name, args: parsed.data, by: invocation.by, projectId: invocation.projectId, run: invocation.run, ...(invocation.connection ? { connection: invocation.connection } : {}), ...(invocation.identity ? { identity: invocation.identity } : {}) };
     try {
       const gated = () =>
         this.ctx.waterfall("tools/pre-execute", call, async () => {

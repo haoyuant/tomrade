@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { MIGRATIONS, NAMESPACE, TABLES, TableStore } from "@tomradex/memory";
+import { MIGRATIONS, NAMESPACE, TABLES, projectStore } from "@tomradex/memory";
 import { fresh } from "@tomradex/testkit";
 import { RamStore } from "./ram-store.js";
 import { entry, storeContract } from "./store-contract.js";
@@ -9,7 +9,7 @@ async function tables() {
   const { ctx, project } = await fresh({ memory: false });
   ctx.db.migrate(NAMESPACE, MIGRATIONS, { tables: TABLES });
   const other = ctx.projects.create({ name: "Other", keyPrefix: "OT" });
-  const store = new TableStore((projectId) => ctx.db.for(projectId));
+  const store = projectStore((projectId) => ctx.db.for(projectId));
   return { ctx, store, projectId: project.id, scope: { layer: "project", projectId: project.id } as const, other: { layer: "project", projectId: other.id } as const };
 }
 

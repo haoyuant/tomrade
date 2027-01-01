@@ -1969,9 +1969,6 @@ importers:
 
   packages/inbox-triage:
     dependencies:
-      '@tomradex/agent-backlog':
-        specifier: workspace:*
-        version: link:../agent-backlog
       '@tomradex/domain':
         specifier: workspace:*
         version: link:../domain
@@ -2223,6 +2220,9 @@ importers:
       '@tomradex/db':
         specifier: workspace:*
         version: link:../db
+      '@tomradex/digest':
+        specifier: workspace:*
+        version: link:../digest
       '@tomradex/domain':
         specifier: workspace:*
         version: link:../domain
@@ -2238,6 +2238,9 @@ importers:
       '@tomradex/projects':
         specifier: workspace:*
         version: link:../projects
+      '@tomradex/settings':
+        specifier: workspace:*
+        version: link:../settings
       '@tomradex/storage':
         specifier: workspace:*
         version: link:../storage

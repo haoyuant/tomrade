@@ -320,9 +320,11 @@ it("hands a connection that names no project, and one of a session Tomrade start
   expect((await t.connect(url, headers)).getInstructions()).toBeUndefined();
 }, LIMIT);
 
-it("tells a session of the person's own nothing of the memory in its opening hook, nor as it claims a ticket", async () => {
+it("tells a session of the person's own the decisions and the lessons in its opening hook, and only what is new as it claims a ticket", async () => {
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
+  const leave = (title: string, thread: string) => t.ctx.memory.remember({ kind: "lesson", projectId: t.projectId, input: { title, body: title, from: "found" } }, { by: "ai:x", via: "remember", run: { id: "r", projectId: t.projectId, threadId: thread } });
+  await leave("Start redis first", "t1");
   const answer = await fetch(t.ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "SessionStart", session_id: "cli-1", cwd: t.checkout }) });
   const heard = JSON.stringify(await answer.json());
   expect(heard).toContain("Tomrade follows this session");
@@ -342,7 +344,9 @@ it("tells a session of the person's own nothing of the memory in its opening hoo
       "tracking",
     ]
   `);
-  for (const text of [heard, JSON.stringify(result)]) expect(mentions(text)).toEqual([]);
+  // Its rules come with the connection.
+  expect(mentions(heard)).toEqual(["decisions"]);
+  expect(heard).toContain("(unconfirmed) “Start redis first”");
   const read = await client.callTool({ name: "get_project_rules", arguments: {} });
   expect(JSON.parse((read.content as { text: string }[])[0]!.text)).toEqual({ rules });
 }, LIMIT);
@@ -517,4 +521,24 @@ it.skipIf(herdrUnsupported)("tells a session that claimed its ticket itself noth
   const again = await t.start(item.id, { mode: "terminal" });
   expect(again).toMatchObject({ continued: true, sessionId: claimed.id });
   expect(mentions(t.promptOf(again.sessionId))).toEqual([]);
+}, LIMIT);
+
+it("tells a session with its ticket what its agent does not take as it opens, and a conversation nothing twice", async () => {
+  for (const [agent, opens] of [["claude-code", true], ["pi", false], ["opencode", false], ["hermes", false]] as const) {
+    const t = await machine();
+    await t.remember({ rules, brief: true, decisions: true });
+    const run = { id: "r", projectId: t.projectId, threadId: "t1" };
+    await t.ctx.memory.remember({ kind: "lesson", projectId: t.projectId, input: { title: "Start redis first", body: "The tests hang.", from: "found" } }, { by: "ai:x", via: "remember", run });
+    const post = async (body: object) => {
+      const answer = await fetch(t.ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json", "x-tomrade-agent": agent }, body: JSON.stringify({ session_id: "cli-1", cwd: t.checkout, ...body }) });
+      return JSON.stringify(await answer.json());
+    };
+    const claim = async (more: object) => {
+      const args = { key: t.ticket("Add a cart").key, ...more };
+      await post({ hook_event_name: "PreToolUse", tool_name: "mcp__tomrade__claim_ticket", tool_input: args });
+      return JSON.stringify(await t.ctx.tools.execute("claim_ticket", args, { by: "ai:mcp", projectId: t.projectId, connection: "c1" }));
+    };
+    const heard = [await post({ hook_event_name: "SessionStart" }), await claim({}), await claim({ parallel: true })].map((text) => text.includes("Start redis first"));
+    expect([agent, ...heard]).toEqual([agent, opens, !opens, false]);
+  }
 }, LIMIT);

@@ -21,8 +21,34 @@ export const revOf = (entry: Entry): string =>
 
 export const stored = (entry: Entry): Stored => ({ ...entry, rev: revOf(entry) });
 
+/** An entry that is handed to several, none of whom may change it for the others. */
+export function fixed(entry: Stored): Stored {
+  Object.freeze(entry.areas);
+  Object.freeze(entry.meta);
+  return Object.freeze(entry);
+}
+
 /** Whether what it says now is what a person agreed to. */
 export const isConfirmed = (entry: Entry): boolean => entry.confirmed !== null && entry.confirmed === contentHash(entry);
+
+export const LESSON_MAX = { title: 120, when: 160, body: 800 } as const;
+/** So many blank lines, and what comes after them is out of sight. */
+const BLANKS = /(?:\n[^\S\n]*){5}/;
+
+/** A ticket's key as any project may have it, and too short to say more. */
+const TICKET = /^[\p{L}\p{N}_-]{1,32}-\d{1,9}$/u;
+export const isTicket = (key: unknown): key is string => typeof key === "string" && TICKET.test(key);
+
+/** A lesson's id, ticket and words are told among Tomrade's own, so they may be no more than what they are. */
+function lessonFlaw({ id, title, body, areas, meta }: Entry): string | null {
+  if (!/^[0-9a-f]{10}$/.test(id)) return "no lesson's id";
+  if (areas.length > 1 || [title, ...areas].some((line) => /[\r\n]/.test(line))) return "more lines than a lesson has";
+  if (title.length > LESSON_MAX.title || body.length > LESSON_MAX.body || areas.some((when) => when.length > LESSON_MAX.when)) return "longer than a lesson is";
+  if (BLANKS.test(body)) return "words out of sight";
+  if (meta.from !== "person" && meta.from !== "found") return "nobody it is from";
+  if (meta.ticket !== null && !isTicket(meta.ticket)) return "a ticket that is none";
+  return null;
+}
 
 /** Why something a store handed over is no entry, or null when it is one: a store is anyone's to write. */
 export function flawOf(value: unknown): string | null {
@@ -41,7 +67,7 @@ export function flawOf(value: unknown): string | null {
   // Told between two rules, so it may say nothing.
   if (typeof e.meta.lead === "string" && e.meta.lead.trim()) return "words outside its text";
   if (typeof e.updatedAt !== "number" || !Number.isFinite(e.updatedAt)) return "no time";
-  return null;
+  return e.kind === "lesson" ? lessonFlaw(e as Entry) : null;
 }
 
 /** In the order they are told. The id settles a tie, the same way on every machine. */

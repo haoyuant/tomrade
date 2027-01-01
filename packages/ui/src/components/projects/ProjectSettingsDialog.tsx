@@ -12,6 +12,8 @@ import { AutosaveInput } from "~/components/ui/AutosaveInput";
 import { PlacesBlock, PlacesSummary } from "./PlacesBlock";
 import { SetupFace } from "./SetupFace";
 import { useMemoryWaiting } from "~/lib/memory";
+import { LessonsBlock } from "./LessonsBlock";
+import { waitsFor } from "./MemoryReview";
 import { RulesBlock } from "./RulesBlock";
 import { RolesBlock } from "./RolesBlock";
 import { PickupBlock } from "./PickupBlock";
@@ -187,7 +189,7 @@ export function ProjectSettingsDialog({
   );
 }
 
-type ProjectSettingsPane = "overview" | "storage" | "brief" | "rules" | "roles" | "pickup" | "review" | "closed" | "lifecycle";
+type ProjectSettingsPane = "overview" | "storage" | "brief" | "rules" | "lessons" | "roles" | "pickup" | "review" | "closed" | "lifecycle";
 export type ProjectSettingsSection = "repositories" | "files";
 
 /** What the closed-days switch turns on with. */
@@ -218,7 +220,7 @@ function SettingsFace({ project, active, onActive, place, choosing, onPlace, onC
   const toast = useToast();
   const facts = useFacts(project.id);
   const needs = countNeeds(usePlaces(project.id));
-  const waiting = useMemoryWaiting(project.id).data?.length ?? 0;
+  const waiting = useMemoryWaiting(project.id).data ?? [];
   const settings = useSettings();
   const saveSettings = useSaveSettings({ reportErrors: false });
   const closed = closedWindowOf(settings.data, project.id);
@@ -320,8 +322,15 @@ function SettingsFace({ project, active, onActive, place, choosing, onPlace, onC
           id: "rules",
           label: t("projectRules.label"),
           icon: "i-pen",
-          badge: waiting,
+          badge: waiting.filter(waitsFor("rules")).length,
           render: () => <><SectionHead title={t("projectRules.label")}>{t("projectRules.lede")}</SectionHead><RulesBlock projectId={project.id} /></>
+        },
+        {
+          id: "lessons",
+          label: t("lessons.label"),
+          icon: "i-file",
+          badge: waiting.filter(waitsFor("lessons")).length,
+          render: () => <><SectionHead title={t("lessons.label")}>{t("lessons.lede")}</SectionHead><LessonsBlock projectId={project.id} /></>
         },
         {
           id: "roles",

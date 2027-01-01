@@ -252,6 +252,9 @@ it("writes a proposed rule as one more line of the file, once the person agreed"
           "Add rule",
           "Don't add",
         ],
+        {
+          "whole": true,
+        },
       ],
     ]
   `);

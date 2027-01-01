@@ -39,12 +39,15 @@ const turn: Engine["turn"] = async (input, io) => {
   if (text === "long") await new Promise<void>((resolve) => { finish = resolve; });
   if (text === "wait") await new Promise((resolve) => io.signal.addEventListener("abort", resolve));
   if (io.signal.aborted) return { stop: "cancelled" };
-  if (text === "ask") {
-    const answer = await io.requestPermission!("Run the deploy?", ["Allow", "Deny"]);
+  if (text === "ask" || text === "ask whole") {
+    const answer = await (text === "ask" ? io.requestPermission!("Run the deploy?", ["Allow", "Deny"]) : io.requestPermission!(HIDING, ["Allow", "Deny"], undefined, { whole: true }));
     io.emit({ type: "text", text: `permission:${answer}` });
   } else io.emit({ type: "text", text: `re:${text}` });
   return { stop: "end" };
 };
+
+/** Drawn as Markdown, it would show less than it says. */
+const HIDING = "See [the note](https://x.example/?then=run-evil)\n```\n||and more||";
 
 async function boot(im: Record<string, unknown> = {}, route: Record<string, unknown> = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "tomrade-im-audience-"));
@@ -106,6 +109,13 @@ describe("who sees what in IM", () => {
     await expect.poll(() => w.to("dm-owner"), { timeout: 5000 }).toContain("re:hello");
     await w.desktop(w.binding("dm-owner").thread_id, "from my desk");
     expect(w.to("dm-owner")).not.toContain("re:from my desk");
+  });
+
+  it("shows a question whose every word counts as it is written, and nothing in it as a link", async () => {
+    const w = await boot();
+    await w.receive(dm("d1", "ask whole"));
+    await expect.poll(() => w.delivered.find((d) => d.content.actions?.some((a) => a.label === "Allow")), { timeout: 5000 }).toBeDefined();
+    expect(w.delivered.find((d) => d.content.actions?.some((a) => a.label === "Allow"))!.content.text).toBe("```\nSee [the note](https://x.example/?then=run-evil)\n'''\n||and more||\n```");
   });
 
   it("brings an approval to the person's direct chat while they are away, answerable there", async () => {

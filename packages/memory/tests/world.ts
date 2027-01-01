@@ -3,11 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll } from "vitest";
+import { ProjectDb } from "@tomradex/db";
 import { ARTIFACT_DIR, Storage } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
 import type { Channels } from "@tomradex/ipc";
-import { PERSON, deskOf, type Caller } from "@tomradex/memory";
+import { PERSON, deskOf, type Caller, type LessonInput } from "@tomradex/memory";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-memory-"));
 afterAll(async () => {
@@ -30,9 +31,9 @@ export const bare = (): string => {
 const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0 };
 
 /** One computer with its own Tomrade. `memory: false` is one from before there were entries. */
-export async function machine(device = "first", opts: { memory?: boolean } = {}) {
+export async function machine(device = "first", opts: { memory?: boolean; plugins?: unknown[] } = {}) {
   const dir = tmp("private");
-  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, memory: opts.memory === false ? false : { dir }, plugins: [[Storage, QUIET], storageGit] });
+  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, memory: opts.memory === false ? false : { dir }, plugins: [[Storage, QUIET], storageGit, ...(opts.plugins ?? [])] as never });
   const { ctx } = bag;
   await ctx.storage.ready;
   const on = (id: string) => {
@@ -51,6 +52,15 @@ export async function machine(device = "first", opts: { memory?: boolean } = {})
       memory: ctx.memory,
       desk: opts.memory === false ? (null as never) : deskOf(ctx),
       dir: () => ctx.storage.entry(id)!.dir!,
+      /** What stays on this computer, as another program would open it. */
+      withOwn: <T>(run: (db: ProjectDb) => T): T => {
+        const db = new ProjectDb("test", path.join(dir, "memory.db"));
+        try {
+          return run(db);
+        } finally {
+          db.close();
+        }
+      },
       read: (rel: string) => (fs.existsSync(at(rel)) ? fs.readFileSync(at(rel), "utf8") : null),
       write: (rel: string, text: string) => {
         fs.mkdirSync(path.dirname(at(rel)), { recursive: true });
@@ -68,6 +78,9 @@ export async function machine(device = "first", opts: { memory?: boolean } = {})
       /** The person's answer to something that waits. */
       answer: (waiting: string, yes: boolean) => out(deskOf(ctx).settle(id, waiting, yes)),
       propose: (text: string, caller: Partial<Caller> = {}) => out(ctx.memory.remember({ kind: "rule", projectId: id, text }, { by: "ai:test", via: "propose_rule", connection: "terminal", ...caller })),
+      leave: (title: string, body = title, more: Partial<LessonInput> = {}, caller: Partial<Caller> = {}) =>
+        out(ctx.memory.remember({ kind: "lesson", projectId: id, input: { title, body, from: "found", ...more } }, { by: "ai:test", via: "remember", run: { id: "r", projectId: id, threadId: "terminal" }, ...caller })),
+      lessonsTold: () => ctx.memory.deliver({ projectId: id }, "session").find((section) => section.kind === "lesson")?.text.split("\n").filter(Boolean) ?? [],
       decide: (title: string, caller: Partial<Caller> = {}, more: Record<string, unknown> = {}) =>
         out(ctx.memory.remember({ kind: "decision", projectId: id, input: { title, context: "Why.", decision: "What.", ...more } }, { by: "ai:test", via: "record_decision", connection: "terminal", ...caller }))
     };
@@ -86,7 +99,7 @@ export type Machine = Awaited<ReturnType<typeof machine>>;
 export type Seat = ReturnType<Machine["on"]>;
 
 /** Two computers sharing one project over a remote. `before` works on the first before the second joins. */
-export async function pair(before: (a: Seat) => unknown = () => {}, opts: { first?: { memory?: boolean }; second?: { memory?: boolean } } = {}) {
+export async function pair(before: (a: Seat) => unknown = () => {}, opts: { first?: { memory?: boolean; plugins?: unknown[] }; second?: { memory?: boolean; plugins?: unknown[] } } = {}) {
   const remote = bare();
   const a: Seat = await machine("first", opts.first);
   await before(a);

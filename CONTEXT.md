@@ -64,6 +64,14 @@ a terminal, and is shown as that. Without it a rule **waits** and is told to no
 agent, and a decision is told as **proposed**. Whoever may write to the
 project's shared folder or remote is trusted with it as they always were with
 `rules.md`: what another machine agreed to holds here too.
+
+A **lesson** is what cost one agent a detour, or a fact the person corrected,
+left for the next. It is reference and never an instruction, so it is told at
+once, marked **unconfirmed** until the person confirms it; one from a
+conversation with an outsider's words in it, or that nobody can name, waits
+like a rule. Lessons stay on the computer they were left on.
+The outsider's words Tomrade knows of are those in its own tickets and chats:
+what an agent reads on the web or with `gh` is not seen.
 _Avoid_: knowledge base (it is not a store of documents to search).
 
 **Dependency**:

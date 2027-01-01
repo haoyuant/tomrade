@@ -270,6 +270,7 @@ export const keys = {
     project: (projectId: string) => ["memory", projectId] as const,
     rules: (projectId: string) => ["memory", projectId, "rules"] as const,
     waiting: (projectId: string) => ["memory", projectId, "waiting"] as const,
+    lessons: (projectId: string) => ["memory", projectId, "lessons"] as const,
     recorded: (projectId: string) => ["memory", projectId, "recorded"] as const
   },
   nightShift: {

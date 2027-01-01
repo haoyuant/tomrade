@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
 import type { Agent, Engine, EngineAvailability, EngineCapability, ThreadSummary } from "@tomradex/agent";
+import { lessonsTold } from "@tomradex/memory";
 import { isKnown, levelOf, modeWithin, rankOf } from "@tomradex/roles/permission";
 import type { StartDefaultsView } from "./defaults.js";
 import { askerMarks, rulesSection, rulesTold } from "@tomradex/agent";
@@ -556,9 +557,10 @@ export class Starter {
     const withWarnings = warnings.length ? `${basePrompt}\n\n${warnings.join("\n")}` : basePrompt;
     const briefed = role?.instructions ? `${withWarnings}\n\n${roleSection(role)}` : withWarnings;
     const prompt = opts.message?.trim() ? `${briefed}\n\n${opts.message.trim()}` : briefed;
-    // An in-app run hears the rules with every turn; a terminal agent only ever reads this file.
+    // An in-app run hears the rules and the lessons from its own prompt; a terminal agent only ever reads this file.
     const rules = rulesTold(ctx.memory, projectId);
-    const terminalPrompt = rules ? `${prompt}\n\n${rulesSection(rules)}` : prompt;
+    const lessons = lessonsTold(ctx.memory, { projectId, about: item.title }, "ticket");
+    const terminalPrompt = [prompt, ...(rules ? [rulesSection(rules)] : []), ...(lessons ? [lessons] : [])].join("\n\n");
 
     if (opts.mode === "run") {
       if (asked) {

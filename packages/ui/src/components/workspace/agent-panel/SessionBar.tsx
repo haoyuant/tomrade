@@ -155,8 +155,9 @@ export const SessionBar = memo(function SessionBar({ rows, starting, openKey, mo
     if (r.status !== "wait") return null;
     const sending = answering.has(r.key);
     const pending = r.threadId ? pendings.get(r.threadId) : undefined;
-    // a question with choices takes one as its answer, whether or not it also takes words; several at once are picked where it opens
-    const choices = (pending ? (!pending.question.multiple && pending.question.options) || [] : r.prompt === "choice" ? (r.ask?.options ?? []) : []).slice(0, CHOICES_SHOWN);
+    // a question with choices takes one as its answer, whether or not it also takes words; several at once are picked where it opens,
+    // and so is a yes to all of a text, which is cut short here
+    const choices = (pending ? (!pending.question.multiple && !pending.question.whole && pending.question.options) || [] : r.prompt === "choice" ? (r.ask?.options ?? []) : []).slice(0, CHOICES_SHOWN);
     if (!r.prompt && !choices.length && !r.ask) return null;
     const stop = (e: React.SyntheticEvent) => e.stopPropagation();
     return (

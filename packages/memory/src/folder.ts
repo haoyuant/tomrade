@@ -127,7 +127,7 @@ export class Folder implements CopyWriter {
     if (!parts.length) return false;
     db.transaction(() => {
       const have = new Set(this.entries(projectId).map((entry) => entry.id));
-      this.deps.store.put(projectId, parts.flatMap((part) => part.entries).filter((entry) => !have.has(entry.id)).map((entry): Change => ({ op: "put", entry, expected: null })));
+      this.deps.store.put({ layer: "project", projectId }, parts.flatMap((part) => part.entries).filter((entry) => !have.has(entry.id)).map((entry): Change => ({ op: "put", entry, expected: null })));
       const mine = (rel: string) => parts.some((part) => (part.what === "rules") === (rel === RULES_FILE));
       knowCopies(db, projectId, [...there.files].filter(([rel]) => mine(rel)).map(([rel, text]) => copyId(rel, text)));
       markTaken(db, projectId, parts.map((part) => part.what));
@@ -261,7 +261,7 @@ export class Folder implements CopyWriter {
       const entry = now.get(was.id);
       return entry && entry.body === was.body ? [{ op: "remove" as const, id: entry.id, expected: entry.rev }] : [];
     });
-    if (drop.length) this.deps.store.put(projectId, drop);
+    if (drop.length) this.deps.store.put({ layer: "project", projectId }, drop);
     return drop.length > 0;
   }
 }

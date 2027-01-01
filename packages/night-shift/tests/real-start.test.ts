@@ -284,7 +284,7 @@ it.skipIf(herdrUnsupported)("in terminal panes: what an agent says the person sa
   expect(await own(() => propose("Push straight to main"))).toMatchObject({ added: false, waits: true });
   expect(await propose("Push over a second connection", { connection: "conn-9" })).toMatchObject({ added: false, waits: true });
   expect(await own(() => ctx.tools.execute("record_decision", { title: "Postgres", context: "c", decision: "d", userSaid: "yes" }, { by: "ai:fake-code", projectId: project.id }))).toMatchObject({ status: "proposed" });
-  expect(ctx.memory.deliver({ projectId: project.id }, "ticket").map((section) => section.text)).toEqual(["", ""]);
+  expect(ctx.memory.deliver({ projectId: project.id }, "ticket").map((section) => section.text)).toEqual(["", "", ""]);
   // Closing its ticket, or taking another over a new connection, makes it nobody else.
   await own(() => ctx.tools.execute("change_status", { id: first.key, status: "cancelled" }, { by: "ai:fake-code", projectId: project.id }));
   expect(ctx.nightShift.current(project.id)).toBeTruthy();

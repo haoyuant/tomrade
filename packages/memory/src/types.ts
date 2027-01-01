@@ -43,7 +43,7 @@ export type Scope = { layer: "project"; projectId: string } | { layer: "personal
 export interface Problem {
   /** The entry's id, or where it is kept. */
   at: string;
-  /** What it says it is, for what that is worth. */
+  /** What it says it is, for what that is worth; `other` where that is nothing that is kept there. */
   kind?: string;
   why: string;
   /** As an entry's: one that has it can be removed, though not read. */

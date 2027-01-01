@@ -1,10 +1,13 @@
 export { copyId, editsInFolder, editsOfMerge, textHash, type Copies, type OutsideEdit } from "./copies.js";
 export { DECISIONS_DIR, covered, decisionOf, fileOf, isNote, newNote, noteEntry, takeDecisions, withStatus, type Decision, type DecisionInput, type DecisionStatus } from "./decisions.js";
 export { contentHash, flawOf, inOrder, isConfirmed, revOf, stored } from "./entry.js";
-export { PERSON, RULES_MAX_CHARS, type Keeper } from "./keeper.js";
+export { PERSON, RULES_MAX_CHARS, type BrokenOf, type Keeper, type Verdict } from "./keeper.js";
 export { RULES_FILE, rulesEdited, rulesFile, rulesMerged, rulesText, takeRules, tidy } from "./rules.js";
-export { Memory, MemoryConfig, callerFrom, deskOf, type Caller, type Draft, type Outlet, type Query, type Reader, type RecordedView, type Result, type RulesView, type Section, type Standing, type WaitingView, type Witness } from "./service.js";
+export { LESSON_MAX } from "./entry.js";
+export { LESSONS_ASK, LESSONS_NOTE, LESSONS_PER_SESSION, LESSONS_TOLD_MAX, lessonWords, lessonsText, lessonsTold, lessonsToTell, sameLesson, type LessonFrom, type LessonInput } from "./lessons.js";
+export type { LessonStanding, LessonView, LessonsView, RecordedView, RulesView, WaitingView } from "./screens.js";
+export { Memory, MemoryConfig, callerFrom, deskOf, type Caller, type Draft, type Outlet, type Query, type Reader, type Result, type Section, type Standing, type Witness } from "./service.js";
 export { hashOf, idsFor, join, split, splitWhole, type Piece } from "./split.js";
-export { MIGRATIONS, NAMESPACE, TABLES, TableStore, entriesOf } from "./tables.js";
+export { MIGRATIONS, NAMESPACE, TABLES, TableStore, entriesOf, projectStore } from "./tables.js";
 export type { Change, CommitResult, Entry, Kind, Layer, Loaded, MemoryStore, Problem, ReadyStore, Scope, Status, Stored } from "./types.js";
 export { Memory as default } from "./service.js";

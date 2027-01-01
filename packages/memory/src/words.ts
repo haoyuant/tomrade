@@ -17,7 +17,23 @@ export const MEMORY_WORDS = defineWords("memory", {
     undid: "Took back “{{label}}”",
     redid: "Brought back “{{label}}”",
     rules: "Project rules",
-    noteUnreadable: "{{file}} does not read as a decision note: {{why}}"
+    noteUnreadable: "{{file}} does not read as a decision note: {{why}}",
+    settingsTitle: "Project memory",
+    settingsDescription: "What agents leave for the next one. Project rules and decisions are always given.",
+    lessonsTitle: "Lessons",
+    lessonsDescription: "Agents write down what cost them a detour, and every new session is given the titles. Each project's are under Project settings → Lessons.",
+    recorded: "An agent left a lesson for the next one, unconfirmed: {{title}} (Project settings → Lessons)",
+    held: "{{n}} lessons wait for you to read them before any agent is given them: Project settings → Lessons",
+    heldOne: "1 lesson waits for you to read it before any agent is given it: Project settings → Lessons",
+    full: "{{n}} lessons are in use and agents are given {{max}}: withdraw some in Project settings → Lessons",
+    more: "Agents left {{n}} more lessons, unconfirmed: Project settings → Lessons",
+    moreOne: "Agents left 1 more lesson, unconfirmed: Project settings → Lessons",
+    confirmAsk: "An agent left this lesson for the next one. Is it right?\n\n{{title}}\n\n{{when}}{{body}}",
+    withdrawAsk: "Withdraw this lesson, so no agent is given it any more?\n\n{{title}}\n\n{{when}}{{body}}",
+    when: "Shows as: {{when}}",
+    confirm: "It is right",
+    withdraw: "Withdraw it",
+    leave: "Leave it as it is"
   },
   zh: {
     addRule: "加入规则",
@@ -35,6 +51,22 @@ export const MEMORY_WORDS = defineWords("memory", {
     undid: "已撤回“{{label}}”",
     redid: "已恢复“{{label}}”",
     rules: "项目规则",
-    noteUnreadable: "{{file}} 不是能读的决定：{{why}}"
+    noteUnreadable: "{{file}} 不是能读的决定：{{why}}",
+    settingsTitle: "项目记忆",
+    settingsDescription: "智能体留给后来者的内容。项目规则和决定总会送达。",
+    lessonsTitle: "教训",
+    lessonsDescription: "智能体把绕过的弯路记下来，之后每个新会话都会收到这些标题。各个项目的教训在「项目设置 → 教训」里。",
+    recorded: "智能体给后来者留了一条教训，还没有经你确认：{{title}}（项目设置 → 教训）",
+    held: "有 {{n}} 条教训等你看过才会给智能体：项目设置 → 教训",
+    heldOne: "有 1 条教训等你看过才会给智能体：项目设置 → 教训",
+    full: "生效的教训有 {{n}} 条，智能体只会收到其中 {{max}} 条：请到「项目设置 → 教训」撤掉一些",
+    more: "智能体另外还留了 {{n}} 条教训，还没有经你确认：项目设置 → 教训",
+    moreOne: "智能体另外还留了 1 条教训，还没有经你确认：项目设置 → 教训",
+    confirmAsk: "智能体给后来者留了这条教训。它对吗？\n\n{{title}}\n\n{{when}}{{body}}",
+    withdrawAsk: "撤掉这条教训吗？撤掉后不再给任何智能体看。\n\n{{title}}\n\n{{when}}{{body}}",
+    when: "表现为：{{when}}",
+    confirm: "对，确认",
+    withdraw: "撤掉",
+    leave: "先不动"
   }
 });
