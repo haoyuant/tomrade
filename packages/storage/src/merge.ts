@@ -271,6 +271,28 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
   return out;
 }
 
+/**
+ * A table no plugin here reads; undefined where a side has none. As it lies where only one side changed it: how the plugin
+ * orders its rows is not known here, and one written in another order would go back and forth for ever. `key` is what may
+ * be its key, if anything is. Where the common state is not `whole`, it says nothing of such a table (see `commonState`).
+ */
+export function mergeUnread(base: Row[] | undefined, ours: Row[] | undefined, theirs: Row[] | undefined, key: string[], whole: boolean): Row[] | undefined {
+  if (!whole) base = undefined;
+  if (!ours || same(ours, base)) return theirs;
+  if (!theirs || same(theirs, base)) return ours;
+  const named = [base ?? [], ours, theirs].every((rows) => rows.every((r) => key.every((k) => r[k] != null)) && byKey(rows, key).size === rows.length);
+  if (!named) {
+    const whole = (row: Row) => JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const [was, here, there] = [new Set(base?.map(whole)), new Set(ours.map(whole)), new Set(theirs.map(whole))];
+    return [...theirs.filter((r) => here.has(whole(r)) || !was.has(whole(r))), ...ours.filter((r) => !was.has(whole(r)) && !there.has(whole(r)))];
+  }
+  const side = (rows: Row[]): MergeState => ({ project: {}, tables: { unread: rows } });
+  const rules = { unread: { key, mode: "rows" as const } };
+  const common = whole ? base && side(base) : commonState(null, side(ours), side(theirs), rules);
+  const merged = byKey(mergeTable("unread", rules.unread, { base: common ?? null, ours: side(ours), theirs: side(theirs), logs: { ours: [], theirs: [] }, rules: {} }, []), key);
+  return [...byKey([...theirs, ...ours], key).keys()].filter((k) => merged.has(k)).map((k) => merged.get(k)!);
+}
+
 /** For ordering rows: the side whose row is not the base's, else theirs. No timestamps to compare, so the caller's rule is "quiet". */
 const pickNewer = (o: Row, t: Row): Row => t;
 

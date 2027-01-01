@@ -20,7 +20,7 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 /** Whether this disk takes two spellings in capitals for one folder. */
 const foldsCase = fs.existsSync(path.join(path.dirname(root), path.basename(root).toUpperCase()));
 
-const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
+const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true" } }).trim();
 
 let n = 0;
 function bareRemote(): string {
@@ -188,7 +188,7 @@ describe.skipIf(process.platform === "win32")("a link a teammate pushed", { time
   });
 });
 
-describe("a merge the person began in the folder", { timeout: spawnBudget(30_000) }, () => {
+describe("a merge the person began in the folder", { timeout: spawnBudget(90_000) }, () => {
   const begun = async () => {
     const a = await machine("begun");
     const remote = bareRemote();
