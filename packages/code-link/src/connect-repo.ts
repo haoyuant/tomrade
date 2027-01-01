@@ -4,7 +4,8 @@ import path from "node:path";
 import type { Context } from "cordis";
 import { GitFolder, type Git } from "@tomradex/git";
 import { CURSOR_HOOK_SCRIPT } from "./cursor-hooks.js";
-import { inspectConnection, inspectConnectFiles, type AgentConnectionView, type ConnectionView } from "./connection.js";
+import { inside } from "@tomradex/contracts";
+import { inspectConnection, inspectConnectFiles, shownAnyway, trackedFiles, type AgentConnectionView, type ConnectionView } from "./connection.js";
 import { andList, CONNECT_AGENTS, connectFiles, writeConnectFiles, type ConnectAgent, type ConnectInput, type Connectors, type SkippedAgent } from "./connect.js";
 import { compareUrl } from "./landing.js";
 import type { CodeLinkStore } from "./store.js";
@@ -201,9 +202,10 @@ export class RepoConnect {
     const state = this.store.repoState(projectId, repoId);
     try {
       if (await exists(base)) await this.git(["merge", "--no-edit", base], { cwd: worktree });
-      const written = writeConnectFiles(worktree, input, chosen, undefined, this.connectors);
+      const { elsewhere } = await trackedFiles(this.git, worktree, connectFiles(this.connectors));
+      const written = writeConnectFiles(worktree, input, chosen, undefined, this.connectors, elsewhere);
       const { files } = written;
-      const agents = inspectConnectFiles(worktree, mcp.urlFor(projectId)!, mcp.eventUrl!, chosen, this.connectors).agents;
+      const agents = inspectConnectFiles(worktree, mcp.urlFor(projectId)!, mcp.eventUrl!, chosen, this.connectors, elsewhere).agents;
       const skipped = this.said(written.skipped, agents);
       const folder = new GitFolder(this.git, worktree);
       // A machine-only connection keeps these files out of git in this clone; the team's connection commits them anyway.
@@ -275,23 +277,31 @@ export class RepoConnect {
   /** Writes for this machine only: a tracked file is never changed, and what git would see is kept out through `info/exclude`. */
   private async writeLocal(checkout: string, input: ConnectInput, chosen: ConnectAgent[]): Promise<{ files: string[]; skipped: SkippedAgent[] }> {
     const list = connectFiles(this.connectors);
-    const listed = await this.git(["ls-files", "-z", "--", ...list], { cwd: checkout, ok: true });
-    const tracked = new Set(listed.code === 0 ? listed.stdout.split("\0").filter(Boolean) : list);
-    const { files, skipped } = writeConnectFiles(checkout, input, chosen, { tracked }, this.connectors);
+    const [{ tracked, elsewhere }, shown] = await Promise.all([trackedFiles(this.git, checkout, list), shownAnyway(this.git, checkout, list)]);
+    const written: string[] = [];
+    try {
+      return writeConnectFiles(checkout, input, chosen, { tracked, shown, wrote: (name) => written.push(name) }, this.connectors, elsewhere);
+    } finally {
+      await this.keepOut(checkout, written);
+    }
+  }
+
+  private async keepOut(checkout: string, files: string[]): Promise<void> {
     // Only what git does not ignore already; the exclude file is this clone's own, never committed.
     const exposed: string[] = [];
-    for (const file of files) {
+    for (const each of files) {
+      const file = inside.spelled(checkout, each) ?? each;
       if ((await this.git(["check-ignore", "-q", "--", file], { cwd: checkout, ok: true })).code !== 0) exposed.push(file);
     }
     if (exposed.length) {
       const where = (await this.git(["rev-parse", "--git-path", "info/exclude"], { cwd: checkout, ok: true })).stdout.trim();
       const exclude = path.isAbsolute(where) ? where : path.join(checkout, where);
       fs.mkdirSync(path.dirname(exclude), { recursive: true });
-      const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, "utf8") : "";
+      // Added to and not written anew: its bytes are the person's, whatever they are.
+      const ends = fs.existsSync(exclude) ? fs.readFileSync(exclude).at(-1) : undefined;
       const lines = ["# Tomrade: agent connection files for this machine only", ...exposed.map((file) => `/${file}`)];
-      fs.writeFileSync(exclude, `${existing.replace(/\s*$/, "")}${existing.trim() ? "\n\n" : ""}${lines.join("\n")}\n`);
+      fs.appendFileSync(exclude, `${ends === undefined ? "" : ends === 10 ? "\n" : "\n\n"}${lines.join("\n")}\n`);
     }
-    return { files, skipped };
   }
 
   /**
