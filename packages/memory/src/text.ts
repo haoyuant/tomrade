@@ -36,3 +36,6 @@ export function shown(text: string): string {
   // The second half of a pair goes with its first.
   return said.split("").map((char, i) => (!unseen.has(i) ? char : /[\udc00-\udfff]/.test(char) && unseen.has(i - 1) && said.codePointAt(i - 1)! > 0xffff ? "" : name(i))).join("");
 }
+/** Blanks that would put the words after them out of sight are told by their number. */
+export const withoutGaps = (text: string): string =>
+  text.replace(/[^\S\n]{40,}/g, (run) => `⟨␣ × ${run.length}⟩`).replace(/(?:\n[^\S\n]*){5,}/g, (run) => `\n⟨↵ × ${run.split("\n").length - 1}⟩\n`);

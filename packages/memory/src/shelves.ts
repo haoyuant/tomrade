@@ -5,11 +5,12 @@ import type { Change, CommitResult, Kind, Loaded, Problem, ReadyStore, Scope, St
 export interface ShelfSet {
   project: ReadyStore;
   here: ReadyStore;
+  brief: ReadyStore;
 }
 export type Shelf = keyof ShelfSet;
 
 const scopeOf = (projectId: string): Scope => ({ layer: "project", projectId });
-export const shelfOf = (kind: Kind): Shelf => (kind === "lesson" ? "here" : "project");
+export const shelfOf = (kind: Kind): Shelf => (kind === "lesson" ? "here" : kind === "fact" ? "brief" : "project");
 
 /** A project's entries as one, wherever each is kept. */
 export class Shelves {
@@ -18,7 +19,9 @@ export class Shelves {
   peek(projectId: string): Loaded {
     const here = only(this.on.here.peek(scopeOf(projectId)), "here");
     const project = only(this.on.project.peek(scopeOf(projectId)), "project", new Set(here.entries.map((entry) => entry.id)));
-    return { entries: inOrder([...project.entries, ...here.entries]), unreadable: [...project.unreadable, ...here.unreadable.map((problem) => ({ ...problem, here: true }))] };
+    // Its store makes the entries itself, each of them a fact.
+    const facts = this.on.brief.peek(scopeOf(projectId)).entries;
+    return { entries: inOrder([...project.entries, ...here.entries, ...facts]), unreadable: [...project.unreadable, ...here.unreadable.map((problem) => ({ ...problem, here: true }))] };
   }
 
   /** All of it or none: so whatever a commit changes is kept in one place. */

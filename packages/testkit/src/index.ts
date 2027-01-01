@@ -106,7 +106,7 @@ export async function fresh(opts: FreshOptions = {}) {
 
 export { FakeHerdr, herdrUnsupported, type FakeHerdrCall, type FakePane } from "./herdr.js";
 export { FakeGh, type FakeGhReply } from "./gh.js";
-export { folderStorage, rulesNow, setRules } from "./folder-storage.js";
+export { briefNow, folderStorage, rulesNow, setBrief, setRules } from "./folder-storage.js";
 export { fakeProgram } from "./fake-program.js";
 export { useHome } from "./home.js";
 export { REMEMBERED, memoryOutline, mentions, writeDecisions } from "./memory.js";

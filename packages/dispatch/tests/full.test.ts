@@ -14,6 +14,7 @@ import { CodeLink } from "@tomradex/code-link";
 import { Contributions } from "@tomradex/contributions";
 import GitHubAccount from "@tomradex/github";
 import { Repos } from "@tomradex/repos";
+import { setBrief } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { account, cleanup, machine, share, until, type Account } from "./world.js";
 
@@ -83,7 +84,7 @@ it("a ticket written on one machine is sent to the other, which clones the repos
     prepare: async (m) => {
       await m.ctx.plugin(CodeLink, { scanMs: 0, gitBinary: "git", defaultsPath: path.join(m.dir, "code-link.json") });
       await share(a, m, a.project.id);
-      m.ctx.agent.store.setBrief(a.project.id, "Test project: the brief is written.");
+      await setBrief(m.ctx, a.project.id, "Test project: the brief is written.");
       m.ctx.codeLink.pulls = async () => null;
     }
   });

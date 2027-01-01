@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
 import type { Agent, Asker, Engine, EngineAvailability, EngineCapability, ThreadSummary } from "@tomradex/agent";
-import { lessonsTold } from "@tomradex/memory";
+import { factsLine, lessonsTold } from "@tomradex/memory";
 import { isKnown, levelOf, modeWithin, rankOf } from "@tomradex/roles/permission";
 import type { StartDefaultsView } from "./defaults.js";
 import { askerMarks, forOthers, rulesSection, rulesTold } from "@tomradex/agent";
@@ -600,7 +600,8 @@ export class Starter {
     const rules = rulesTold(ctx.memory, projectId);
     const lessons = lessonsTold(ctx.memory, { projectId, about: item.title }, "ticket");
     const personal = opts.mode === "run" ? null : agent.heard.pointer(projectId, thread.id);
-    const terminalPrompt = [prompt, ...(rules ? [rulesSection(rules)] : []), ...(personal ? [personal] : []), ...(lessons ? [lessons] : [])].join("\n\n");
+    const facts = ctx.memory.deliver({ projectId }, "ticket").find((section) => section.kind === "fact");
+    const terminalPrompt = [prompt, ...(facts ? [factsLine(facts.text)] : []), ...(rules ? [rulesSection(rules)] : []), ...(personal ? [personal] : []), ...(lessons ? [lessons] : [])].join("\n\n");
 
     if (opts.mode === "run") {
       if (asked) {

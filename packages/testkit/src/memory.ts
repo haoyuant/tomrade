@@ -16,7 +16,7 @@ export const REMEMBERED = {
 
 /** How the lines that carry or announce something remembered begin. */
 const ANNOUNCES =
-  /^(Project rules\b|They can change while you work|This project has rules\b|Project brief:|No project brief\b|PROJECT\b|Decisions on record\b|No decisions are on record\b|Proposed, and not agreed on\b)/;
+  /^(Project rules\b|They can change while you work|This project has (?:rules|a brief)\b|Project brief:|No project brief\b|PROJECT\b|Decisions on record\b|No decisions are on record\b|Proposed, and not agreed on\b)/;
 
 /**
  * What an outlet hands an agent, cut down to what a golden test of the memory pins: every line of `REMEMBERED`, and

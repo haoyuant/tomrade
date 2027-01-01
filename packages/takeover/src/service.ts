@@ -13,6 +13,7 @@ import type { Inbox } from "@tomradex/inbox";
 import type {} from "@tomradex/ipc";
 import type {} from "@tomradex/items";
 import type { LlmService } from "@tomradex/llm";
+import { briefTold } from "@tomradex/memory";
 import type {} from "@tomradex/repos";
 import type {} from "@tomradex/settings";
 import { buildEntries, fromIssue, markCovered, markSimilar, organize, ticketBody, type Facts, type TakeoverEntry } from "./draft.js";
@@ -173,7 +174,8 @@ export class Takeover extends Service {
     }
     await markSimilar(model ? llm : null, entries, existing);
     if (llm && model) {
-      const brief = (this.home.get("agent") as Agent | undefined)?.brief(projectId) ?? null;
+      const memory = this.home.get("memory");
+      const brief = memory ? briefTold(memory, projectId) : null;
       await markCovered(llm, entries, existing, brief).catch((err: unknown) => this.home.logger.warn(`find_gaps over a takeover draft failed: ${errorMessage(err)}`));
     }
     const draft: TakeoverDraft = { id: randomUUID(), projectId, entries, notes, model };

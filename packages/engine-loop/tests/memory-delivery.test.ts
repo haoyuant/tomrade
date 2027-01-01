@@ -8,7 +8,7 @@ import { Agent } from "@tomradex/agent";
 import loop from "@tomradex/engine-loop";
 import { fakeChat, type ChatModel } from "@tomradex/llm";
 import { Settings } from "@tomradex/settings";
-import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, setRules, writeDecisions } from "@tomradex/testkit";
+import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, setBrief, setRules, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 it("sends the rules and the brief in the cached system prompt, whole, and nothing of the decisions", async () => {
@@ -30,7 +30,7 @@ it("sends the rules and the brief in the cached system prompt, whole, and nothin
     fs.rmSync(dir, { recursive: true, force: true });
   });
   await setRules(ctx, project.id, REMEMBERED.rules);
-  ctx.agent.setBrief(project.id, REMEMBERED.brief);
+  await setBrief(ctx, project.id, REMEMBERED.brief);
   const { runId } = ctx.agent.send(project.id, ctx.agent.newThread(project.id, "loop").id, { kind: "text", text: "hi" });
   await expect.poll(() => ctx.agent.store.run(project.id, runId)?.status).toBe("done");
   const [{ system, systemTail } = {}] = sent;

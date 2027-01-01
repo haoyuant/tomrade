@@ -16,7 +16,7 @@ import { Repos } from "@tomradex/repos";
 import { IMPLEMENTER, REVIEWER, Roles } from "@tomradex/roles";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { disposeFresh, fresh, settle } from "@tomradex/testkit";
+import { disposeFresh, fresh, setBrief, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-start-role-"));
@@ -88,7 +88,7 @@ async function machine(opts: { roles?: boolean; down?: string[] } = {}) {
   await settle();
   await bag.ctx.storage.ready;
   const ctx = bag.ctx as Context;
-  ctx.agent.store.setBrief(bag.project.id, "Test project: the brief is written.");
+  await setBrief(ctx, bag.project.id, "Test project: the brief is written.");
   const row = ctx.repos.create({ projectId: bag.project.id, remote: repo.remote });
   bag.boards.update(bag.project.id, bag.board.id, { repoId: row.id });
   await ctx.repos.setCheckout(repo.remote, repo.checkout);

@@ -11,7 +11,7 @@ import GitHubAccount from "@tomradex/github";
 import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { FakeGh, disposeFresh, fresh, settle } from "@tomradex/testkit";
+import { disposeFresh, FakeGh, fresh, setBrief, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-rescan-"));
@@ -56,7 +56,7 @@ async function machine(opts: { files?: string[]; origin?: boolean } = {}) {
   await bag.ctx.storage.ready;
   const { codeLink } = bag.ctx;
   codeLink.pulls = async () => null;
-  bag.ctx.agent.store.setBrief(bag.project.id, "Test project: the brief is written.");
+  await setBrief(bag.ctx, bag.project.id, "Test project: the brief is written.");
   const repo = bag.ctx.repos.create({ projectId: bag.project.id, remote });
   bag.boards.update(bag.project.id, bag.board.id, { repoId: repo.id });
   await bag.ctx.repos.setCheckout(remote, checkout);

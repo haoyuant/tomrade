@@ -1,6 +1,9 @@
 export { copyId, editsInFolder, editsOfMerge, textHash, type Copies, type OutsideEdit } from "./copies.js";
 export { DECISIONS_DIR, covered, decisionOf, fileOf, isNote, newNote, noteEntry, takeDecisions, withStatus, type Decision, type DecisionInput, type DecisionStatus } from "./decisions.js";
 export { contentHash, flawOf, inOrder, isConfirmed, revOf, stored } from "./entry.js";
+export { BRIEF, BRIEF_MIGRATIONS, BRIEF_TABLES, BriefStore } from "./brief-store.js";
+export type { BriefView, FactStanding, FactView } from "./brief.js";
+export { BRIEF_MAX_CHARS, briefMerged, briefText, briefTold, briefWith, closed, factsEdited, factsLine, factsOf, type FactInput } from "./facts.js";
 export { PERSON, RULES_MAX_CHARS, type BrokenOf, type Keeper, type Verdict } from "./keeper.js";
 export { RULES_FILE, rulesEdited, rulesFile, rulesMerged, rulesText, takeRules, tidy } from "./rules.js";
 export { LESSON_MAX } from "./entry.js";

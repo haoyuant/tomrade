@@ -6,6 +6,7 @@ import type {} from "@tomradex/boards";
 import type {} from "@tomradex/items";
 import { languageTag, overlap, type Item, type WordsLocale } from "@tomradex/domain";
 import type { LlmService } from "@tomradex/llm";
+import { briefTold } from "@tomradex/memory";
 import { defineTool, type RunHandle } from "@tomradex/tools";
 import { dossierSchema, emptyDossier, readiness, renderDossier, REQUIRED_FIELDS, type Dossier, type RequiredField } from "./dossier.js";
 import { applyDependencies, proposeDependencies, reviewQuestion, ticketChanges, type DependencyProposal } from "./dependencies.js";
@@ -52,7 +53,7 @@ interface WizardState {
 
 export default {
   name: "agent-backlog",
-  inject: ["agent", "tools", "items", "boards", "db", "settings"],
+  inject: ["agent", "tools", "items", "boards", "db", "settings", "memory"],
   apply(ctx: Context) {
     const llm = (): LlmService | null => (ctx.get("llm") as LlmService | undefined) ?? null;
     const existingOf = (projectId?: string): Item[] => ctx.items.list(projectId ? { projectId } : {});
@@ -102,7 +103,7 @@ export default {
         title: "Find gaps",
         description: "Compare a stated requirement against the existing backlog and list what is still missing to satisfy it.",
         input: z.object({ requirement: z.string().min(1) }),
-        execute: ({ requirement }, inv) => findGaps(llm(), requirement, existingOf(inv.projectId), inv.projectId ? ctx.agent.brief(inv.projectId) : null)
+        execute: ({ requirement }, inv) => findGaps(llm(), requirement, existingOf(inv.projectId), inv.projectId ? briefTold(ctx.memory, inv.projectId) : null)
       })
     );
 
@@ -152,7 +153,7 @@ export default {
             return APPLY.some((word) => answerText(answer).startsWith(word)) ? { next: "apply", state } : { done: { cancelled: true, reason: "the user declined the plan" } };
           }
           const existing = existingOf(io.run.projectId);
-          const plan = await generatePlan(io.llm, state.requirement, existing, languageOf(io.run), ctx.agent.brief(io.run.projectId));
+          const plan = await generatePlan(io.llm, state.requirement, existing, languageOf(io.run), briefTold(ctx.memory, io.run.projectId));
           const features = plan.epics.reduce((n, e) => n + e.features.length, 0);
           const next: PlanState = { ...state, plan, writes: 1 + plan.epics.length + features };
           io.emit({ type: "card", id: "proposal", schema: "backlog.proposal", title: "Plan proposal", data: { rootTitle: state.rootTitle, ...plan } });
@@ -206,7 +207,7 @@ export default {
           if (answer === undefined) return { ask: { text: "Dossier complete. Plan the backlog and write it now?", options: ["Go", "Stop"] }, state };
           if (answerText(answer) !== "Go") return { done: { dossier: state.dossier, applied: false } };
           const requirement = renderDossier(state.dossier);
-          const plan = await generatePlan(io.llm, requirement, existingOf(io.run.projectId), languageOf(io.run), ctx.agent.brief(io.run.projectId));
+          const plan = await generatePlan(io.llm, requirement, existingOf(io.run.projectId), languageOf(io.run), briefTold(ctx.memory, io.run.projectId));
           const outcome = applyPlan(ctx, {
             projectId: io.run.projectId,
             author: io.run.author,
@@ -283,7 +284,7 @@ export default {
           let proposal: DependencyProposal;
           io.activity(w("checkingDependencies"));
           try {
-            proposal = await proposeDependencies(ctx, model, projectId, changes, { signal: io.signal, brief: ctx.agent.brief(projectId) });
+            proposal = await proposeDependencies(ctx, model, projectId, changes, { signal: io.signal, brief: briefTold(ctx.memory, projectId) });
           } catch (err) {
             if (io.signal.aborted) return { done: { proposed: 0 } };
             ctx.logger.warn(`dependency review failed: ${errorMessage(err)}`);

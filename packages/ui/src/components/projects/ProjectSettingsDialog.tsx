@@ -317,6 +317,7 @@ function SettingsFace({ project, active, onActive, place, choosing, onPlace, onC
           id: "brief",
           label: t("projectBrief.label"),
           icon: "i-file",
+          badge: waiting.filter(waitsFor("brief")).length,
           render: () => <><SectionHead title={t("projectBrief.label")}>{t("projectBrief.lede")}</SectionHead><BriefBlock projectId={project.id} /></>
         },
         {

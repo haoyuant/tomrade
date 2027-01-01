@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { fresh, settle } from "@tomradex/testkit";
+import { fresh, setBrief, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Settings } from "@tomradex/settings";
 import type { Context } from "cordis";
@@ -158,7 +158,7 @@ describe("the sample project", () => {
     await settle();
     await ctx.storage.ready;
     await ctx.onboarding.repoReady(project.id);
-    ctx.agent.store.setBrief(project.id, "The Tomrade tour.");
+    await setBrief(ctx, project.id, "The Tomrade tour.");
     ctx.codeLink.pulls = async () => null;
 
     const example = boards.list(project.id)[2];

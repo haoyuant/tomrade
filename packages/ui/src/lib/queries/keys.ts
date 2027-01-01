@@ -98,7 +98,6 @@ export const keys = {
     playbooks: (projectId?: string) => ["agent", "playbooks", projectId ?? ""] as const,
     workdirAll: ["agent", "workdir"] as const,
     workdir: (projectId: string, threadId: string) => ["agent", "workdir", projectId, threadId] as const,
-    brief: (projectId: string) => ["agent", "brief", projectId] as const,
     mcpLink: (engineId: string) => ["agent", "mcpLink", engineId] as const,
     usage: (days: number) => ["agent", "usage", days] as const,
     ticketUsage: (projectId: string, itemId: string) => ["agent", "ticketUsage", projectId, itemId] as const,
@@ -271,6 +270,7 @@ export const keys = {
     personal: ["memory", "", "personal"] as const,
     project: (projectId: string) => ["memory", projectId] as const,
     rules: (projectId: string) => ["memory", projectId, "rules"] as const,
+    brief: (projectId: string) => ["memory", projectId, "brief"] as const,
     waiting: (projectId: string) => ["memory", projectId, "waiting"] as const,
     lessons: (projectId: string) => ["memory", projectId, "lessons"] as const,
     recorded: (projectId: string) => ["memory", projectId, "recorded"] as const

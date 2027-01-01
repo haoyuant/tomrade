@@ -1,85 +1,85 @@
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Spacer } from "~/components/ui/atoms";
-import { invoke } from "~/lib/api";
 import { agoLabel } from "~/lib/domain";
 import { useI18n } from "~/lib/i18n";
+import { useBrief, useConfirmFact, useRestoreBrief, useSaveBrief, useShortenBrief } from "~/lib/memory";
 import { errorSpec, useToast } from "~/lib/toast";
-import { keys } from "~/lib/queries";
 import { reportAction } from "~/lib/analytics";
+import { MemoryWaiting } from "./MemoryReview";
+import { MemoryText } from "./MemoryText";
 
-/** The agent-maintained project brief, shown as every run reads it and edited in place; it saves on its own, apart from the sheet's Save. */
+/** The project brief, shown as every run reads it and edited in place, with what of it nobody has checked; it saves on its own, apart from the sheet's Save. */
 export function BriefBlock({ projectId }: { projectId: string }) {
   const { t } = useI18n();
   const toast = useToast();
-  const qc = useQueryClient();
-  const key = keys.agent.brief(projectId);
-  const brief = useQuery({ queryKey: key, queryFn: () => invoke("agent.brief", projectId) });
-  const [draft, setDraft] = useState<string | null>(null);
-  const body = draft ?? brief.data?.body ?? "";
+  const brief = useBrief(projectId);
+  const save = useSaveBrief(projectId);
+  const restore = useRestoreBrief(projectId);
+  const shorten = useShortenBrief(projectId);
+  const confirm = useConfirmFact(projectId);
   const max = brief.data?.max ?? 6000;
-  const save = useMutation({
-    mutationFn: (next: string) => invoke("agent.setBrief", projectId, next),
-    onSuccess: (saved) => {
-      qc.setQueryData(key, saved);
-      setDraft(null);
-      reportAction("project.settings", "brief_save");
-      toast({ body: t("projectBrief.saved") });
-    },
-    onError: (err) => toast(errorSpec(err))
-  });
-  const dirty = draft !== null && draft.trim() !== (brief.data?.body ?? "");
-  const restore = useMutation({
-    mutationFn: () => invoke("agent.restoreBrief", projectId),
-    onSuccess: (saved) => {
-      qc.setQueryData(key, saved);
-      setDraft(null);
-      toast({ body: t("projectBrief.restored") });
-    },
-    onError: (err) => toast(errorSpec(err))
-  });
-  const compact = useMutation({
-    mutationFn: () => invoke("agent.compactBrief", projectId),
-    onSuccess: (saved) => {
-      qc.setQueryData(key, saved);
-      setDraft(null);
-      toast({ body: t("projectBrief.compacted", { n: saved.body.length }) });
-    },
-    onError: (err) => toast(errorSpec(err))
-  });
-  const busy = save.isPending || restore.isPending || compact.isPending;
+  const busy = save.isPending || restore.isPending || shorten.isPending || confirm.isPending;
+  const onError = (err: unknown) => toast(errorSpec(err));
+  const unchecked = brief.data?.facts.filter((fact) => fact.standing !== "confirmed") ?? [];
   return (
     <div className="project-settings-section stack-3">
-      <textarea
-        className="textarea rules-input"
-        data-testid="project-brief"
-        aria-label={t("projectBrief.label")}
+      <MemoryWaiting projectId={projectId} of="brief" />
+      <MemoryText
+        name="brief"
         rows={12}
-        maxLength={max}
-        placeholder={t("projectBrief.placeholder")}
-        value={body}
-        onChange={(e) => setDraft(e.target.value)}
-      />
-      <div className="row" style={{ gap: "var(--space-2)" }}>
-        <span className="meta-txt num">{t("projectBrief.count", { n: body.length, max })}</span>
-        <Spacer />
-        <button type="button" className="btn btn-ghost" disabled={!dirty || save.isPending} onClick={() => setDraft(null)}>
-          {t("projectBrief.revert")}
-        </button>
-        <button type="button" className="btn btn-primary" data-testid="save-brief" disabled={!dirty || save.isPending} onClick={() => save.mutate(body)}>
-          {t("projectBrief.save")}
-        </button>
-      </div>
-      <div className="row" style={{ gap: "var(--space-2)" }}>
-        <p className="meta-txt dense" data-testid="project-brief-updated" style={{ margin: 0 }}>{brief.data?.updatedAt ? t("projectBrief.updated", { when: agoLabel(brief.data.updatedAt) }) : t("projectBrief.never")}</p>
-        <Spacer />
-        <button type="button" className="btn btn-ghost" data-testid="restore-brief" disabled={busy || dirty || !brief.data?.previous} onClick={() => restore.mutate()}>
-          {t("projectBrief.restore")}
-        </button>
-        <button type="button" className="btn btn-ghost" data-testid="compact-brief" disabled={busy || dirty || !brief.data?.body} onClick={() => compact.mutate()}>
-          {compact.isPending ? t("projectBrief.compacting") : t("projectBrief.compact")}
-        </button>
-      </div>
+        saved={brief.data?.body ?? ""}
+        max={max}
+        saving={save.isPending}
+        words={{ label: t("projectBrief.label"), placeholder: t("projectBrief.placeholder"), count: (n) => t("projectBrief.count", { n, max }), revert: t("projectBrief.revert"), save: t("projectBrief.save") }}
+        onSave={(body, seen, done) =>
+          save.mutate({ body, seen }, {
+            onSuccess: (now) => {
+              // With more in it than was sent, somebody else's part came in: the person is to see it before they save again.
+              done(now.body === body.trim() ? now.body : body);
+              reportAction("project.settings", "brief_save");
+              toast({ body: t("projectBrief.saved") });
+            },
+            onError
+          })
+        }
+      >
+        {(dirty) => (
+          <>
+            <div className="row" style={{ gap: "var(--space-2)" }}>
+              <p className="meta-txt dense" data-testid="project-brief-updated" style={{ margin: 0 }}>{brief.data?.updatedAt ? t("projectBrief.updated", { when: agoLabel(brief.data.updatedAt) }) : t("projectBrief.never")}</p>
+              <Spacer />
+              <button type="button" className="btn btn-ghost" data-testid="restore-brief" disabled={busy || dirty || !brief.data?.previous} onClick={() => restore.mutate(undefined, { onSuccess: () => toast({ body: t("projectBrief.restored") }), onError })}>
+                {t("projectBrief.restore")}
+              </button>
+              <button type="button" className="btn btn-ghost" data-testid="compact-brief" disabled={busy || dirty || !brief.data?.body} onClick={() => shorten.mutate(undefined, { onSuccess: (waits) => toast({ body: t(waits ? "projectBrief.compacted" : "projectBrief.notCompacted") }), onError })}>
+                {shorten.isPending ? t("projectBrief.compacting") : t("projectBrief.compact")}
+              </button>
+            </div>
+            {unchecked.length > 0 && (
+              <section className="stack-3" data-testid="brief-unchecked">
+                <h4 className="memory-title">{t("projectBrief.uncheckedTitle")}</h4>
+                <p className="meta-txt dense">{t("projectBrief.uncheckedLede")}</p>
+                <ul className="memory-list">
+                  {unchecked.map((fact) => (
+                    <li key={fact.id} className="memory-item" data-standing={fact.standing}>
+                      <div className="row memory-actions">
+                        <span className="dense">
+                          {fact.title}
+                          {fact.standing === "scan" && <span className="meta-txt"> {t("projectBrief.fromScan")}</span>}
+                        </span>
+                        <Spacer />
+                        <button type="button" className="btn btn-ghost" aria-label={t("projectBrief.confirmOne", { title: fact.title })} disabled={busy || dirty} onClick={() => confirm.mutate({ id: fact.id, rev: fact.rev }, { onSuccess: () => reportAction("project.settings", "brief_confirm"), onError })}>
+                          {t("projectBrief.confirm")}
+                        </button>
+                      </div>
+                      {fact.text && (fact.heading || fact.text !== fact.title) && <pre className="memory-text">{fact.text}</pre>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </>
+        )}
+      </MemoryText>
     </div>
   );
 }

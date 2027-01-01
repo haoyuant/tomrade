@@ -1,4 +1,4 @@
-import type { Memory } from "@tomradex/memory";
+import { factsLine, type Memory } from "@tomradex/memory";
 import { linkedFileIds } from "@tomradex/domain";
 import type { FocusRef, ThreadMessage, UserInput } from "./thread.js";
 import type { OpenDependency, TurnInput, TurnIO } from "./turn.js";
@@ -96,10 +96,6 @@ export function generalBrief(ticket: { key: string; title: string; body?: string
     `Working directory: ${cwd ?? "none"}. This work has no Git or pull-request requirement.`;
 }
 
-/** The one line that starts (or resumes) a General delivery. */
-/** The project brief rides in every run's prompt: this keeps it to roughly 1,500 tokens. */
-export const BRIEF_MAX_CHARS = 6000;
-
 /** Claude Code keeps 2048 characters of a server's instructions; longer rules go by tool instead. */
 export const RULES_INSTRUCTIONS_MAX = 1200;
 
@@ -127,6 +123,7 @@ export function rulesTold(memory: Pick<Memory, "deliver">, projectId: string): s
   return rules.text ? `${rules.text}\n\n${RULES_PARTLY_UNREAD}` : RULES_UNREAD;
 }
 
+/** The one line that starts (or resumes) a General delivery. */
 export const generalOpener = (ticket: { key: string; title: string; outside?: boolean }, continued: boolean): string =>
   `${continued ? "Continue" : "Work on"} ${ticket.key}: ${ticket.outside ? "a ticket from outside the project" : ticket.title}. Follow the selected delivery playbook and submit results for review.`;
 
@@ -154,7 +151,7 @@ export const playbookSection = (playbook: GeneralExecution["playbook"]): string 
  * system prompt from Tomrade, only this file and the MCP tools, so the ticket,
  * the protocol and the playbook all travel in it.
  */
-export function generalPrompt(input: { ticket: { key: string; title: string; body?: string | null; outside?: boolean; waitsOn?: OpenDependency[] }; cwd: string; playbook: GeneralExecution["playbook"]; continued: boolean; filesIndex?: string; lessons?: string; rules?: string; personal?: string }): string {
+export function generalPrompt(input: { ticket: { key: string; title: string; body?: string | null; outside?: boolean; waitsOn?: OpenDependency[] }; cwd: string; playbook: GeneralExecution["playbook"]; continued: boolean; filesIndex?: string; lessons?: string; rules?: string; facts?: string; personal?: string }): string {
   return [
     generalOpener(input.ticket, input.continued),
     "",
@@ -162,6 +159,7 @@ export function generalPrompt(input: { ticket: { key: string; title: string; bod
     "",
     playbookSection(input.playbook),
     "",
+    ...(input.facts ? [factsLine(input.facts), ""] : []),
     ...(input.rules ? [rulesSection(input.rules), ""] : []),
     ...(input.personal ? [input.personal, ""] : []),
     ...(input.lessons ? [input.lessons, ""] : []),

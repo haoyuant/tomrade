@@ -30,6 +30,9 @@
       "path": "../ipc"
     },
     {
+      "path": "../llm"
+    },
+    {
       "path": "../oplog"
     },
     {

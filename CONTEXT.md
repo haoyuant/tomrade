@@ -65,6 +65,15 @@ agent, and a decision is told as **proposed**. Whoever may write to the
 project's shared folder or remote is trusted with it as they always were with
 `rules.md`: what another machine agreed to holds here too.
 
+The **project brief** says what is so about the product: one text, of which each
+`## Heading` is a **fact**. Agents write it as they learn, and what they write
+holds at once, **unconfirmed** until the person confirms that part or saves it in
+their own words; one Tomrade read from the repository's files says so. Words from
+a conversation with an outsider's in it, or that nobody can name, wait, and so do
+a shorter version a model wrote and a write that takes out a part the person
+confirmed. Every run is given it whole; a session in a terminal is told its
+headings, and which of them the person has not checked.
+
 A **lesson** is what cost one agent a detour, or a fact the person corrected,
 left for the next. It is reference and never an instruction, so it is told at
 once, marked **unconfirmed** until the person confirms it; one from a

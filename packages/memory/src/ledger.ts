@@ -1,6 +1,6 @@
 import type { ProjectDb } from "@tomradex/db";
 import { UNTRACED, type Doubt, type Trace } from "./due.js";
-import type { Entry } from "./types.js";
+import type { Entry, Kind } from "./types.js";
 
 /** Who had something written, as told by the program and not by the agent. */
 export interface Origin {
@@ -20,6 +20,8 @@ export interface Changed {
   after: Entry | null;
   /** What the person had agreed to before, where that was other words than `before` has. */
   agreed?: Entry;
+  /** Where they are parts of the brief, all of it on both sides, with the first of them: a part goes back to where it was among the others. */
+  brief?: { before: string; after: string };
 }
 
 export interface Written {
@@ -32,19 +34,19 @@ export interface Written {
   undoneAt: number | null;
 }
 
-/** `ask`: nobody could be asked. `held`: from someone, or a conversation, not to be taken at its word. `outside`: a file changed outside Tomrade. `contested`: two machines changed it, and this one lost. */
-export type WaitReason = "ask" | "held" | "outside" | "contested";
+/** `ask`: nobody could be asked. `held`: from someone, or a conversation, not to be taken at its word. `outside`: a file changed outside Tomrade. `contested`: two machines changed it, and this one lost. `crowded`: the brief had no room for both machines' changes. `shorter`: the brief as a model would cut it. `removes`: the brief without a part the person had confirmed. */
+export type WaitReason = "ask" | "held" | "outside" | "contested" | "crowded" | "shorter" | "removes";
 
 /** Something told to no agent until the person has looked at it. */
 export interface Waiting {
   id: string;
   projectId: string;
   why: WaitReason;
-  /** For a file, where it is; else the kind of entry. */
+  /** For a file, where it is; else the kind of entry: `fact`, without an entry, is the brief whole. */
   about: string;
   /** What it says; null for a file taken away. */
   text: string | null;
-  /** For a file, what it was changed from: only the difference is taken over. */
+  /** For a file or the brief, what it was changed from: only the difference is taken over. */
   was: string | null;
   /** For a file, the id of the entry it was: another may have its name by the time it is answered. */
   of: string | null;
@@ -196,13 +198,14 @@ export class Ledger {
   }
 
   /**
-   * How many wait that somebody proposed: of a project's lessons, or of its rules and decisions, as neither may keep the
-   * other out. `theirs`: that came by this conversation, or, for null, by none that is known.
+   * How many wait that somebody proposed: of a project's lessons, of its brief, or of its rules and decisions, as none may
+   * keep the others out. `theirs`: that came by this conversation, or, for null, by none that is known.
    */
-  proposals(projectId: string, lessons: boolean, theirs?: { session: string | null }): number {
-    const of = `project_id = ? AND why IN ('ask', 'held') AND (about = 'lesson') = ?`;
+  proposals(projectId: string, kind: Kind, theirs?: { session: string | null }): number {
+    const apart = kind === "lesson" || kind === "fact" ? kind : "";
+    const of = `project_id = ? AND why IN ('ask', 'held', 'removes') AND CASE WHEN about IN ('lesson', 'fact') THEN about ELSE '' END = ?`;
     const count = `SELECT COUNT(*) AS n FROM waiting WHERE ${of}`;
-    const row = theirs ? this.db.prepare(`${count} AND session IS ?`).get(projectId, Number(lessons), theirs.session) : this.db.prepare(count).get(projectId, Number(lessons));
+    const row = theirs ? this.db.prepare(`${count} AND session IS ?`).get(projectId, apart, theirs.session) : this.db.prepare(count).get(projectId, apart);
     return (row as { n: number }).n;
   }
 

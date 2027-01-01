@@ -2752,12 +2752,13 @@ describe("an outside session before it claims", () => {
     expect(await ctx.tools.execute("work_without_ticket", { reason: "just try it here" }, inv)).toMatchObject({ recorded: true });
     expect(codeLink.sessionsOf(project.id)[0]).toMatchObject({ withoutTicket: "just try it here" });
     expect(await post({ hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: path.join(checkout, "README.md") } })).toEqual({});
-    // A claim takes the word back: the session is on a ticket now, and says nothing more at start.
+    // A claim takes the word back: the session is on a ticket now, and is not told otherwise at start.
     const item = items.create({ projectId: project.id, boardId: board.id, title: "Real work", by: "human" });
     expect(await ctx.tools.execute("claim_ticket", { key: item.key }, inv)).toMatchObject({ tracking: { tracked: true } });
     expect(codeLink.sessionsOf(project.id)[0]).toMatchObject({ withoutTicket: null, itemIds: [item.id] });
     expect(await post({ hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: path.join(checkout, "README.md") } })).toEqual({});
-    expect(await post({ hook_event_name: "SessionStart" })).toEqual({});
+    // The project's brief may have been written from its files by now, and is told.
+    expect(JSON.stringify(await post({ hook_event_name: "SessionStart" }))).not.toContain("holds no ticket");
   });
 
   it("guesses its ticket once, from what the person first said, and takes the person's answer: that ticket, or none", async () => {

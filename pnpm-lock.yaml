@@ -471,6 +471,9 @@ importers:
       '@tomradex/llm':
         specifier: workspace:*
         version: link:../llm
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/tools':
         specifier: workspace:*
         version: link:../tools
@@ -2235,6 +2238,9 @@ importers:
       '@tomradex/ipc':
         specifier: workspace:*
         version: link:../ipc
+      '@tomradex/llm':
+        specifier: workspace:*
+        version: link:../llm
       '@tomradex/oplog':
         specifier: workspace:*
         version: link:../oplog
@@ -3250,6 +3256,9 @@ importers:
       '@tomradex/llm':
         specifier: workspace:*
         version: link:../llm
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/repos':
         specifier: workspace:*
         version: link:../repos

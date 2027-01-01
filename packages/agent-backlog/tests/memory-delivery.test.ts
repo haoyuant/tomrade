@@ -10,7 +10,7 @@ import engineLoop from "@tomradex/engine-loop";
 import engineScripted from "@tomradex/engine-scripted";
 import { FakeChatModel, fakeChat, type FakeTurn } from "@tomradex/llm";
 import { Settings } from "@tomradex/settings";
-import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, setRules, settle, writeDecisions } from "@tomradex/testkit";
+import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, setBrief, setRules, settle, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 /** Plays `turns` of the assistant and records what each worker call is told. */
@@ -54,7 +54,7 @@ it("tells find_gaps the brief, or that there is none", async () => {
   const t = await boot([]);
   const gaps = () => t.ctx.tools.execute("find_gaps", { requirement: "Sell bread" }, { by: "ai:test", projectId: t.projectId } as never);
   await gaps();
-  t.agent.setBrief(t.projectId, REMEMBERED.brief);
+  await setBrief(t.ctx, t.projectId, REMEMBERED.brief);
   await gaps();
   expect(t.told.map((user) => ahead(user, "REQUIREMENT:"))).toEqual([UNKNOWN, KNOWN]);
 });
@@ -63,14 +63,14 @@ const plans = (told: string[]) => told.filter((user) => user.includes("REQUIREME
 
 it("tells the plan the brief", async () => {
   const t = await boot([{ toolCalls: [{ name: "plan_and_apply", args: { requirement: "Sell bread", rootTitle: "Bread" } }] }]);
-  t.agent.setBrief(t.projectId, REMEMBERED.brief);
+  await setBrief(t.ctx, t.projectId, REMEMBERED.brief);
   await t.say({ kind: "text", text: "plan it" });
   expect(plans(t.told)).toEqual([KNOWN]);
 });
 
 it("tells the plan the brief when the intake's fixed questions lead to it", async () => {
   const t = await boot([]);
-  t.agent.setBrief(t.projectId, REMEMBERED.brief);
+  await setBrief(t.ctx, t.projectId, REMEMBERED.brief);
   const thread = t.agent.newThread(t.projectId, "scripted");
   await t.say({ kind: "text", text: "Sell bread online" }, thread.id);
   // The workflow from the menu, an answer to each question it asks, then its last: whether to plan now.
@@ -85,7 +85,7 @@ it("tells the plan the brief when the intake's fixed questions lead to it", asyn
 
 it("tells the dependency review the brief", async () => {
   const t = await boot([{ toolCalls: [{ name: "review_dependencies", args: {} }] }, { text: "Checked." }]);
-  t.agent.setBrief(t.projectId, REMEMBERED.brief);
+  await setBrief(t.ctx, t.projectId, REMEMBERED.brief);
   t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Anything", by: "human" });
   await t.say({ kind: "text", text: "check the order" });
   expect(t.told.map((user) => ahead(user, "CHANGES:"))).toEqual([KNOWN]);

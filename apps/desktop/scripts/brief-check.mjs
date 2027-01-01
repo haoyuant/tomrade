@@ -35,14 +35,17 @@ const run = async () => {
   const project = ctx.projects.create({ name: "Alpha", keyPrefix: "AL" });
   await ctx.storage.ready;
   const heard = [];
+  const briefNow = () => ctx.memory.deliver({ projectId: project.id }, "model")[0]?.text ?? "";
   ctx.agent.engine({ id: "listener", title: "Listener", author: "ai:listener", available: async () => ({ ok: true }), async turn(input) {
     heard.push(input.brief ?? null);
     return { stop: "end" };
   } });
   const settings = ctx.settings.get();
   ctx.settings.set({ ...settings, language: "en", onboarding: { seen: ["*"] }, agent: { ...settings.agent, defaultEngine: "listener" } });
+  // Which conversation a terminal is, its hooks tell.
+  ctx.memory.witness((_, { connection }) => (connection ? { session: connection } : {}));
   // What an agent wrote earlier, as update_project_brief leaves it.
-  await ctx.tools.execute("update_project_brief", { body: "Shop: products are pulled from the supplier feed." }, { by: "ai:listener", projectId: project.id });
+  await ctx.tools.execute("update_project_brief", { body: "Shop: products are pulled from the supplier feed." }, { by: "ai:listener", projectId: project.id, connection: "check" });
 
   const win = new BrowserWindow({ width: 1500, height: 900, show: !!process.env.TOMRADE_SHOW, webPreferences: { preload: path.join(dir, "../preload.cjs"), contextIsolation: true } });
   const base = process.env.TOMRADE_DEV_URL ?? "http://127.0.0.1:5173/";
@@ -66,12 +69,42 @@ const run = async () => {
   check("and its size against the cap", ((await $(`document.querySelector('[data-testid="project-brief"]')?.closest('.project-settings-section')?.textContent`)) ?? "").includes("/ 6000 characters"));
 
   // ── corrected by the person ───────────────────────────────────────────
+  const unchecked = () => $(`[...document.querySelectorAll('[data-testid="brief-unchecked"] li')].map((li) => li.textContent)`);
+  check("what the agent wrote is listed as not checked by the person", (await unchecked()).length === 1, await unchecked());
+  await shot("brief-00-unchecked");
   await type('[data-testid="project-brief"]', "Shop: products are pulled from the supplier feed every hour and never edited here.");
   await sleep(200);
   await press(`document.querySelector('[data-testid="save-brief"]')`);
   await sleep(800);
   await shot("brief-01-project-settings");
-  check("saving keeps the person's words", ctx.agent.brief(project.id) === "Shop: products are pulled from the supplier feed every hour and never edited here.", ctx.agent.brief(project.id));
+  check("saving keeps the person's words", briefNow() === "Shop: products are pulled from the supplier feed every hour and never edited here.", briefNow());
+  check("and agrees to them", (await unchecked()).length === 0, await unchecked());
+
+  // ── what an agent adds, and what waits ────────────────────────────────
+  await ctx.tools.execute("update_project_brief", { section: "Stack", text: "Vue 3, pnpm." }, { by: "ai:listener", projectId: project.id, connection: "check" });
+  await sleep(500);
+  const seen = await unchecked();
+  check("a part an agent adds shows at once, with its words, as not checked", ["Stack", "Vue 3, pnpm."].every((words) => seen.join().includes(words)), seen);
+  await press(`document.querySelector('[data-testid="brief-unchecked"] li button')`);
+  await sleep(500);
+  check("and is confirmed with one press", (await unchecked()).length === 0, await unchecked());
+  // From a conversation nobody can name.
+  await ctx.tools.execute("update_project_brief", { section: "Stack", text: "Svelte." }, { by: "ai:listener", projectId: project.id });
+  await sleep(500);
+  const waiting = () => $(`document.querySelector('[data-testid="memory-waiting"]')?.textContent ?? ""`);
+  check("words that may be somebody else's wait, beside what they would change", (await waiting()).includes("Svelte.") && briefNow().includes("Vue 3, pnpm."), await waiting());
+  await shot("brief-02-waiting");
+  await press(`document.querySelector('[data-testid="memory-waiting"] .btn-ghost')`);
+  await sleep(500);
+  check("and are gone once turned down", (await waiting()) === "" && briefNow().includes("Vue 3, pnpm."), await waiting());
+  await ctx.tools.execute("update_project_brief", { section: "Stack", remove: true }, { by: "ai:listener", projectId: project.id, connection: "check" });
+  await sleep(500);
+  check("taking out a part the person confirmed waits for them", (await waiting()).includes("Vue 3, pnpm.") && briefNow().includes("Vue 3, pnpm."), await waiting());
+  await shot("brief-03-removes");
+  await press(`document.querySelector('[data-testid="memory-waiting"] .btn-secondary')`);
+  await sleep(500);
+  check("and is done once they accept", !briefNow().includes("Stack"), briefNow());
+  await sleep(300);
   await $(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));true`);
   await sleep(400);
 

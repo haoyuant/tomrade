@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import type { Context } from "cordis";
 import type { Agent } from "@tomradex/agent";
-import type { Repo } from "@tomradex/domain";
+import { hasMarkers, hasSecret, redactSecrets, type Repo } from "@tomradex/domain";
 import type { Git } from "@tomradex/git";
+import { briefTold, closed } from "@tomradex/memory";
 import { languageLine } from "./prompts.js";
 import type { Starter } from "./start.js";
 import type { CodeLinkStore } from "./store.js";
@@ -37,13 +38,31 @@ export function orientationPrompt(input: { repo: Repo; manifests: string[]; subd
   ].join("\n");
 }
 
+/** Of no meaning to a reader, as the second half of a pair of keys is. */
+const LONG_MIXED = /(?=[A-Za-z0-9+/=_-]{0,200}[a-z])(?=[A-Za-z0-9+/=_-]{0,200}[A-Z])(?=[A-Za-z0-9+/=_-]{0,200}\d)[A-Za-z0-9+/=_-]{20,}/;
+const KEY_BLOCK = /-----BEGIN [^\n]{0,40}PRIVATE KEY[\s\S]*?(?:-----END [^\n]*|$)/g;
+
+/** The beginning of a document, without the lines that look like they hold a key: nobody reads it over before every agent does. */
+function excerptOf(text: string): string {
+  // A line that goes on in the next one is one line.
+  const lines = text.slice(0, EXCERPT * 4).replace(/\r\n?/g, "\n").replace(KEY_BLOCK, "").split(/(?<!\\[^\S\n]{0,20})\n/);
+  const alone = lines.map(hasSecret);
+  // A key may stand below what says it is one.
+  const below = lines.map((line, i) => i > 0 && !alone[i] && !alone[i - 1] && hasSecret(`${lines[i - 1]!.replace(/[|>][-+]?\s*$/, "")}\n${line}`));
+  const beside = lines.map((line, i) => (!!alone[i - 1] || !!alone[i - 2]) && LONG_MIXED.test(line));
+  const safe = lines.filter((_, i) => !alone[i] && !below[i] && !beside[i]);
+  const said = redactSecrets(safe.join("\n")).trim();
+  if (hasSecret(said) || hasMarkers(said)) return "";
+  return closed(said.length > EXCERPT || text.length > EXCERPT * 4 ? `${said.slice(0, EXCERPT)}…` : said);
+}
+
 /**
  * The brief a machine without a coding agent writes: the manifests, and the documents a repository explains itself with.
  * Read from the default branch's commit, never from the disk, and only from files.
  */
 export async function scanBrief(git: Git, checkout: string, repo: Repo, manifests: string[]): Promise<string> {
   const parts = [
-    `${repo.name}: written by Tomrade from the repository's files, not by an agent that read the code. Treat it as partial, and replace it with update_project_brief once the code has been read.`,
+    `What this repository is (${repo.name}), written by Tomrade from its files, not by an agent that read the code. Treat it as partial, and replace it with update_project_brief once the code has been read.`,
     `Manifests: ${manifests.join(", ") || "none"}.`
   ];
   const list = async (ref: string) => (await git(["ls-tree", "-z", ref], { cwd: checkout, ok: true })).stdout.split("\0").filter(Boolean);
@@ -54,7 +73,8 @@ export async function scanBrief(git: Git, checkout: string, repo: Repo, manifest
     const file = files.find(({ name }) => wanted.test(name));
     const read = file && (await git(["cat-file", "blob", file.oid], { cwd: checkout, ok: true }));
     const text = read?.code === 0 ? read.stdout.trim() : "";
-    if (text) parts.push(`## ${file!.name}\n${text.length > EXCERPT ? `${text.slice(0, EXCERPT)}…` : text}`);
+    const said = excerptOf(text);
+    if (said) parts.push(`## ${file!.name}\n${said}`);
   }
   return parts.join("\n\n");
 }
@@ -74,7 +94,7 @@ export class Orientation {
   /** After a scan: the first repository with a project in it orients the project, while its brief is still empty. */
   async sweep(projectId: string): Promise<void> {
     const agent = this.host.ctx.get("agent");
-    if (!agent || agent.brief(projectId)?.trim()) return;
+    if (!agent || briefTold(this.host.ctx.memory, projectId)) return;
     for (const repo of this.host.ctx.repos.list(projectId)) {
       const state = this.host.store.repoState(projectId, repo.id);
       if (state?.readiness !== "scaffolded") continue;
@@ -106,8 +126,7 @@ export class Orientation {
     }
     this.started.add(key);
     const brief = await scanBrief(this.host.git, placement.checkout, repo, manifests);
-    // Somebody may have written one meanwhile.
-    if (!agent.brief(projectId)?.trim()) agent.store.setBrief(projectId, brief);
+    await this.host.ctx.memory.remember({ kind: "fact", projectId, input: { body: brief }, scan: true }, { by: "sync:scan", via: "orientation" });
     return true;
   }
 }

@@ -10,7 +10,7 @@ import type {} from "@tomradex/hub";
 import type {} from "@tomradex/fields";
 import type {} from "@tomradex/oplog";
 import type {} from "@tomradex/storage";
-import { RULES_FILE, callerFrom, lessonsTold, personalTold } from "@tomradex/memory";
+import { RULES_FILE, briefTold, callerFrom, lessonsTold, personalTold } from "@tomradex/memory";
 import type {} from "@tomradex/ipc";
 import { writeContext } from "@tomradex/write";
 import { languageName, redactSecrets, type Author, type Item, type Patch, type UndoRunResult } from "@tomradex/domain";
@@ -21,10 +21,9 @@ import { VERSIONS_DIR, loadPlaybookDir, missingPlaybookCapabilities, resolvePlay
 import { installPlaybook, PlaybookImportError, readSkills, uninstallLatest, validateSkill, type SkillPreview } from "./playbook-import.js";
 import { composeSkill, DRAFT_SYSTEM, draftPrompt, draftSchema, renameSkill } from "./playbook-draft.js";
 import { Heard, forOthers, type Hearer } from "./heard.js";
-import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, HEARD_MIGRATIONS, HEARD_TABLES, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, askerMarks, type Asker, type PendingRecord } from "./store.js";
+import { AgentStore, HEARD_MIGRATIONS, HEARD_TABLES, MIGRATIONS, TABLES, TAKEN_OVER, TIMED_OUT, askerMarks, type Asker, type PendingRecord } from "./store.js";
 import { AgentMediaStore, type MediaRef, type MediaUpload, type MediaContent } from "./media.js";
-import { afterInterruption, backgroundOpener, generalOpener, generalPrompt, rulesInstructions, rulesTold, BRIEF_MAX_CHARS } from "./prompt.js";
-import { COMPACT_SYSTEM, briefTooLong, parseBrief, withSection } from "./brief.js";
+import { afterInterruption, backgroundOpener, generalOpener, generalPrompt, rulesInstructions, rulesTold } from "./prompt.js";
 import type { AgentPolicy } from "./hooks.js";
 import type { CliCheck, Engine, EngineAvailability, EngineCapability, EngineRegistration, EngineTry, EngineView, McpLinkView } from "./engine.js";
 import { normalizeEngine } from "./engine-shape.js";
@@ -126,19 +125,6 @@ export interface GeneralPreparation {
 }
 
 /** What a new thread may be about beyond its workstream: the ticket it implements and the branch it works on. */
-/** The project brief, for the settings screen. */
-export interface BriefView {
-  body: string;
-  updatedAt: number | null;
-  /** Characters the brief is kept under. */
-  max: number;
-  /** The body before the last write, to go back to; null when there is none. */
-  previous: string | null;
-}
-
-/** One write to the brief: the whole text, or one `## Heading` section replaced, added or removed. */
-export type BriefPatch = { body: string } | { section: string; text: string } | { section: string; remove: true };
-
 export interface NewThreadOptions {
   itemId?: string | null;
   branch?: string | null;
@@ -187,11 +173,6 @@ declare module "@tomradex/ipc" {
     "agent.quota": (engineId: string) => QuotaView;
     /** One ticket's runs, all time, by agent and delivery. */
     "agent.ticketUsage": (projectId: string, itemId: string) => TicketSpend;
-    /** The agent-maintained project brief every run reads; empty when none is written yet. */
-    "agent.brief": (projectId: string) => BriefView;
-    "agent.setBrief": (projectId: string, body: string) => BriefView;
-    "agent.restoreBrief": (projectId: string) => BriefView;
-    "agent.compactBrief": (projectId: string) => Promise<BriefView>;
     "agent.newThread": (projectId: string, engine?: string, boardId?: string | null, opts?: NewThreadOptions) => ThreadSummary;
     /** Put the thread on a workstream (its repository is where a code engine runs), or back on the whole project. */
     "agent.setWorkstream": (projectId: string, threadId: string, boardId: string | null) => ThreadSummary;
@@ -520,8 +501,6 @@ export class Agent extends Service implements AgentReader {
   [Service.init]() {
     this.ctx.db.migrate("heard", HEARD_MIGRATIONS, { scope: "hub", tables: HEARD_TABLES });
     this.ctx.db.migrate("agent", MIGRATIONS, { tables: TABLES });
-    // After the conversations' tables: its first step takes the brief over from one of them.
-    this.ctx.db.migrate("brief", BRIEF_MIGRATIONS, { tables: BRIEF_TABLES });
     this.store = new AgentStore(this.ctx.db, (id) => this.answering(id), () => this.ctx.get("hub")?.deviceId ?? null, this.config.appVersion ?? null);
     this.heard = new Heard(this.store, () => this.ctx.memory, (error) => this.ctx.logger.warn(error));
     // What a turn left in the background is its agent's still.
@@ -620,10 +599,6 @@ export class Agent extends Service implements AgentReader {
       ctx.ipc.handle("agent.quota", (engineId) => ctx.agent.quota(engineId));
       ctx.ipc.handle("agent.usage", (days?: number) => ctx.agent.usage(Date.now(), typeof days === "number" ? days : 7));
       ctx.ipc.handle("agent.ticketUsage", (projectId: string, itemId: string) => ctx.agent.ticketUsage(projectId, itemId));
-      ctx.ipc.handle("agent.brief", (projectId) => ctx.agent.briefView(projectId));
-      ctx.ipc.handle("agent.setBrief", (projectId, body) => ctx.agent.setBrief(projectId, body));
-      ctx.ipc.handle("agent.restoreBrief", (projectId) => ctx.agent.restoreBrief(projectId));
-      ctx.ipc.handle("agent.compactBrief", (projectId) => ctx.agent.compactBrief(projectId));
       ctx.ipc.handle("agent.newThread", (projectId, engine, boardId, opts) => ctx.agent.newThread(projectId, engine, boardId ?? null, opts ?? {}));
       ctx.ipc.handle("agent.startGeneral", (projectId, itemId, opts) => ctx.agent.startGeneral(projectId, itemId, opts));
       ctx.ipc.handle("agent.takeoverGeneral", (projectId, itemId) => ctx.agent.takeoverGeneral(projectId, itemId));
@@ -1526,8 +1501,9 @@ export class Agent extends Service implements AgentReader {
     await this.ctx.parallel("agent/prepare-brief", context);
     const rules = rulesTold(this.ctx.memory, projectId);
     const lessons = lessonsTold(this.ctx.memory, { projectId, about: item.title }, "ticket");
+    const facts = this.ctx.memory.deliver({ projectId }, "ticket").find((section) => section.kind === "fact")?.text;
     const personal = this.heard.pointer(projectId, thread.id);
-    const prompt = generalPrompt({ ticket, cwd: where.cwd, playbook: selected, continued, ...(context.filesIndex ? { filesIndex: context.filesIndex } : {}), ...(rules ? { rules } : {}), ...(lessons ? { lessons } : {}), ...(personal ? { personal } : {}) });
+    const prompt = generalPrompt({ ticket, cwd: where.cwd, playbook: selected, continued, ...(context.filesIndex ? { filesIndex: context.filesIndex } : {}), ...(rules ? { rules } : {}), ...(facts ? { facts } : {}), ...(lessons ? { lessons } : {}), ...(personal ? { personal } : {}) });
     return { preparation: { threadId: thread.id, continued, engine: engineId, cwd: where.cwd, playbook: selected, opener: generalOpener(ticket, continued), prompt }, item };
   }
 
@@ -2303,59 +2279,6 @@ export class Agent extends Service implements AgentReader {
     return view;
   }
 
-  brief(projectId: string): string | null {
-    return this.store.brief(projectId);
-  }
-
-  /** The brief as the settings screen shows it: the text, when it changed, and how much room it has. */
-  briefView(projectId: string): BriefView {
-    const view = this.store.briefView(projectId);
-    return { body: view?.body ?? "", updatedAt: view?.updatedAt ?? null, max: BRIEF_MAX_CHARS, previous: view?.previous ?? null };
-  }
-
-  /** The person's own words replace the agents': kept under the cap every run pays for. */
-  setBrief(projectId: string, body: string): BriefView {
-    return this.patchBrief(projectId, { body });
-  }
-
-  /** One write, whole or by section, refused over the cap with the size and what to do — never cut. */
-  patchBrief(projectId: string, patch: BriefPatch): BriefView {
-    const current = this.store.brief(projectId) ?? "";
-    const next = "body" in patch ? patch.body : withSection(current, patch.section, "remove" in patch ? null : patch.text);
-    const text = next.replace(/\r\n/g, "\n").trim();
-    if (text.length > BRIEF_MAX_CHARS) throw new Error(briefTooLong(text.length));
-    this.store.setBrief(projectId, text);
-    return this.briefView(projectId);
-  }
-
-  /** One step back. */
-  restoreBrief(projectId: string): BriefView {
-    if (!this.store.restoreBrief(projectId)) throw new Error("There is no earlier brief to go back to");
-    return this.briefView(projectId);
-  }
-
-  /** The brief rewritten shorter by the worker model, facts kept; the long one stays as the previous version. */
-  async compactBrief(projectId: string): Promise<BriefView> {
-    const llm = (this.ctx.get("llm") as LlmService | undefined) ?? null;
-    if (!llm) throw new Error("Compacting the brief needs a worker model — configure one in Settings → Assistant, or shorten it by hand");
-    const current = this.store.brief(projectId) ?? "";
-    if (!current.trim()) return this.briefView(projectId);
-    const target = Math.floor(BRIEF_MAX_CHARS * 0.7);
-    let compacted = "";
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const out = await llm.completeJson(z.object({ brief: z.string() }), {
-        system: COMPACT_SYSTEM,
-        user: `Keep it under ${attempt === 0 ? target : Math.floor(target * 0.7)} characters.\n\nBRIEF (${current.length} characters):\n${current}`,
-        purpose: "brief"
-      });
-      compacted = out.brief.replace(/\r\n/g, "\n").trim();
-      if (compacted.length <= BRIEF_MAX_CHARS) break;
-    }
-    if (!compacted || compacted.length > BRIEF_MAX_CHARS) throw new Error(`The worker could not bring the brief under ${BRIEF_MAX_CHARS} characters (${compacted.length || current.length}); shorten it by hand`);
-    this.store.setBrief(projectId, compacted);
-    return this.briefView(projectId);
-  }
-
   /** The words the platform writes into a conversation, in the person's language now. */
   private words(): AgentWords {
     return AGENT_WORDS(localeOf(this.ctx));
@@ -2649,7 +2572,7 @@ export class Agent extends Service implements AgentReader {
         ...(lessons ? { lessons } : {}),
         ...(personal ? { personal } : {}),
         cards: this.store.cards(rc.projectId, rc.threadId),
-        brief: this.store.brief(rc.projectId),
+        brief: briefTold(this.ctx.memory, rc.projectId, "turn"),
         pending: pending ? this.pendingView(pending) : null,
         focus: input.kind === "text" && input.focus?.length ? input.focus : undefined,
         options: rc.engine.options && engineOptions !== undefined ? rc.engine.options.parse(engineOptions) : engineOptions,
@@ -3172,29 +3095,6 @@ export class Agent extends Service implements AgentReader {
           uninstallLatest(this.playbookRoot(args.scope, inv.projectId, [r.id]), r.id);
           if (args.scope === "user") this.loadUserPlaybooks();
           else if (inv.projectId) void this.refreshProjectPlaybooks(inv.projectId);
-        }
-      })
-    );
-
-    this.ctx.tools.register(
-      defineTool({
-        name: "update_project_brief",
-        title: "Update the project brief",
-        description:
-          "Update the agent-maintained project memory every future run reads: what this product is, its stack and commands, where its data comes from, its vocabulary and conventions. Prefer one section: pass {section: \"## heading without the ##\", text} to replace or add that section and leave the rest as it is, {section, remove: true} to drop one, or {body} to rewrite the whole brief. It is kept under a size cap: a write over it is refused with the size, not cut, and {compact: true} has the worker model rewrite it shorter.",
-        input: z.object({ body: z.string().optional(), section: z.string().min(1).optional(), text: z.string().optional(), remove: z.boolean().optional(), compact: z.boolean().optional() }),
-        execute: async ({ body, section, text, remove, compact }, inv) => {
-          const projectId = requireProjectId("update_project_brief", undefined, inv);
-          this.refuseUnpaired(inv, "update_project_brief");
-          const view = compact
-            ? await this.compactBrief(projectId)
-            : section
-              ? this.patchBrief(projectId, remove ? { section, remove: true } : { section, text: text ?? "" })
-              : body !== undefined
-                ? this.patchBrief(projectId, { body })
-                : null;
-          if (!view) throw new Error("update_project_brief: pass body, or section with text (or remove: true), or compact: true");
-          return { ok: true, size: view.body.length, max: view.max, sections: parseBrief(view.body).sections.map((s) => s.heading) };
         }
       })
     );

@@ -19,7 +19,7 @@ import { Mcp } from "@tomradex/mcp";
 import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { disposeFresh, FakeHerdr, fresh, settle, herdrUnsupported } from "@tomradex/testkit";
+import { disposeFresh, FakeHerdr, fresh, herdrUnsupported, setBrief, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-handoff-"));
@@ -73,7 +73,7 @@ async function machine() {
   });
   await settle();
   await bag.ctx.storage.ready;
-  bag.ctx.agent.store.setBrief(bag.project.id, "Test project: the brief is written.");
+  await setBrief(bag.ctx, bag.project.id, "Test project: the brief is written.");
   bag.ctx.codeLink.pulls = async () => null;
   await bag.ctx.plugin(Mcp, { port: 0 });
   const fake = new FakeHerdr();

@@ -5,7 +5,7 @@ import { languageName, languageTag, type Author, type DeliverySubmission, type I
 import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
-import type {} from "@tomradex/memory";
+import { briefTold } from "@tomradex/memory";
 import type {} from "@tomradex/contributions";
 import type { Caller, Origin, SessionView, StartOptions, StartResult } from "@tomradex/code-link";
 import type {} from "@tomradex/change-review";
@@ -589,7 +589,7 @@ export class NightShifts extends Service {
     const worker = llm ? await llm.worker().catch(() => null) : null;
     if (!llm || !worker?.ok) return ruled(readPlan(items, null, generalUnjudged, w("planNoEngine"), place));
     const system = planSystem(languageName(this.locale()), told.length > 0);
-    const user = planUser(items, this.home.agent.brief(projectId), told);
+    const user = planUser(items, briefTold(this.home.memory, projectId), told);
     const asked = `${system}\n${user}`;
     const kept = this.plans.get(projectId);
     const { reply, failed } = await (!fresh && kept?.asked === asked ? kept.answer : this.askPlan(llm, projectId, asked, system, user));
@@ -705,7 +705,7 @@ export class NightShifts extends Service {
     const worker = llm ? await llm.worker().catch(() => null) : null;
     if (!llm || !worker?.ok) return later(w("notInserted_noModel"));
     const verdict = await llm
-      .completeJson(Triage, { system: triageSystem(languageName(this.locale())), user: triageUser({ ...input, workType }, from, shift, this.home.agent.brief(projectId)), maxTokens: 600, timeoutMs: 120_000, purpose: "night-shift", ...this.defaultAgent() })
+      .completeJson(Triage, { system: triageSystem(languageName(this.locale())), user: triageUser({ ...input, workType }, from, shift, briefTold(this.home.memory, projectId)), maxTokens: 600, timeoutMs: 120_000, purpose: "night-shift", ...this.defaultAgent() })
       .catch((err: unknown) => {
         this.home.logger.warn(`auto run triage: ${errorMessage(err)}`);
         return null;
@@ -1516,7 +1516,7 @@ export class NightShifts extends Service {
       said: this.saidOn(projectId, t.itemId),
       delivery: deliveries.get(t.itemId)
     }));
-    const reply = await llm.completeJson(GoalReply, { system: goalSystem(languageName(this.locale())), user: goalUser(goal, material, open, closed, this.home.agent.brief(projectId)), maxTokens: 6000, timeoutMs: PLAN_TIMEOUT_MS, signal, purpose: "night-shift", ...this.defaultAgent() });
+    const reply = await llm.completeJson(GoalReply, { system: goalSystem(languageName(this.locale())), user: goalUser(goal, material, open, closed, briefTold(this.home.memory, projectId)), maxTokens: 6000, timeoutMs: PLAN_TIMEOUT_MS, signal, purpose: "night-shift", ...this.defaultAgent() });
     const { why } = reply;
     const answer = (verdict: GoalVerdict, plan: Partial<GoalPlan> = {}): GoalAnswer => ({ verdict, judgements, plan: { create: [], add: [], waits: [], why, person: reply.person, left: [], ...plan } });
     if (reply.met) return answer(reply.person.length ? "person" : "met");

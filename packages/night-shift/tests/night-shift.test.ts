@@ -4,7 +4,7 @@ import path from "node:path";
 import { Service, type Context } from "cordis";
 import { describe, expect, it, vi } from "vitest";
 import { Settings } from "@tomradex/settings";
-import { REMEMBERED, fresh, settle } from "@tomradex/testkit";
+import { fresh, REMEMBERED, setBrief, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { Digest } from "@tomradex/digest";
 import { Agent } from "@tomradex/agent";
@@ -1189,7 +1189,7 @@ describe("planning a run", () => {
         return (llm.asked.at(-1) as unknown as { user: string }).user;
       };
       expect(told(await asked(), 3)).toBe("PROJECT: no brief is recorded.\n\nTICKETS TO CONSIDER:");
-      f.ctx.agent.setBrief(f.project.id, REMEMBERED.brief);
+      await setBrief(f.ctx, f.project.id, REMEMBERED.brief);
       expect(told(await asked(), BRIEF_LINES + 3)).toBe(`PROJECT (what the code already is and does):\n${REMEMBERED.brief}\n\nTICKETS TO CONSIDER:`);
     } finally {
       await f.ctx.fiber.dispose();
@@ -2525,9 +2525,9 @@ describe("what an agent finds along the way", () => {
     try {
       t.llm.triageReply = { decision: "later", why: "It can wait" };
       await t.s.report(t.f.project.id, t.a.key, finding);
-      t.f.ctx.agent.setBrief(t.f.project.id, REMEMBERED.brief);
+      await setBrief(t.f.ctx, t.f.project.id, REMEMBERED.brief);
       await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "Another" });
-      t.f.ctx.agent.setBrief(t.f.project.id, "b".repeat(3001));
+      await setBrief(t.f.ctx, t.f.project.id, "b".repeat(3001));
       await t.s.report(t.f.project.id, t.a.key, { ...finding, title: "A third" });
       expect(told(t.llm.seen[0]!, 3)).toBe("PROJECT: no brief is recorded.\n\nTHIS RUN'S TICKETS:");
       expect(told(t.llm.seen[1]!, BRIEF_LINES + 3)).toBe(`PROJECT:\n${REMEMBERED.brief}\n\nTHIS RUN'S TICKETS:`);
@@ -2865,7 +2865,7 @@ describe("a run with a goal", () => {
     expect(told(ask("b".repeat(3001)), 5)).toBe(`PROJECT:\n${"b".repeat(3000)}\n\nGOAL:\nG`);
     const t = await scene([met]);
     try {
-      t.f.ctx.agent.setBrief(t.projectId, REMEMBERED.brief);
+      await setBrief(t.f.ctx, t.projectId, REMEMBERED.brief);
       await t.land();
       await t.ended();
       expect(told(t.llm.goalAsked[0]!, BRIEF_LINES + 4)).toBe(`PROJECT:\n${REMEMBERED.brief}\n\nGOAL:\n${goal}`);
