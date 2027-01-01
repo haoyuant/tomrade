@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { fakeProgram, fresh, settle, spawnBudget } from "@tomradex/testkit";
-import { ARTIFACT_DIR, GitError, GitFolder, Storage, clearStaleIndexLock, digestState, gitRunner, mergeHubManifests, parseHubManifest, probeUrl, readArtifact, writeArtifact, type Git } from "@tomradex/storage";
+import { ARTIFACT_DIR, ForeignProjectError, GitError, GitFolder, Storage, clearStaleIndexLock, digestState, gitRunner, mergeHubManifests, parseHubManifest, probeUrl, readArtifact, writeArtifact, type Git } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 import { bareRemote, foldsCase, git, machine, next, QUIET, root, teammateEdits } from "./git-kit.js";
 
@@ -1042,6 +1042,28 @@ describe("a dedicated repository", () => {
     expect((await a.storage.publish(a.project.id)).state).toBe("synced");
     expect(git(["show", "main:.tomrade/state/items.jsonl"], remote)).toContain("By shorthand");
   });
+
+  it.each(["this project", "another project"] as const)("is judged by what its remote holds when another fetch comes in between: %s", async (holds) => {
+    const a = await machine("between-a");
+    const other = await machine("between-b");
+    const [remote, elsewhere] = [bareRemote(), bareRemote()];
+    await a.storage.bind(a.project.id, "git", { remote: holds === "this project" ? remote : elsewhere, branch: "main" });
+    await other.storage.bind(other.project.id, "git", { remote: holds === "this project" ? elsewhere : remote, branch: "main" });
+    await a.storage.unbind(a.project.id);
+    const show = vi.spyOn(GitFolder.prototype, "show").mockImplementationOnce(function (this: GitFolder, ...args) {
+      git(["fetch", "-q", elsewhere, "main"], a.dir);
+      return this.show(...args);
+    });
+    try {
+      const bound = a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+      if (holds === "this project") expect((await bound).state).toBe("synced");
+      else await expect(bound).rejects.toThrow(ForeignProjectError);
+      expect(show).toHaveBeenCalled();
+    } finally {
+      show.mockRestore();
+    }
+    expect(a.storage.entry(a.project.id)!.remote?.config.remote).toBe(holds === "this project" ? remote : undefined);
+  }, spawnBudget(20_000));
 
   it("bound to a remote that holds another project is refused and changes nothing, so the right one still binds", async () => {
     const a = await machine("foreign-a");
