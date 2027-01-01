@@ -1819,48 +1819,20 @@ describe("a folder something else changed, not read here yet", () => {
       }
     }, spawnBudget(30_000));
 
-    /** The remote counts the file and lacks it, as earlier versions left it. */
-    async function lacking() {
-      const made = await hidden("");
-      const { a } = made;
+    it("is told of where the remote already counts it and there is nothing to push", async () => {
+      const { a, remote } = await hidden("");
       await a.tick("notes", "talk");
       await a.sync();
       git(["rm", "-r", "-q", "--cached", "--", `${ARTIFACT_DIR}/plugins/talk`], a.dir());
       git(["-c", "user.email=o@localhost", "-c", "user.name=O", "commit", "-q", "-m", "as an earlier version left it"], a.dir());
       git(["push", "-q", "origin", "HEAD:main"], a.dir());
       fs.writeFileSync(rule(a), "talk/\n");
-      return made;
-    }
-
-    it("is told of where the remote already counts it and there is nothing to push", async () => {
-      const { a, remote } = await lacking();
       await a.sync();
       expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringMatching(/plugins\/talk\//) });
       fs.writeFileSync(rule(a), "");
       await a.sync();
       expect((await a.storage.statusFor(a.id)).state).toBe("synced");
       expect((await mate(remote)).said()).toEqual(["a1"]);
-    }, spawnBudget(30_000));
-
-    it.each(["ignored no more", "unticked"] as const)("is sent after all where somebody pushed on top of a snapshot that lacks it, once it is %s", async (how) => {
-      const { a, remote } = await lacking();
-      a.ticket("Held");
-      await a.sync();
-      const work = fs.mkdtempSync(path.join(root, "work-"));
-      git(["clone", "-q", remote, "."], work);
-      fs.writeFileSync(path.join(work, "README.md"), "by hand\n");
-      git(["add", "-A"], work);
-      git(["-c", "user.email=o@localhost", "-c", "user.name=O", "commit", "-q", "-m", "by hand"], work);
-      git(["push", "-q", "origin", "HEAD:main"], work);
-      await expect(a.sync()).rejects.toThrow(/plugins\/talk\/.*ignores/);
-      if (how === "unticked") await a.tick("notes").catch(() => undefined);
-      else fs.writeFileSync(rule(a), "");
-      await a.sync();
-      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
-      expect(fs.readFileSync(path.join(a.dir(), "README.md"), "utf8")).toBe("by hand\n");
-      expect([titles(a), a.said()]).toEqual([["Held"], ["a1"]]);
-      const b = await mate(remote);
-      expect([titles(b), b.said(), b.noted()]).toEqual([["Held"], how === "unticked" ? [] : ["a1"], ["p1"]]);
     }, spawnBudget(30_000));
 
     it("holds no push for a file nobody misses: one left over, or an empty one that always travels", async () => {

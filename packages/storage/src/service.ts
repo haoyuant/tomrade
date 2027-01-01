@@ -2552,7 +2552,7 @@ export class Storage extends Service implements StorageReader {
    * What taking the remote's commit in comes to. The commit is named once: another fetch may move the branch while it is
    * read, and what lands must be what was looked through. `base` is the last commit both sides had.
    */
-  private async incoming(projectId: string, g: GitFolder, branch: string, forward: boolean): Promise<{ landing: Landing; base: string | null; old: boolean }> {
+  private async incoming(projectId: string, g: GitFolder, branch: string, forward: boolean): Promise<{ landing: Landing; base: string | null }> {
     await g.refuseUnderWay();
     const tip = await g.tip(branch);
     if (!tip) throw new Error(`origin/${branch} is not there any more`);
@@ -2567,14 +2567,12 @@ export class Storage extends Service implements StorageReader {
     // After it: concluding a merge of our own, the data of which is in here already, moves the last common commit on.
     const base = await g.mergeBase(tip);
     // Their snapshot whole, not what git makes of the two: the folder reads at any moment, and what it holds is told by its digest.
-    // One that does not read, and is what both sides had already, brings nothing: ours stays, and makes it whole again.
-    const old = !forward && base !== null && (await g.idAt(tip, ARTIFACT_DIR)) === (await g.idAt(base, ARTIFACT_DIR)) && !(await this.readsAt(g, tip));
-    const has = forward || (!old && (await g.listAt(tip, ARTIFACT_DIR)).includes(`${ARTIFACT_DIR}/${MANIFEST}`));
+    const has = forward || (await g.listAt(tip, ARTIFACT_DIR)).includes(`${ARTIFACT_DIR}/${MANIFEST}`);
     // In another spelling it is no part of what was read there, though some disks would put it in the same folder.
     const landing = await g.plan(tip, forward, { side: (rel) => (isSnapshotPath(folded(rel)) ? (has && isSnapshotPath(rel) ? "theirs" : "ours") : null) });
     const own = landing.changes.find((c) => c.kind === "link" && isOwnPath(c.path));
     if (own) throw new Error(STORAGE_WORDS(localeOf(this.home))("linkedRemote", { at: own.path, where: `origin/${branch}` }));
-    return { landing, base, old };
+    return { landing, base };
   }
 
   /** Runs what takes the remote in; why it could not be is kept for the status, in the person's words. */
@@ -2610,7 +2608,7 @@ export class Storage extends Service implements StorageReader {
     if (!this.inStep(projectId)) return false;
     // Looked through whole before anything is changed. Histories that share nothing have no last common state: what this
     // machine last wrote was never there, and as the base it would make everything the remote lacks read as deleted there.
-    const { landing, base: baseCommit, old } = await this.orSay(projectId, branch, () => this.incoming(projectId, g, branch, false));
+    const { landing, base: baseCommit } = await this.orSay(projectId, branch, () => this.incoming(projectId, g, branch, false));
     const publish = async () => {
       const wrote = await this.writeOut(projectId, "merge");
       await this.published(projectId, wrote);
@@ -2623,7 +2621,7 @@ export class Storage extends Service implements StorageReader {
     const base = common?.state ?? null;
     // Merged by hand on the way there, say: the files that land are not what counts.
     const byHand = news?.at === null ? news : null;
-    const theirs = old ? null : await g.filesAt(landing.theirs, ARTIFACT_DIR).then((files) => parseArtifact(files, `origin/${branch}`, COMMITTED)).catch((error: unknown) => {
+    const theirs = await g.filesAt(landing.theirs, ARTIFACT_DIR).then((files) => parseArtifact(files, `origin/${branch}`, COMMITTED)).catch((error: unknown) => {
       if (!byHand || !isSpoilt(error)) throw error;
       return null;
     });
