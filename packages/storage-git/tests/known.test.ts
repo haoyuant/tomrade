@@ -265,6 +265,24 @@ describe("a table that always travels", { timeout: spawnBudget(60_000) }, () => 
     await agreed([], a, b);
   });
 
+  it("is told apart on the first start after an update, where its plugin registers after the project was opened", async () => {
+    const { a, id, join, clear, agreed } = await project("github");
+    const b = await join("known-b");
+    clear(a);
+    await a.off();
+    for (const kind of ["emptied", "filled"]) a.dbFor(id).exec(`DROP TRIGGER "tomrade_${kind}_${KEY}"`);
+    a.dbFor(id).exec("DROP TABLE tomrade_known");
+    // An earlier Tomrade did not write down what its plugins declare.
+    (a.hub.catalog as unknown as { data: { declared: object } }).data.declared = {};
+    a.ctx.db.close(id);
+    a.ctx.db.open(id);
+    expect(a.dbFor(id).prepare("SELECT count(*) AS n FROM tomrade_known").get()).toEqual({ n: 0 });
+    await a.on();
+    expect(a.dbFor(id).prepare("SELECT state FROM tomrade_known WHERE key = ?").get(KEY)).toEqual({ state: "removed" });
+    await a.storage.publish(id);
+    await agreed([], a, b);
+  });
+
   it("is no removal where the cache lost its table", async () => {
     const { a, id, join, edit, agreed } = await project("github");
     const b = await join("known-b");

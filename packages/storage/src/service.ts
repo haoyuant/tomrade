@@ -1412,13 +1412,14 @@ export class Storage extends Service implements StorageReader {
     });
   }
 
-  /** Notes what a snapshot just taken in says of the tables that always travel; `was` is what was known before, for an import moves rows too. */
-  private noteTaken(projectId: string, was: Map<string, Known>, state: ProjectState, only?: string[]): void {
+  /**
+   * Notes what is known of the tables that always travel now that the snapshot `theirs` is taken in, which came to
+   * `result`; `was` is what was known before, for an import moves rows too.
+   */
+  private noteTaken(projectId: string, was: Map<string, Known>, theirs: ProjectState, result: ProjectState, only?: string[]): void {
     const db = this.db(projectId);
-    const loaded = new Set((this.ctx.db as Db).registrations("project").map((r) => r.namespace));
     for (const key of this.alwaysTravel()) {
-      const ns = key.split("/")[0]!;
-      if (!only || only.includes(ns)) noteKnown(db, key, knownAfter(was.get(key), rowsOf(state, key), !!hasRows(db, key), loaded.has(ns)));
+      if (!only || only.includes(key.split("/")[0]!)) noteKnown(db, key, knownAfter(was.get(key), rowsOf(theirs, key), rowsOf(result, key), !!hasRows(db, key)));
     }
   }
 
@@ -1426,18 +1427,17 @@ export class Storage extends Service implements StorageReader {
   private noteDelivered(projectId: string, sent: ProjectState): void {
     const pool = this.ctx.db as Db;
     if (!pool.has(projectId)) return; // removed meanwhile
+    // A merge on the way wrote another snapshot, and noted that one.
+    if (this.entry(projectId)?.lastPublishedDigest !== sent.manifest.snapshot?.digest) return;
     const db = pool.for(projectId);
     const known = knownOf(db);
     const loaded = new Set(pool.registrations("project").map((r) => r.namespace));
     for (const key of this.alwaysTravel()) {
       const rows = rowsOf(sent, key);
-      const was = known.get(key) ?? "unknown";
       // From now on, whoever sends a snapshot without the table has seen the removal.
-      if (rows?.length === 0 && was === "removed") noteKnown(db, key, "empty");
-      // With the plugin off they are what the folder had, not this cache's.
-      if (!rows?.length || !loaded.has(key.split("/")[0]!)) continue;
-      if (hasRows(db, key)) noteKnown(db, key, "rows");
-      else if (was === "unknown") noteKnown(db, key, "removed"); // while they were on their way
+      if (rows?.length === 0 && known.get(key) === "removed") noteKnown(db, key, "empty");
+      // With the plugin off they are what the folder had, not this cache's. None here any more: taken away while they were on their way.
+      if (rows?.length && loaded.has(key.split("/")[0]!)) noteKnown(db, key, hasRows(db, key) ? "rows" : "removed");
     }
   }
 
@@ -1549,7 +1549,7 @@ export class Storage extends Service implements StorageReader {
         return entry.awaiting.includes(ns) && !emptied ? "add" : "fill";
       });
       const published = this.loadPublished(projectId);
-      if (published) this.noteTaken(projectId, was, published, ready);
+      if (published) this.noteTaken(projectId, was, published, published, ready);
     } catch (error) {
       this.warn(projectId, error);
       return;
@@ -2251,7 +2251,7 @@ export class Storage extends Service implements StorageReader {
     this.db(projectId).transaction(() => {
       const was = knownOf(this.db(projectId));
       importState(this.db(projectId), taken, { registrations, additive });
-      this.noteTaken(projectId, was, base);
+      this.noteTaken(projectId, was, base, state);
       if (entry.dir) this.importForeignLogs(projectId, entry.dir);
     });
     if (entry.dir) this.logsSeen.set(entry.dir, this.logStamp(entry.dir));
@@ -3031,7 +3031,7 @@ export class Storage extends Service implements StorageReader {
     const db = pool.open(projectId);
     try {
       importState(db, broughtForward(state), { registrations: pool.registrations("project") });
-      this.noteTaken(projectId, new Map(), state);
+      this.noteTaken(projectId, new Map(), state, state);
     } catch (error) {
       pool.remove(projectId);
       throw error;
@@ -3164,9 +3164,9 @@ export class Storage extends Service implements StorageReader {
             importPlugins(db, { [namespace]: folder }, registrations, () => "replace");
           }
         }
-        this.noteTaken(projectId, known, state);
-        // An empty table in the folder may be this machine's own word, not sent yet.
-        for (const [key, was] of known) if (was === "removed" && rowsOf(state, key)?.length === 0 && !hasRows(db, key)) noteKnown(db, key, was);
+        this.noteTaken(projectId, known, state, state);
+        // A removal that had yet to go out was kept like any other change here; an empty table in the folder may be that very word.
+        for (const [key, was] of known) if (was === "removed" && !hasRows(db, key) && (staying.plugins[key.split("/")[0]!] || !rowsOf(state, key)?.length)) noteKnown(db, key, was);
         // Every machine's log, this one's included: history comes back without snapshots, as evidence.
         for (const log of readLogs(dir)) this.oplog.importForeign(projectId, log.ops.flatMap((op) => this.foreignOp(op)), { includeOwn: true });
         this.savePublished(projectId, state);
