@@ -5,7 +5,7 @@ import type { Context } from "cordis";
 import type { Agent, Engine, EngineAvailability, EngineCapability, ThreadSummary } from "@tomradex/agent";
 import { isKnown, levelOf, modeWithin, rankOf } from "@tomradex/roles/permission";
 import type { StartDefaultsView } from "./defaults.js";
-import { askerMarks, rulesSection } from "@tomradex/agent";
+import { askerMarks, rulesSection, rulesTold } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/hub";
 import type {} from "@tomradex/items";
@@ -15,7 +15,6 @@ import type {} from "@tomradex/settings";
 import { normalizeRepoPath, repoSubfolder, type Author, type Board, type Item, type Repo } from "@tomradex/domain";
 import { GitFolder, type Git } from "@tomradex/git";
 import { fitsCommandLine, promptAsArgument } from "./command-line.js";
-import { listDecisions } from "./decisions.js";
 import { holdsBranch } from "./held.js";
 import { branchFor, titleSlug } from "./keys.js";
 import { BOOTSTRAP_LABEL, bootstrapBody, continuePrompt, firstPrompt, languageLine, loosePrompt } from "./prompts.js";
@@ -543,8 +542,7 @@ export class Starter {
     if (continued && (session.blocked || session.state === "error")) store.patchSession(projectId, session.id, { blocked: null, state: "idle", activity: null });
     // A continued session answers to whoever asked last, and merges by itself only if asked to this time.
     if (live && ((opts.requestedBy && live.requestedBy !== opts.requestedBy) || live.autoMerge !== !!opts.autoMerge)) store.patchSession(projectId, session.id, { ...(opts.requestedBy ? { requestedBy: opts.requestedBy } : {}), autoMerge: !!opts.autoMerge });
-    const artifactDir = ctx.get("storage")?.artifactDirFor(projectId) ?? null;
-    const decisions = artifactDir ? listDecisions(artifactDir) : [];
+    const decisions = ctx.memory.deliver({ projectId }, "ticket").find((section) => section.kind === "decision");
     const completionPolicy = ctx.codeLink.completionPolicy(projectId, item);
     // Only the ticket started first on a repository without CLAUDE.md writes it; the others would conflict with its pull request.
     const claudeMdBy =
@@ -559,7 +557,7 @@ export class Starter {
     const briefed = role?.instructions ? `${withWarnings}\n\n${roleSection(role)}` : withWarnings;
     const prompt = opts.message?.trim() ? `${briefed}\n\n${opts.message.trim()}` : briefed;
     // An in-app run hears the rules with every turn; a terminal agent only ever reads this file.
-    const rules = agent.rules(projectId);
+    const rules = rulesTold(ctx.memory, projectId);
     const terminalPrompt = rules ? `${prompt}\n\n${rulesSection(rules)}` : prompt;
 
     if (opts.mode === "run") {

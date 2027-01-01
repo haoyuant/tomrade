@@ -203,6 +203,9 @@ importers:
       '@tomradex/mcp-client':
         specifier: workspace:*
         version: link:../../packages/mcp-client
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../../packages/memory
       '@tomradex/night-shift':
         specifier: workspace:*
         version: link:../../packages/night-shift
@@ -407,6 +410,9 @@ importers:
       '@tomradex/llm':
         specifier: workspace:*
         version: link:../llm
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/oplog':
         specifier: workspace:*
         version: link:../oplog
@@ -856,6 +862,9 @@ importers:
       '@tomradex/mcp':
         specifier: workspace:*
         version: link:../mcp
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/oplog':
         specifier: workspace:*
         version: link:../oplog
@@ -1012,6 +1021,9 @@ importers:
       '@tomradex/domain':
         specifier: workspace:*
         version: link:../domain
+      yaml:
+        specifier: ^2.9.0
+        version: 2.9.1
     devDependencies:
       '@types/node':
         specifier: ^26.2.0
@@ -2203,6 +2215,55 @@ importers:
         specifier: ^6.0.0
         version: 6.0.3
 
+  packages/memory:
+    dependencies:
+      '@tomradex/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@tomradex/db':
+        specifier: workspace:*
+        version: link:../db
+      '@tomradex/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@tomradex/hub':
+        specifier: workspace:*
+        version: link:../hub
+      '@tomradex/ipc':
+        specifier: workspace:*
+        version: link:../ipc
+      '@tomradex/oplog':
+        specifier: workspace:*
+        version: link:../oplog
+      '@tomradex/projects':
+        specifier: workspace:*
+        version: link:../projects
+      '@tomradex/storage':
+        specifier: workspace:*
+        version: link:../storage
+      '@tomradex/tools':
+        specifier: workspace:*
+        version: link:../tools
+      cordis:
+        specifier: 4.0.0-rc.8
+        version: 4.0.0-rc.8(patch_hash=5de844fb499195456c966ac309be13a126ee4d9c63ddc1d5e5f234e55b600b2d)
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
+    devDependencies:
+      '@tomradex/storage-git':
+        specifier: workspace:*
+        version: link:../storage-git
+      '@tomradex/testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: ^26.2.0
+        version: 26.2.0
+      typescript:
+        specifier: ^6.0.0
+        version: 6.0.3
+
   packages/night-shift:
     dependencies:
       '@tomradex/agent':
@@ -2247,6 +2308,9 @@ importers:
       '@tomradex/llm':
         specifier: workspace:*
         version: link:../llm
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/settings':
         specifier: workspace:*
         version: link:../settings
@@ -3207,6 +3271,9 @@ importers:
       '@tomradex/items':
         specifier: workspace:*
         version: link:../items
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/oplog':
         specifier: workspace:*
         version: link:../oplog
@@ -3216,6 +3283,9 @@ importers:
       '@tomradex/projects':
         specifier: workspace:*
         version: link:../projects
+      '@tomradex/storage':
+        specifier: workspace:*
+        version: link:../storage
       '@tomradex/write':
         specifier: workspace:*
         version: link:../write
@@ -3532,6 +3602,9 @@ importers:
       '@tomradex/mcp-client':
         specifier: workspace:*
         version: link:../mcp-client
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@tomradex/night-shift':
         specifier: workspace:*
         version: link:../night-shift

@@ -21,6 +21,7 @@
     { "path": "../hub" },
     { "path": "../ipc" },
     { "path": "../items" },
+    { "path": "../memory" },
     { "path": "../roles" },
     { "path": "../mcp" },
     { "path": "../oplog" },

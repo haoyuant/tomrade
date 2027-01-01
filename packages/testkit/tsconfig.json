@@ -40,6 +40,12 @@
     },
     {
       "path": "../plugin-sdk"
+    },
+    {
+      "path": "../memory"
+    },
+    {
+      "path": "../storage"
     }
   ]
 }

@@ -6,6 +6,7 @@ export const NIGHT_SHIFT_WORDS = defineWords("night-shift", {
   en: {
     waitsMerge: "Waits for you to review and merge {{keys}}",
     waitsUpstream: "Waits for {{keys}}",
+    rulesUnread: "The project's rules or decisions cannot be read just now, and nobody is there to ask. Look at Project settings → Rules, then try again",
     upstreamStuck: "Blocked by {{keys}}, which did not get through",
     waitsPerson: "Waits for {{keys}}, which needs you; starts once it lands",
     waitsAccept: "Waits for you to accept {{keys}}; starts once you do",
@@ -270,6 +271,7 @@ export const NIGHT_SHIFT_WORDS = defineWords("night-shift", {
   },
   zh: {
     waitsMerge: "等你审核并合并 {{keys}}",
+    rulesUnread: "项目的规则或决定现在读不了，又没有人在场可以问。请看一下“项目设置 → 规则”，再重试",
     waitsUpstream: "等 {{keys}}",
     upstreamStuck: "被 {{keys}} 挡住，它没有完成",
     waitsPerson: "等 {{keys}}，它在等你处理，完成后就开工",

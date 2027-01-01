@@ -1,3 +1,4 @@
+import type { Standing } from "@tomradex/memory";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,7 +18,7 @@ import type {} from "@tomradex/mcp";
 import type {} from "@tomradex/repos";
 import { normalizeRemote } from "@tomradex/repos";
 import type {} from "@tomradex/settings";
-import type { ToolCall } from "@tomradex/tools";
+import type { CallIdentity, ToolCall } from "@tomradex/tools";
 import type {} from "@tomradex/write";
 import { repoSubfolder, type Item } from "@tomradex/domain";
 import { GitFolder, gitRunner, type Git } from "@tomradex/git";
@@ -448,6 +449,14 @@ export interface Caller {
   outside: boolean;
 }
 
+/** Where a call came from: a run of Tomrade's, or an outside agent's connection. */
+export interface Origin {
+  run?: { id: string; projectId: string; threadId: string };
+  connection?: string;
+  /** What the call itself says of the conversation it is from. */
+  identity?: CallIdentity;
+}
+
 /** A session a restart lost still counts as live in the store, and is nobody at work; one speaking from aside is not at its own. */
 const atWork = (s: Speaker): boolean => !s.aside && s.endedAt === null && s.state !== "ended" && s.state !== "lost";
 
@@ -463,7 +472,7 @@ const atWork = (s: Speaker): boolean => !s.aside && s.endedAt === null && s.stat
  */
 export class CodeLink extends Service implements CodeLinkReader {
   static provide = "codeLink";
-  static inject = ["db", "items", "boards", "repos", "hub", "settings", "storage", "github"];
+  static inject = ["db", "items", "boards", "repos", "hub", "settings", "storage", "github", "memory"];
   static Config = CodeLinkConfig;
 
   /**
@@ -563,6 +572,7 @@ export class CodeLink extends Service implements CodeLinkReader {
 
   [Service.init]() {
     this.ctx.db.migrate("code_link", MIGRATIONS, { tables: TABLES });
+    this.ctx.memory.witness((projectId, call) => this.vouch(projectId, call));
     this.store = new CodeLinkStore(this.ctx.db, (step) => contract(this.home, "analytics")?.activate("code.link", step));
     for (const projectId of this.ctx.db.openIds()) this.store.repairLegacyDeliveries(projectId);
     this.ctx.on("db/opened", (projectId) => this.store.repairLegacyDeliveries(projectId));
@@ -1294,6 +1304,10 @@ export class CodeLink extends Service implements CodeLinkReader {
     for (const s of this.store.sessions(projectId)) {
       if (!s.threadId || agent.store.thread(projectId, s.threadId)) continue;
       if (s.state !== "ended" && s.state !== "lost") this.sessions.end(projectId, s.id, "ended", true, "its conversation was deleted");
+      // While its agent is there, the thread says what set it going. Ended just now, one without a process is not.
+      if (this.sessions.isThere(this.store.session(projectId, s.id) ?? s)) continue;
+      // Its terminal may be opening still, and then go on from what was said there.
+      if (this.hasHeard(s)) this.store.readOutside(projectId, this.readersOf(s));
       this.store.patchSession(projectId, s.id, { threadId: null });
     }
   }
@@ -2018,7 +2032,7 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /** Whether the conversation a call came from has read an outsider's ticket: what it writes may be what that ticket told it to say. */
-  private readOutside(projectId: string, call: Pick<ToolCall, "run" | "connection">, announced: Speaker[], named = false): boolean {
+  private readOutside(projectId: string, call: Origin, announced: Speaker[], named = false): boolean {
     const inbox = contract(this.home, "inbox");
     if (call.run) {
       if (this.toldByOutsider(call.run.projectId, call.run.threadId)) return true;
@@ -2038,7 +2052,7 @@ export class CodeLink extends Service implements CodeLinkReader {
    * Who asks for a change that reaches past their own work, such as an auto run's plan. Null when nothing tells: an
    * agent at work may be calling on a connection that has claimed nothing, or from a terminal its run left open.
    */
-  callerOf(projectId: string, call: Pick<ToolCall, "run" | "connection">, input: unknown): Caller | null {
+  callerOf(projectId: string, call: Origin, input: unknown): Caller | null {
     const open = (itemIds: string[]) => [...new Set(itemIds)].filter((id) => !["done", "cancelled"].includes(this.ctx.items.get(projectId, id)?.status ?? "done"));
     if (call.run) {
       const store = this.home.get("agent")?.store;
@@ -2046,15 +2060,47 @@ export class CodeLink extends Service implements CodeLinkReader {
       return { working: itemId ? [itemId] : [], started: !!itemId, asked: store?.personSpokeIn(call.run.projectId, call.run.id) ?? false, outside: this.readOutside(projectId, call, []) };
     }
     if (endedContext.getStore()) return null;
+    // One that Tomrade started in a terminal calls with its session's own token, and with nothing else.
+    const bound = this.boundSession();
     const planner = this.sessions.planner(projectId, input);
     const announced = planner ? (this.store.session(projectId, planner) ?? null) : null;
     const connected = call.connection ? this.connections.connectedSessions(projectId, call.connection) : [];
     // A claim its hooks could not be matched to is on another row, one without hooks or an idle terminal's: that ticket is this conversation's too.
-    const known = announced ? [announced, ...connected] : connected;
+    const known = [announced, bound, ...connected].filter((s) => s !== null);
     if (!known.length) return null;
     // One conversation may have left several rows behind, and the ticket on another than the one that speaks.
     const rows = known.flatMap((s) => this.connections.conversationOf(s)).filter((s) => s.endedAt === null && s.state !== "ended" && s.state !== "lost");
     return { working: open(rows.flatMap((s) => s.itemIds)), started: [...known, ...rows].some((s) => s.threadId !== null), asked: !!announced, outside: this.readOutside(projectId, call, announced ? [announced] : []) };
+  }
+
+  /** The threads of Tomrade's a call may come from, in any open project and over or not: by its run, its token, all its connection ever claimed for, and what it says itself. */
+  threadsBehind(call: Origin): { projectId: string; threadId: string }[] {
+    if (call.run) return [{ projectId: call.run.projectId, threadId: call.run.threadId }];
+    const bound = this.boundSession();
+    const known = [...(bound ? [bound] : []), ...(call.connection ? this.connections.everClaimed(call.connection) : [])];
+    const said = this.sessions.conversationOf(call.identity) ?? this.sessions.shellOf(call.identity);
+    return [...known, ...known.flatMap((s) => this.connections.conversationOf(s)), ...(said ? this.connections.rowsOf(said) : [])].flatMap((s) => this.threadsOf(s)).concat(said ? this.connections.threadsOf(said) : []);
+  }
+
+  /** Whether a thread's agent may be calling now: one in a terminal for as long as its process is there, one in Tomrade while it works. */
+  isAtWork(projectId: string, threadId: string): boolean {
+    const agent = this.home.get("agent");
+    if (agent?.isWorking(threadId)) return true;
+    // Resumed by hand in a terminal, its agent's own id is all that tells.
+    const ids = Object.values(agent?.store.external(projectId, threadId) ?? {});
+    return [...this.store.sessions(projectId, { threadId }), ...ids.flatMap((id) => this.connections.rowsOf(id))].some((s) => this.sessions.isThere(s));
+  }
+
+  /** The session whose own token a call came in on, over or not. */
+  private boundSession(): SessionView | null {
+    const token = sessionContext.getStore() ?? endedContext.getStore();
+    return token ? this.store.session(token.projectId, token.sessionId) : null;
+  }
+
+  /** What the memory is told of a call that would write there: whether an outsider's words are in its conversation, and which one that is. */
+  private vouch(projectId: string, call: Origin): Standing {
+    const session = call.run?.threadId ?? this.boundSession()?.id ?? (call.connection ? this.connections.connectedSessions(projectId, call.connection)[0]?.id : undefined);
+    return { outside: this.readOutside(projectId, call, []), ...(session ? { session } : {}) };
   }
 
   /** Words for the agent of a session the person drives, beside their next prompt. Reversible with the plugin that registered it. */
@@ -2082,7 +2128,7 @@ export class CodeLink extends Service implements CodeLinkReader {
   }
 
   /** The tickets the conversation a call came from has taken on or is about, in whichever project. `named`: agents with hooks announce such a call. */
-  private readBefore(projectId: string, call: Pick<ToolCall, "run" | "connection">, announced: Speaker[], named = false): { projectId: string; itemId: string }[] {
+  private readBefore(projectId: string, call: Origin, announced: Speaker[], named = false): { projectId: string; itemId: string }[] {
     const onRow = (s: Speaker) => [...s.marks, ...s.worked, ...s.itemIds.map((itemId) => ({ itemId }))].map(({ itemId }) => ({ projectId: s.projectId, itemId }));
     const ofThread = (home: string, threadId: string) => {
       const own = this.home.get("agent")?.store.thread(home, threadId)?.itemId;

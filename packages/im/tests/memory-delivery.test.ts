@@ -8,7 +8,7 @@ import { Agent, promptParts } from "@tomradex/agent";
 import { Im, ImSettings } from "@tomradex/im";
 import { definePlugin, type ImAdapter, type ImInbound } from "@tomradex/plugin-sdk";
 import { Settings } from "@tomradex/settings";
-import { REMEMBERED, fresh, memoryOutline, mentions, sdk, writeDecisions } from "@tomradex/testkit";
+import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, sdk, setRules, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const message = (id: string, conversationId: string, actorId: string): ImInbound => ({
@@ -23,7 +23,7 @@ it("hands a direct chat, a group and a group's guest the rules and the brief ali
   const adapter: ImAdapter = { id: "test_im", title: "Fake IM",
     capabilities: { edit: true, buttons: true, inboundFiles: false, outboundFiles: false, maxTextLength: 4000, maxFileBytes: 0 },
     async open(id, io) { ios.set(id, io); return { close: () => {}, deliver: async (d) => ({ messageId: d.replaceMessageId ?? d.operationId }) }; } };
-  const storage = { name: "fake-storage", apply: (ctx: Context) => void ctx.provide("storage", { artifactDirFor: () => dir }) };
+  const storage = folderStorage(() => dir);
   const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json"), locale: "en" }], storage, [Agent, { mediaDir: path.join(dir, "media") }], [Im, { pollMs: 10, retryMs: 10, progressMs: 100, sweepMs: 50 }]] });
   onTestFinished(async () => {
     await expect.poll(() => ctx.agent.activeRuns()).toEqual([]);
@@ -44,7 +44,7 @@ it("hands a direct chat, a group and a group's guest the rules and the brief ali
     identities: [{ connectionId: "bot", tenantId: "team", actorId: "owner", pairedAt: 1 }],
     routes: [{ ...route, id: "dm", conversationId: "dm" }, { ...route, id: "group", conversationId: "room", allowGroups: true }] }) } as never);
   await expect.poll(() => ios.has("bot")).toBe(true);
-  ctx.agent.setRules(project.id, REMEMBERED.rules);
+  await setRules(ctx, project.id, REMEMBERED.rules);
   ctx.agent.setBrief(project.id, REMEMBERED.brief);
   for (const [i, [conversation, actor]] of [["dm", "owner"], ["room", "owner"], ["room", "guest"]].entries()) {
     await ios.get("bot")!.receive(message(`m${i}`, conversation!, actor!));

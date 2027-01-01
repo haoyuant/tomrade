@@ -1,0 +1,42 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../contracts"
+    },
+    {
+      "path": "../db"
+    },
+    {
+      "path": "../domain"
+    },
+    {
+      "path": "../hub"
+    },
+    {
+      "path": "../ipc"
+    },
+    {
+      "path": "../oplog"
+    },
+    {
+      "path": "../projects"
+    },
+    {
+      "path": "../storage"
+    },
+    {
+      "path": "../tools"
+    }
+  ]
+}

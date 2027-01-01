@@ -6,6 +6,7 @@ import { legal } from "./legal";
 import { usage } from "./usage";
 import { background } from "./background";
 import { webSearch } from "./webSearch";
+import { memory } from "./memory";
 import { projectRules } from "./projectRules";
 import { projectBrief } from "./projectBrief";
 import { templates } from "./templates";
@@ -100,6 +101,7 @@ export const en = {
   usage: usage.en,
   background: background.en,
   webSearch: webSearch.en,
+  memory: memory.en,
   projectRules: projectRules.en,
   projectBrief: projectBrief.en,
   templates: templates.en,
@@ -195,6 +197,7 @@ export const zh: typeof en = {
   usage: usage.zh,
   background: background.zh,
   webSearch: webSearch.zh,
+  memory: memory.zh,
   projectRules: projectRules.zh,
   projectBrief: projectBrief.zh,
   templates: templates.zh,

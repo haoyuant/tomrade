@@ -373,10 +373,12 @@ export function withOptions(template: string, flags: string): string {
  * missing pid file alone cannot tell from one not started yet. The pane or window it ran in may stay, back at a shell.
  */
 export const EXITED_FILE = "exited";
+/** The script itself. */
+export const RUN_SCRIPT = "run.command";
 
 export async function launchTerminal(input: LaunchInput, terminal: string, panes: PaneTerminal | null = null, platform: NodeJS.Platform = process.platform, bash: () => string | null = gitBash): Promise<LaunchResult> {
   fs.mkdirSync(input.dir, { recursive: true });
-  const script = path.join(input.dir, "run.command");
+  const script = path.join(input.dir, RUN_SCRIPT);
   const exports = Object.entries(input.env ?? {}).map(([k, v]) => `export ${k}=${shellQuote(v)}`);
   const onPath = input.path && pathExport(input.path);
   if (onPath) exports.push(onPath);

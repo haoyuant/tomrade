@@ -27,8 +27,10 @@ export interface PluginTableSpec {
    * `byDefault`, on a `private` table, is for rows about the project itself:
    * their namespace starts ticked and joins what a teammate ticked, and is
    * still kept off a remote known to be public.
+   * `latest` settles a row both of two machines changed: the one whose `clock` column reads later has it. Its
+   * `together` columns only make sense as one and are never taken from both. Without it the other machine's stands.
    */
-  export: { order: string; appendOnly?: boolean; always?: boolean; private?: boolean; byDefault?: boolean } | false;
+  export: { order: string; appendOnly?: boolean; always?: boolean; private?: boolean; byDefault?: boolean; latest?: { clock: string; together?: readonly string[] } } | false;
   /**
    * Rows that are no sign of anyone having used the project, as an SQL condition over the table's columns: a
    * first-run sample whose rows all match still counts as untouched, and makes way for an account's projects.

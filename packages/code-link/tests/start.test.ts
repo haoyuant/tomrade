@@ -15,7 +15,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Context } from "cordis";
 import { Agent, type Engine, type TurnInput } from "@tomradex/agent";
 import { fakeLlm } from "@tomradex/llm";
-import { CodeLink, BOOTSTRAP_LABEL, listDecisions, scanBrief, sessionContext, terminalApp, type StartBatchCard, type StartResult } from "@tomradex/code-link";
+import { CodeLink, BOOTSTRAP_LABEL, scanBrief, sessionContext, terminalApp, type StartBatchCard, type StartResult } from "@tomradex/code-link";
 import { geminiHooks } from "../src/gemini-hooks.js";
 import { branchFor } from "../src/keys.js";
 import { Contributions } from "@tomradex/contributions";
@@ -25,7 +25,7 @@ import { Repos, normalizeRemote } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { disposeFresh, FakeGh, FakeHerdr, fakeProgram, fresh, settle, herdrUnsupported } from "@tomradex/testkit";
+import { disposeFresh, FakeGh, FakeHerdr, fakeProgram, fresh, herdrUnsupported, setRules, settle } from "@tomradex/testkit";
 import { Herdr, herdrInstall } from "@tomradex/herdr";
 import { Tools, defineTool } from "@tomradex/tools";
 import { z } from "zod";
@@ -2151,7 +2151,7 @@ describe("starting a ticket", () => {
     await ctx.plugin(Mcp, { port: 0 });
     await settle();
     // a terminal agent gets no system prompt from Tomrade: the project's rules travel in its first prompt
-    ctx.agent.setRules(project.id, "- Commit messages in English");
+    await setRules(ctx, project.id, "- Commit messages in English");
     // What the Start was offered with is the terminal agent's first instruction after its brief, as it is a headless run's.
     const result = await codeLink.start(project.id, item.id, { mode: "terminal", message: "PR #9 conflicts with main: merge origin/main first" });
     expect(result.ok).toBe(true);
@@ -3323,10 +3323,10 @@ describe("starting tickets from a conversation", () => {
       await untilRunsSettle(agent);
       return outcomes.at(-1);
     };
-    const notes = () => listDecisions(ctx.storage.artifactDirFor(project.id)!).map((d) => d.title);
+    const notes = async () => (await ctx.memory.recall({ projectId: project.id }, { kind: "decision" })).map((d) => d.title);
     const lastOf = () => agent.store.runs(project.id, agent.store.threadsForItem(project.id, item.id)[0]!.id).at(-1)!.id;
     expect(await say("record_decision", true)).toMatch(/^record_decision: nothing was written/);
-    expect(notes()).toEqual([]);
+    expect(await notes()).toEqual([]);
     // In a direct chat they choose as the person does: only marked, not held to a guest's agent and mode.
     for (const call of ["start_ticket", "message_ticket", "resolve_merge"]) {
       await say(call, true);
@@ -3335,7 +3335,7 @@ describe("starting tickets from a conversation", () => {
     await say("message_ticket", false);
     expect(agent.store.asker(project.id, lastOf())).toEqual({});
     await say("record_decision", false);
-    expect(notes()).toEqual(["Everything is free"]);
+    expect(await notes()).toEqual(["Everything is free"]);
     expect(codeLink.store.sessions(project.id, { itemId: item.id })).toHaveLength(1);
   });
 

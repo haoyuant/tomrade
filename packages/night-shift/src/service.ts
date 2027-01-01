@@ -5,8 +5,9 @@ import { languageName, languageTag, type Author, type DeliverySubmission, type I
 import { looksLikeOutage, looksOutOfBalance } from "@tomradex/agent";
 import type {} from "@tomradex/alerts";
 import type {} from "@tomradex/code-link";
+import type {} from "@tomradex/memory";
 import type {} from "@tomradex/contributions";
-import type { Caller, SessionView, StartOptions, StartResult } from "@tomradex/code-link";
+import type { Caller, Origin, SessionView, StartOptions, StartResult } from "@tomradex/code-link";
 import type {} from "@tomradex/change-review";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/files";
@@ -246,11 +247,24 @@ CREATE TABLE IF NOT EXISTS plugin_nightshift_rules (
   doc_json   TEXT NOT NULL
 );
 `
+  },
+  {
+    version: 3,
+    up: `
+CREATE TABLE IF NOT EXISTS plugin_nightshift_agents (
+  project_id TEXT NOT NULL,
+  thread_id  TEXT NOT NULL,
+  PRIMARY KEY (project_id, thread_id)
+);
+INSERT OR IGNORE INTO plugin_nightshift_agents (project_id, thread_id)
+  SELECT s.project_id, json_extract(t.value, '$.threadId') FROM plugin_nightshift_shifts s, json_each(s.doc_json, '$.tickets') t
+  WHERE json_extract(t.value, '$.threadId') IS NOT NULL;
+`
   }
 ];
 
 /** A shift runs on the machine it was started on: its agents and worktrees are here, and a second machine must not run it again. */
-export const TABLES = { plugin_nightshift_shifts: { project: "project_id", export: false }, plugin_nightshift_rules: { project: "project_id", export: { order: "project_id" } } } as const;
+export const TABLES = { plugin_nightshift_shifts: { project: "project_id", export: false }, plugin_nightshift_rules: { project: "project_id", export: { order: "project_id" } }, plugin_nightshift_agents: { project: "project_id", export: false } } as const;
 
 export const NightShiftConfig = z.preprocess(
   (value) => value ?? {},
@@ -289,7 +303,7 @@ function configOf(item: Pick<Item, "id"> & Item, rules: readonly WorkRule[], man
 
 export class NightShifts extends Service {
   static provide = "nightShift";
-  static inject = ["db", "items", "agent", "codeLink"];
+  static inject = ["db", "items", "agent", "codeLink", "memory"];
   static Config = NightShiftConfig;
 
   private readonly home: Context;
@@ -317,6 +331,7 @@ export class NightShifts extends Service {
 
   [Service.init]() {
     this.home.db.migrate("nightshift", MIGRATIONS, { tables: TABLES });
+    this.home.memory.witness((projectId, call) => ({ unattended: this.unattended(projectId, call) }));
     const timer = setInterval(() => void this.tick(), this.config.tickMs);
     this.home.effect(() => () => {
       clearInterval(timer);
@@ -420,7 +435,18 @@ export class NightShifts extends Service {
 
   private save(shift: NightShift): void {
     this.home.db.for(shift.projectId).prepare("INSERT INTO plugin_nightshift_shifts (id, project_id, status, doc_json, started_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, doc_json = excluded.doc_json").run(shift.id, shift.projectId, shift.status, JSON.stringify(shift), shift.startedAt);
+    // Kept past the run: its agents are not over with it.
+    for (const { threadId } of shift.tickets) this.noteAgent(shift.projectId, threadId);
     this.home.emit("nightShift/changed", shift.projectId);
+  }
+
+  private noteAgent(projectId: string, threadId: string | null | undefined): void {
+    if (threadId) this.home.db.for(projectId).prepare("INSERT OR IGNORE INTO plugin_nightshift_agents (project_id, thread_id) VALUES (?, ?)").run(projectId, threadId);
+  }
+
+  /** The threads runs of a project set going. */
+  private agentsOf(projectId: string): Set<string> {
+    return new Set(this.home.db.has(projectId) ? (this.home.db.for(projectId).prepare("SELECT thread_id FROM plugin_nightshift_agents WHERE project_id = ?").pluck().all(projectId) as string[]) : []);
   }
 
   private note(why: Why | null): string | null {
@@ -806,6 +832,24 @@ export class NightShifts extends Service {
   /** Whether someone not paired with this computer asked for what the calling run does: what a run works on goes as the person's own. */
   private byUnpaired(inv: ToolInvocation): boolean {
     return !!inv.run && this.home.agent.store.unpairedAsked(inv.run.projectId, inv.run.id);
+  }
+
+  /**
+   * Whether nobody need be there to have said what a call says they did. While a run goes anywhere, or an agent it
+   * set going is still there, that is every call from outside Tomrade: an agent can make itself look like the person's own
+   * terminal, and can end the run, so nothing tells the two apart. Later its conversation still tells it, not the ticket it
+   * holds now.
+   */
+  private unattended(projectId: string, call: Origin): boolean {
+    if (call.run && this.home.agent.store.personSpokeIn(call.run.projectId, call.run.id)) return false;
+    if (!call.run && this.going.size) return true;
+    const { codeLink, db } = this.home;
+    if (codeLink.threadsBehind(call).some((thread) => this.agentsOf(thread.projectId).has(thread.threadId))) return true;
+    if (!call.run && db.openIds().some((of) => [...this.agentsOf(of)].some((threadId) => codeLink.isAtWork(of, threadId)))) return true;
+    const at = call.run?.projectId;
+    if (!at || !this.going.has(at)) return false;
+    const working = codeLink.callerOf(projectId, call, null)?.working ?? [];
+    return !!this.running(at)?.tickets.some((ticket) => working.includes(ticket.itemId));
   }
 
   /** Whether a shift going anywhere wants the computer kept awake. */
@@ -1818,6 +1862,8 @@ export class NightShifts extends Service {
       const down = looksLikeOutage(text) ? outage(heard(ticket), text, now) : null;
       return down?.state === "limited" ? patch(down) : failTicket(patch({}), ticket.itemId, { kind: "gate", text });
     };
+    // With nobody there to ask, work does not begin without the rules it is to go by.
+    if (this.home.memory.deliver({ projectId: shift.projectId }, "ticket").some((section) => section.kind === "rule" && section.unread)) return refused(NIGHT_SHIFT_WORDS(this.locale())("rulesUnread"));
     try {
       const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, ...(ticket.switches?.length ? { remember: false as const } : {}), late: (late) => this.cameLate(shift, ticket, late) });
       if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, sessionId: result.threadId ? undefined : result.sessionId, branch: result.branch || ticket.branch, ...fields });
@@ -1833,6 +1879,7 @@ export class NightShifts extends Service {
   private cameLate(shift: NightShift, ticket: ShiftTicket, late: StartResult): void {
     if (!late.ok) return;
     const { projectId } = shift;
+    this.noteAgent(projectId, late.threadId);
     if (this.running(projectId)?.id === shift.id) {
       this.arrivals.set(projectId, [...(this.arrivals.get(projectId) ?? []), { late: { itemId: ticket.itemId, threadId: late.threadId, sessionId: late.sessionId, branch: late.branch } }]);
       this.kick(0);

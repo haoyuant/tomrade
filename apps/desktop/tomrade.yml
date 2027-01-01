@@ -53,6 +53,11 @@ modules:
   - id: storage
     title: Destinations
     required: true
+  # What a project remembers for every agent working in it. Without it none would
+  # know the person's rules, so nothing that starts an agent runs without it.
+  - id: memory
+    title: Memory
+    required: true
   - id: repos
     title: Repositories
     required: true
@@ -315,6 +320,13 @@ plugins:
   - id: web-search-tavily
     name: "@tomradex/web-search-tavily"
     implements: [webSearch]
+  # The only way to a project's rules and decisions: who may write them, what
+  # waits for the person, what agents are told. What must not leave this
+  # computer is kept in the account's own folder.
+  - id: memory
+    name: "@tomradex/memory"
+    config:
+      dir: "${userData}/memory"
   # The platform: threads, runs, the ledger, run-scoped undo, and the
   # engine/workflow/playbook/policy registries. It conducts nothing itself.
   - id: agent

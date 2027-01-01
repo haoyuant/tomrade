@@ -151,9 +151,11 @@ async function mate(remote: string, first: typeof now | null = now) {
 const BRIEF = "brief/plugin_brief_texts.jsonl";
 const OLD = "agent/plugin_agent_briefs.jsonl";
 const plugins = `${ARTIFACT_DIR}/plugins/`;
-const pushed = (remote: string) => git(["ls-tree", "-r", "--name-only", "main", plugins], remote).split("\n").filter(Boolean).map((f) => f.slice(plugins.length));
+/** Rules and decisions go wherever the project does; nobody is asked about them. */
+const asked = (file: string) => !file.startsWith("memory/");
+const pushed = (remote: string) => git(["ls-tree", "-r", "--name-only", "main", plugins], remote).split("\n").filter(Boolean).map((f) => f.slice(plugins.length)).filter(asked);
 const everPushed = (remote: string) => git(["log", "-p", "--all"], remote);
-const inFolder = (dir: string) => (fs.existsSync(path.join(dir, plugins)) ? (fs.readdirSync(path.join(dir, plugins), { recursive: true }) as string[]).filter((f) => f.endsWith(".jsonl")).sort() : []);
+const inFolder = (dir: string) => (fs.existsSync(path.join(dir, plugins)) ? (fs.readdirSync(path.join(dir, plugins), { recursive: true }) as string[]).filter((f) => f.endsWith(".jsonl") && asked(f)).sort() : []);
 const rowsAt = (dir: string, file: string) => fs.readFileSync(path.join(dir, plugins, file), "utf8").split("\n").filter(Boolean).map((l) => (JSON.parse(l) as { body: string }).body);
 
 /** What a Tomrade from before the change leaves in a folder: no ticks, the brief written only where it knows it. */

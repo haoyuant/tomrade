@@ -1,6 +1,6 @@
 import { stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
-import { frontmatter } from "./playbooks.js";
+import { frontmatter } from "@tomradex/contracts";
 
 /** What the worker model returns for a draft; the SKILL.md is assembled from it here. */
 export const draftSchema = z.object({

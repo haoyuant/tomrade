@@ -33,8 +33,6 @@ declare module "cordis" {
     "agent/engine-added"(engine: Engine): void;
     /** A test message on an engine (`tryEngine`) came back, answered or not. */
     "agent/engine-tried"(engineId: string, tried: EngineTry): void;
-    /** A project's rules file was written through Tomrade. */
-    "agent/rules-changed"(projectId: string): void;
     /**
      * Each model request an in-app engine (`engine-loop`) is about to send: a listener may change its
      * system prompt, tools and messages, before or after `next()`; what comes back is sent. CLI agents

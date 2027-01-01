@@ -95,8 +95,8 @@ export interface UndoProvider {
   forget(projectId: string): void;
   /** What one run changed here, oldest first. */
   runChanges?(projectId: string, runId: string): RunChange[];
-  /** Take back everything one run changed here, newest first; what moved on since is kept, with the reason. Synchronous, like the backlog's. */
-  undoRun?(projectId: string, runId: string): UndoRunResult;
+  /** Take back everything one run changed here, newest first; what moved on since is kept, with the reason. */
+  undoRun?(projectId: string, runId: string): UndoRunResult | Promise<UndoRunResult>;
 }
 
 export const BACKLOG_PROVIDER = "oplog";
@@ -256,13 +256,13 @@ export class Oplog extends Service {
     return result;
   }
 
-  undoRun(projectId: string, runId: string): UndoRunResult {
+  async undoRun(projectId: string, runId: string): Promise<UndoRunResult> {
     const result = undoRun(this.db(projectId), runId);
     if (result.reverted) this.home.emit("oplog/reverted", projectId);
     for (const provider of this.providers.values()) {
       if (!provider.undoRun) continue;
       try {
-        const theirs = provider.undoRun(projectId, runId);
+        const theirs = await provider.undoRun(projectId, runId);
         result.reverted += theirs.reverted;
         result.kept.push(...theirs.kept);
       } catch (error) {

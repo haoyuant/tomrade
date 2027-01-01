@@ -8,7 +8,7 @@ import { Agent } from "@tomradex/agent";
 import loop from "@tomradex/engine-loop";
 import { fakeChat, type ChatModel } from "@tomradex/llm";
 import { Settings } from "@tomradex/settings";
-import { REMEMBERED, fresh, memoryOutline, mentions, writeDecisions } from "@tomradex/testkit";
+import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, setRules, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 it("sends the rules and the brief in the cached system prompt, whole, and nothing of the decisions", async () => {
@@ -23,13 +23,13 @@ it("sends the rules and the brief in the cached system prompt, whole, and nothin
       yield { type: "stop", reason: "end" };
     }
   };
-  const storage = { name: "fake-storage", apply: (ctx: Context) => void ctx.provide("storage", { artifactDirFor: () => dir }) };
+  const storage = folderStorage(() => dir);
   const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }], storage, fakeChat(model), [Agent, { mediaDir: path.join(dir, "media") }], loop] });
   onTestFinished(async () => {
     await ctx.fiber.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  ctx.agent.setRules(project.id, REMEMBERED.rules);
+  await setRules(ctx, project.id, REMEMBERED.rules);
   ctx.agent.setBrief(project.id, REMEMBERED.brief);
   const { runId } = ctx.agent.send(project.id, ctx.agent.newThread(project.id, "loop").id, { kind: "text", text: "hi" });
   await expect.poll(() => ctx.agent.store.run(project.id, runId)?.status).toBe("done");

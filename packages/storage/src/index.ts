@@ -1,4 +1,5 @@
-export { Storage, StorageConfig, slugOf } from "./service.js";
+export { Storage, StorageConfig, slugOf, type ContestedRow } from "./service.js";
+export { findCopies, noCopies, placeOf, putCopies, type CopyFiles, type CopySides, type CopyWriter, type FoundCopies, type SnapshotRows } from "./copies.js";
 export {
   ARTIFACT_DIR,
   DEFAULT_LOG_WINDOW_DAYS,

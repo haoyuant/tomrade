@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
-import { redactSecrets } from "@tomradex/agent";
+import { redactSecrets } from "@tomradex/domain";
 
 /** Keys, the home folder's name and email addresses never leave the machine in a report. */
 export function scrub(text: string, home = os.homedir(), platform: NodeJS.Platform = process.platform): string {

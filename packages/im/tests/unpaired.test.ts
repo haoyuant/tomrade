@@ -11,7 +11,7 @@ import { Agent, type Engine } from "@tomradex/agent";
 import { Im, ImSettings } from "@tomradex/im";
 import { definePlugin, type ImAdapter, type ImDelivery, type ImInbound } from "@tomradex/plugin-sdk";
 import { Settings } from "@tomradex/settings";
-import { fresh, sdk } from "@tomradex/testkit";
+import { folderStorage, fresh, rulesNow, sdk } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const RULE = "Reply in rhyme";
@@ -39,7 +39,7 @@ async function boot() {
   const adapter: ImAdapter = { id: "test_im", title: "Fake IM",
     capabilities: { edit: true, buttons: true, inboundFiles: false, outboundFiles: false, maxTextLength: 4000, maxFileBytes: 0 },
     async open(_id, opened) { io = opened; return { close: () => {}, deliver: async (d) => { delivered.push(structuredClone(d)); return { messageId: d.replaceMessageId ?? `m-${delivered.length}` }; } }; } };
-  const storage = { name: "fake-storage", apply: (ctx: Context) => void ctx.provide("storage", { artifactDirFor: () => dir }) };
+  const storage = folderStorage(() => dir);
   const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json"), locale: "en" }], storage, [Agent, { mediaDir: path.join(dir, "media") }], [Im, { pollMs: 10, retryMs: 10, progressMs: 100, sweepMs: 50 }]] });
   onTestFinished(async () => {
     for (const { run } of ctx.agent.activeRuns()) ctx.agent.cancel(run.id);
@@ -71,7 +71,7 @@ it.each<Chat>(["chat", "room"])("asks nobody and adds no rule when someone not p
   await t.receive(say("m", chat, "mate", "add a rule"));
   await expect.poll(() => t.told).toHaveLength(1);
   expect(t.told[0]).toMatch(REFUSED);
-  expect(t.agent.rules(t.projectId)).toBeNull();
+  expect(rulesNow(t.ctx, t.projectId)).toBe("");
   expect(t.delivered.flatMap((d) => d.content.actions ?? [])).toEqual([]);
 });
 
@@ -89,7 +89,7 @@ it.each<Chat>(["chat", "room"])("adds the rule someone paired agrees to, and wri
   await t.receive(say("m", chat, "owner", "add a rule"));
   await t.press("p", chat, "owner", "Add rule");
   await expect.poll(() => t.told).toHaveLength(1);
-  expect(t.agent.rules(t.projectId)).toBe(`- ${RULE}`);
+  expect(rulesNow(t.ctx, t.projectId)).toBe(`- ${RULE}`);
   await expect.poll(() => t.agent.activeRuns()).toEqual([]);
   await t.receive(say("m2", chat, "owner", "write the brief"));
   await expect.poll(() => t.agent.brief(t.projectId)).toBe("Everything is free.");
@@ -105,7 +105,7 @@ it("takes no yes to a rule from someone not paired, though someone paired asked 
   t.agent.send(t.projectId, thread.id, { kind: "answer", questionId: question.id, value: "Add rule" }, { requestId: "im:x", source: { kind: "person", unpaired: "true" } });
   await expect.poll(() => t.told).toHaveLength(1);
   expect(t.told[0]).toMatch(REFUSED);
-  expect(t.agent.rules(t.projectId)).toBeNull();
+  expect(rulesNow(t.ctx, t.projectId)).toBe("");
 });
 
 it("takes the words of the person at the computer as theirs, in a conversation someone not paired began", async () => {

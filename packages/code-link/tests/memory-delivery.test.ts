@@ -20,7 +20,7 @@ import { Mcp } from "@tomradex/mcp";
 import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { FakeHerdr, REMEMBERED, disposeFresh, fresh, herdrUnsupported, memoryOutline, mentions, settle, spawnBudget } from "@tomradex/testkit";
+import { disposeFresh, FakeHerdr, fresh, herdrUnsupported, memoryOutline, mentions, REMEMBERED, setRules, settle, spawnBudget } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const { rules, prose, brief, decisions } = REMEMBERED;
@@ -89,12 +89,12 @@ async function machine() {
   await ctx.repos.setCheckout(repo.remote, checkout);
   ctx.codeLink.pulls = async () => null;
   const ticket = (title: string) => bag.items.create({ projectId, boardId: bag.board.id, title, workType: "coding", status: "todo", by: "human" });
-  const tool = (name: string, args: Record<string, unknown> = {}) => ctx.tools.execute(name, args, { by: "ai:test", projectId } as never);
+  const tool = (name: string, args: Record<string, unknown> = {}) => ctx.tools.execute(name, args, { by: "ai:test", projectId, connection: "terminal" } as never);
   const remember = async (kept: { rules?: string; brief?: boolean; decisions?: boolean }) => {
-    if (kept.rules) ctx.agent.setRules(projectId, kept.rules);
+    if (kept.rules) await setRules(ctx, projectId, kept.rules);
     // Always one, or a first look at the repository starts by itself.
     ctx.agent.store.setBrief(projectId, kept.brief ? brief : "x");
-    if (kept.decisions) for (const decision of decisions) await tool("record_decision", { ...decision });
+    if (kept.decisions) for (const decision of decisions) await tool("record_decision", { userSaid: "yes", ...decision });
   };
   /** The file a terminal agent reads first. */
   const promptOf = (sessionId: string) => fs.readFileSync(path.join(ctx.codeLink.sessionDir(sessionId), "prompt.md"), "utf8");
@@ -155,6 +155,7 @@ it("tells a ticket in a terminal the accepted decisions by title, then the rules
     · Repository: repo-…
     · Read CLAUDE.md or AGENTS.md before…
     Decisions on record (list_decisions has the details): 0002 Routing by file [routing, links]; 0004 State: stores [state management]. Anything cross-cutting outside these: ask, then record_decision.
+    Proposed, and not agreed on by the user yet: 0003 “Deploy to the edge”. These settle nothing; ask before you build on one.
     · Conventions:…
     · - this run owns exactly…
     · - use neighboring tickets only…
@@ -208,7 +209,7 @@ it("hands a terminal rules in prose, and rules past what a connection would carr
   expect(tail((await t.start(t.ticket("One").id, { mode: "terminal" })).sessionId)).toBe(prose);
   const long = Array.from({ length: 60 }, (_, i) => `- Rule number ${i} about how to work here`).join("\n");
   expect(long.length).toBeGreaterThan(RULES_INSTRUCTIONS_MAX);
-  t.agent.setRules(t.projectId, long);
+  await setRules(t.ctx, t.projectId, long);
   expect(tail((await t.start(t.ticket("Two").id, { mode: "terminal" })).sessionId)).toBe(long);
 }, LIMIT);
 
@@ -231,6 +232,7 @@ it("tells a ticket run in the app the decisions in its first message, and the ru
     · Repository: repo-…
     · Read CLAUDE.md or AGENTS.md before…
     Decisions on record (list_decisions has the details): 0002 Routing by file [routing, links]; 0004 State: stores [state management]. Anything cross-cutting outside these: ask, then record_decision.
+    Proposed, and not agreed on by the user yet: 0003 “Deploy to the edge”. These settle nothing; ask before you build on one.
     · Conventions:…
     · - this run owns exactly…
     · - use neighboring tickets only…
@@ -285,7 +287,7 @@ it("hands a session of the person's own the rules first as it connects, or where
   const opening = async () => memoryOutline(await instructions());
   expect(mentions(await instructions())).toEqual([]);
   const none = await opening();
-  t.agent.setRules(t.projectId, rules);
+  await setRules(t.ctx, t.projectId, rules);
   expect(mentions(await instructions())).toEqual(["rules"]);
   const told = await opening();
   expect(told.endsWith(`\n\n${none}`)).toBe(true);
@@ -298,7 +300,7 @@ it("hands a session of the person's own the rules first as it connects, or where
 
     "
   `);
-  t.agent.setRules(t.projectId, Array.from({ length: 60 }, (_, i) => `- Rule number ${i} about how to work here`).join("\n"));
+  await setRules(t.ctx, t.projectId, Array.from({ length: 60 }, (_, i) => `- Rule number ${i} about how to work here`).join("\n"));
   const long = await opening();
   expect(long.slice(0, -none.length)).toMatchInlineSnapshot(`
     "This project has rules the person set for every agent working in it: call get_project_rules before you start and follow them throughout.
@@ -354,7 +356,7 @@ it("records decisions as numbered notes, and lists them with where each stands",
   const note = (name: string) => fs.readFileSync(path.join(dir, name), "utf8").replace(/\d{4}-\d\d-\d\d/g, "<day>");
   let first = "";
   for (const decision of decisions) {
-    written.push((await t.tool("record_decision", { ...decision })) as { path: string });
+    written.push((await t.tool("record_decision", { userSaid: "yes", ...decision })) as { path: string });
     first ||= note("0001-state-signals.md");
   }
   expect(written.map((w) => path.dirname(w.path))).toEqual(decisions.map(() => dir));

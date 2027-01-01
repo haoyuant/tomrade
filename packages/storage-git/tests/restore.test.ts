@@ -38,7 +38,8 @@ const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: fals
 async function machine(label: string, storage: Record<string, unknown> = {}, opts: { device?: string; cacheDir?: string } = {}) {
   const hubDir = path.join(root, `${label}-${n++}`);
   fs.mkdirSync(hubDir, { recursive: true });
-  const bag = await fresh({ hubDir, ...opts, plugins: [[Storage, { ...QUIET, ...storage }], storageGit] });
+  // With what the app adds to every project by itself, which is nobody's doing.
+  const bag = await fresh({ hubDir, memory: true, ...opts, plugins: [[Storage, { ...QUIET, ...storage }], storageGit] });
   await settle();
   await bag.ctx.storage.ready;
   return { ...bag, storage: bag.ctx.storage, hubDir, dir: bag.hub.catalog.project(bag.project.id)!.dir! };
@@ -57,6 +58,9 @@ function markAsTomrades(dir: string, projectId: string): void {
   git(["config", "tomrade.project", projectId], dir);
   git(["config", "tomrade.folder", fs.realpathSync(dir)], dir);
 }
+
+/** The memory's tables always travel too, and are as unknown as the binding while a snapshot has none. */
+const besidesMemory = (key: string): boolean => !key.startsWith("memory/");
 
 describe("restoring the projects the Hub names", () => {
   it("brings every project back unprompted, and the untouched first-run project makes way", async () => {
@@ -501,7 +505,7 @@ describe("what reaches the backup", () => {
     expect(await b.storage.attachAll()).toEqual([a.project.id]);
     expect(b.items.list({ projectId: a.project.id }).map((i) => i.title)).toEqual(["Kept"]);
     const entry = b.hub.catalog.project(a.project.id)!;
-    expect(entry.withheld).toEqual([]);
+    expect(entry.withheld.filter(besidesMemory)).toEqual([]);
     expect(readArtifact(entry.dir!)).not.toBeNull();
     expect((await b.storage.statusFor(a.project.id)).state).toBe("synced");
     expect(git(["rev-parse", "main"], remote)).toBe(head);
@@ -521,7 +525,7 @@ describe("what reaches the backup", () => {
     withFilesTable(b);
     names(b.hubDir, record(a.project.id, { remote: viaGit(remote) }));
     expect(await b.storage.attachAll()).toEqual([a.project.id]);
-    expect(b.hub.catalog.project(a.project.id)!.withheld).toEqual(["files/plugin_files_remotes"]);
+    expect(b.hub.catalog.project(a.project.id)!.withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
     expect(git(["rev-parse", "main"], remote)).toBe(head);
 
     // An edit here travels without a binding of this machine's making…
@@ -536,7 +540,7 @@ describe("what reaches the backup", () => {
     expect(git(["show", `main:${ARTIFACT_DIR}/plugins/files/plugin_files_remotes.jsonl`], remote)).toContain("github");
     await b.storage.sync(a.project.id);
     expect(bindingOf(b, a.project.id)).toEqual(["github"]);
-    expect(b.hub.catalog.project(a.project.id)!.withheld).toEqual([]);
+    expect(b.hub.catalog.project(a.project.id)!.withheld.filter(besidesMemory)).toEqual([]);
   });
 
   /** A project with a binding, and a second machine that came to it by a backup short of that. */
@@ -558,7 +562,7 @@ describe("what reaches the backup", () => {
     names(b.hubDir, record(a.project.id, { remote: viaGit(remote) }));
     await b.storage.attachAll();
     const entryOfB = () => b.hub.catalog.project(a.project.id)!;
-    expect(entryOfB().withheld).toEqual(["files/plugin_files_remotes"]);
+    expect(entryOfB().withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
     const pushed = () => git(["ls-tree", "-r", "--name-only", "main"], remote).split("\n");
     return { a, b, id: a.project.id, item, remote, entryOfB, pushed };
   }
@@ -577,7 +581,7 @@ describe("what reaches the backup", () => {
 
     await b.storage.rebuild(id);
     expect(bindingOf(b, id)).toEqual(["github"]);
-    expect(entryOfB().withheld).toEqual([]);
+    expect(entryOfB().withheld.filter(besidesMemory)).toEqual([]);
     b.items.update(id, item.id, { title: "Edited after the rebuild" }, "human");
     await b.storage.publish(id);
     expect(fs.readFileSync(path.join(entryOfB().dir!, ARTIFACT_DIR, FILES_BINDING), "utf8")).toContain("github");
@@ -590,7 +594,7 @@ describe("what reaches the backup", () => {
   it("goes on withholding the binding after a rebuild from a folder still short of it", async () => {
     const { b, id, item, entryOfB, pushed } = await heldBack("held-short");
     await b.storage.rebuild(id);
-    expect(entryOfB().withheld).toEqual(["files/plugin_files_remotes"]);
+    expect(entryOfB().withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
     b.items.update(id, item.id, { title: "Edited after the rebuild" }, "human");
     await b.storage.publish(id);
     expect(pushed()).not.toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
@@ -605,7 +609,7 @@ describe("what reaches the backup", () => {
       expect(bindingOf(bag, id)).toEqual(["github"]);
       expect(bag.items.list({ projectId: id }).map((i) => i.title)).toEqual([title]);
       expect((await bag.storage.statusFor(id)).state).toBe("synced");
-      expect(bag.hub.catalog.project(id)!.withheld).toEqual([]);
+      expect(bag.hub.catalog.project(id)!.withheld.filter(besidesMemory)).toEqual([]);
       expect(readArtifact(bag.hub.catalog.project(id)!.dir!)!.plugins.files).toEqual({ plugin_files_remotes: [{ project_id: id, backend: "github" }] });
     }
   }
@@ -623,7 +627,7 @@ describe("what reaches the backup", () => {
       await expect(b.storage.rebuild(id)).rejects.toThrow(/still being written/);
       await b.storage.refresh(id);
       expect((await b.storage.statusFor(id)).state).toBe("syncing");
-      expect(entryOfB().withheld).toEqual(["files/plugin_files_remotes"]);
+      expect(entryOfB().withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
       expect(b.items.get(id, item.id)?.title).toBe("Shared");
     }
     fs.writeFileSync(file, body);
@@ -640,7 +644,7 @@ describe("what reaches the backup", () => {
     await b.storage.rebuild(id);
     // Nobody says that this is the project's.
     expect(bindingOf(b, id)).toEqual([]);
-    expect(entryOfB().withheld).toEqual(["files/plugin_files_remotes"]);
+    expect(entryOfB().withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
     b.items.update(id, item.id, { title: "Edited after the rebuild" }, "human");
     await b.storage.publish(id);
     expect((await b.storage.statusFor(id)).state).toBe("synced");
@@ -711,7 +715,7 @@ describe("what reaches the backup", () => {
     await c.storage.publish(id);
     b.items.create({ title: "Made on the second", projectId: id, boardId: a.board.id, by: "human" });
     await b.storage.publish(id);
-    expect(entryOfB().withheld).toEqual(["files/plugin_files_remotes"]);
+    expect(entryOfB().withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
     expect(pushed()).not.toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
     for (const bag of [a, b, c, a]) await bag.storage.sync(id);
     for (const bag of [a, b, c]) expect(bindingOf(bag, id)).toEqual(["github"]);
@@ -925,7 +929,7 @@ describe("what reaches the backup", () => {
     b.dbFor(id).prepare("INSERT INTO plugin_files_remotes (project_id, backend) VALUES (?, 'gitlab')").run(id);
     await b.storage.publish(id);
     expect(pushed()).toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
-    expect(entryOfB().withheld).toEqual([]);
+    expect(entryOfB().withheld.filter(besidesMemory)).toEqual([]);
     // Known by now, it can be taken away again.
     b.dbFor(id).exec("DELETE FROM plugin_files_remotes");
     await b.storage.publish(id);
@@ -944,7 +948,7 @@ describe("what reaches the backup", () => {
     const c = await machine("held-below-c");
     withFilesTable(c);
     expect(await c.storage.attach(dir)).toBe(id);
-    expect(c.hub.catalog.project(id)!.withheld).toEqual(["files/plugin_files_remotes"]);
+    expect(c.hub.catalog.project(id)!.withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
   }, 20_000);
 
   it("withholds the binding after a rebuild that could not read its own and found none in the folder", async () => {
@@ -952,7 +956,7 @@ describe("what reaches the backup", () => {
     b.hub.catalog.patchProject(id, { withheld: [] });
     b.dbFor(id).exec("DROP TABLE plugin_files_remotes");
     await b.storage.rebuild(id);
-    expect(entryOfB().withheld).toEqual(["files/plugin_files_remotes"]);
+    expect(entryOfB().withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
   }, 20_000);
 
   it("opens a clone short of the binding by hand, and says that it does not know it", async () => {
@@ -962,7 +966,7 @@ describe("what reaches the backup", () => {
     const c = await machine("held-opened-c");
     withFilesTable(c);
     expect(await c.storage.attach(dir)).toBe(id);
-    expect(c.hub.catalog.project(id)!.withheld).toEqual(["files/plugin_files_remotes"]);
+    expect(c.hub.catalog.project(id)!.withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
     expect(["local", "synced"]).toContain((await c.storage.statusFor(id)).state);
   }, 20_000);
 
@@ -991,7 +995,7 @@ describe("what reaches the backup", () => {
     withFilesTable(c);
     names(c.hubDir, record(id, { remote: viaGit(remote) }));
     await c.storage.attachAll();
-    expect(c.hub.catalog.project(id)!.withheld).toEqual(["files/plugin_files_remotes"]);
+    expect(c.hub.catalog.project(id)!.withheld.filter(besidesMemory)).toEqual(["files/plugin_files_remotes"]);
     c.items.update(id, item.id, { title: "Edited on the third" }, "human");
     await c.storage.publish(id);
     expect(pushed()).not.toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);

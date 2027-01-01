@@ -10,7 +10,7 @@ import engineLoop from "@tomradex/engine-loop";
 import engineScripted from "@tomradex/engine-scripted";
 import { FakeChatModel, fakeChat, type FakeTurn } from "@tomradex/llm";
 import { Settings } from "@tomradex/settings";
-import { REMEMBERED, fresh, memoryOutline, mentions, settle, writeDecisions } from "@tomradex/testkit";
+import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, setRules, settle, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 /** Plays `turns` of the assistant and records what each worker call is told. */
@@ -24,7 +24,7 @@ async function boot(turns: FakeTurn[]) {
     whole.push(`${system}\n${user}`);
     return system.includes("dependencies between backlog tickets") ? { add: [], remove: [] } : { epics: [{ title: "Cart", features: [{ title: "Add to cart" }] }], missing: [], duplicates: [], related: [] };
   });
-  const storage = { name: "fake-storage", apply: (ctx: Context) => void ctx.provide("storage", { artifactDirFor: () => dir }) };
+  const storage = folderStorage(() => dir);
   const f = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }], storage, model, Agent, engineLoop, engineScripted, backlog] });
   await settle();
   onTestFinished(async () => {
@@ -36,7 +36,7 @@ async function boot(turns: FakeTurn[]) {
   });
   const { agent } = f.ctx;
   const projectId = f.project.id;
-  agent.setRules(projectId, REMEMBERED.rules);
+  await setRules(f.ctx, projectId, REMEMBERED.rules);
   const say = async (input: Parameters<typeof agent.send>[2], threadId = agent.newThread(projectId).id) => {
     const { runId } = agent.send(projectId, threadId, input);
     await expect.poll(() => agent.store.run(projectId, runId)?.status).not.toBe("running");
