@@ -12,7 +12,8 @@ import { bareRemote, bind, boot, edit, git, mate, notesPlugin, root, talkPlugin 
 
 describe("a snapshot that lacks a file, pushed by an earlier version and joined by hand on another machine", () => {
   const someone = ["-c", "user.email=o@localhost", "-c", "user.name=O"];
-  const titles = (m: Awaited<ReturnType<typeof mate>>) => m.items.list({ projectId: m.id }).map((i) => i.title).sort();
+  type Mate = Awaited<ReturnType<typeof mate>>;
+  const titles = (m: Mate) => m.items.list({ projectId: m.id }).map((i) => i.title).sort();
 
   /** b changed, added and took away, and sent a talk nobody else can have with it; a, with `plugins`, has news of its own. */
   async function apart(plugins = [talkPlugin, notesPlugin]) {
@@ -200,6 +201,90 @@ describe("a snapshot that lacks a file, pushed by an earlier version and joined 
       expect([titles(m), m.noted(), m.said()]).toEqual([["First", "From a", "From b"], ["p1, by b", "pa", "pb", ...more], ["b1"]]);
       expect(first(m)).toMatchObject({ priority: 3, body: "By a" });
     }
+  }, spawnBudget(40_000));
+
+  /** b sends one that lacks a file, with what `theirs` does, and a has done `mine` by then; `earlier`: a passes it over. */
+  async function met(mine: (a: Mate) => void, theirs: (b: Mate) => void, earlier = true) {
+    const bag = await boot("owner");
+    const a = bag.on(bag.project.id);
+    for (const id of ["p0", "p1"]) a.note(id);
+    a.ticket("First");
+    await a.tick("notes");
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    if (earlier) vi.spyOn(a.storage as unknown as { partAt(): Promise<null> }, "partAt").mockResolvedValue(null);
+    fs.renameSync(remote, `${remote}.away`);
+    mine(a);
+    await a.storage.publish(a.id);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    theirs(b);
+    b.say("b1");
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "talk/\n");
+    await b.tick("notes", "talk");
+    fs.renameSync(`${remote}.away`, remote);
+    git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    git([...someone, ...MERGE], a.dir());
+    return { a, b, remote };
+  }
+  const the = (m: Mate) => m.items.list({ projectId: m.id }).find((i) => i.title.startsWith("First"))!;
+  async function settled({ a, b }: { a: Mate; b: Mate }) {
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "");
+    for (const m of [b, a, b, a]) await m.sync();
+    for (const m of [a, b]) expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+    return [a, b];
+  }
+
+  it("has the later title stand where both changed it, and a passed it over", async () => {
+    const both = await met((a) => a.items.update(a.id, the(a).id, { title: "First, by a" }, "human"), (b) => b.items.update(b.id, the(b).id, { title: "First, by b" }, "human"));
+    await both.a.sync();
+    for (const m of await settled(both)) expect(titles(m)).toEqual(["First, by b"]);
+  }, spawnBudget(40_000));
+
+  it("keeps what it changed of a ticket and a note that were deleted by one who passed it over", async () => {
+    const both = await met((a) => {
+      a.ctx.db.for(a.id).prepare("DELETE FROM plugin_notes_pages WHERE id = 'p1'").run();
+      a.items.delete(a.id, the(a).id, "human");
+    }, (b) => {
+      b.note("p1", "p1, by b");
+      b.items.update(b.id, the(b).id, { title: "First, by b" }, "human");
+    });
+    await both.a.sync();
+    for (const m of await settled(both)) expect([titles(m), m.noted()]).toEqual([["First, by b"], ["p0", "p1, by b"]]);
+  }, spawnBudget(40_000));
+
+  it("keeps both deliveries of a ticket, and a passed one over", async () => {
+    const submit = (m: Mate, report: string) => void m.items.submitDelivery(m.id, the(m).id, { report, artifactIds: [] }, "ai:x");
+    const both = await met((a) => submit(a, "by a"), (b) => submit(b, "by b"));
+    await both.a.sync();
+    for (const m of await settled(both)) expect(the(m).evidence.submissions.map((each) => each.report)).toEqual(["by a", "by b"]);
+  }, spawnBudget(40_000));
+
+  it("keeps nobody from syncing where a ticket it gave a delivery is deleted by one who took it in", async () => {
+    const both = await met((a) => void a.ticket("From a"), (b) => void b.items.submitDelivery(b.id, the(b).id, { report: "by b", artifactIds: [] }, "ai:x"), false);
+    await both.a.sync();
+    expect(the(both.a).evidence.submissions).toHaveLength(1);
+    both.a.items.delete(both.a.id, the(both.a).id, "human");
+    await both.a.sync();
+    for (const m of await settled(both)) expect(titles(m)).toEqual(["First", "From a"]);
+  }, spawnBudget(40_000));
+
+  it("loses nothing where the merge itself was pushed by hand, and one who passed it over sends its own on top", async () => {
+    const both = await met((a) => void a.ticket("From a"), (b) => {
+      b.ticket("From b");
+      b.note("pb");
+    });
+    const { a, b, remote } = both;
+    git(["push", "-q", "origin", "HEAD:main"], a.dir());
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "");
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], b.dir());
+    git([...someone, "merge", "-q", "--ff-only", "origin/main"], b.dir());
+    fs.renameSync(remote, `${remote}.away`);
+    await b.storage.publish(b.id);
+    fs.renameSync(`${remote}.away`, remote);
+    for (let i = 0; i < 2; i++) await a.sync();
+    for (const m of await settled(both)) expect([titles(m), m.noted(), m.said()]).toEqual([["First", "From a", "From b"], ["p0", "p1", "pb"], ["b1"]]);
   }, spawnBudget(40_000));
 
   it("keeps what was changed and taken away in a file that was there before and is the one it lacks", async () => {
