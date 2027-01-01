@@ -330,6 +330,9 @@ export class Storage extends Service implements StorageReader {
       this.noteDeclared();
       for (const entry of this.hub.catalog.projects()) if (entry.unimported.includes(namespace) || entry.awaiting.includes(namespace)) this.takeInLate(entry.id);
     });
+    this.home.on("db/unregistering", (namespace, scope) => {
+      if (scope === "project") for (const entry of this.hub.catalog.projects()) this.keepLeaving(entry, namespace);
+    });
     this.home.on("db/opened", (projectId) => this.takeInLate(projectId));
     // A destination switched on late may be the one a waiting project needs.
     this.home.on("storage/registered", (providerId) => {
@@ -1540,6 +1543,25 @@ export class Storage extends Service implements StorageReader {
     importPlugins(this.db(projectId), Object.fromEntries(rows), (this.ctx.db as Db).registrations("project"), (ns, table) => how(ns, table)!);
   }
 
+  /** What a plugin that goes has here and the folder lacks: from now on the published copy is asked for it, and is taken in over its tables. */
+  private keepLeaving(entry: CatalogProject, namespace: string): void {
+    if (this.closing || !entry.dir || !(this.ctx.db as Db).has(entry.id)) return;
+    try {
+      const now = this.exportFor(entry.id, entry);
+      const rows = now.plugins[namespace];
+      if (!rows) return;
+      const last = this.loadPublished(entry.id);
+      const held = { ...(last ?? now), plugins: { ...(last ?? now).plugins, [namespace]: rows } };
+      const digest = digestState(held);
+      if (last && digest === digestState(last)) return;
+      if (this.keptCommon(entry.id) === undefined) this.setCommon(entry.id, last);
+      this.writePublished(entry.id, { ...held, manifest: { ...held.manifest, snapshot: { ...held.manifest.snapshot!, digest } } });
+      this.schedule(entry.id);
+    } catch (error) {
+      this.warn(entry.id, error);
+    }
+  }
+
   /** The project as this machine last wrote it or took it in. For plugins that do not run here, the only copy of what it has. */
   private publishedDir(projectId: string): string | null {
     const file = (this.ctx.db as Db).pathFor(projectId);
@@ -1735,6 +1757,7 @@ export class Storage extends Service implements StorageReader {
     const entry = this.mustEntry(projectId);
     const now = Date.now();
     const upTo = this.ownTop(projectId);
+    const running = new Set((this.ctx.db as Db).registrations("project").map((r) => r.namespace));
     const { state, files } = this.exportWithFiles(projectId, entry, now);
     const digest = state.manifest.snapshot!.digest;
     this.publishing.add(projectId);
@@ -1745,7 +1768,11 @@ export class Storage extends Service implements StorageReader {
       if (writing) {
         await this.changing(projectId, dir, stands, () => writeArtifact(dir, state, { mcpUrl: this.mcpUrl(projectId), files }));
         compactLog(dir, this.hub.deviceId, (state.manifest.logWindowDays ?? DEFAULT_LOG_WINDOW_DAYS) * DAY, now);
-        this.savePublished(projectId, state, files);
+        // A plugin that went meanwhile may have left more than was written.
+        const gone = Object.keys(state.plugins).filter((ns) => running.has(ns) && !this.loaded(ns));
+        const left = gone.length ? this.loadPublished(projectId)?.plugins : undefined;
+        if (left) this.keepUnread(projectId, state, Object.fromEntries(gone.map((ns) => [ns, left[ns] ?? {}])), entry.ticks);
+        else this.savePublished(projectId, state, files);
         // Written out, a table is known here, and to be emptied like any other.
         this.hub.catalog.patchProject(projectId, { lastPublishedDigest: digest, lastSyncAt: now, withheld: this.stillWithheld(entry, state) });
       } else {
@@ -2505,7 +2532,7 @@ export class Storage extends Service implements StorageReader {
       const [entry, placed] = settled();
       // What cannot be made one is told before anything is changed.
       this.merging(projectId, entry, base, theirs, theirLogs, placed, true);
-      const last = this.keptCommon(projectId);
+      const last = this.loadCommon(projectId);
       this.goBy(projectId, base, base && (base.manifest.snapshot?.digest ?? digestState(base)));
       await land().catch((error: unknown) => {
         // Nothing came of it: the folder holds what this machine last wrote, as before.

@@ -2025,7 +2025,7 @@ describe("a folder something else changed, not read here yet", () => {
       expect(pushed(remote)).toContain("maps");
     }, spawnBudget(40_000));
 
-    it.each(["somebody changes the folder", "more news could not be put there", "it is rebuilt"] as const)("with the news here and not written yet, still has what no plugin here reads once %s", async (then) => {
+    it.each(["somebody changes the folder", "more news could not be put there", "a plugin was switched off and somebody changes the folder", "it is rebuilt"] as const)("with the news here and not written yet, still has what no plugin here reads once %s", async (then) => {
       const { a, b, offline } = await behind(then !== "it is rebuilt");
       const rows = [{ id: "x", body: "x" }];
       edit(a.dir(), (state) => void (state.plugins.maps = { plugin_maps_pins: rows }));
@@ -2037,6 +2037,10 @@ describe("a folder something else changed, not read here yet", () => {
         b.ticket("More from the mate");
         await b.sync();
         await cutAt(a, "land");
+      }
+      if (then.startsWith("a plugin was switched off")) {
+        a.say("a2");
+        await a.unload(talkPlugin);
       }
       if (then === "it is rebuilt") await a.storage.rebuild(a.id);
       else edit(a.dir(), (state) => page(state, "by hand"));
@@ -2656,6 +2660,106 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
   ] as [string, Rows | null, Rows | null, Rows | null | undefined, Rows | undefined][])("%s", async (_, both, here, there, expected) => {
     await together(await apart(both, here, there), expected);
   }, spawnBudget(30_000));
+
+  describe("written just before its plugin is switched off", () => {
+    async function two(config = {}) {
+      const a = await owner("owner", config);
+      const remote = bareRemote();
+      await bind(a, remote);
+      const b = await mate(remote);
+      await b.tick("notes", "talk");
+      await b.sync();
+      await a.sync();
+      b.ticket("From the mate");
+      return { a, b, remote };
+    }
+    const settledOn = async ({ a, b }: Awaited<ReturnType<typeof two>>, lines: string[]) => {
+      for (const m of [a, b, a]) await m.sync();
+      for (const m of [a, b]) {
+        expect(m.said()).toEqual(lines);
+        expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+        expect(m.items.list({ projectId: m.id }).map((i) => i.title)).toContain("From the mate");
+      }
+    };
+
+    it.each([
+      ["a line", (a: Awaited<ReturnType<typeof owner>>) => a.say("a2"), ["a1", "a2", "b1"]],
+      ["a change", (a: Awaited<ReturnType<typeof owner>>) => a.say("a1", "changed"), ["changed", "b1"]],
+      ["a deletion", (a: Awaited<ReturnType<typeof owner>>) => void a.ctx.db.for(a.id).prepare("DELETE FROM plugin_talk_lines").run(), ["b1"]]
+    ] as const)("%s is there once it is on again, and everywhere, whatever the others wrote", async (_, write, lines) => {
+      const both = await two();
+      const { a, b } = both;
+      b.say("b1");
+      await b.sync();
+      write(a);
+      await a.unload(talkPlugin);
+      await a.sync();
+      await a.load(talkPlugin);
+      expect(a.said()).toEqual(lines);
+      await settledOn(both, [...lines]);
+    }, spawnBudget(30_000));
+
+    it.each(["the folder is written", "news is put in the folder", "news is merged", "news is merged, which fails"])("is there though that is while %s", async (when) => {
+      const both = await two();
+      const { a, b, remote } = both;
+      const storage = a.storage as unknown as { changing(...args: unknown[]): Promise<unknown> };
+      const real = storage.changing.bind(storage);
+      const leaving = async () => {
+        storage.changing = real;
+        a.say("a2");
+        await a.unload(talkPlugin);
+      };
+      if (when === "the folder is written") a.ticket("Here");
+      else {
+        b.say("b1");
+        await b.sync();
+      }
+      if (when.startsWith("news is merged")) {
+        fs.renameSync(remote, `${remote}.away`);
+        a.ticket("Here");
+        await a.storage.publish(a.id).catch(() => undefined);
+        fs.renameSync(`${remote}.away`, remote);
+      }
+      storage.changing = async (...args) => {
+        await leaving();
+        if (when.endsWith("fails")) throw new Error("no room");
+        return real(...args);
+      };
+      const first = a.sync();
+      if (when.endsWith("fails")) {
+        await expect(first).rejects.toThrow("no room");
+        edit(a.dir(), (state) => void (state.plugins.notes!.plugin_notes_pages![0]!.body = "by hand"));
+        fs.renameSync(remote, `${remote}.away`);
+        await a.storage.publish(a.id).catch(() => undefined);
+        fs.renameSync(`${remote}.away`, remote);
+      } else await first;
+      await b.sync();
+      await a.sync();
+      await a.load(talkPlugin);
+      await settledOn(both, when === "the folder is written" ? ["a1", "a2"] : ["a1", "a2", "b1"]);
+    }, spawnBudget(30_000));
+
+    it("goes out by itself, with the plugin still off", async () => {
+      const { a, b } = await two({ snapshotIdleMs: 50 });
+      a.say("a2");
+      await a.unload(talkPlugin);
+      await vi.waitFor(() => expect(readArtifact(a.dir())!.plugins.talk!.plugin_talk_lines).toHaveLength(2), { timeout: 10_000 });
+      await a.sync();
+      await b.sync();
+      expect(b.said()).toEqual(["a1", "a2"]);
+    }, spawnBudget(30_000));
+
+    it("stays here where the plugin is not ticked", async () => {
+      const { a, remote } = await two();
+      await a.tick("notes");
+      a.say("a2");
+      await a.unload(talkPlugin);
+      await a.sync();
+      expect(pushed(remote)).toEqual(["notes"]);
+      await a.load(talkPlugin);
+      expect(a.said()).toEqual(["a1", "a2"]);
+    }, spawnBudget(30_000));
+  });
 
   it("does not go back and forth with a machine that has the plugin and orders its rows another way", async () => {
     const queue = {
