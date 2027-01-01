@@ -1304,8 +1304,11 @@ export class CodeLink extends Service implements CodeLinkReader {
     for (const s of this.store.sessions(projectId)) {
       if (!s.threadId || agent.store.thread(projectId, s.threadId)) continue;
       if (s.state !== "ended" && s.state !== "lost") this.sessions.end(projectId, s.id, "ended", true, "its conversation was deleted");
-      // While its agent is there, the thread says what set it going.
-      if (!this.sessions.isThere(s)) this.store.patchSession(projectId, s.id, { threadId: null });
+      // While its agent is there, the thread says what set it going. Ended just now, one without a process is not.
+      if (this.sessions.isThere(this.store.session(projectId, s.id) ?? s)) continue;
+      // Its terminal may be opening still, and then go on from what was said there.
+      if (this.hasHeard(s)) this.store.readOutside(projectId, this.readersOf(s));
+      this.store.patchSession(projectId, s.id, { threadId: null });
     }
   }
 
