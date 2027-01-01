@@ -9,6 +9,8 @@ export interface PushCheck {
   /** Whether the person knows all a push of the project's data would take along, and agreed to what is not Tomrade's. */
   ready: boolean;
   heldPrivate: boolean;
+  /** What claiming the repository lets travel again, as it was ticked before. */
+  back: string[];
   /** Whether the branch asked about can take the files; null until answered or when none was. */
   branch: "free" | "taken" | "public" | "unknown" | null;
   /** Ask once more, right before pushing. Not `ready` when there is more to know than was on screen; it is by then, and said so. Throws when git cannot say. */
@@ -35,14 +37,16 @@ export function usePushCheck(projectId: string, opts: { enabled: boolean; busy: 
   const others = (opts.data && checked.data?.others) || [];
   const readyWith = (names: string[]) => !opts.data || !names.length || agreed === keyOf(names);
   const heldPrivate = opts.data && !!checked.data?.heldPrivate;
+  const back = (opts.data && checked.data?.back) || [];
   const refused = opts.data ? (checked.data?.refused ?? null) : null;
   return {
     ready: !!checked.data && !refused && readyWith(others),
     heldPrivate,
+    back,
     branch: checked.data?.branch ?? null,
     again: async () => {
       const { data } = await checked.refetch({ throwOnError: true });
-      const ready = !!data && !(opts.data && data.refused) && readyWith(data.others) && (heldPrivate || !opts.data || !data.heldPrivate);
+      const ready = !!data && !(opts.data && data.refused) && readyWith(data.others) && (!opts.data || ((heldPrivate || !data.heldPrivate) && data.back.every((ns) => back.includes(ns))));
       if (!ready) toast({ body: t("places.checkChanged") });
       return { ready, branch: data?.branch ?? null };
     },

@@ -176,7 +176,7 @@ export function StorageBlock({ projectId, choosing }: { projectId: string; choos
               branch: <span className="num">{info.data?.origin?.branch ?? "—"}</span>
             })}
         </p>
-        {info.data?.claimable && <ClaimRepository projectId={projectId} disabled={busy} />}
+        {info.data?.claimable && <ClaimRepository projectId={projectId} disabled={busy} exports={info.data.exports} />}
         {info.data && <HeldFiles projectId={projectId} held={info.data.heldBack} disabled={busy} />}
       </PlaceSide>
 
@@ -272,12 +272,38 @@ export function StorageBlock({ projectId, choosing }: { projectId: string; choos
   );
 }
 
+/** False once the page is closed: closed while the folder was asked about, nothing goes out. */
+function useStillHere() {
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => void (here.current = false);
+  }, []);
+  return here;
+}
+
 /** Nothing tells whose the folder's repository is, so the person does; it is spelled out first, for everything in it goes along. */
-function ClaimRepository({ projectId, disabled }: { projectId: string; disabled: boolean }) {
+function ClaimRepository({ projectId, disabled, exports }: { projectId: string; disabled: boolean; exports: string[] }) {
   const { t } = useI18n();
   const toast = useToast();
+  const labelOf = useNamespaceLabel();
   const claim = useClaimRepository(projectId);
   const [asking, setAsking] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const busy = checking || claim.isPending;
+  const check = usePushCheck(projectId, { enabled: asking, busy, data: true, exports });
+  const here = useStillHere();
+  const yes = async () => {
+    setChecking(true);
+    try {
+      if (!(await check.again()).ready || !here.current) return;
+    } catch (error) {
+      return void toast({ body: message(error) });
+    } finally {
+      setChecking(false);
+    }
+    claim.mutate(undefined, { onSettled: () => setAsking(false), onError: (error) => toast({ body: message(error) }) });
+  };
   if (!asking)
     return (
       <button type="button" className="btn btn-ghost stg-claim" style={{ marginTop: "var(--space-2)" }} disabled={disabled} onClick={() => setAsking(true)}>
@@ -287,16 +313,19 @@ function ClaimRepository({ projectId, disabled }: { projectId: string; disabled:
   return (
     <div className="stg-claiming" style={{ marginTop: "var(--space-2)" }}>
       <p className="meta-txt dense">{t("storageBlock.claimConfirm")}</p>
+      {check.back.length > 0 && <p className="meta-txt dense cli-warn stg-claim-back">{t("storageBlock.claimBack", { what: check.back.map(labelOf).join(", ") })}</p>}
+      {check.heldPrivate && <p className="meta-txt dense cli-warn">{t("places.conversationsEarlier")}</p>}
+      {check.notice}
       <div className="row" style={{ gap: "var(--space-2)", marginTop: "var(--space-2)", flexWrap: "wrap" }}>
         <button
           type="button"
           className="btn btn-secondary stg-claim-yes"
-          disabled={disabled || claim.isPending}
-          onClick={() => claim.mutate(undefined, { onSettled: () => setAsking(false), onError: (error) => toast({ body: message(error) }) })}
+          disabled={disabled || busy || !check.ready}
+          onClick={() => void yes()}
         >
           {claim.isPending ? t("storageBlock.claiming") : t("storageBlock.claimYes")}
         </button>
-        <button type="button" className="btn btn-ghost" disabled={claim.isPending} onClick={() => setAsking(false)}>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setAsking(false)}>
           {t("storageBlock.cancel")}
         </button>
       </div>
@@ -410,12 +439,7 @@ function RemoteSection({
   };
 
   const check = usePushCheck(projectId, { enabled: !!provider && ready && !!edit, busy, data: true, exports: info?.exports ?? [], to: JSON.stringify([selected, config]) });
-  // Closed while it was asked, nothing goes out.
-  const here = useRef(true);
-  useEffect(() => {
-    here.current = true;
-    return () => void (here.current = false);
-  }, []);
+  const here = useStillHere();
 
   const save = async () => {
     if (!edit || busy || !edit.provider) return;

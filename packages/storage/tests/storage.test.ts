@@ -1639,6 +1639,35 @@ describe("ctx.storage", () => {
       expect(fs.existsSync(path.join(cacheDir, "aside", project.id))).toBe(false);
     });
 
+    for (const [what, table] of [["the record of its edits", "oplog"], ["its tickets", "items"]] as const) {
+      it(`cures a cache that opens but is damaged in ${what}, with an edit the folder lacks, and says so`, async () => {
+        const { ctx, storage, items, board, project, lines, dir } = await talking();
+        items.create({ title: "Lacking", projectId: project.id, boardId: board.id, by: "human" });
+        expect(read(dir, "state/items.jsonl")).not.toMatch(/Lacking/);
+        damage(ctx, project.id, table);
+        const { unkept } = await storage.rebuild(project.id);
+        expect(unkept).toMatchObject({ plugins: [], unread: true });
+        expect(fs.existsSync(path.join(unkept!.at!, "project.db"))).toBe(true);
+        expect(items.list({ projectId: project.id }).map((i) => i.title)).toEqual(["Kept"]);
+        expect(lines()).toEqual([{ body: "only here" }]);
+        expect((await storage.statusFor(project.id)).state).toBe("synced");
+      });
+    }
+
+    it("goes on without what folders it left had in common, where that cannot be copied", async () => {
+      const { storage, items, project } = await talking();
+      const real = fs.cpSync;
+      await storage.setFolder(project.id, tmp("next"));
+      const held = vi.spyOn(fs, "cpSync").mockImplementation((from, to, opts) => {
+        if (path.basename(String(from)) === "left") throw new Error("no room");
+        real(from, to, opts);
+      });
+      expect((await storage.rebuild(project.id)).unkept).toBeUndefined();
+      expect(held.mock.calls.some(([from]) => path.basename(String(from)) === "left")).toBe(true);
+      held.mockRestore();
+      expect(items.list({ projectId: project.id }).map((i) => i.title)).toEqual(["Kept"]);
+    });
+
     it("lets a cache that was kept go after its time", async () => {
       const { ctx, project, kept } = await talking();
       const day = 86_400_000;
@@ -1879,7 +1908,7 @@ describe("ctx.storage", () => {
 
   it("names what a first push would take along from the folder, and leaves out what is Tomrade's or ignored", async () => {
     const { storage, project, dir } = await machine();
-    expect(await storage.setupCheck(project.id)).toEqual({ others: [], heldPrivate: false, branch: null, refused: null });
+    expect(await storage.setupCheck(project.id)).toEqual({ others: [], heldPrivate: false, back: [], branch: null, refused: null });
     fs.writeFileSync(path.join(dir, ".env"), "SECRET=1");
     fs.writeFileSync(path.join(dir, "taxes.txt"), "");
     fs.mkdirSync(path.join(dir, "node_modules"));
@@ -1921,6 +1950,41 @@ describe("ctx.storage", () => {
     ctx.hub.catalog.patchProject(project.id, { git: "dedicated" });
     vi.spyOn(storage, "loadPublished").mockReturnValue(null);
     expect((await storage.setupCheck(project.id)).others).toEqual([".tomrade/plugins/talk"]);
+  });
+
+  it("names what claiming the folder's repository would push, its history and what was ticked before included", async () => {
+    const { ctx, storage, project } = await machine();
+    ctx.db.migrate("talk", [{ version: 1, up: "CREATE TABLE plugin_talk_lines (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, body TEXT)" }], {
+      tables: { plugin_talk_lines: { project: "project_id", export: { order: "id", private: true } } }
+    });
+    await storage.setExports(project.id, ["talk"]);
+    const dir = tmp("theirs");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir });
+    git("init", "-q");
+    fs.writeFileSync(path.join(dir, ".env"), "SECRET=1");
+    git("add", "-A");
+    git("commit", "-qm", "in");
+    fs.rmSync(path.join(dir, ".env"));
+    git("commit", "-qam", "out");
+    fs.writeFileSync(path.join(dir, "notes.txt"), "");
+    await storage.setFolder(project.id, dir);
+    expect(await storage.info(project.id)).toMatchObject({ git: "shared", claimable: true, exports: [] });
+    expect(await storage.setupCheck(project.id)).toMatchObject({ others: [".env", "notes.txt"], back: ["talk"] });
+    expect((await storage.claim(project.id)).exports).toEqual(["talk"]);
+    expect((await storage.setupCheck(project.id)).back).toEqual([]);
+  });
+
+  it("reads a folder whose list of what travels is no list", async () => {
+    const { hub, storage, project, dir } = await machine();
+    await storage.publish(project.id);
+    const file = path.join(dir, ARTIFACT_DIR, "project.json");
+    const manifest = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    for (const exports of ["talk", { talk: true }, 7, null]) {
+      fs.writeFileSync(file, JSON.stringify({ ...manifest, exports, project: { ...(manifest.project as object), name: `Named ${JSON.stringify(exports)}` } }));
+      await storage.refresh(project.id);
+      expect((await storage.statusFor(project.id)).state, String(exports)).not.toBe("error");
+      expect(hub.catalog.project(project.id)?.exports).toEqual([]);
+    }
   });
 
   it("writes this machine's unpublished edits to the folder before rebuilding, so none is lost", async () => {

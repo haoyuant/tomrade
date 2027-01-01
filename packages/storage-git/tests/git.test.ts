@@ -11,7 +11,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { fakeProgram, fresh, settle, spawnBudget } from "@tomradex/testkit";
 import { GitTooOldError } from "@tomradex/git";
-import { ARTIFACT_DIR, GitError, GitFolder, Storage, clearStaleIndexLock, digestState, gitRunner, probeUrl, readArtifact, writeArtifact, type Git } from "@tomradex/storage";
+import { ARTIFACT_DIR, GitError, GitFolder, Storage, clearStaleIndexLock, digestState, gitRunner, mergeHubManifests, parseHubManifest, probeUrl, readArtifact, writeArtifact, type Git } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-git-"));
@@ -1814,8 +1814,295 @@ describe("the Hub as a repository", () => {
     git(["push", "-q", "origin", "HEAD:main"], other);
     a.projects.create({ name: "Another" });
     expect((await a.storage.syncHub()).state).toBe("synced");
-    const names = (JSON.parse(git(["show", "main:hub.json"], hubRemote)) as { projects: { name: string }[] }).projects.map((p) => p.name);
+    const names = (JSON.parse(git(["show", "main:hub.json"], hubRemote)) as { projects: ({ name: string } | null)[] }).projects.map((p) => p?.name);
     expect(names).toEqual(expect.arrayContaining(["Another", "From there"]));
+  });
+
+  describe("where both the Hub and its remote moved", () => {
+    /** Another computer's commit to the Hub's remote, with an edit of ours that is not there. */
+    async function apart(name: string, theirs: (dir: string) => void) {
+      const a = await machine(name);
+      const hubRemote = bareRemote();
+      await a.storage.bindHub("git", { remote: hubRemote, branch: "main" });
+      const hub = a.hub.dir!;
+      const other = fs.mkdtempSync(path.join(root, "hub-other-"));
+      git(["clone", "-q", hubRemote, "."], other);
+      theirs(other);
+      git(["add", "-A", "-f"], other);
+      git(["-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qm", "theirs"], other);
+      git(["push", "-q", "origin", "HEAD:main"], other);
+      const at = (file: string) => git(["show", `main:${file}`], hubRemote);
+      return { ...a, hubRemote, hub, at };
+    }
+    const addProject = (dir: string, id: string) => {
+      const file = path.join(dir, "hub.json");
+      const manifest = JSON.parse(fs.readFileSync(file, "utf8")) as { projects: Record<string, unknown>[] };
+      fs.writeFileSync(file, JSON.stringify({ ...manifest, projects: [...manifest.projects, { ...manifest.projects[0], id, name: id }] }));
+    };
+    const names = (text: string) => (JSON.parse(text) as { projects: { name: string }[] }).projects.map((p) => p.name);
+
+    it("keeps ours of a file both changed, with theirs beside it, and settles its own files itself", async () => {
+      const png = Buffer.from("89504e470d0a1a0a00ff", "hex");
+      const a = await apart("hub-both", (dir) => {
+        fs.writeFileSync(path.join(dir, "picture.png"), png);
+        fs.writeFileSync(path.join(dir, "notes.md"), "theirs");
+        fs.writeFileSync(path.join(dir, "more.md"), "more");
+        fs.writeFileSync(path.join(dir, ".gitignore"), "of another computer\n");
+        addProject(dir, "from-there");
+      });
+      fs.writeFileSync(path.join(a.hub, "notes.md"), "ours");
+      fs.writeFileSync(path.join(a.hub, "picture.png"), "ours");
+      a.projects.create({ name: "Another" });
+      // Stopped as soon as it landed: the next sync goes on, and theirs is there all the same.
+      const land = GitFolder.prototype.land;
+      const stop = vi.spyOn(GitFolder.prototype, "land").mockImplementationOnce(async function (this: GitFolder, landing) {
+        await land.call(this, landing);
+        throw new Error("stopped");
+      });
+      await expect(a.storage.syncHub()).rejects.toThrow("stopped");
+      stop.mockRestore();
+      expect((await a.storage.syncHub()).state).toBe("synced");
+      expect(a.at("notes.md")).toBe("ours");
+      expect(a.at("more.md")).toBe("more");
+      const files = git(["ls-tree", "-r", "--name-only", "main"], a.hubRemote).split("\n");
+      const beside = files.filter((file) => file.includes(".conflict-"));
+      expect(beside).toEqual([expect.stringMatching(/^notes\.md\.conflict-/), expect.stringMatching(/^picture\.png\.conflict-/)]);
+      expect(a.at(beside[0]!)).toBe("theirs");
+      expect(fs.readFileSync(path.join(a.hub, beside[1]!)).equals(png)).toBe(true);
+      expect(names(a.at("hub.json"))).toEqual(expect.arrayContaining(["Another", "from-there"]));
+      expect(a.at(".gitignore")).toContain("Written by Tomrade");
+    });
+
+    for (const both of [true, false])
+      it(`stops before what they have where a project of its own lies, ${both ? "with an edit of ours" : "also with none"}`, async () => {
+        const a = await apart(`hub-over-${both}`, (dir) => {
+          fs.mkdirSync(path.join(dir, "projects/mine/.tomrade"), { recursive: true });
+          fs.writeFileSync(path.join(dir, "projects/mine/.tomrade/project.json"), "theirs");
+          fs.writeFileSync(path.join(dir, "projects/mine/new.txt"), "theirs");
+          addProject(dir, "from-there");
+        });
+        const mine = path.join(a.hub, "projects/mine");
+        fs.mkdirSync(mine, { recursive: true });
+        git(["init", "-q", "-b", "main"], mine);
+        const project = a.projects.create({ name: "Mine" });
+        await a.storage.setFolder(project.id, mine);
+        if (a.ctx.hub.catalog.project(project.id)!.git !== "dedicated") await a.storage.claim(project.id);
+        const before = fs.readFileSync(path.join(mine, ".tomrade/project.json"), "utf8");
+        // Nothing of ours to commit: back to what the remote was at.
+        if (!both) git(["reset", "-q", "--soft", "origin/main"], a.hub);
+        await expect(a.storage.syncHub()).rejects.toThrow(/projects\/mine\/, where the project Mine is/);
+        expect(fs.readFileSync(path.join(mine, ".tomrade/project.json"), "utf8")).toBe(before);
+        expect(fs.existsSync(path.join(mine, "new.txt"))).toBe(false);
+        expect(fs.existsSync(path.join(a.hub, ".git/MERGE_HEAD"))).toBe(false);
+        // It says that it takes nothing.
+        expect(names(fs.readFileSync(path.join(a.hub, "hub.json"), "utf8"))).not.toContain("from-there");
+        // What it says to do is what helps.
+        await a.storage.setFolder(project.id, path.join(root, `moved-${both}`));
+        fs.renameSync(mine, path.join(root, `left-${both}`));
+        expect((await a.storage.syncHub()).state).toBe("synced");
+        expect(fs.readFileSync(path.join(mine, "new.txt"), "utf8")).toBe("theirs");
+      });
+
+    it.each(["", "app", null])("puts nothing into a repository of the person's own, whatever of it a project is kept in: %s", async (within) => {
+      const a = await apart("hub-clone", (dir) => {
+        fs.mkdirSync(path.join(dir, "code/clone/src"), { recursive: true });
+        fs.writeFileSync(path.join(dir, "code/clone/src/x.ts"), "theirs");
+      });
+      const clone = path.join(a.hub, "code/clone");
+      fs.mkdirSync(path.join(clone, "app"), { recursive: true });
+      git(["init", "-q", "-b", "main"], clone);
+      if (within !== null) {
+        const project = a.projects.create({ name: "Clone" });
+        await a.storage.setFolder(project.id, path.join(clone, within));
+        expect(a.ctx.hub.catalog.project(project.id)!.git).toBe("shared");
+      }
+      await expect(a.storage.syncHub()).rejects.toThrow(within === null ? /code\/clone\/src\/x\.ts/ : /where the project Clone is/);
+      expect(fs.existsSync(path.join(clone, "src"))).toBe(false);
+      expect(fs.readFileSync(path.join(a.hub, ".gitignore"), "utf8")).not.toContain("code/");
+    });
+
+    it.skipIf(process.platform === "win32").each(["repos", "playbooks/mine"])("goes on syncing beside a link the person made at %s", async (at) => {
+      const outside = fs.mkdtempSync(path.join(root, "outside-"));
+      const a = await machine("hub-mine");
+      const hubRemote = bareRemote();
+      const hub = a.hub.dir!;
+      fs.rmSync(path.join(hub, at), { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(path.join(hub, at)), { recursive: true });
+      fs.symlinkSync(outside, path.join(hub, at));
+      await a.storage.bindHub("git", { remote: hubRemote, branch: "main" });
+      const other = fs.mkdtempSync(path.join(root, "hub-other-"));
+      git(["clone", "-q", hubRemote, "."], other);
+      fs.writeFileSync(path.join(other, "more.md"), "more");
+      git(["add", "-A"], other);
+      git(["-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qm", "theirs"], other);
+      git(["push", "-q", "origin", "HEAD:main"], other);
+      expect((await a.storage.syncHub()).state).toBe("synced");
+      expect(fs.readFileSync(path.join(hub, "more.md"), "utf8")).toBe("more");
+      expect(fs.readlinkSync(path.join(hub, at))).toBe(outside);
+      // It goes along as any file does, and nobody else's Tomrade takes it.
+      const b = await machine("hub-mine-b", { autoRestore: false });
+      await expect(b.storage.bindHub("git", { remote: hubRemote, branch: "main" })).rejects.toThrow(at);
+    });
+
+    it("loses no project of theirs when it is stopped before the merge is committed", async () => {
+      const a = await apart("hub-stopped", (dir) => {
+        addProject(dir, "from-there");
+        fs.writeFileSync(path.join(dir, "more.md"), "more");
+      });
+      a.projects.create({ name: "Another" });
+      const stop = vi.spyOn(GitFolder.prototype, "land").mockRejectedValueOnce(new Error("stopped"));
+      await expect(a.storage.syncHub()).rejects.toThrow("stopped");
+      stop.mockRestore();
+      expect(names(fs.readFileSync(path.join(a.hub, "hub.json"), "utf8"))).toEqual(expect.arrayContaining(["Another", "from-there"]));
+      expect((await a.storage.syncHub()).state).toBe("synced");
+      expect(a.at("more.md")).toBe("more");
+    });
+
+    it.skipIf(process.platform === "win32").each([".gitignore", "hub.json", "settings.json", "playbooks/one.md", "projects/x", "repos", "sessions/records", "accounts/one/playbooks", "plugins", "projects/x/.tomrade", "anywhere/else"])("takes in no link at %s, and leaves what it leads to as it is", async (at) => {
+      const outside = fs.mkdtempSync(path.join(root, "outside-"));
+      fs.writeFileSync(path.join(outside, "theirs"), "untouched");
+      const a = await apart("hub-link", (dir) => {
+        fs.rmSync(path.join(dir, at), { force: true });
+        fs.mkdirSync(path.dirname(path.join(dir, at)), { recursive: true });
+        fs.symlinkSync(path.join(outside, "theirs"), path.join(dir, at));
+      });
+      for (const ours of [false, true]) {
+        if (ours) fs.writeFileSync(path.join(a.hub, "notes.md"), "ours");
+        await expect(a.storage.syncHub()).rejects.toThrow(at);
+        expect(fs.lstatSync(path.join(a.hub, at), { throwIfNoEntry: false })?.isSymbolicLink() ?? false).toBe(false);
+      }
+      expect(fs.readFileSync(path.join(outside, "theirs"), "utf8")).toBe("untouched");
+    });
+
+    it("goes on where the person began a repository in a folder of the Hub's, or has one that theirs only points to", async () => {
+      const a = await machine("hub-begun");
+      const hubRemote = bareRemote();
+      const hub = a.hub.dir!;
+      const file = path.join(hub, "playbooks/mine/one.md");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "one");
+      await a.storage.bindHub("git", { remote: hubRemote, branch: "main" });
+      git(["init", "-q"], path.dirname(file));
+      fs.mkdirSync(path.join(hub, "code"));
+      git(["init", "-q"], path.join(hub, "code"));
+      const other = fs.mkdtempSync(path.join(root, "hub-other-"));
+      git(["clone", "-q", hubRemote, "."], other);
+      const theirs = (n: string) => {
+        fs.writeFileSync(path.join(other, "playbooks/mine/one.md"), n);
+        git(["update-index", "--add", "--cacheinfo", `160000,${n.repeat(40)},code`], other);
+        git(["add", "playbooks"], other);
+        git(["-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qm", "theirs"], other);
+        git(["push", "-q", "origin", "HEAD:main"], other);
+      };
+      for (const n of ["1", "2"]) {
+        theirs(n);
+        await a.storage.syncHub();
+        expect(fs.readFileSync(file, "utf8")).toBe(n);
+        expect(fs.existsSync(path.join(hub, "code/.git"))).toBe(true);
+        git(["pull", "-q", "--ff-only", "origin", "main"], other);
+      }
+    });
+
+    it("goes on where a project whose files the Hub has got a repository of its own", async () => {
+      const a = await machine("hub-plain");
+      const hubRemote = bareRemote();
+      const project = a.projects.create({ name: "Plain" });
+      await a.storage.publish(project.id);
+      await a.storage.bindHub("git", { remote: hubRemote, branch: "main" });
+      const dir = a.storage.entry(project.id)!.dir!;
+      const rel = path.relative(a.hub.dir!, dir).split(path.sep).join("/");
+      expect(git(["ls-tree", "-r", "--name-only", "main"], hubRemote)).toContain(`${rel}/.tomrade/project.json`);
+      git(["init", "-q", "-b", "main"], dir);
+      await a.storage.claim(project.id);
+      expect(a.storage.entry(project.id)!.git).toBe("dedicated");
+      teammateEdits(hubRemote, (work) => fs.writeFileSync(path.join(work, rel, "theirs.md"), "theirs"));
+      await a.storage.syncHub();
+      expect(fs.readFileSync(path.join(dir, "theirs.md"), "utf8")).toBe("theirs");
+    });
+
+    it("goes on where the remote has only a pointer at the folder of a project with a repository of its own", async () => {
+      const a = await machine("hub-pointer");
+      a.items.create({ title: "Mine", projectId: a.project.id, boardId: a.board.id, by: "human" });
+      const hubRemote = bareRemote();
+      await a.storage.bind(a.project.id, "git", { remote: bareRemote(), branch: "main" });
+      await a.storage.bindHub("git", { remote: hubRemote, branch: "main" });
+      const dir = a.storage.entry(a.project.id)!.dir!;
+      const other = fs.mkdtempSync(path.join(root, "hub-other-"));
+      git(["clone", "-q", hubRemote, "."], other);
+      fs.writeFileSync(path.join(other, "more.md"), "more");
+      git(["add", "more.md"], other);
+      git(["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},${path.relative(a.hub.dir!, dir).split(path.sep).join("/")}`], other);
+      git(["-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qm", "theirs"], other);
+      git(["push", "-q", "origin", "HEAD:main"], other);
+      expect(git(["ls-tree", "-r", "main"], hubRemote)).toContain("160000 commit");
+      const before = git(["rev-parse", "HEAD"], dir);
+      await a.storage.syncHub();
+      expect(fs.readFileSync(path.join(a.hub.dir!, "more.md"), "utf8")).toBe("more");
+      expect(git(["rev-parse", "HEAD"], dir)).toBe(before);
+    });
+
+    it.skipIf(process.platform === "win32")("takes nothing at all of what it refuses", async () => {
+      const a = await apart("hub-refused", (dir) => {
+        fs.symlinkSync("elsewhere", path.join(dir, "plugins"));
+        addProject(dir, "from-there");
+      });
+      a.projects.create({ name: "Another" });
+      await expect(a.storage.syncHub()).rejects.toThrow(/plugins is a link/);
+      expect(names(fs.readFileSync(path.join(a.hub, "hub.json"), "utf8"))).not.toContain("from-there");
+    });
+
+    it.skipIf(process.platform === "win32")("replaces a link where it writes its list of what to ignore, and reads no catalog through one", async () => {
+      const outside = fs.mkdtempSync(path.join(root, "outside-"));
+      const a = await machine("hub-own-link");
+      const hub = a.hub.dir!;
+      await a.storage.writeHub();
+      fs.writeFileSync(path.join(outside, "ignore"), "untouched");
+      fs.rmSync(path.join(hub, ".gitignore"));
+      fs.symlinkSync(path.join(outside, "ignore"), path.join(hub, ".gitignore"));
+      await a.storage.writeHub();
+      expect(fs.readFileSync(path.join(outside, "ignore"), "utf8")).toBe("untouched");
+      expect(fs.readFileSync(path.join(hub, ".gitignore"), "utf8")).toContain("Written by Tomrade");
+      expect(fs.lstatSync(path.join(hub, ".gitignore")).isSymbolicLink()).toBe(false);
+      fs.renameSync(path.join(hub, "hub.json"), path.join(outside, "hub.json"));
+      fs.symlinkSync(path.join(outside, "hub.json"), path.join(hub, "hub.json"));
+      expect(await a.storage.writeHub()).toBeNull();
+      expect((await a.storage.hubStatus()).detail).toMatch(/is a link/);
+    });
+
+    it("commits nothing while a merge a person began there is not finished", async () => {
+      const a = await apart("hub-underway", (dir) => fs.writeFileSync(path.join(dir, "notes.md"), "theirs"));
+      const as = ["-c", "user.name=o", "-c", "user.email=o@example.com"];
+      fs.writeFileSync(path.join(a.hub, "notes.md"), "ours");
+      git(["add", "notes.md"], a.hub);
+      git([...as, "commit", "-qm", "ours"], a.hub);
+      git(["fetch", "-q", "origin"], a.hub);
+      expect(() => git([...as, "merge", "-q", "origin/main"], a.hub)).toThrow();
+      const head = git(["rev-parse", "HEAD"], a.hub);
+      await expect(a.storage.syncHub()).rejects.toThrow(/merge/);
+      expect(git(["rev-parse", "HEAD"], a.hub)).toBe(head);
+      expect(fs.readFileSync(path.join(a.hub, "notes.md"), "utf8")).toContain("<<<<<<<");
+    });
+  });
+
+  it("carries on what it cannot read in the catalog, through a write and a merge", async () => {
+    const a = await machine("hub-odd");
+    const file = path.join(a.hub.dir!, "hub.json");
+    await a.storage.writeHub();
+    const manifest = JSON.parse(fs.readFileSync(file, "utf8")) as Record<"projects" | "repos" | "removed", unknown[]>;
+    const odd = { projects: [{ uuid: "later" }, null], repos: [{ url: "x" }], removed: ["gone"] };
+    fs.writeFileSync(file, JSON.stringify({ v: 1, projects: [...odd.projects, ...manifest.projects], repos: [...odd.repos, ...manifest.repos], removed: [...odd.removed, ...manifest.removed] }));
+    a.projects.create({ name: "Another" });
+    await a.storage.writeHub();
+    const kept = () => JSON.parse(fs.readFileSync(file, "utf8")) as typeof manifest;
+    for (const list of ["projects", "repos", "removed"] as const) for (const each of odd[list]) expect(kept()[list]).toContainEqual(each);
+    expect(kept().projects).toContainEqual(expect.objectContaining({ name: "Another" }));
+    const ours = parseHubManifest(fs.readFileSync(file, "utf8"));
+    const joined = mergeHubManifests(ours, parseHubManifest(JSON.stringify({ projects: [null, { uuid: "other" }] })));
+    expect(joined.unread?.projects).toHaveLength(3);
+    // Written again, nothing changes.
+    const text = fs.readFileSync(file, "utf8");
+    await a.storage.writeHub();
+    expect(fs.readFileSync(file, "utf8")).toBe(text);
   });
 
   it("a Hub push the remote turns away is not taken for one that landed", async () => {

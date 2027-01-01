@@ -22,6 +22,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{at}} is part of this project, but on this computer git ignores it or it was kept from being committed, so nobody else could read the project. Tomrade takes nothing from the remote until that is settled. Take it out of the ignore rules, or have it committed or untick what it belongs to under Project settings → Storage & sync, then choose Sync now.",
     overFiles:
       "{{at}} in {{where}} would take the place of files that only this computer has, so Tomrade takes nothing from the remote for now. Move yours out of the project's folder, or ask whoever pushed it to remove it there, then choose Sync now.",
+    hubTaken:
+      "{{where}} has files of its own in {{at}}, where the project {{project}} is on this computer, so the Hub takes nothing from the remote for now. Choose another folder for {{project}} under Project settings → Storage & sync, move what is left in the old one out of the Hub, then sync the Hub again.",
     unreadableName:
       "{{at}} in {{where}} has a name this computer cannot read, so Tomrade cannot tell whether it would take the place of a file here, and takes nothing from the remote for now. Ask whoever pushed it to rename it there, then choose Sync now.",
     underWay:
@@ -74,6 +76,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{at}} 是这个项目的一部分，但在这台电脑上它被 git 忽略了，或者被留着没有提交，别人因此读不了这个项目。这件事解决之前，Tomrade 不会读取远端的任何内容。请把它从忽略规则里去掉，或在“项目设置 → 存放与同步”里提交它、取消勾选它所属的内容，然后点“立即同步”。",
     overFiles:
       "{{where}} 里的 {{at}} 会覆盖只存在于这台电脑上的文件，所以 Tomrade 暂时不会读取远端的任何内容。请把你这边的文件移出项目文件夹，或让推送它的人在远端删掉它，然后点“立即同步”。",
+    hubTaken:
+      "{{where}} 的 {{at}} 里有另外的文件，而这台电脑上项目“{{project}}”就放在那里，所以 Hub 暂时不会读取远端的任何内容。请在“项目设置 → 存放与同步”里给“{{project}}”换一个文件夹，把旧文件夹里剩下的内容移出 Hub，然后重新同步 Hub。",
     unreadableName:
       "{{where}} 里的 {{at}} 文件名无法在这台电脑上读取，Tomrade 不能确定它会不会覆盖这里的文件，所以暂时不会读取远端的任何内容。请让推送它的人在远端改名，然后点“立即同步”。",
     underWay:
