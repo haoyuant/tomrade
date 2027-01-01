@@ -404,6 +404,28 @@ describe("the person's no", () => {
   });
 });
 
+it("a file the person said no to having deleted is not asked about again by either computer", async () => {
+  const { a, b } = await pair((m) => m.setRules("- One\n- Two"));
+  await b.setRules("- One\n- Two\n- Bee");
+  await b.publish();
+  a.remove("rules.md");
+  await a.publish();
+  await a.setRules(`${a.desk.rulesAsWritten(a.id)}\n- Ay`);
+  await a.publish();
+  await b.publish();
+  await a.sync();
+  expect(waits(a)).toEqual([["outside", "rules.md", null]]);
+  await a.answer(a.waiting()[0]!.id, false);
+  for (const round of ["1", "2"]) {
+    await work(b, `b${round}`);
+    await work(a, `a${round}`);
+    await b.sync();
+    await a.sync();
+    expect([round, waits(a), waits(b)]).toEqual([round, [], []]);
+  }
+  for (const m of [a, b]) for (const rule of ["- One", "- Bee", "- Ay"]) expect(m.read("rules.md")).toContain(rule);
+});
+
 it("a note the disk refused is not taken for deleted by the computer that meets it in a merge", async () => {
   const { a, b } = await pair(async (m) => void (await m.decide("State", { said: "ok" })));
   const notes = path.join(a.dir(), ".tomrade/docs/decisions");

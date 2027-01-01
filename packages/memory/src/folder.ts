@@ -163,7 +163,8 @@ export class Folder implements CopyWriter {
       // A merge is done by now: the rows of both sides are in, with what each had written out.
       for (const [side, item] of LANDING.flatMap((one) => ledger.sided(projectId, one).map((item) => [one, item] as const))) {
         ledger.settle(projectId, item.id);
-        const stands = item.text === null ? now.has(item.about) && (side !== "missing" || known.has(takenAwayId(item.about)))
+        // One the last common commit had not either may be the one the person said no to, and the file not back there yet.
+        const stands = item.text === null ? now.has(item.about) && (side !== "missing" || (known.has(takenAwayId(item.about)) && !known.has(declinedTextId({ path: item.about, text: null }))))
           : side === "undoing" ? textHash(now.get(item.about) ?? "") !== textHash(item.text) : !known.has(copyId(item.about, item.text));
         if (stands) news = this.wait(projectId, { path: item.about, text: item.text, was: item.was }, "merge") || news;
       }

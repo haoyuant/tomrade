@@ -436,9 +436,17 @@ export class NightShifts extends Service {
   private save(shift: NightShift): void {
     this.home.db.for(shift.projectId).prepare("INSERT INTO plugin_nightshift_shifts (id, project_id, status, doc_json, started_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, doc_json = excluded.doc_json").run(shift.id, shift.projectId, shift.status, JSON.stringify(shift), shift.startedAt);
     // Kept past the run: its agents are not over with it.
-    const agent = this.home.db.for(shift.projectId).prepare("INSERT OR IGNORE INTO plugin_nightshift_agents (project_id, thread_id) VALUES (?, ?)");
-    for (const { threadId } of shift.tickets) if (threadId) agent.run(shift.projectId, threadId);
+    for (const { threadId } of shift.tickets) this.noteAgent(shift.projectId, threadId);
     this.home.emit("nightShift/changed", shift.projectId);
+  }
+
+  private noteAgent(projectId: string, threadId: string | null | undefined): void {
+    if (threadId) this.home.db.for(projectId).prepare("INSERT OR IGNORE INTO plugin_nightshift_agents (project_id, thread_id) VALUES (?, ?)").run(projectId, threadId);
+  }
+
+  /** The threads runs of a project set going. */
+  private agentsOf(projectId: string): Set<string> {
+    return new Set(this.home.db.has(projectId) ? (this.home.db.for(projectId).prepare("SELECT thread_id FROM plugin_nightshift_agents WHERE project_id = ?").pluck().all(projectId) as string[]) : []);
   }
 
   private note(why: Why | null): string | null {
@@ -835,9 +843,9 @@ export class NightShifts extends Service {
   private unattended(projectId: string, call: Origin): boolean {
     if (call.run && this.home.agent.store.personSpokeIn(call.run.projectId, call.run.id)) return false;
     if (!call.run && this.going.size) return true;
-    const started = (of: string, threadId: string) => this.home.db.has(of) && !!this.home.db.for(of).prepare("SELECT 1 FROM plugin_nightshift_agents WHERE project_id = ? AND thread_id = ?").get(of, threadId);
-    const { codeLink } = this.home;
-    if ([...codeLink.threadsBehind(call), ...(call.run ? [] : codeLink.threadsAtWork())].some((thread) => started(thread.projectId, thread.threadId))) return true;
+    const { codeLink, db } = this.home;
+    if (codeLink.threadsBehind(call).some((thread) => this.agentsOf(thread.projectId).has(thread.threadId))) return true;
+    if (!call.run && db.openIds().some((of) => [...this.agentsOf(of)].some((threadId) => codeLink.isAtWork(of, threadId)))) return true;
     const at = call.run?.projectId;
     if (!at || !this.going.has(at)) return false;
     const working = codeLink.callerOf(projectId, call, null)?.working ?? [];
@@ -1871,6 +1879,7 @@ export class NightShifts extends Service {
   private cameLate(shift: NightShift, ticket: ShiftTicket, late: StartResult): void {
     if (!late.ok) return;
     const { projectId } = shift;
+    this.noteAgent(projectId, late.threadId);
     if (this.running(projectId)?.id === shift.id) {
       this.arrivals.set(projectId, [...(this.arrivals.get(projectId) ?? []), { late: { itemId: ticket.itemId, threadId: late.threadId, sessionId: late.sessionId, branch: late.branch } }]);
       this.kick(0);

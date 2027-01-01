@@ -1304,7 +1304,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     for (const s of this.store.sessions(projectId)) {
       if (!s.threadId || agent.store.thread(projectId, s.threadId)) continue;
       if (s.state !== "ended" && s.state !== "lost") this.sessions.end(projectId, s.id, "ended", true, "its conversation was deleted");
-      this.store.patchSession(projectId, s.id, { threadId: null });
+      // While its agent is there, the thread says what set it going.
+      if (!this.sessions.isThere(s)) this.store.patchSession(projectId, s.id, { threadId: null });
     }
   }
 
@@ -2078,10 +2079,13 @@ export class CodeLink extends Service implements CodeLinkReader {
     return [...known, ...known.flatMap((s) => this.connections.conversationOf(s)), ...(said ? this.connections.rowsOf(said) : [])].flatMap((s) => this.threadsOf(s)).concat(said ? this.connections.threadsOf(said) : []);
   }
 
-  /** The threads of Tomrade's whose agent may be calling now, in any open project: one in a terminal until that is closed, one in Tomrade while it works. */
-  threadsAtWork(): { projectId: string; threadId: string }[] {
-    const open = this.ctx.db.openIds().flatMap((projectId) => this.store.sessions(projectId, { live: true }));
-    return open.filter((s) => s.state !== "lost" && (s.mode === "terminal" || s.state === "running" || s.state === "waiting")).flatMap((s) => this.threadsOf(s));
+  /** Whether a thread's agent may be calling now: one in a terminal for as long as its process is there, one in Tomrade while it works. */
+  isAtWork(projectId: string, threadId: string): boolean {
+    const agent = this.home.get("agent");
+    if (agent?.isWorking(threadId)) return true;
+    // Resumed by hand in a terminal, its agent's own id is all that tells.
+    const ids = Object.values(agent?.store.external(projectId, threadId) ?? {});
+    return [...this.store.sessions(projectId, { threadId }), ...ids.flatMap((id) => this.connections.rowsOf(id))].some((s) => this.sessions.isThere(s));
   }
 
   /** The session whose own token a call came in on, over or not. */

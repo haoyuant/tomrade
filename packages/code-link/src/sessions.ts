@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +17,7 @@ import { BRIDGED_BY_DSH, cliHookCall, cliHookEvent, hookReply, mergeAnswers, typ
 import { hookCommand } from "./connect.js";
 import { GEMINI_AGENT, geminiHookPayload, geminiHooks } from "./gemini-hooks.js";
 import { classifyRemoteFailure, remoteFailureDetail } from "./remote.js";
-import { EXITED_FILE } from "./terminal.js";
+import { EXITED_FILE, RUN_SCRIPT } from "./terminal.js";
 import { CODE_WORDS } from "./words.js";
 import type { CodeLinkStore, SessionAsk, SessionBlock, SessionState, SessionView } from "./store.js";
 import { permissionAsk, questionAsk, sameAsk } from "./ask.js";
@@ -24,6 +25,8 @@ import { contract, errorMessage } from "@tomradex/contracts";
 
 /** How long a session may be silent before it counts as idle, and how long idle before it is over. */
 export const IDLE_AFTER_MS = 10 * 60 * 1000;
+/** A terminal that opens runs its script within this. */
+const START_WITHIN_MS = 5 * 60 * 1000;
 export const END_AFTER_MS = 60 * 60 * 1000;
 /** How often a pane herdr closed, still named by some process's hooks, is asked about again. */
 const PANE_RECHECK_MS = 60_000;
@@ -313,6 +316,8 @@ export function namesTicket(payload: unknown): boolean {
 }
 
 const within = (file: string, root: string): boolean => file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+const writtenAt = (file: string): number | null => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? null;
 
 /** The branch a checkout (or a worktree) is on, read from .git without running git; null when it cannot be told. */
 export function branchAt(dir: string): string | null {
@@ -1142,6 +1147,33 @@ export class Sessions {
       return true;
     } catch (err) {
       return (err as NodeJS.ErrnoException).code === "EPERM" ? true : false;
+    }
+  }
+
+  /**
+   * Whether the agent of a terminal session may be there still, whatever its row says: a row ends with its ticket, or at
+   * a word of the agent's own, and the process goes on. One somebody else started is known by its row alone.
+   */
+  isThere(s: SessionView, now = Date.now()): boolean {
+    if (s.mode !== "terminal") return false;
+    const alive = this.processAlive(s.id);
+    if (alive !== null) return alive && !this.isReused(s.id);
+    if (s.state === "ended" || s.state === "lost") return false;
+    const written = writtenAt(path.join(this.options.dirOf(s.id), RUN_SCRIPT));
+    // Long after its script was written and never begun: its terminal did not open.
+    return written === null || now - written < START_WITHIN_MS;
+  }
+
+  /** Whether the pid a session left is another process's by now, as after a power cut: that one began after it was written. */
+  private isReused(sessionId: string): boolean {
+    const file = path.join(this.options.dirOf(sessionId), "pid");
+    const written = writtenAt(file);
+    if (written === null || process.platform === "win32") return false;
+    try {
+      const began = Date.parse(execFileSync("ps", ["-o", "lstart=", "-p", fs.readFileSync(file, "utf8").trim()], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).trim());
+      return began > written + 2_000;
+    } catch {
+      return false;
     }
   }
 

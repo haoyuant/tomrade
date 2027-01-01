@@ -827,6 +827,11 @@ export class Agent extends Service implements AgentReader {
     };
   }
 
+  /** Whether a conversation's agent is in a turn, or has something going that it left in the background. */
+  isWorking(threadId: string): boolean {
+    return this.activeByThread.has(threadId) || this.taskCounts(threadId) !== undefined;
+  }
+
   /** How many subagents and other background tasks a conversation's agent has going; undefined for none. */
   taskCounts(threadId: string): ThreadSummary["tasks"] {
     const tasks = this.tasks.get(threadId)?.list;

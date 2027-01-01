@@ -297,10 +297,60 @@ it.skipIf(herdrUnsupported)("in terminal panes: what an agent says the person sa
   await until(async () => (await t.s.tick(), !t.s.current(project.id)));
   expect(await own(() => propose("Outlived the run"))).toMatchObject({ added: false, waits: true });
   expect(await propose("Ended the run", { connection: "conn-9" })).toMatchObject({ added: false, waits: true });
-  // Once that is closed, a person's own terminal is taken at its word again.
+  // A row that is over tells nothing of its agent: its process does.
+  const left = (file: string) => path.join(ctx.codeLink.sessionDir(session.id), file);
+  fs.writeFileSync(left("pid"), String(process.pid));
   await ctx.codeLink.stopSession(project.id, session.id);
   await settle();
+  expect(ctx.codeLink.store.session(project.id, session.id)!.state).toBe("ended");
+  expect(await propose("Ended my session", { connection: "conn-9" })).toMatchObject({ added: false, waits: true });
+  // Another process has the number now.
+  fs.utimesSync(left("pid"), 1, 1);
   expect(await propose("Small steps", { connection: "conn-9" })).toMatchObject({ added: true });
+  fs.utimesSync(left("pid"), new Date(), new Date());
+  expect(await propose("Small pull requests", { connection: "conn-9" })).toMatchObject({ added: false, waits: true });
+  fs.writeFileSync(left("exited"), "");
+  expect(await propose("Small commits", { connection: "conn-9" })).toMatchObject({ added: true });
+});
+
+it.skipIf(herdrUnsupported)("an agent a run gave up on and that came up after it is that run's, and a terminal that never opened is nobody's", { timeout: 60_000 }, async () => {
+  const t = await machine();
+  const { ctx, project } = t;
+  await ctx.plugin(Mcp, { port: 0 });
+  await ctx.plugin(Herdr, { reconnectMs: 30, socket: new FakeHerdr().socket });
+  await settle();
+  vi.spyOn(ctx.herdr, "installed").mockResolvedValue("0.9.5");
+  await until(async () => (await ctx.codeLink.herdrStatus()) === "running");
+  const first = t.ticket("First");
+  const started = await ctx.codeLink.start(project.id, first.id, { mode: "terminal", engine: "fake-code" });
+  if (!started.ok) throw new Error(started.message);
+  const word = async (rule: string) => ((await ctx.tools.execute("propose_rule", { rule, userSaid: "yes" }, { by: "ai:fake-code", projectId: project.id, connection: "conn-9" })) as { added: boolean }).added;
+  expect(await word("The person's own start")).toBe(true);
+  t.s["cameLate"]({ id: "over", projectId: project.id } as never, { itemId: first.id, key: first.key } as never, started);
+  expect(await word("From one that came late")).toBe(false);
+  fs.utimesSync(path.join(ctx.codeLink.sessionDir(started.sessionId), "run.command"), 1, 1);
+  expect(await word("Nothing ever opened")).toBe(true);
+});
+
+it("in background sessions: an agent counts as there for as long as its turn goes on", { timeout: 60_000 }, async () => {
+  let go = () => {};
+  const held = new Promise<void>((done) => { go = done; });
+  const slow: Engine = { ...stoppingEngine("slow", { stop: "end" }), turn: async () => { await held; return { stop: "end" }; } };
+  const t = await machine([slow]);
+  const { ctx, project } = t;
+  const first = t.ticket("First");
+  t.s.start(project.id, { itemIds: [first.id], mode: "run", engine: "slow", concurrency: 1 });
+  await t.s.tick();
+  await until(() => ctx.agent.activeRuns().length > 0);
+  const word = async (rule: string) => ((await ctx.tools.execute("propose_rule", { rule, userSaid: "yes" }, { by: "ai:x", projectId: project.id, connection: "conn-9" })) as { added: boolean }).added;
+  const agent = ctx.agent.activeRuns()[0]!.thread.id;
+  // The run is over, and no word of its agent's for a while.
+  t.s["going"].clear();
+  ctx.codeLink.sessions.sweep(project.id, Date.now() + 11 * 60_000);
+  expect([ctx.codeLink.store.sessions(project.id, { threadId: agent })[0]!.state, await word("Still at it")]).toEqual(["idle", false]);
+  go();
+  await until(() => !ctx.agent.activeRuns().length);
+  expect(await word("Over")).toBe(true);
 });
 
 it.skipIf(herdrUnsupported)("while a run goes, no call from outside is taken for the person's own, and its agents stay its agents after it", { timeout: 60_000 }, async () => {

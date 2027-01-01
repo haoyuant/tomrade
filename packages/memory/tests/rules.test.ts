@@ -96,6 +96,8 @@ describe("a changed text taken over", () => {
     const was = "## Front\n\n- Lint\n\n## Back\n\n- Build";
     const back = "## Back\n\n- Build\n- Run tests\n- Back only";
     expect(rulesMerged(was, `## Front\n\n- Lint\n- Run tests\n\n${back}`, `${was}\n- Later`)).toBe(`## Front\n\n- Lint\n- Run tests\n\n${back}\n- Later`);
+    const parts = (x: string, y: string) => `## X\n\n### Notes\n\n- a${x}\n\n## Y\n\n### Notes\n\n- b${y}`;
+    expect(rulesMerged(parts("", ""), parts("", "\n- Run tests"), parts("\n- Run tests", ""))).toBe(parts("\n- Run tests", "\n- Run tests"));
     expect(rulesMerged(was, `## Front\n\n- Lint\n\n${back}`, "## Front\n\n- Lint\n- Run tests\n\n## Back\n\n- Build")).toBe(`## Front\n\n- Lint\n- Run tests\n\n${back}`);
     // Done there already, it is not done twice.
     expect(rulesMerged(was, `${was}\n- Run tests`, `${was}\n- Run tests\n- Later`)).toBe(`${was}\n- Run tests\n- Later`);

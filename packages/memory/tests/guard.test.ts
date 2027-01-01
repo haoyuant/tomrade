@@ -173,6 +173,17 @@ describe("the review", () => {
     await expect(call("memory.settle", m.id, now!.id, true, now!.rev)).rejects.toThrow(/no longer waiting/);
   });
 
+  it("agrees to a rule the file ends in blanks, wherever it comes to stand", async () => {
+    const m = await machine();
+    await m.setRules("- One\n- Last");
+    await m.sync();
+    m.write("rules.md", "- One\n- New  \n- Last\n");
+    await m.refresh();
+    await m.setRules("- One");
+    await m.answer(m.waiting()[0]!.id, true);
+    expect([m.told(), m.desk.unconfirmed(m.id)]).toMatchObject([{ text: "- One\n- New", omitted: 0 }, []]);
+  });
+
   it("names what does not read, and saves rules that end in blanks", async () => {
     const m = await machine();
     const call = await m.screens();

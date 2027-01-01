@@ -46,7 +46,7 @@ export const rulesText = (entries: readonly Entry[]): string => join(entries.map
  */
 export function rulesEdited(there: readonly Stored[], text: string, newId: () => string, now: number, own?: ReadonlySet<string>): Change[] {
   const confirmedAs = (entry: Entry, old: Stored | null): string | null =>
-    !own || own.has(entry.body) || (old && isConfirmed(old) && visible(old.body).trimEnd() === entry.body.trimEnd()) ? contentHash(entry) : (old?.confirmed ?? null);
+    !own || own.has(entry.body.trimEnd()) || (old && isConfirmed(old) && visible(old.body).trimEnd() === entry.body.trimEnd()) ? contentHash(entry) : (old?.confirmed ?? null);
   const pieces = splitWhole(tidy(text));
   const from = pair(there.map((entry) => entry.body), pieces.map((piece) => piece.body));
   const kept = new Set(from);
@@ -73,12 +73,13 @@ export function rulesEdited(there: readonly Stored[], text: string, newId: () =>
   return changes;
 }
 
-/** The words `text` has that `was` had not, or not as often. */
+/** The words `text` has that `was` had not, or not as often; blanks they end in are none. */
 export function ownWords(was: string, text: string): Set<string> {
+  const wordsOf = (said: string) => splitWhole(tidy(visible(said))).map(({ body }) => body.trimEnd());
   const left = new Map<string, number>();
-  for (const { body } of splitWhole(tidy(visible(was)))) left.set(body, (left.get(body) ?? 0) + 1);
+  for (const body of wordsOf(was)) left.set(body, (left.get(body) ?? 0) + 1);
   const own = new Set<string>();
-  for (const { body } of splitWhole(tidy(visible(text)))) {
+  for (const body of wordsOf(text)) {
     const times = left.get(body) ?? 0;
     if (times) left.set(body, times - 1);
     else own.add(body);
@@ -102,10 +103,9 @@ export function rulesMerged(was: string, text: string, now: string): string {
   const from = pair(bodies(old!), bodies(next!));
   const gone = new Set(old!.flatMap((_, i) => (from.includes(i) || !heldAt.has(i) ? [] : [heldAt.get(i)!])));
   const out = held!.map((piece, at) => ({ ...piece, at }));
-  // The same words are this line only under the same heading, and not where they are another line of either text.
+  // The same words are this line only under the same headings, and not where they are another line of either text.
   const paired = new Set(heldAt.values());
-  const headOf = (bodies: readonly { body: string }[], at: number) => bodies.slice(0, at).filter(({ body }) => isHead(body)).at(-1)?.body;
-  const has = (j: number) => out.findIndex(({ body, at }, k) => at >= 0 && !paired.has(at) && body === next![j]!.body && (isHead(body) || headOf(out, k) === headOf(next!, j)));
+  const has = (j: number) => out.findIndex(({ body, at }, k) => at >= 0 && !paired.has(at) && body === next![j]!.body && (isHead(body) || headsOver(out, k) === headsOver(next!, j)));
   let after = -1;
   next!.forEach((piece, j) => {
     const i = from[j] ?? null;
@@ -123,6 +123,18 @@ export function rulesMerged(was: string, text: string, now: string): string {
 }
 
 const isHead = (body: string): boolean => /^ {0,3}#/.test(body);
+
+/** The headings a piece stands under, from the widest in: two parts may each have one of the same words. */
+function headsOver(pieces: readonly { body: string }[], at: number): string {
+  const over: { level: number; body: string }[] = [];
+  for (const { body } of pieces.slice(0, at)) {
+    const level = /^ {0,3}(#+)/.exec(body)?.[1]!.length;
+    if (!level) continue;
+    while (over.length && over.at(-1)!.level >= level) over.pop();
+    over.push({ level, body });
+  }
+  return JSON.stringify(over.map(({ body }) => body));
+}
 
 /** What goes between two that did not stand together before: only list items may follow each other without a blank line. */
 const apart = (before: string, body: string): string => (isItem(before) && isItem(body) ? "\n" : "\n\n");
