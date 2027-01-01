@@ -58,7 +58,7 @@ async function working(opts: { autoMerge?: boolean; lookMs?: number; device?: st
   bag.boards.update(projectId, bag.board.id, { repoId: repo.id });
   codeLink.setRepoPolicy(projectId, repo.id, { mergePolicy: "ask" });
   vi.spyOn(bag.ctx.repos, "checkout").mockReturnValue({ checkout } as never);
-  vi.spyOn(codeLink, "scan").mockResolvedValue(undefined as never);
+  vi.spyOn(codeLink, "rescan").mockResolvedValue(undefined as never);
   const item = bag.items.create({ projectId, boardId: bag.board.id, title: "Cart badge", workType: "coding", status: "doing", by: "human" });
   const link = codeLink.store.upsertLink(projectId, { itemId: item.id, repoId: repo.id, branch: "tom-1/cart" }, { headSha: "aaa", prUrl: PR, prNumber: 7, prState: "open", lastSeenAt: Date.now() });
   const thread = agent.newThread(projectId, "chatty");

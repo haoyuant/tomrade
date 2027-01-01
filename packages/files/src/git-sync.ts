@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { GitFolder, REMOTE_TIMEOUT_MS, SyncRecorder, cleanRemote, execGit, type Git } from "@tomradex/git";
+import { GitFolder, NO_SUBMODULES, REMOTE_TIMEOUT_MS, SyncRecorder, cleanRemote, execGit, type Git } from "@tomradex/git";
 import { exchangeFailure, type ExchangeFailure, type ExchangeStep } from "./sync-failure.js";
 import type { FileListPreference, FilesAgentPolicy, FilesSyncPolicy, ListMode, PathPolicy, PathPreference, ProjectRepository, SyncMode } from "./types.js";
 import { readJsonOr, writeJsonAtomic } from "@tomradex/contracts";
@@ -274,7 +274,7 @@ export class GitProjection {
       if (!tip || tip !== fetchedTip) {
         recorder.step("fetching");
         const filter = this.prefix ? ["--filter=blob:none"] : [];
-        const fetched = await this.run(["fetch", "--progress", "--depth", "1", ...filter, "origin", this.target.branch], true, recorder.stderr, REMOTE_TIMEOUT_MS.transfer);
+        const fetched = await this.run(["fetch", NO_SUBMODULES, "--progress", "--depth", "1", ...filter, "origin", this.target.branch], true, recorder.stderr, REMOTE_TIMEOUT_MS.transfer);
         if (fetched.code !== 0) return this.refused(recorder, "fetch", fetched.stderr);
       }
       await this.run(["update-ref", "HEAD", `refs/remotes/origin/${this.target.branch}`]);
@@ -305,7 +305,7 @@ export class GitProjection {
     const wanted = objects.stdout.split("\n").filter((line) => line.startsWith("?") && ours.has(line.slice(1).trim())).map((line) => line.slice(1).trim());
     if (!wanted.length) return null;
     const fetched = await this.git(
-      ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"],
+      ["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", NO_SUBMODULES, "--filter=blob:none", "--stdin", "origin"],
       { cwd: this.dir, ok: true, stdin: `${wanted.join("\n")}\n`, timeout: REMOTE_TIMEOUT_MS.transfer },
     );
     return fetched.code === 0 ? null : exchangeFailure("fetch", fetched.stderr ?? "");
@@ -378,7 +378,7 @@ export class GitProjection {
     const parent = head.code === 0 ? ["-p", head.stdout.trim()] : [];
     const commit = await this.run(["commit-tree", tree, ...parent, "-m", "Synchronize shared files"]);
     await this.run(["update-ref", "HEAD", commit.stdout.trim()]);
-    const pushed = await this.run(["push", "--progress", "origin", `HEAD:refs/heads/${this.target.branch}`], true, recorder.stderr, REMOTE_TIMEOUT_MS.transfer);
+    const pushed = await this.run(["push", NO_SUBMODULES, "--progress", "origin", `HEAD:refs/heads/${this.target.branch}`], true, recorder.stderr, REMOTE_TIMEOUT_MS.transfer);
     return pushed.code === 0 ? null : this.refused(recorder, "push", pushed.stderr);
   }
 

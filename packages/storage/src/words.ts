@@ -22,12 +22,16 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{at}} is part of this project, but on this computer git ignores it or it was kept from being committed, so nobody else could read the project. Tomrade takes nothing from the remote until that is settled. Take it out of the ignore rules, or have it committed or untick what it belongs to under Project settings → Storage & sync, then choose Sync now.",
     overFiles:
       "{{at}} in {{where}} would take the place of files that only this computer has, so Tomrade takes nothing from the remote for now. Move yours out of the project's folder, or ask whoever pushed it to remove it there, then choose Sync now.",
+    hubTaken:
+      "{{where}} has files of its own in {{at}}, where the project {{project}} is on this computer, so the Hub takes nothing from the remote for now. Choose another folder for {{project}} under Project settings → Storage & sync, move what is left in the old one out of the Hub, then sync the Hub again.",
     unreadableName:
       "{{at}} in {{where}} has a name this computer cannot read, so Tomrade cannot tell whether it would take the place of a file here, and takes nothing from the remote for now. Ask whoever pushed it to rename it there, then choose Sync now.",
     underWay:
-      "A git {{what}} in this folder is not finished, so Tomrade takes nothing from the remote for now. Undo it with git {{what}} --abort, then choose Sync now: Tomrade merges what others changed by itself.",
+      "A git {{what}} in this folder is not finished, so Tomrade leaves the folder alone and keeps what changes here on this computer. Finish it, or undo it with git {{what}} --abort: Tomrade then goes on and merges what others changed by itself.",
+    movedMeanwhile:
+      "Something else committed in this folder just now, so Tomrade looks through it again before it commits. It does that by itself.",
     unresolved:
-      "A file in this folder has a git conflict that is not settled, so Tomrade takes nothing from the remote for now. Settle it and git add the file, then choose Sync now.",
+      "A file in this folder has a git conflict that is not settled, so Tomrade leaves the folder alone and keeps what changes here on this computer. Settle it and git add the file: Tomrade then goes on by itself.",
     gitTooOld:
       "Taking in what others changed needs git 2.38 or newer, and this computer has an older one. Your own changes are kept here. Update git, then choose Sync now.",
     heldBack:
@@ -36,6 +40,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "There is no git repository in this folder any more, so nothing is committed or pushed. Forget the remote under Remote, then set it again, or choose this folder again to go on without one.",
     providerOff:
       "The plugin that connects this project's remote ({{provider}}) is off, and without it Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. Turn the plugin on again.",
+    remoteOff:
+      "The plugin that connects this project's remote ({{provider}}) is off, so nothing is pushed or taken in. What you change is kept on this computer, and goes there once the plugin is on again.",
     unclaimedRepository:
       "Tomrade cannot tell that the repository in this folder is the project's own, so it commits and pushes nothing here. If it is, confirm it under Folder: Tomrade then commits and pushes everything in the folder. If it is your own code, choose this folder again: Tomrade then writes only .tomrade, and your own git carries it.",
     otherOrigin:
@@ -72,12 +78,16 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{at}} 是这个项目的一部分，但在这台电脑上它被 git 忽略了，或者被留着没有提交，别人因此读不了这个项目。这件事解决之前，Tomrade 不会读取远端的任何内容。请把它从忽略规则里去掉，或在“项目设置 → 存放与同步”里提交它、取消勾选它所属的内容，然后点“立即同步”。",
     overFiles:
       "{{where}} 里的 {{at}} 会覆盖只存在于这台电脑上的文件，所以 Tomrade 暂时不会读取远端的任何内容。请把你这边的文件移出项目文件夹，或让推送它的人在远端删掉它，然后点“立即同步”。",
+    hubTaken:
+      "{{where}} 的 {{at}} 里有另外的文件，而这台电脑上项目“{{project}}”就放在那里，所以 Hub 暂时不会读取远端的任何内容。请在“项目设置 → 存放与同步”里给“{{project}}”换一个文件夹，把旧文件夹里剩下的内容移出 Hub，然后重新同步 Hub。",
     unreadableName:
       "{{where}} 里的 {{at}} 文件名无法在这台电脑上读取，Tomrade 不能确定它会不会覆盖这里的文件，所以暂时不会读取远端的任何内容。请让推送它的人在远端改名，然后点“立即同步”。",
     underWay:
-      "这个文件夹里有一次 git {{what}} 还没完成，所以 Tomrade 暂时不会读取远端的任何内容。请用 git {{what}} --abort 撤销它，然后点“立即同步”：其他人的改动 Tomrade 会自己合并。",
+      "这个文件夹里有一次 git {{what}} 还没完成，所以 Tomrade 暂时不碰这个文件夹，这里的改动先保存在这台电脑上。请完成它，或用 git {{what}} --abort 撤销它：之后 Tomrade 会自己继续，并合并其他人的改动。",
+    movedMeanwhile:
+      "刚才有别的程序在这个文件夹里提交了内容，所以 Tomrade 会先重新读一遍再提交，不需要你操作。",
     unresolved:
-      "这个文件夹里有文件的 git 冲突还没解决，所以 Tomrade 暂时不会读取远端的任何内容。请解决冲突并对该文件执行 git add，然后点“立即同步”。",
+      "这个文件夹里有文件的 git 冲突还没解决，所以 Tomrade 暂时不碰这个文件夹，这里的改动先保存在这台电脑上。请解决冲突并对该文件执行 git add，之后 Tomrade 会自己继续。",
     gitTooOld:
       "合并其他人的改动需要 git 2.38 或更新的版本，而这台电脑上的版本较旧。你自己的改动仍保存在这里。请更新 git，然后点“立即同步”。",
     heldBack:
@@ -86,6 +96,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "这个文件夹里已经没有 git 仓库了，所以不会提交也不会推送。请在“远端”处先忘记远端，再重新设置；不需要远端的话，请重新选择这个文件夹。",
     providerOff:
       "连接这个项目远端的插件（{{provider}}）没有启用，Tomrade 因此无法确定这个文件夹里的仓库是不是项目专用的，所以不在这里提交也不推送。请重新启用这个插件。",
+    remoteOff:
+      "连接这个项目远端的插件（{{provider}}）没有启用，所以现在既不推送，也不接收远端的内容。你的修改会留在这台电脑上，重新启用插件后再推送。",
     unclaimedRepository:
       "Tomrade 无法确定这个文件夹里的仓库是不是这个项目专用的，所以不在这里提交也不推送。如果是，请在“文件夹”处确认：之后 Tomrade 会提交并推送这个文件夹里的所有内容。如果这是你自己的代码，请重新选择这个文件夹：之后 Tomrade 只写入 .tomrade，由你自己的 git 带走。",
     otherOrigin:

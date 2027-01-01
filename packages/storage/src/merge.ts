@@ -295,6 +295,28 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
   return out;
 }
 
+/**
+ * A table no plugin here reads; undefined where a side has none. As it lies where only one side changed it: how the plugin
+ * orders its rows is not known here, and one written in another order would go back and forth for ever. `key` is what may
+ * be its key, if anything is. Where the common state is not `whole`, it says nothing of such a table (see `commonState`).
+ */
+export function mergeUnread(base: Row[] | undefined, ours: Row[] | undefined, theirs: Row[] | undefined, key: string[], whole: boolean): Row[] | undefined {
+  if (!whole) base = undefined;
+  if (!ours || same(ours, base)) return theirs;
+  if (!theirs || same(theirs, base)) return ours;
+  const named = [base ?? [], ours, theirs].every((rows) => rows.every((r) => key.every((k) => r[k] != null)) && byKey(rows, key).size === rows.length);
+  if (!named) {
+    const whole = (row: Row) => JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const [was, here, there] = [new Set(base?.map(whole)), new Set(ours.map(whole)), new Set(theirs.map(whole))];
+    return [...theirs.filter((r) => here.has(whole(r)) || !was.has(whole(r))), ...ours.filter((r) => !was.has(whole(r)) && !there.has(whole(r)))];
+  }
+  const side = (rows: Row[]): MergeState => ({ project: {}, tables: { unread: rows } });
+  const rules = { unread: { key, mode: "rows" as const } };
+  const common = whole ? base && side(base) : commonState(null, side(ours), side(theirs), rules);
+  const merged = byKey(mergeTable("unread", rules.unread, { base: common ?? null, ours: side(ours), theirs: side(theirs), logs: { ours: [], theirs: [] }, rules: {} }, []), key);
+  return [...byKey([...theirs, ...ours], key).keys()].filter((k) => merged.has(k)).map((k) => merged.get(k)!);
+}
+
 /** For ordering rows: the side whose row is not the base's, else theirs. No timestamps to compare, so the caller's rule is "quiet". */
 const pickNewer = (o: Row, t: Row): Row => t;
 
@@ -303,7 +325,7 @@ const pickNewer = (o: Row, t: Row): Row => t;
  * published — nobody has seen them — so they move; theirs may already be in a
  * PR title. Renumbering continues after the highest key either side knows.
  */
-function renumberKeys(items: Row[], oursCreated: Set<string>): Renumbered[] {
+function renumberKeys(items: Row[], oursCreated: Set<string>, was: Map<string, number>): Renumbered[] {
   const taken = new Map<number, string>();
   let max = 0;
   for (const row of items) {
@@ -319,12 +341,14 @@ function renumberKeys(items: Row[], oursCreated: Set<string>): Renumbered[] {
       taken.set(n, String(row.id));
       continue;
     }
-    // Only a row we created and never published may move.
-    const mover = oursCreated.has(String(row.id)) ? row : items.find((r) => String(r.id) === holder && oursCreated.has(String(r.id)));
-    if (!mover) continue;
+    const other = items.find((r) => String(r.id) === holder)!;
+    // A row we created and never published moves; where both are known, one that has moved before.
+    const movedTo = (r: Row) => was.has(String(r.id)) && was.get(String(r.id)) !== n;
+    const mover = oursCreated.has(String(row.id)) ? row : oursCreated.has(holder) || (movedTo(other) && !movedTo(row)) ? other : row;
     max += 1;
     renumbered.push({ itemId: String(mover.id), from: n, to: max });
-    mover.key_num = max;
+    // The row is still one of the side it came from.
+    items[items.indexOf(mover)] = { ...mover, key_num: max };
     taken.set(max, String(mover.id));
     if (mover !== row) taken.set(n, String(row.id));
   }
@@ -359,7 +383,7 @@ export function mergeStates(given: MergeInput): MergeResult {
 
   const baseItems = new Set((input.base?.tables.items ?? []).map((r) => String(r.id)));
   const oursCreated = new Set((input.ours.tables.items ?? []).map((r) => String(r.id)).filter((id) => !baseItems.has(id)));
-  const renumbered = tables.items ? renumberKeys(tables.items, oursCreated) : [];
+  const renumbered = tables.items ? renumberKeys(tables.items, oursCreated, new Map((input.base?.tables.items ?? []).map((r) => [String(r.id), Number(r.key_num ?? 0)]))) : [];
 
   // The project row: the same field rules, with no log to consult, so theirs wins a tie.
   const projectRule: TableRule = { key: ["id"], mode: "rows", derived: ["updated_at"] };
