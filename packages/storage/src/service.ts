@@ -778,7 +778,7 @@ export class Storage extends Service implements StorageReader {
     this.schedule(projectId);
     await this.inTurn(projectId, async () => {
       const dir = this.entry(projectId)?.dir;
-      if (dir && this.copyWriters.size && hasArtifact(dir) && this.reads(projectId, dir)) this.putCopiesIn(projectId, dir, this.copiesToWrite(projectId, dir));
+      if (dir && this.copyWriters.size && !this.isTheirs(projectId) && hasArtifact(dir) && this.reads(projectId, dir)) this.putCopiesIn(projectId, dir, this.copiesToWrite(projectId, dir));
     });
   }
 
@@ -2437,7 +2437,7 @@ export class Storage extends Service implements StorageReader {
   private async refreshInTurn(projectId: string): Promise<void> {
     await this.takeNews(projectId);
     const dir = this.entry(projectId)?.dir;
-    if (dir && this.copyWriters.size && hasArtifact(dir) && !this.linkProblem(dir) && this.reads(projectId, dir)) this.eachWriter(projectId, (writer) => writer.look(projectId, this.copies(projectId, writer)));
+    if (dir && this.copyWriters.size && !this.isTheirs(projectId) && hasArtifact(dir) && !this.linkProblem(dir) && this.reads(projectId, dir)) this.eachWriter(projectId, (writer) => writer.look(projectId, this.copies(projectId, writer)));
   }
 
   /** One plugin that fails keeps neither the others nor the project from being read and written. */
@@ -2711,11 +2711,18 @@ export class Storage extends Service implements StorageReader {
     // Taken in only after the landing, which what that writes would stand in the way of; stopped in between, it is still owed.
     if (byHand) this.note(projectId, "owed", landing.theirs);
     const land = () => this.orSay(projectId, branch, () => this.changing(projectId, g.dir, standsAt(g.dir, landing.head), () => g.land(landing)));
+    const landCopies = async () => {
+      this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, sides.get(writer.id)!));
+      await land().catch((error: unknown) => {
+        this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, null));
+        throw error;
+      });
+    };
     // A remote with commits but no project (a README from "initialize this repository", say) has only its history joined.
     if (byHand) {
       const [last, { lastPublishedDigest }] = [this.loadCommon(projectId), this.mustEntry(projectId)];
       if (theirs) this.goBy(projectId, theirs, digestOf(theirs));
-      await land().catch((error: unknown) => {
+      await landCopies().catch((error: unknown) => {
         if (this.folderDigest(g.dir).digest === lastPublishedDigest) this.goBy(projectId, last, lastPublishedDigest);
         throw error;
       });
@@ -2728,9 +2735,7 @@ export class Storage extends Service implements StorageReader {
       this.merging(projectId, entry, base, theirs, theirLogs, placed, true);
       const last = this.loadCommon(projectId);
       this.goBy(projectId, base, base && digestOf(base));
-      this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, sides.get(writer.id)!));
-      await land().catch((error: unknown) => {
-        this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, null));
+      await landCopies().catch((error: unknown) => {
         // Nothing came of it: the folder holds what this machine last wrote, as before.
         const { digest } = this.folderDigest(g.dir);
         if (digest !== null && digest === entry.lastPublishedDigest) this.goBy(projectId, last, digest);
