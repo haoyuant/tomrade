@@ -684,6 +684,7 @@ contracts:
 | `modelProvider` | `ctx.llm.registerProvider` | `model-openai-compatible`, `model-anthropic`, `model-gemini`, `model-deepseek`, `model-kimi`, `model-openai`, `model-openrouter`, `model-openai-images` |
 | `inboxSource` | `ctx.inbox.source` | `inbox-tomrade`, `inbox-github` |
 | `inboxTriager` | `ctx.inbox.triager` | `inbox-triage` |
+| `memoryStore` | `ctx.memory.store` | `memory-notes` |
 
 Unlike a module's, membership **is** declared, on the row: `implements:
 [engine]`. A row switched off registers nothing, and a disabled engine is
@@ -1549,6 +1550,69 @@ module, so a scenario can `tool("web_search", …)` through its provider.
 section holds the API key (a password field, so machine-scoped and out of every
 agent's reach; empty falls back to `TAVILY_API_KEY`) and the search depth
 (`basic`, or `advanced` at twice the credits).
+
+### Memory stores
+
+`@tomradex/memory` (`ctx.memory`, module `memory`) decides who may write, what
+the person agreed to and what agents are told, and its own tables are what
+counts. Beside them the person may keep a **copy** of their personal memory in a
+place of theirs, which they choose in Settings → Memory: to read it there, to
+edit it there, or to have it on another computer. A project's memory has its
+copies in the project's files already. A full-mode plugin offers such a place as
+a store:
+
+```ts
+ctx.memory.store({
+  id: "notes",                 // the person's choice names it: keep it for good
+  title: "Markdown notes",
+  layers: ["personal"],
+  folder: true,                // the person picks a folder; absent, `open` gets null
+  open: (folder) => NotesStore.open(folder)   // a store, or a promise of one
+});
+```
+
+Nothing is opened or given to it before the person chose it. `open` returns a
+`MemoryStore`:
+
+- `info.remote`: whether what is kept there may leave this computer. The person
+  is asked first when it does.
+- `load(scope, signal)` gives every entry, and names in `unreadable` those it
+  cannot read. A store that is away throws; it never answers with an empty list.
+- `commit(scope, changes, signal)` does all of the changes or none. A change
+  whose `expected` is not the entry's `rev` now makes the whole commit
+  `{ ok: false, stale }`. Fields it does not know in `meta` are kept as they are.
+- `watch(scope, changed)` tells of changes others made. Memory also looks again
+  every minute.
+- `close()`, if there is one, is called when memory is done with the store.
+
+A store keeps and does not judge. `rev` is what `stored(entry)` of
+`@tomradex/memory` computes. Agents are never told what a store says, so one that
+is slow or away holds nobody up; the copy is brought up to date once it answers.
+
+- What is in use in Tomrade is written there, and goes from there when it is
+  turned down or deleted. Offers and what was turned down stay in Tomrade.
+- What somebody wrote there (a note edited by hand, a new one, one that says it
+  is confirmed) is offered to the person. It stands there as it is until they
+  answered: with a yes it takes the place of what it was made from, with a no
+  that is written there again.
+- One deleted there is not deleted in Tomrade: the person is asked.
+- A copy the person left stays where it is. What is deleted for good in Tomrade
+  is deleted there too, once it can be reached, unless somebody changed it since.
+
+`@tomradex/memory/store-contract` has the checks every store passes, Tomrade's
+own included, for any test runner:
+
+```ts
+for (const check of STORE_CHECKS) it(check.name, () => check.run(async () => ({ store, scope: { layer: "personal" } })));
+```
+
+The extension SDK does not offer stores yet: the interface may still grow with
+shared, server-kept memory.
+
+`@tomradex/memory-notes` is the one the app ships besides its own: one Markdown
+note an entry in a folder of the person's, such as one in an Obsidian vault.
+The sentence is the note's text and the rest its properties. Notes without the
+`tomrade-memory` property are left alone.
 
 ### The inbox
 

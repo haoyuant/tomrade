@@ -206,6 +206,9 @@ importers:
       '@tomradex/memory':
         specifier: workspace:*
         version: link:../../packages/memory
+      '@tomradex/memory-notes':
+        specifier: workspace:*
+        version: link:../../packages/memory-notes
       '@tomradex/night-shift':
         specifier: workspace:*
         version: link:../../packages/night-shift
@@ -2257,6 +2260,34 @@ importers:
       '@tomradex/storage-git':
         specifier: workspace:*
         version: link:../storage-git
+      '@tomradex/testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: ^26.2.0
+        version: 26.2.0
+      typescript:
+        specifier: ^6.0.0
+        version: 6.0.3
+
+  packages/memory-notes:
+    dependencies:
+      '@tomradex/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@tomradex/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@tomradex/memory':
+        specifier: workspace:*
+        version: link:../memory
+      cordis:
+        specifier: 4.0.0-rc.8
+        version: 4.0.0-rc.8(patch_hash=5de844fb499195456c966ac309be13a126ee4d9c63ddc1d5e5f234e55b600b2d)
+      yaml:
+        specifier: ^2.9.0
+        version: 2.9.1
+    devDependencies:
       '@tomradex/testkit':
         specifier: workspace:*
         version: link:../testkit

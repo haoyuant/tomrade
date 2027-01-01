@@ -131,6 +131,9 @@ contracts:
   - id: webSearch
     title: Web search
     registry: webSearch.register
+  - id: memoryStore
+    title: Memory stores
+    registry: memory.store
   - id: modelProvider
     title: Model providers
     registry: llm.registerProvider
@@ -327,6 +330,11 @@ plugins:
     name: "@tomradex/memory"
     config:
       dir: "${userData}/memory"
+  # Personal memory as Markdown notes in a folder the person picks. It is given
+  # nothing before they choose it in Settings → Memory.
+  - id: memory-notes
+    name: "@tomradex/memory-notes"
+    implements: [memoryStore]
   # The platform: threads, runs, the ledger, run-scoped undo, and the
   # engine/workflow/playbook/policy registries. It conducts nothing itself.
   - id: agent

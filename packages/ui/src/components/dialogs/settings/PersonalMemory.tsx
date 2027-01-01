@@ -5,9 +5,13 @@ import { reportAction } from "~/lib/analytics";
 import { useConfirm } from "~/lib/confirm";
 import { authorLabel, timeAgo } from "~/lib/domain";
 import { useI18n } from "~/lib/i18n";
-import { useChangePersonal, useForgetLessons, usePersonal, usePersonalElsewhere, type PersonalChange } from "~/lib/memory";
+import { useChangePersonal, useChoosePlace, useForgetLessons, usePersonal, usePersonalElsewhere, type PersonalChange } from "~/lib/memory";
 import { useProjects } from "~/lib/queries";
+import { pickDirectory } from "~/lib/shell";
 import { errorSpec, useToast } from "~/lib/toast";
+
+/** No copy, as `memory` names it. */
+const HERE = "here";
 
 type Change = (it: PersonalChange, done?: () => void) => void;
 const KINDS: readonly PersonalKind[] = ["rule", "fact"];
@@ -66,6 +70,7 @@ export function PersonalMemory() {
           </details>
         )}
         <hr className="rule" />
+        <Place page={view} busy={change.isPending} />
         <Elsewhere busy={change.isPending} apply={apply} />
         <Left n={view.left} />
       </div>
@@ -85,7 +90,7 @@ function Row({ entry, page, busy, apply }: { entry: PersonalView; page: Personal
     if (await confirm({ body: t("personal.removeConfirm"), yes: t("personal.remove") })) apply({ do: "remove", id, rev });
   };
   const about = [
-    standing === "waits" && offered && t("personal.offeredBy", { who: authorLabel(offered.by) }),
+    standing === "waits" && offered && !offered.place && t("personal.offeredBy", { who: authorLabel(offered.by) }),
     standing === "waits" && offered?.projectId && t("personal.inProject", { project: nameOf(offered.projectId) }),
     entry.projects && t("personal.onlyIn", { projects: entry.projects.map(nameOf).join(", ") }),
     timeAgo(entry.at)
@@ -98,8 +103,15 @@ function Row({ entry, page, busy, apply }: { entry: PersonalView; page: Personal
         {(standing === "waits" || standing === "declined") && <Tag tone="faint">{t(`personal.kind_${entry.kind}`)}</Tag>}
       </div>
       {standing === "changed" && <p className="meta-txt dense" role="alert">{t("personal.changed")}</p>}
-      {standing === "waits" && offered?.doubted && <p className="meta-txt dense" role="alert">{t("personal.doubted")}</p>}
+      {standing === "waits" && offered?.doubted && <p className="meta-txt dense" role="alert">{offered.place ? t("personal.fromPlace", { place: offered.place }) : t("personal.doubted")}</p>}
       {standing === "waits" && offered?.said && <p className="meta-txt dense">{t("personal.said", { said: offered.said.replace(/[“”]/g, "'") })}</p>}
+      {entry.replaces && <p className="meta-txt dense">{t("personal.replaces", { text: entry.replaces })}</p>}
+      {entry.missing && (
+        <div className="row memory-actions" role="alert">
+          <span className="meta-txt">{t("personal.missing", { place: page.place.title })}</span>
+          <button type="button" className="btn btn-ghost" data-testid="personal-put-back" disabled={busy} onClick={() => apply({ do: "putBack", id })}>{t("personal.putBack")}</button>
+        </div>
+      )}
       {entry.like && <p className="meta-txt dense">{t("personal.like", { text: entry.like })}</p>}
       <div className="row memory-actions">
         <span className="meta-txt">{about}</span>
@@ -152,6 +164,48 @@ function Editor({ kind, page, busy, from, onSave, onCancel }: { kind: PersonalKi
         </label>
       ))}
     </form>
+  );
+}
+
+/** A copy in a place of the person's: nothing goes anywhere before they picked it, and know if it may leave this computer. */
+function Place({ page, busy }: { page: PersonalPage; busy: boolean }) {
+  const { t, locale } = useI18n();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const choose = useChoosePlace();
+  const { place, places } = page;
+  const none = place.source === HERE;
+  if (none && !places.length) return null;
+  const go = async (id: string, title: string, picks: boolean) => {
+    const folder = picks ? await pickDirectory(t("personal.placePick"), t("personal.placePickButton")) : null;
+    if (picks && folder === null) return;
+    try {
+      let came = await choose.mutateAsync({ id, folder, agreed: false });
+      if (came.state === "asks") {
+        if (!(await confirm({ body: t("personal.placeAsks"), yes: t("personal.placeGo") }))) return;
+        came = await choose.mutateAsync({ id, folder, agreed: true });
+      }
+      if (came.state === "there") toast({ body: t("personal.placeThere") });
+      if (came.state === "copied") toast({ body: t("personal.placeCopied", { n: came.n, place: title }) });
+    } catch (err) {
+      toast(errorSpec(err));
+    }
+  };
+  return (
+    <section className="stack-2" data-testid="personal-place" data-place={place.source}>
+      <h4 className="field-label">{t("personal.place")}</h4>
+      <span className="meta-txt" style={{ overflowWrap: "anywhere" }}>{none ? t("personal.placeNone") : [place.title, place.folder].filter(Boolean).join(" · ")}</span>
+      <div className="row memory-actions" style={{ flexWrap: "wrap" }}>
+        {!none && <button type="button" className="btn btn-ghost" data-testid="personal-place-here" disabled={busy || choose.isPending} onClick={() => void go(HERE, "", false)}>{t("personal.placeStop")}</button>}
+        {places.filter((one) => one.folder || one.id !== place.source).map((one) => (
+          <button key={one.id} type="button" className="btn btn-ghost" data-testid={`personal-place-${one.id}`} disabled={busy || choose.isPending} onClick={() => void go(one.id, one.title, one.folder)}>{one.title}{one.folder ? "…" : ""}</button>
+        ))}
+      </div>
+      {place.remote && <p className="meta-txt dense">{t("personal.placeMayLeave")}</p>}
+      {place.away && <p className="meta-txt dense" role="alert">{t("personal.placeAway", { place: place.title, why: place.away, date: new Date(place.at).toLocaleDateString(locale) })}</p>}
+      {place.odd > 0 && <p className="meta-txt dense" role="alert">{t("personal.placeOdd", { place: place.title, n: place.odd })}</p>}
+      <p className="meta-txt dense">{t("personal.placeHint")}</p>
+    </section>
   );
 }
 

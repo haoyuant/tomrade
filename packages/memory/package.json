@@ -11,6 +11,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./store-contract": {
+      "types": "./dist/store-contract.d.ts",
+      "default": "./dist/store-contract.js"
     }
   },
   "scripts": {

@@ -54,14 +54,27 @@ export const usePersonal = () => useQuery({ queryKey: keys.memory.personal, quer
 export type PersonalChange =
   | { do: "save"; id: string | null; rev: string | null; input: PersonalInput }
   | { do: "judge"; id: string; rev: string; verdict: PersonalVerdict }
-  | { do: "remove"; id: string; rev: string };
+  | { do: "remove"; id: string; rev: string }
+  | { do: "putBack"; id: string };
 
-const change = (it: PersonalChange): Promise<PersonalPage> =>
-  it.do === "save" ? invoke("memory.savePersonal", it.id, it.rev, it.input) : it.do === "judge" ? invoke("memory.judgePersonal", it.id, it.rev, it.verdict) : invoke("memory.removePersonal", it.id, it.rev);
+function change(it: PersonalChange): Promise<PersonalPage> {
+  switch (it.do) {
+    case "save": return invoke("memory.savePersonal", it.id, it.rev, it.input);
+    case "judge": return invoke("memory.judgePersonal", it.id, it.rev, it.verdict);
+    case "remove": return invoke("memory.removePersonal", it.id, it.rev);
+    case "putBack": return invoke("memory.putBackPersonal", it.id);
+  }
+}
 
 export function useChangePersonal() {
   const qc = useQueryClient();
   return useMutation({ mutationFn: change, onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.personal }) });
+}
+
+/** Has a copy kept in a place of the person's, or no more. */
+export function useChoosePlace() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (to: { id: string; folder: string | null; agreed: boolean }) => invoke("memory.choosePlace", to.id, to.folder, to.agreed), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.personal }) });
 }
 
 /** Reads the person's instructions to their agents outside Tomrade: only as they press for it. */

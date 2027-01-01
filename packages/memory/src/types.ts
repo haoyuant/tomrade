@@ -82,7 +82,21 @@ export interface MemoryStore {
   commit(scope: Scope, changes: readonly Change[], signal?: AbortSignal): Promise<CommitResult>;
   /** Tells of changes others made; its own commits may be told as well. */
   watch(scope: Scope, changed: () => void): () => void;
+  /** Lets go of what it holds open. Nothing is asked of it afterwards. */
+  close?(): void | Promise<void>;
 }
 
 /** A store that answers at once: what is told before a turn cannot wait. */
 export type ReadyStore = MemoryStore & Required<Pick<MemoryStore, "peek">>;
+
+/** A way to keep entries that a plugin offers and the person chooses. Nothing is opened, nor given to it, before they did. */
+export interface StoreSource {
+  /** Stable across releases: the choice names it. */
+  id: string;
+  title: string;
+  layers: readonly Layer[];
+  /** It keeps them in a folder, which the person picks. */
+  folder?: boolean;
+  /** `folder` is the one picked, or null for a store that takes none. */
+  open(folder: string | null): MemoryStore | Promise<MemoryStore>;
+}

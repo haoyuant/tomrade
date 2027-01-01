@@ -61,7 +61,8 @@ packages/files        ctx.files        the project's files beside its backlog: a
 packages/files-github —                GitHub as where a project's files are shared
 packages/notes        ctx.notes        the files read as notes: wiki links, backlinks, tags, ranked full-text search, links kept on rename
 packages/schedules    ctx.schedules    routines: tickets from a template or a prompt to the assistant, on a cadence
-packages/memory       ctx.memory       what a project remembers for every agent (rules, decisions, lessons): the one way to read it and to write it; the store beneath is an interface, so far always a table
+packages/memory       ctx.memory       what a project remembers for every agent (rules, decisions, lessons): the one way to read it and to write it; the store beneath is an interface, and plugins offer others for a copy of the person's own
+packages/memory-notes —               a copy of personal memory as Markdown notes in a folder the person picks
 packages/agent        ctx.agent        the platform: threads, runs, ledger, cards, workflows, run undo, registries
 packages/engine-loop  —                the hybrid conversational conductor
 packages/shell        —                a bash tool for in-process engines, asked before each command, never served over MCP

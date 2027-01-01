@@ -33,7 +33,7 @@ const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: fals
 /** One computer with its own Tomrade. `memory: false` is one from before there were entries. */
 export async function machine(device = "first", opts: { memory?: boolean; plugins?: unknown[] } = {}) {
   const dir = tmp("private");
-  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, memory: opts.memory === false ? false : { dir }, plugins: [[Storage, QUIET], storageGit, ...(opts.plugins ?? [])] as never });
+  const bag = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, memory: opts.memory === false ? false : { dir, copyPauseMs: 20 }, plugins: [[Storage, QUIET], storageGit, ...(opts.plugins ?? [])] as never });
   const { ctx } = bag;
   await ctx.storage.ready;
   const on = (id: string) => {
