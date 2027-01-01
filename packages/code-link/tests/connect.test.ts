@@ -27,7 +27,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Tools, defineTool } from "@tomradex/tools";
 import { z } from "zod";
-import { namesTicket } from "../src/sessions.js";
+import { namesTicket, stripJsonComments } from "../src/sessions.js";
 
 /** Pi's engine registers the real writer (see engine-pi); this one names the same endpoints the same way. */
 const piConnector: ConnectFileWriter = {
@@ -131,9 +131,23 @@ async function machine(codeLinkConfig: Record<string, unknown> = {}) {
 }
 
 /** A scan that began now: `scan` alone hands back one already under way, which may be past what the test has just changed. */
-const scanAfresh = (codeLink: CodeLink, projectId: string) => codeLink["rescan"](projectId);
+const scanAfresh = (codeLink: CodeLink, projectId: string) => codeLink.rescan(projectId);
 
 describe("connecting a repository", () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("leaves out only the agent whose folder cannot be entered", async () => {
+    const { ctx, codeLink, project, repo, checkout } = await machine();
+    const shut = path.join(checkout, ".cursor");
+    fs.mkdirSync(shut, { mode: 0o000 });
+    try {
+      const result = await codeLink.connect(project.id, repo.id, "local");
+      expect(result.skipped.map((skip) => skip.agent)).toEqual(["cursor"]);
+      expect(fs.existsSync(path.join(checkout, ".mcp.json"))).toBe(true);
+    } finally {
+      fs.chmodSync(shut, 0o700);
+      await ctx.fiber.dispose();
+    }
+  });
+
   it("writes a plugin agent's own file when its engine registers a connector", () => {
     const dir = path.join(root, `plugin-${n++}`);
     const input = { projectName: "App", mcpUrl: "http://127.0.0.1:19090/mcp/p1", eventUrl: "http://127.0.0.1:19090/sessions/event", prefix: "APP", branchTemplate: "{key}/{slug}" };
@@ -648,6 +662,312 @@ describe("connecting a repository", () => {
     expect(git(["worktree", "list"], checkout).split("\n")).toHaveLength(1);
     expect(fs.existsSync(path.join(checkout, ".mcp.json"))).toBe(false);
     expect(git(["status", "--porcelain"], checkout)).toBe("");
+  });
+
+  it("takes no long time over a file made to be slow to read", () => {
+    const input = { projectName: "App", mcpUrl: "http://127.0.0.1:19090/mcp/p1", eventUrl: "http://127.0.0.1:19090/sessions/event", prefix: "APP", branchTemplate: "{key}/{slug}" };
+    const many = 900_000;
+    for (const [file, text] of [
+      ["AGENTS.md", `${" ".repeat(many)}x`],
+      [".codex/config.toml", `#${" ".repeat(many)}x`],
+      [".codex/config.toml", `${"\n".repeat(many)}a = 1`],
+      [".codex/config.toml", "# BEGIN TOMRADE HOOKS\n".repeat(many / 22)],
+      [".codex/config.toml", "# BEGIN TOMRADE MCP\n".repeat(many / 20)]
+    ] as const) {
+      const dir = path.join(root, `slow-${n++}`);
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), text);
+      const from = performance.now();
+      writeConnectFiles(dir, input, ["codex"]);
+      expect(performance.now() - from, `${file} ${JSON.stringify(text.slice(0, 20))}`).toBeLessThan(5000);
+    }
+  });
+
+  describe("where a file is not what Tomrade can change", () => {
+    const input = { projectName: "App", mcpUrl: "http://127.0.0.1:19090/mcp/p1", eventUrl: "http://127.0.0.1:19090/sessions/event", prefix: "APP", branchTemplate: "{key}/{slug}" };
+    const deep = `{"x":${"[".repeat(100_000)}${"]".repeat(100_000)}}`;
+    const gbk = Buffer.from("2320cfeec4bf0a", "hex");
+    for (const [file, body, agent] of [
+      [".claude/settings.json", deep, "claude-code"],
+      [".codebuddy/settings.json", deep, "workbuddy"],
+      [".cursor/hooks.json", deep, "cursor"],
+      ["opencode.json", deep, "opencode"],
+      [".gemini/settings.json", deep, "gemini"],
+      [".codex/config.toml", gbk, "codex"]
+    ] as const)
+      it(`leaves out that agent alone and the file as it is: ${file}, ${typeof body === "string" ? "too deep" : "not UTF-8"}`, () => {
+        const dir = path.join(root, `odd-${n++}`);
+        const at = path.join(dir, file);
+        fs.mkdirSync(path.dirname(at), { recursive: true });
+        fs.writeFileSync(at, body);
+        const { files, skipped } = writeConnectFiles(dir, input);
+        expect(skipped.filter((skip) => skip.reason !== "no-connector")).toEqual([{ agent, file, reason: "invalid" }]);
+        expect(fs.readFileSync(at).equals(Buffer.from(body))).toBe(true);
+        expect(files).toContain(agent === "opencode" ? ".cursor/hooks.json" : "opencode.json");
+      });
+
+    it("keeps hooks it does not know the shape of", () => {
+      const dir = path.join(root, `odd-${n++}`);
+      const at = path.join(dir, ".claude/settings.json");
+      fs.mkdirSync(path.dirname(at), { recursive: true });
+      fs.writeFileSync(at, JSON.stringify({ hooks: { Stop: [{ hooks: [null, { command: 5 }] }] } }));
+      expect(writeConnectFiles(dir, input, ["claude-code"]).skipped).toEqual([]);
+      expect(JSON.parse(fs.readFileSync(at, "utf8")).hooks.Stop[0]).toEqual({ hooks: [null, { command: 5 }] });
+    });
+
+    it("writes instructions into none that is not UTF-8, and still connects", () => {
+      const dir = path.join(root, `odd-${n++}`);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "AGENTS.md"), gbk);
+      const { files, skipped } = writeConnectFiles(dir, input, ["codex"]);
+      expect(skipped).toEqual([{ agent: "codex", file: "AGENTS.md", reason: "invalid" }]);
+      expect(files).toContain(".codex/config.toml");
+      expect(fs.readFileSync(path.join(dir, "AGENTS.md")).equals(gbk)).toBe(true);
+    });
+
+    it("reads a commit's vast settings without failing over them", async () => {
+      const { codeLink, project, repo, checkout } = await machine();
+      fs.mkdirSync(path.join(checkout, ".cursor"));
+      fs.writeFileSync(path.join(checkout, ".cursor/hooks.json"), JSON.stringify({ x: "a".repeat(9_000_000) }));
+      git(["add", "-A"], checkout);
+      git(["commit", "-q", "-m", "vast"], checkout);
+      git(["push", "-q", "origin", "main"], checkout);
+      codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: ["claude-code"] });
+      expect((await codeLink.connection(project.id, repo.id)).state).toBe("unconnected");
+      expect((await codeLink.connect(project.id, repo.id)).committed).toBe(true);
+    });
+
+    it("for this machine only, writes nothing for an agent one of whose files is git's to show", async () => {
+      for (const [ignore, file, agent, reason] of [
+        ["!.mcp.json\n", ".mcp.json", "claude-code", "shown"],
+        [".cursor/*\n!.cursor/mcp.json\n", ".cursor/mcp.json", "cursor", "shown"],
+        ["", ".cursor/hooks.json", "cursor", "tracked"]
+      ] as const) {
+        const { codeLink, project, repo, checkout } = await machine();
+        fs.writeFileSync(path.join(checkout, ".gitignore"), ignore);
+        if (reason === "tracked") {
+          fs.mkdirSync(path.join(checkout, ".cursor"));
+          fs.writeFileSync(path.join(checkout, file), "{}\n");
+        }
+        git(["add", "-A"], checkout);
+        git(["commit", "-q", "-m", "ignore"], checkout);
+        codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: [agent, "gemini"] });
+        const result = await codeLink.connect(project.id, repo.id, "local");
+        expect(result.skipped).toEqual([{ agent, file, reason }]);
+        expect(result.files).toEqual([".gemini/settings.json"]);
+        expect(git(["status", "--porcelain", "--ignored"], checkout)).toBe("!! .gemini/");
+      }
+    });
+  });
+
+  it("takes the trailing commas and the comments out of JSON, and nothing out of its strings", () => {
+    expect(stripJsonComments('{"a": ",]", /* , */ "b": [1, 2 , // c\n ], }')).toBe('{"a": ",]",  "b": [1, 2  \n ] }');
+    expect(stripJsonComments(`["${"a".repeat(9_000_000)}",]`)).toHaveLength(9_000_004);
+    expect(stripJsonComments('[1,,]')).toBe("[1,]");
+  });
+
+  describe.skipIf(process.platform === "win32")("where the repository holds links", () => {
+    const input = { projectName: "App", mcpUrl: "http://127.0.0.1:19090/mcp/p1", eventUrl: "http://127.0.0.1:19090/sessions/event", prefix: "APP", branchTemplate: "{key}/{slug}" };
+    const folder = (name: string) => {
+      const dir = path.join(root, `${name}-${n++}`);
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    };
+    const everything = (dir: string): string[] => fs.readdirSync(dir, { recursive: true, encoding: "utf8" }).sort().map((name) => {
+      const at = path.join(dir, name);
+      return fs.lstatSync(at).isFile() ? `${name}: ${fs.readFileSync(at, "utf8")}` : name;
+    });
+
+    it.each([["the team", undefined], ["this machine only", { tracked: new Set<string>() }]])("writes none of its files through one that leads out, and says so, for %s", (_, local) => {
+      const files = writeConnectFiles(folder("plain"), input, undefined, local).files;
+      expect(files.length).toBeGreaterThan(12);
+      for (const file of files)
+        for (const at of new Set([file, file.split("/")[0]!])) {
+          const dir = folder("repo");
+          const outside = folder("outside");
+          fs.mkdirSync(path.dirname(path.join(dir, at)), { recursive: true });
+          const target = path.join(outside, "theirs");
+          if (at === file) fs.writeFileSync(target, file.endsWith(".json") ? "{}\n" : "");
+          else fs.mkdirSync(target);
+          fs.symlinkSync(target, path.join(dir, at));
+          const before = everything(outside);
+          const result = writeConnectFiles(dir, input, undefined, local);
+          expect(everything(outside), at).toEqual(before);
+          expect(result.skipped.filter((skip) => skip.reason === "linked").map((skip) => skip.file.split("/")[0]), at).toContain(at.split("/")[0]);
+          expect(result.files, at).not.toContain(file);
+          // A link to nowhere is made into nothing there either.
+          fs.rmSync(target, { recursive: true });
+          writeConnectFiles(dir, input, undefined, local);
+          expect(everything(outside), at).toEqual([]);
+        }
+    });
+
+    it("leaves out only the instructions where just those lead out: the agent still reaches Tomrade", () => {
+      const dir = folder("repo");
+      const mine = path.join(folder("outside"), "CLAUDE.md");
+      fs.writeFileSync(mine, "my own rules\n");
+      fs.symlinkSync(mine, path.join(dir, "CLAUDE.md"));
+      const result = writeConnectFiles(dir, input, ["claude-code"]);
+      expect(result.files.sort()).toEqual([".claude/settings.json", ".mcp.json"]);
+      expect(result.skipped).toEqual([{ agent: "claude-code", file: "CLAUDE.md", reason: "linked" }]);
+      expect(fs.readFileSync(mine, "utf8")).toBe("my own rules\n");
+    });
+
+    it.each(["CLAUDE.md", "AGENTS.md"])("takes one of the two instruction files as a link to the other: %s, for everyone", async (link) => {
+      const { codeLink, project, repo, checkout } = await machine();
+      const other = link === "CLAUDE.md" ? "AGENTS.md" : "CLAUDE.md";
+      fs.rmSync(path.join(checkout, "CLAUDE.md"), { force: true });
+      fs.writeFileSync(path.join(checkout, other), "# Rules\n");
+      fs.symlinkSync(`./${other}`, path.join(checkout, link));
+      git(["add", "-A"], checkout);
+      git(["commit", "-q", "-m", "links"], checkout);
+      git(["push", "-q", "origin", "main"], checkout);
+      codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: ["claude-code", "codex", "cursor"] });
+      const result = await codeLink.connect(project.id, repo.id);
+      expect(result).toMatchObject({ committed: true, skipped: [] });
+      const committed = (file: string) => git(["show", `tomrade/connect:${file}`], checkout);
+      expect(committed(link)).toBe(`./${other}`);
+      expect(committed(other).match(/BEGIN TOMRADE/g)).toHaveLength(1);
+      expect(committed(other)).toContain("get_project_rules");
+      const pending = await codeLink.connection(project.id, repo.id);
+      expect(pending.agents.filter((agent) => agent.chosen).map((agent) => [agent.instructions, agent.tools])).toEqual([[true, true], [true, true], [true, true]]);
+    });
+
+    it("leaves one that stays in the repository alone as well, and connects the others", async () => {
+      for (const mode of ["team", "local"] as const) {
+        const { codeLink, project, repo, checkout } = await machine();
+        fs.mkdirSync(path.join(checkout, "tools"));
+        fs.symlinkSync("tools", path.join(checkout, ".cursor"));
+        git(["add", "-A"], checkout);
+        git(["commit", "-q", "-m", "links"], checkout);
+        git(["push", "-q", "origin", "main"], checkout);
+        codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: ["claude-code", "cursor"] });
+        const result = await codeLink.connect(project.id, repo.id, mode);
+        expect(result.skipped).toEqual([{ agent: "cursor", file: ".cursor/mcp.json", reason: "linked" }]);
+        expect(result.files).toContain(".mcp.json");
+        expect(fs.readdirSync(path.join(checkout, "tools"))).toEqual([]);
+        expect(git(["status", "--porcelain"], checkout)).toBe("");
+      }
+    });
+
+    it("writes into no submodule and no other repository in the checkout", async () => {
+      const { codeLink, project, repo, checkout } = await machine();
+      const shared = folder("shared");
+      git(["init", "-q", "-b", "main"], shared);
+      fs.writeFileSync(path.join(shared, "mcp.json"), "{}\n");
+      git(["add", "-A"], shared);
+      git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "shared"], shared);
+      git(["-c", "protocol.file.allow=always", "submodule", "add", "-q", shared, ".cursor"], checkout);
+      git(["commit", "-q", "-m", "submodule"], checkout);
+      git(["push", "-q", "origin", "main"], checkout);
+      codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: ["claude-code", "cursor"] });
+      for (const mode of ["local", "team"] as const) {
+        const result = await codeLink.connect(project.id, repo.id, mode);
+        expect(result.skipped, mode).toEqual([{ agent: "cursor", file: ".cursor/mcp.json", reason: "linked" }]);
+        expect(result.files).toContain(".mcp.json");
+        expect(git(["status", "--porcelain"], checkout)).toBe("");
+      }
+    });
+
+    it.skipIf(!fs.existsSync(path.join(os.tmpdir().toUpperCase())))("for this machine only, changes no tracked file the disk takes for the same", async () => {
+      const { codeLink, project, repo, checkout } = await machine();
+      fs.writeFileSync(path.join(checkout, ".MCP.json"), "{}\n");
+      git(["add", "-A"], checkout);
+      git(["commit", "-q", "-m", "spelled otherwise"], checkout);
+      // As in a clone made on a disk that tells them apart, and copied here.
+      git(["config", "core.ignorecase", "false"], checkout);
+      codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: ["claude-code"] });
+      expect((await codeLink.connect(project.id, repo.id, "local")).skipped).toEqual([{ agent: "claude-code", file: ".mcp.json", reason: "tracked" }]);
+      expect(git(["status", "--porcelain"], checkout)).toBe("");
+    });
+
+    it.skipIf(!fs.existsSync(path.join(os.tmpdir().toUpperCase())))("for this machine only, knows a tracked file that is not there now, and keeps out what lies in a folder spelled otherwise", async () => {
+      for (const ignorecase of ["true", "false"]) {
+        const { codeLink, project, repo, checkout } = await machine();
+        fs.writeFileSync(path.join(checkout, ".MCP.json"), "{}\n");
+        fs.mkdirSync(path.join(checkout, ".Cursor"));
+        fs.writeFileSync(path.join(checkout, ".Cursor/rules.md"), "");
+        git(["add", "-A"], checkout);
+        git(["commit", "-q", "-m", "spelled otherwise"], checkout);
+        git(["config", "core.ignorecase", ignorecase], checkout);
+        fs.rmSync(path.join(checkout, ".MCP.json"));
+        const exclude = path.join(checkout, ".git/info/exclude");
+        fs.writeFileSync(exclude, Buffer.from("cfeec4bf", "hex"));
+        codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: ["claude-code", "cursor"] });
+        const { skipped, files } = await codeLink.connect(project.id, repo.id, "local");
+        expect(skipped).toEqual([{ agent: "claude-code", file: ".mcp.json", reason: "tracked" }]);
+        expect(files).toContain(".cursor/mcp.json");
+        expect(git(["status", "--porcelain"], checkout)).toBe("D .MCP.json");
+        expect(fs.readFileSync(exclude).subarray(0, 6)).toEqual(Buffer.from("cfeec4bf0a0a", "hex"));
+      }
+    });
+
+    it("shows the instructions of one that is a link to a tracked other", async () => {
+      const { codeLink, project, repo, checkout } = await machine();
+      fs.rmSync(path.join(checkout, "CLAUDE.md"), { force: true });
+      fs.writeFileSync(path.join(checkout, "AGENTS.md"), "# Rules\n\n## Tomrade\n");
+      git(["add", "-A"], checkout);
+      git(["commit", "-q", "-m", "rules"], checkout);
+      git(["push", "-q", "origin", "main"], checkout);
+      fs.symlinkSync("AGENTS.md", path.join(checkout, "CLAUDE.md"));
+      const { agents } = await codeLink.connection(project.id, repo.id);
+      expect(agents.find((agent) => agent.id === "claude-code")?.instructions).toBe(true);
+    });
+
+    it("leaves out an agent whose file has a folder or a file in its way, and leaves nothing behind that git would see", async () => {
+      const { codeLink, project, repo, checkout } = await machine();
+      fs.writeFileSync(path.join(checkout, ".cursor"), "no folder");
+      fs.mkdirSync(path.join(checkout, ".codex/config.toml"), { recursive: true });
+      fs.writeFileSync(path.join(checkout, ".codex/config.toml/x"), "");
+      git(["add", "-A"], checkout);
+      git(["commit", "-q", "-m", "odd"], checkout);
+      codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: ["claude-code", "codex", "cursor"] });
+      const { files, skipped } = await codeLink.connect(project.id, repo.id, "local");
+      expect(files).toContain(".mcp.json");
+      expect(skipped.map(({ agent, reason }) => [agent, reason])).toEqual([["codex", "invalid"], ["cursor", "invalid"]]);
+      expect(git(["status", "--porcelain"], checkout)).toBe("");
+    });
+
+    it("keeps out of git what was written before the disk refused the next", async () => {
+      const { codeLink, project, repo, checkout } = await machine();
+      codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: ["claude-code"] });
+      const real = fs.writeFileSync;
+      const held = vi.spyOn(fs, "writeFileSync").mockImplementation((file, ...rest) => {
+        if (String(file).endsWith("settings.local.json")) throw new Error("no room");
+        real(file, ...rest);
+      });
+      await expect(codeLink.connect(project.id, repo.id, "local")).rejects.toThrow("no room");
+      held.mockRestore();
+      expect(fs.existsSync(path.join(checkout, ".mcp.json"))).toBe(true);
+      expect(git(["status", "--porcelain"], checkout)).toBe("");
+    });
+
+    it("takes a link git has for one where the checkout holds it as a file", async () => {
+      const { codeLink, project, repo, checkout } = await machine();
+      fs.rmSync(path.join(checkout, "CLAUDE.md"), { force: true });
+      fs.writeFileSync(path.join(checkout, "AGENTS.md"), "# Rules\n");
+      fs.symlinkSync("AGENTS.md", path.join(checkout, "CLAUDE.md"));
+      fs.mkdirSync(path.join(checkout, ".cursor/hooks"), { recursive: true });
+      fs.symlinkSync("../../run.sh", path.join(checkout, ".cursor/hooks/tomrade"));
+      git(["add", "-A"], checkout);
+      git(["commit", "-q", "-m", "links"], checkout);
+      git(["push", "-q", "origin", "main"], checkout);
+      git(["config", "core.symlinks", "false"], checkout);
+      codeLink.setRepoPolicy(project.id, repo.id, { connectAgents: ["claude-code", "cursor"] });
+      const result = await codeLink.connect(project.id, repo.id);
+      expect(result.skipped).toEqual([{ agent: "cursor", file: ".cursor/hooks/tomrade", reason: "linked" }]);
+      expect(git(["show", "tomrade/connect:CLAUDE.md"], checkout)).toBe("AGENTS.md");
+      expect(git(["show", "tomrade/connect:AGENTS.md"], checkout)).toContain("BEGIN TOMRADE");
+      expect(git(["show", "tomrade/connect:.cursor/hooks/tomrade"], checkout)).toBe("../../run.sh");
+    });
+
+    it("reads no connection through one that leads out", async () => {
+      const { codeLink, ctx, project, repo, checkout } = await machine();
+      const outside = path.join(folder("outside"), "mcp.json");
+      fs.writeFileSync(outside, JSON.stringify({ mcpServers: { tomrade: { type: "http", url: ctx.mcp.urlFor(project.id) } } }));
+      fs.symlinkSync(outside, path.join(checkout, ".mcp.json"));
+      expect(await codeLink.connection(project.id, repo.id)).toMatchObject({ state: "unconnected", configuredUrl: null });
+    });
   });
 
   it("says why Pi's extension was left out while Pi's engine is off", async () => {

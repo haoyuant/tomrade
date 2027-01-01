@@ -75,6 +75,25 @@ export function readLogs(dir: string): DeviceLog[] {
     });
 }
 
+const MARKER = /^(?:<{7}|\|{7}|={7}|>{7})(?: |\r?$)/m;
+
+/**
+ * After somebody settled a merge by hand the logs in the folder may lack lines, or hold git's marks: `others` are the
+ * logs as commits, or the cache, have them, whose lines are put back.
+ */
+export function mendLogs(dir: string, others: DeviceLog[]): void {
+  const here = new Map(readLogs(dir).map((log) => [log.device, log.ops]));
+  for (const device of new Set([...here.keys(), ...others.map((log) => log.device)])) {
+    const file = ownLog(dir, device);
+    const known = new Map((here.get(device) ?? []).map((op) => [op.id, op]));
+    const before = known.size;
+    for (const log of others) if (log.device === device) for (const op of log.ops) if (!known.has(op.id)) known.set(op.id, op);
+    if (known.size === before && !(here.has(device) && MARKER.test(fs.readFileSync(file, "utf8")))) continue;
+    const seq = (op: LogLine) => parseOpId(op.id)?.seq ?? 0;
+    writeFileAtomic(file, header(device) + [...known.values()].sort((a, b) => seq(a) - seq(b)).map((op) => `${JSON.stringify(op)}\n`).join(""));
+  }
+}
+
 /** The folder is anyone's to write: a line this build cannot take in is no line. */
 const isLine = (line: unknown): line is LogLine => {
   if (!line || typeof line !== "object") return false;

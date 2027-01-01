@@ -157,7 +157,7 @@ export interface StartHost {
   /** herdr, the terminal sessions run in when it is there: every launch goes through it. */
   herdr: HerdrBridge;
   git: Git;
-  scan(projectId: string): Promise<unknown>;
+  rescan(projectId: string): Promise<unknown>;
   notify(projectId: string): void;
   sessionDir(sessionId: string): string;
   /** What someone last picked for a start on this machine, or null. */
@@ -362,7 +362,7 @@ export class Starter {
     let state = store.repoState(projectId, repo.id);
     // "Empty" opens a bootstrap, so it is read fresh: the last scan may predate the merge that filled it.
     if (!state?.scannedAt || state.readiness === "empty") {
-      await this.host.scan(projectId);
+      await this.host.rescan(projectId);
       state = store.repoState(projectId, repo.id);
     }
     const warnings: string[] = [];
@@ -380,7 +380,7 @@ export class Starter {
       if (probe?.state === "offline") return { ok: false, gate: "remote", message: remoteFailureMessage(probe.stderr), ...onRepo };
       if (probe?.state === "exists") {
         // The remote has the branch but this machine never fetched it: fetch now and read again.
-        await this.host.scan(projectId);
+        await this.host.rescan(projectId);
         state = store.repoState(projectId, repo.id);
         if (state?.readiness === "unknown") return { ok: false, gate: "remote", message: `${repo.remote} has ${repo.defaultBranch}, but this checkout cannot fetch it — check the credentials that checkout uses`, ...onRepo };
       }
