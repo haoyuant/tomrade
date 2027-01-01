@@ -14,11 +14,16 @@ const waits = (m: Seat) => m.waiting().map((w) => [w.why, w.about, w.text]);
 const anew = (m: Seat) => { for (const table of ["marks", "entries", "copies"]) m.ctx.db.for(m.id).prepare(`DELETE FROM plugin_memory_${table}`).run(); };
 const wait = () => new Promise((resolve) => setTimeout(resolve, 5));
 
+/** A machine may have no name for git, as CI's has not. */
+const identify = (dir: string) => {
+  git(["config", "user.email", "dev@localhost"], dir);
+  git(["config", "user.name", "Dev"], dir);
+};
+
 function repository(): string {
   const dir = tmp("code");
   git(["init", "-b", "main", "."], dir);
-  git(["config", "user.email", "dev@localhost"], dir);
-  git(["config", "user.name", "Dev"], dir);
+  identify(dir);
   fs.writeFileSync(path.join(dir, "a.txt"), "a\n");
   git(["add", "-A"], dir);
   git(["commit", "-qm", "zero"], dir);
@@ -266,6 +271,7 @@ describe("a merge the person does by hand", () => {
     git(["add", "-A"], dir);
   };
   const merge = (dir: string) => {
+    identify(dir);
     git(["fetch", "-q", "origin"], dir);
     try {
       git(["merge", "--no-commit", "--no-ff", "origin/main"], dir);
@@ -338,8 +344,7 @@ describe("a merge the person does by hand", () => {
     git(["push", "-q", "origin", "HEAD:b"], b.dir());
     const other = tmp("other");
     git(["clone", "-q", remote, "."], other);
-    git(["config", "user.email", "dev@localhost"], other);
-    git(["config", "user.name", "Dev"], other);
+    identify(other);
     const onto = (branch: string) => {
       git(["merge", "-q", "--no-ff", "-s", "ours", branch, "-m", "by hand"], other);
       git(["push", "-q", "origin", "HEAD:main"], other);
@@ -362,6 +367,7 @@ describe("a merge the person does by hand", () => {
     const { b } = await pair((m) => m.setRules("- One"));
     await b.setRules("- One\n- B's");
     await b.publish();
+    identify(b.dir());
     b.write("rules.md", "- One\n- Stashed\n");
     git(["stash"], b.dir());
     await b.setRules("- One\n- Else");
@@ -376,6 +382,7 @@ describe("a merge the person does by hand", () => {
 
   it("takes in no rules from before there were entries until it is over", async () => {
     const { b } = await pair((m) => m.setRules("- One"));
+    identify(b.dir());
     git(["checkout", "-qb", "topic"], b.dir());
     b.write("rules.md", "- One\n- Of a topic\n");
     commit(b.dir(), "topic");
@@ -392,8 +399,7 @@ describe("a merge the person does by hand", () => {
     const { a, b, remote } = await pair((m) => m.setRules("- One"));
     const other = tmp("other");
     git(["clone", "-q", remote, "."], other);
-    git(["config", "user.email", "dev@localhost"], other);
-    git(["config", "user.name", "Dev"], other);
+    identify(other);
     // Somebody with git alone, from where both began.
     fs.writeFileSync(path.join(other, "notes.txt"), "x\n");
     commit(other, "notes");
