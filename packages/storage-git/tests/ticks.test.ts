@@ -2657,6 +2657,29 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
     await together(await apart(both, here, there), expected);
   }, spawnBudget(30_000));
 
+  it.each(["--ours", "--theirs"])("has the rows of both where a person merged by hand and kept one side's files: %s", async (side) => {
+    const { a, b, remote } = await apart([x], [x], [x, z]);
+    for (const m of [a, b]) await m.sync();
+    const someone = ["-c", "user.email=o@localhost", "-c", "user.name=O"];
+    fs.renameSync(remote, `${remote}.away`);
+    put(a.dir(), [x, y, z]);
+    await a.storage.publish(a.id);
+    fs.renameSync(`${remote}.away`, remote);
+    put(b.dir(), [x, z, row("w")]);
+    await b.sync();
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    expect(() => git([...someone, "merge", "-q", "origin/main"], a.dir())).toThrow();
+    git(["checkout", side, "--", ARTIFACT_DIR], a.dir());
+    git(["add", "-A"], a.dir());
+    git([...someone, "commit", "-q", "-m", "by hand"], a.dir());
+    for (const m of [a, b, a]) await m.sync();
+    for (const m of [a, b]) {
+      expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+      expect(new Set(pins(m.dir())!.map(({ id }) => id))).toEqual(new Set(["w", "x", "y", "z"]));
+      expect(m.items.list({ projectId: m.id }).map((i) => i.title)).toContain("From the mate");
+    }
+  }, spawnBudget(30_000));
+
   it("does not go back and forth with a machine that has the plugin and orders its rows another way", async () => {
     const queue = {
       name: "queue",

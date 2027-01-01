@@ -12,9 +12,9 @@ export class InTheWayError extends Error {
   }
 }
 
-/** Something somebody began here with git is not finished: a merge, a series of commits or patches, or just a conflict (`git stash pop` leaves one). */
+/** Something somebody began here with git is not finished: a merge, a rebase, a series of commits or patches, or just a conflict (`git stash pop` leaves one). */
 export class UnderWayError extends Error {
-  constructor(readonly what: "merge" | "am" | "cherry-pick" | "revert" | "conflict") {
+  constructor(readonly what: "merge" | "rebase" | "am" | "cherry-pick" | "revert" | "conflict") {
     super(`A git ${what} is not finished here`);
     this.name = "UnderWayError";
   }
@@ -160,15 +160,11 @@ async function settle(git: Git, dir: string, stages: string[], env: Record<strin
   await git(["update-index", "-z", "--index-info"], { cwd: dir, env, stdin: lines.join("") });
 }
 
-/**
- * What somebody else began in the repository whose own folder is `at`, and has not finished; a mere conflict only the
- * index knows. A rebase is not told: what Tomrade commits during one is on no branch, and undoing the rebase would lose
- * it, had it not gone to the remote, which takes in what is there first.
- */
+/** What somebody else began in the repository whose own folder is `at`, and has not finished; a mere conflict only the index knows. */
 function underWayAt(at: string): UnderWayError["what"] | null {
   const there = (...name: string[]) => fs.existsSync(path.join(at, ...name));
   if (there("rebase-apply", "applying")) return "am";
-  if (there("rebase-merge") || there("rebase-apply")) return null;
+  if (there("rebase-merge") || there("rebase-apply")) return "rebase";
   // `git merge` always leaves a mode beside it, and a merge of ours never.
   if (there("MERGE_HEAD") && there("MERGE_MODE")) return "merge";
   if (there("CHERRY_PICK_HEAD")) return "cherry-pick";
@@ -176,6 +172,15 @@ function underWayAt(at: string): UnderWayError["what"] | null {
   // Between two commits of one, only what is left to do is there.
   if (!there("sequencer", "todo")) return null;
   return fs.readFileSync(path.join(at, "sequencer", "todo"), "utf8").startsWith("revert") ? "revert" : "cherry-pick";
+}
+
+/** The same of a repository's folder, told at once and from the disk alone: for what cannot wait for git. */
+export function underWayIn(dir: string): UnderWayError["what"] | null {
+  const at = path.join(dir, ".git");
+  const stat = fs.statSync(at, { throwIfNoEntry: false });
+  // A worktree, or a repository whose own folder is elsewhere, has a file there that names it.
+  const own = stat?.isFile() ? /^gitdir: (.+?)\r?\n?$/.exec(fs.readFileSync(at, "utf8"))?.[1] : stat && at;
+  return own ? underWayAt(path.resolve(dir, own)) : null;
 }
 
 /** Throws while a git operation somebody else began here is not finished: what lies in the folder is neither side's yet, and theirs to settle. */
