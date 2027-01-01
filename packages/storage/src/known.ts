@@ -28,11 +28,16 @@ export function hasRows(db: ProjectDb, key: string): boolean | null {
   }
 }
 
+/** Whether notes are kept in this cache: not in one that could not be written to when it was opened. */
+const noting = (db: ProjectDb): boolean => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tomrade_known'").get();
+
 export function knownOf(db: ProjectDb): Map<string, Known> {
+  if (!noting(db)) return new Map();
   return new Map((db.prepare("SELECT key, state FROM tomrade_known").all() as { key: string; state: Known }[]).map((row) => [row.key, row.state]));
 }
 
 export function noteKnown(db: ProjectDb, key: string, state: Known): void {
+  if (!noting(db)) return;
   db.prepare("INSERT INTO tomrade_known (key, state) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state WHERE state <> excluded.state").run(key, state);
 }
 
@@ -45,14 +50,21 @@ const begun = new WeakSet<ProjectDb>();
  * whether the notes began only now: a plugin may register a while after its project was opened.
  */
 export function watchKnown(db: ProjectDb, keys: string[], first: (key: string, fresh: boolean) => Known): void {
-  const master = db.prepare("SELECT sql FROM sqlite_master WHERE type = ? AND name = ?");
-  if (!master.get("table", "tomrade_known")) {
-    db.exec("CREATE TABLE tomrade_known (key TEXT PRIMARY KEY, state TEXT NOT NULL)");
-    begun.add(db);
-  }
+  // All or nothing: notes that were begun without what was known then would be taken for whole ones on the next start.
+  const began = db.transaction(() => {
+    const begins = !noting(db);
+    if (begins) db.exec("CREATE TABLE tomrade_known (key TEXT PRIMARY KEY, state TEXT NOT NULL)");
+    watch(db, keys, (key) => first(key, begins || begun.has(db)));
+    return begins;
+  });
+  if (began) begun.add(db);
+}
+
+function watch(db: ProjectDb, keys: string[], first: (key: string) => Known): void {
+  const master = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?");
   const noted = knownOf(db);
   for (const key of keys) {
-    if (!noted.has(key)) noteKnown(db, key, first(key, begun.has(db)));
+    if (!noted.has(key)) noteKnown(db, key, first(key));
     if (hasRows(db, key) === null) continue;
     const table = quoted(key);
     const now = (state: Known, was: Known) => `BEGIN UPDATE tomrade_known SET state = '${state}' WHERE key = '${key.replaceAll("'", "''")}' AND state = '${was}'; END`;
@@ -60,7 +72,7 @@ export function watchKnown(db: ProjectDb, keys: string[], first: (key: string, f
     for (const [kind, body] of Object.entries(triggers)) {
       const name = `tomrade_${kind}_${key}`;
       const made = `CREATE TRIGGER "${name.replaceAll('"', '""')}" ${body}`;
-      const there = master.get("trigger", name) as { sql: string } | undefined;
+      const there = master.get(name) as { sql: string } | undefined;
       // One that went along with a table renamed away watches the wrong one.
       if (there?.sql === made) continue;
       if (there) db.exec(`DROP TRIGGER "${name.replaceAll('"', '""')}"`);

@@ -191,6 +191,17 @@ const ORDERS: Record<string, (p: Pair) => Promise<unknown>> = {
     await b.storage.sync(id);
     silent();
     await a.storage.sync(id);
+  },
+  "its plugin was off for a merge that could not be sent, and for a snapshot without them": async ({ a, b, id, change, silent, refused }) => {
+    change(a, "a");
+    await refused(() => a.storage.publish(id));
+    await a.off();
+    change(b, "b");
+    await b.storage.publish(id);
+    await refused(() => a.storage.sync(id));
+    silent();
+    await a.storage.sync(id);
+    await a.on();
   }
 };
 
@@ -201,13 +212,30 @@ describe("two changes to one table", { timeout: spawnBudget(60_000) }, () => {
     await p.agreed();
   });
 
-  it("are both kept where the plugin of the one that changed nothing is off meanwhile", async () => {
+  const QUIETLY: Record<string, (p: Pair) => Promise<unknown>> = {
+    "": async () => undefined,
+    ", and a snapshot without them comes then": async ({ a, id, silent }) => {
+      silent();
+      await a.storage.sync(id);
+    },
+    ", and a snapshot without them comes then, which the other takes in first": async ({ a, b, id, silent }) => {
+      silent();
+      await b.storage.sync(id);
+      await a.storage.sync(id);
+    },
+    ", and a snapshot without them is only read then": async ({ a, id, silent }) => {
+      silent();
+      await a.storage.refresh(id);
+    }
+  };
+  it.each(Object.keys(QUIETLY))("are both kept where the plugin of the one that changed nothing is off meanwhile%s", async (then) => {
     const p = await pair();
     const cells = CELLS.filter((cell) => cell.a.name === "keeps");
     await p.a.off();
     p.change(p.b, "b", cells);
     await p.b.storage.publish(p.id);
     await p.a.storage.sync(p.id);
+    await QUIETLY[then]!(p);
     await p.a.on();
     await p.agreed(cells);
   });

@@ -224,6 +224,45 @@ describe("a table that always travels", { timeout: spawnBudget(60_000) }, () => 
     expect(a.dbFor(id).prepare("SELECT state FROM tomrade_known WHERE key = ?").get(KEY)).toEqual({ state: "removed" });
   });
 
+  /** Overwrites the page of the cache that holds the notes, and nothing else. */
+  function damage(a: Machine, id: string) {
+    const file = a.ctx.db.pathFor(id);
+    a.dbFor(id).exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const page = (a.dbFor(id).prepare("SELECT rootpage AS n FROM sqlite_master WHERE name = 'tomrade_known'").get() as { n: number }).n;
+    const size = (a.dbFor(id).prepare("PRAGMA page_size").get() as { page_size: number }).page_size;
+    a.ctx.db.close(id);
+    const at = fs.openSync(file, "r+");
+    fs.writeSync(at, Buffer.alloc(size, 0xff), 0, size, (page - 1) * size);
+    fs.closeSync(at);
+  }
+
+  it("stops nothing but its own project where the notes do not read, and a rebuild mends them", async () => {
+    const { a, id, agreed } = await project("github");
+    damage(a, id);
+    expect(() => a.ctx.db.open(id)).not.toThrow();
+    // Another plugin's tables are still set up with that project open.
+    await a.off();
+    await a.on();
+    await a.storage.rebuild(id);
+    expect(a.dbFor(id).prepare("SELECT state FROM tomrade_known WHERE key = ?").get(KEY)).toEqual({ state: "rows" });
+    await agreed(["github"], a);
+  });
+
+  it("does without notes where the cache cannot be written to, and keeps them once it can", async () => {
+    const { a, id, clear, agreed, join } = await project("github");
+    const b = await join("known-b");
+    for (const kind of ["emptied", "filled"]) a.dbFor(id).exec(`DROP TRIGGER "tomrade_${kind}_${KEY}"`);
+    a.dbFor(id).exec("DROP TABLE tomrade_known; PRAGMA query_only = ON");
+    const watch = () => (a.storage as unknown as { watchKnown(projectId: string): void }).watchKnown(id);
+    expect(watch).not.toThrow();
+    expect((await a.storage.statusFor(id)).state).toBe("synced");
+    a.dbFor(id).exec("PRAGMA query_only = OFF");
+    clear(a);
+    watch();
+    await a.storage.publish(id);
+    await agreed([], a, b);
+  });
+
   it("does not fail a publish whose project is removed meanwhile", async () => {
     const { a, id, edit } = await project("github");
     const noted = a.storage as unknown as { pushDedicated(...args: unknown[]): Promise<boolean> };
