@@ -29,6 +29,8 @@ import {
   DEFAULT_LOG_WINDOW_DAYS,
   MANIFEST,
   MOVED,
+  PLUGINS_DIR,
+  STATE_DIR,
   TornArtifactError,
   broughtForward,
   digestState,
@@ -1934,6 +1936,7 @@ export class Storage extends Service implements StorageReader {
       if (counts.ahead === 0) await this.goOn(projectId, g, remote.branch);
       else if (!(await this.mergeRemote(projectId, g, remote.branch))) return false;
     }
+    if (await this.heldByLeftOut(projectId, g)) return false;
     // Nothing of ours the remote lacks — nothing changed, or the merge's own publish pushed it: no push to make.
     if (probe === "exists" && (await g.aheadBehind(remote.branch))?.ahead === 0) return true;
     const base = probe === "exists" ? await g.tip(remote.branch) : null;
@@ -2029,6 +2032,7 @@ export class Storage extends Service implements StorageReader {
     if (!committed && counts?.ahead === 0) return true;
     if (counts?.behind) return false; // the next launch merges first
     this.pushFailed.delete(projectId);
+    if (await this.heldByLeftOut(projectId, g)) return false;
     const base = await g.tip(remote.branch);
     let head = await g.head();
     if (!(await this.answersFor(projectId, g, remote.branch, head, base))) return false;
@@ -2518,6 +2522,32 @@ export class Storage extends Service implements StorageReader {
     return noted === standsAt(dir, await g.headOrNone()) && g.refuseUnderWay().then(() => true, () => false);
   }
 
+  /** A file of the snapshot that the commit just made lacks. It may be ignored to keep it here, so it is not committed all the same. */
+  private async leftOut(g: GitFolder): Promise<LeftOutError | null> {
+    const manifest = `${ARTIFACT_DIR}/${MANIFEST}`;
+    const left = (await g.untracked(manifest, `${ARTIFACT_DIR}/${STATE_DIR}`, `${ARTIFACT_DIR}/${PLUGINS_DIR}`)).find((rel) => rel === manifest || rel.endsWith(".jsonl"));
+    return left ? new LeftOutError(left) : null;
+  }
+
+  /** Whether the snapshot at a commit is whole: none there, or one that lacks something, is not. */
+  private async readsAt(g: GitFolder, commit: string): Promise<boolean> {
+    try {
+      return parseArtifact(await g.filesAt(commit, ARTIFACT_DIR), commit, COMMITTED) !== null;
+    } catch (error) {
+      if (isSpoilt(error)) return false;
+      throw error;
+    }
+  }
+
+  /** Nobody else could read a snapshot that lacks a file its manifest counts, so it is not pushed. One that lacks an empty file reads. */
+  private async heldByLeftOut(projectId: string, g: GitFolder): Promise<boolean> {
+    const left = await this.leftOut(g);
+    if (!left || (await this.readsAt(g, "HEAD"))) return false;
+    this.pushFailed.set(projectId, { state: "error", detail: this.why(left) });
+    this.notify(projectId);
+    return true;
+  }
+
   /**
    * What taking the remote's commit in comes to. The commit is named once: another fetch may move the branch while it is
    * read, and what lands must be what was looked through. `base` is the last commit both sides had.
@@ -2530,9 +2560,9 @@ export class Storage extends Service implements StorageReader {
     // Committed, what was written here is merged with theirs rather than in its way.
     if (!forward) {
       await this.commit(projectId, g, `${COMMIT_PREFIX}catch-up`);
-      // Git would leave it beside theirs, where neither reads. It may be ignored to keep it here, so it is not committed all the same.
-      const left = (await g.untracked(ARTIFACT_DIR)).find((rel) => isSnapshotPath(rel) && rel.endsWith(".jsonl"));
-      if (left) throw new LeftOutError(left);
+      // Git would leave it beside theirs, where neither reads.
+      const left = await this.leftOut(g);
+      if (left) throw left;
     }
     // After it: concluding a merge of our own, the data of which is in here already, moves the last common commit on.
     const base = await g.mergeBase(tip);
