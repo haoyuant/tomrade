@@ -227,7 +227,7 @@ export function SettingsDialog({
       id: "memory",
       label: t("personal.pane"),
       icon: "i-user",
-      badge: personal.data?.entries.filter((entry) => entry.standing === "waits").length,
+      badge: personal.data?.entries.filter((entry) => entry.standing === "waits" || entry.due).length,
       group: "agents",
       parts: when(section("memory"), { id: "personal", render: () => <PersonalMemory /> }).concat(sectionParts("memory"))
     },

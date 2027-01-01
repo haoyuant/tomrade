@@ -221,6 +221,7 @@ function SettingsFace({ project, active, onActive, place, choosing, onPlace, onC
   const facts = useFacts(project.id);
   const needs = countNeeds(usePlaces(project.id));
   const waiting = useMemoryWaiting(project.id).data ?? [];
+  const lessonsDue = useLessons(project.id).data?.lessons.filter((lesson) => lesson.due).length ?? 0;
   const settings = useSettings();
   const saveSettings = useSaveSettings({ reportErrors: false });
   const closed = closedWindowOf(settings.data, project.id);
@@ -329,7 +330,7 @@ function SettingsFace({ project, active, onActive, place, choosing, onPlace, onC
           id: "lessons",
           label: t("lessons.label"),
           icon: "i-file",
-          badge: waiting.filter(waitsFor("lessons")).length,
+          badge: waiting.filter(waitsFor("lessons")).length + lessonsDue,
           render: () => <><SectionHead title={t("lessons.label")}>{t("lessons.lede")}</SectionHead><LessonsBlock projectId={project.id} /></>
         },
         {

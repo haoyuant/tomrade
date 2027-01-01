@@ -1,4 +1,5 @@
 import type { ProjectDb } from "@tomradex/db";
+import { UNTRACED, type Doubt, type Trace } from "./due.js";
 import type { Entry } from "./types.js";
 
 /** Who had something written, as told by the program and not by the agent. */
@@ -111,7 +112,34 @@ CREATE TABLE IF NOT EXISTS read (
   at         INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS read_entry ON read (project_id, entry_id);
+CREATE TABLE IF NOT EXISTS hit (
+  project_id TEXT NOT NULL,
+  entry_id   TEXT NOT NULL,
+  session    TEXT NOT NULL,
+  run_id     TEXT,
+  at         INTEGER NOT NULL,
+  PRIMARY KEY (project_id, entry_id, session)
+);
+CREATE TABLE IF NOT EXISTS looked (
+  project_id TEXT NOT NULL,
+  entry_id   TEXT NOT NULL,
+  at         INTEGER NOT NULL,
+  PRIMARY KEY (project_id, entry_id)
+);
+CREATE TABLE IF NOT EXISTS doubt (
+  project_id TEXT NOT NULL,
+  entry_id   TEXT NOT NULL,
+  id         TEXT NOT NULL,
+  words_json TEXT NOT NULL,
+  session    TEXT,
+  run_id     TEXT,
+  answered   INTEGER NOT NULL DEFAULT 0,
+  at         INTEGER NOT NULL,
+  PRIMARY KEY (project_id, entry_id, id)
+);
 `;
+/** So many doubts of one entry wait: past that, one conversation after another has only noise to add. */
+const DOUBTS_MAX = 20;
 
 interface WaitingRow { id: string; project_id: string; why: WaitReason; about: string; text: string | null; was: string | null; of_entry: string | null; entry_json: string | null; supersedes: string | null; origin_json: string | null; again: number; at: number }
 interface WrittenRow { seq: number; project_id: string; at: number; label: string; origin_json: string; changes_json: string; undone_at: number | null }
@@ -181,7 +209,7 @@ export class Ledger {
   /** The project is no longer on this computer. Its lessons are nowhere else, and go only when its folder goes too: with that it can be opened again. */
   forget(projectId: string, forGood: boolean): void {
     this.transaction(() => {
-      for (const table of ["waiting", "placed", "agreed", "written", "read", ...(forGood ? ["entries"] : [])]) this.db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
+      for (const table of ["waiting", "placed", "agreed", "written", "read", "hit", "looked", "doubt", ...(forGood ? ["entries"] : [])]) this.db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
     });
   }
 
@@ -192,9 +220,74 @@ export class Ledger {
     for (const id of ids) insert.run(projectId, id, Date.now());
   }
 
-  /** How often each was. */
-  opens(projectId: string): Map<string, number> {
-    return new Map((this.db.prepare("SELECT entry_id, COUNT(*) AS n FROM read WHERE project_id = ? GROUP BY entry_id").all(projectId) as { entry_id: string; n: number }[]).map((r) => [r.entry_id, r.n]));
+  // ── how entries fare ───────────────────────────────────────────────────────
+
+  /** A conversation ran into it; `sessions`: all it is known by, so that it counts once. */
+  hit(projectId: string, id: string, sessions: readonly string[], runId: string | null = null): void {
+    const known = this.db.prepare("SELECT 1 FROM hit WHERE project_id = ? AND entry_id = ? AND session = ?");
+    const [first] = sessions;
+    if (first && !sessions.some((session) => known.get(projectId, id, session))) this.db.prepare("INSERT INTO hit (project_id, entry_id, session, run_id, at) VALUES (?, ?, ?, ?, ?)").run(projectId, id, first, runId, Date.now());
+  }
+
+  /**
+   * False where the person answered the very same before, or there are too many. A conversation has one that waits for
+   * an entry, its last, and `max` in all; `sessions`: all it is known by, the present one first.
+   */
+  doubted(projectId: string, id: string, { id: doubt, at, ...words }: Doubt, by: { sessions: readonly string[]; runId: string | null }, max: number): boolean {
+    return this.transaction(() => {
+      const same = this.db.prepare("SELECT answered FROM doubt WHERE project_id = ? AND entry_id = ? AND id = ?").get(projectId, id, doubt) as { answered: number } | undefined;
+      if (same) return same.answered === 0;
+      const waiting = this.db.prepare("SELECT entry_id, session FROM doubt WHERE project_id = ? AND answered = 0").all(projectId) as { entry_id: string; session: string | null }[];
+      const [theirs, others] = [waiting.filter((one) => one.session !== null && by.sessions.includes(one.session)), waiting.filter((one) => one.session === null || !by.sessions.includes(one.session))];
+      if (others.filter((one) => one.entry_id === id).length >= DOUBTS_MAX || theirs.filter((one) => one.entry_id !== id).length >= max) return false;
+      const earlier = this.db.prepare("DELETE FROM doubt WHERE project_id = ? AND entry_id = ? AND session = ? AND answered = 0");
+      for (const session of by.sessions) earlier.run(projectId, id, session);
+      this.db.prepare("INSERT INTO doubt (project_id, entry_id, id, words_json, session, run_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(projectId, id, doubt, JSON.stringify(words), by.sessions[0] ?? null, by.runId, at);
+      return true;
+    });
+  }
+
+  /** The doubts that wait for the person, by the conversation they came from. */
+  doubts(projectId: string): { session: string; by: string; title: string; at: number }[] {
+    const rows = this.db.prepare("SELECT session, words_json, at FROM doubt WHERE project_id = ? AND answered = 0 AND session IS NOT NULL ORDER BY at DESC").all(projectId) as { session: string; words_json: string; at: number }[];
+    return rows.map(({ session, words_json, at }) => {
+      const { by, title } = JSON.parse(words_json) as Doubt;
+      return { session, by, title, at };
+    });
+  }
+
+  /** What a conversation, or a run, ran into and doubted is no longer counted. How many doubts went. */
+  unsay(projectId: string, whose: Whose): number {
+    const [column, value] = whoseColumn(whose);
+    this.db.prepare(`DELETE FROM hit WHERE project_id = ? AND ${column} = ?`).run(projectId, value);
+    return this.db.prepare(`DELETE FROM doubt WHERE project_id = ? AND ${column} = ? AND answered = 0`).run(projectId, value).changes;
+  }
+
+  /** The person looked at it as it stands, and at the one doubt they were shown, if any. `whole`: there was no more to be told of it. */
+  look(projectId: string, id: string, doubt: string | null, whole = true): void {
+    // Marked while the clock was ahead, they would come after every look.
+    this.db.prepare("UPDATE hit SET at = ? WHERE project_id = ? AND entry_id = ? AND at > ?").run(Date.now(), projectId, id, Date.now());
+    this.transaction(() => {
+      if (whole) this.db.prepare("INSERT OR REPLACE INTO looked (project_id, entry_id, at) VALUES (?, ?, ?)").run(projectId, id, Date.now());
+      if (doubt !== null) this.db.prepare("UPDATE doubt SET answered = 1 WHERE project_id = ? AND entry_id = ? AND id = ?").run(projectId, id, doubt);
+    });
+  }
+
+  /** By an entry's id; one of which nothing is known has none. */
+  traces(projectId: string): (id: string) => Trace {
+    const traces = new Map<string, Trace>();
+    const note = (id: string, what: Partial<Trace>) => traces.set(id, { ...(traces.get(id) ?? UNTRACED), ...what });
+    const each = <T>(sql: string) => this.db.prepare(sql).all(projectId) as (T & { entry_id: string; at: number })[];
+    for (const row of each<{ n: number }>("SELECT entry_id, COUNT(*) AS n, MAX(at) AS at FROM read WHERE project_id = ? GROUP BY entry_id")) note(row.entry_id, { reads: row.n, readAt: row.at });
+    for (const row of each<{ n: number }>("SELECT entry_id, COUNT(*) AS n, MAX(at) AS at FROM hit WHERE project_id = ? GROUP BY entry_id")) note(row.entry_id, { hits: row.n, hitAt: row.at });
+    for (const row of each<object>("SELECT entry_id, at FROM looked WHERE project_id = ?")) note(row.entry_id, { lookedAt: row.at });
+    for (const row of each<{ id: string; words_json: string }>("SELECT entry_id, id, words_json, at FROM doubt WHERE project_id = ? AND answered = 0 ORDER BY at")) note(row.entry_id, { doubt: { ...(JSON.parse(row.words_json) as Omit<Doubt, "id" | "at">), id: row.id, at: row.at } });
+    return (id) => traces.get(id) ?? UNTRACED;
+  }
+
+  /** Nothing more is known of an entry that was deleted for good. */
+  forgetTraces(projectId: string, id: string): void {
+    for (const table of ["read", "hit", "looked", "doubt"]) this.db.prepare(`DELETE FROM ${table} WHERE project_id = ? AND entry_id = ?`).run(projectId, id);
   }
 
   // ── the files of a project as last found to be Tomrade's ───────────────────

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { BrokenOf, PersonalInput, PersonalPage, PersonalVerdict, Verdict } from "@tomradex/memory";
+import type { BrokenOf, LookAnswer, PersonalInput, PersonalPage, PersonalVerdict, Seen, Verdict } from "@tomradex/memory";
 import { invoke } from "./api";
 import { keys } from "./queries";
 
@@ -35,7 +35,16 @@ export const useLessons = (projectId: string) => useQuery({ queryKey: keys.memor
 export const useJudgeLesson = (projectId: string) => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, rev, verdict }: { id: string; rev: string; verdict: Verdict }) => invoke("memory.judge", projectId, id, rev, verdict),
+    mutationFn: ({ id, rev, verdict, seen }: { id: string; rev: string; verdict: Verdict; seen: Seen }) => invoke("memory.judge", projectId, id, rev, verdict, seen),
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) })
+  });
+};
+
+/** The person's answer to a lesson that is due for another look. */
+export const useLookAgain = (projectId: string) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, rev, answer, seen }: { id: string; rev: string; answer: LookAnswer; seen: Seen }) => invoke("memory.lookAgain", projectId, id, rev, answer, seen),
     onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) })
   });
 };

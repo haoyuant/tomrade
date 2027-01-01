@@ -52,7 +52,7 @@ function lessonFlaw({ id, title, body, areas, meta }: Entry): string | null {
   if (title.length > LESSON_MAX.title || body.length > LESSON_MAX.body || areas.some((when) => when.length > LESSON_MAX.when)) return "longer than a lesson is";
   if (BLANKS.test(body) || hasManyLines(body)) return "words out of sight";
   if (meta.from !== "person" && meta.from !== "found") return "nobody it is from";
-  if (meta.ticket !== null && !isTicket(meta.ticket)) return "a ticket that is none";
+  if ((meta.ticket !== null && !isTicket(meta.ticket)) || (meta.until !== undefined && !isTicket(meta.until)) || (meta.untilId !== undefined && !(typeof meta.untilId === "string" && /^[\w-]{1,64}$/.test(meta.untilId)))) return "a ticket that is none";
   return null;
 }
 
@@ -63,6 +63,7 @@ export function flawOf(value: unknown): string | null {
   if (typeof e.id !== "string" || !e.id || e.id.length > 128) return "no id";
   if (!KINDS_KNOWN.includes(e.kind as Kind)) return `unknown kind ${JSON.stringify(e.kind)}`;
   if (!STATUSES.includes(e.status!)) return `unknown status ${JSON.stringify(e.status)}`;
+  if (e.status === "dormant" && e.kind === "decision") return "a decision is replaced, not set aside";
   if (typeof e.title !== "string" || typeof e.body !== "string") return "no text";
   if (typeof e.order !== "number" || !Number.isFinite(e.order)) return "no place";
   if (!Array.isArray(e.areas) || e.areas.some((area) => typeof area !== "string")) return "areas are not words";

@@ -9,18 +9,19 @@ import { callerFrom, type Caller, type Memory, type Result } from "./service.js"
 import { oneLine, visible } from "./text.js";
 import type { Entry, Layer } from "./types.js";
 
-const OFFERED: Record<"waits" | "there" | "declined" | "held", string> = {
+const OFFERED: Record<"waits" | "there" | "resting" | "declined" | "held", string> = {
   waits: "It waits for the user in Settings → Memory, and counts for nobody before they confirm it there. Tell them in a sentence.",
   held: "It was passed on to the person this computer belongs to, who decides. It counts for nobody before.",
   there: "The user has this in use already. Nothing was changed.",
+  resting: "The user has this and set it aside, so no agent is told it. If they want it again, they take it up in Settings → Memory: tell them.",
   declined: "The user turned this down before, so it is not offered again. If they said it anew, tell them they can add it in Settings → Memory."
 };
 
 /** What of `memory` only its own tools use: a plugin that reaches `ctx.memory` finds none of it there. */
 export interface ToolHost {
   lessonsOn(): boolean;
-  /** An agent read these whole. */
-  opened(projectId: string, ids: readonly string[]): void;
+  /** An agent read these whole. It counts for how a lesson fares where the agent works for the person. */
+  opened(projectId: string, ids: readonly string[], caller: Caller): void;
   /** Puts it to the person; their answer, and nothing else, confirms or withdraws. */
   review(projectId: string, id: string, verdict: "confirm" | "withdraw", caller: Caller): Promise<boolean>;
 }
@@ -32,19 +33,22 @@ const HANDS_OVER = new Set(["link_code", "submit_delivery"]);
 
 const standingOf = (entry: Entry): string => (entry.kind === "decision" ? decisionOf(entry).status : isConfirmed(entry) ? "confirmed" : "unconfirmed");
 /** `yours`: the person's own, whatever the project. */
-const brief = (entry: Entry & { layer?: Layer }) => ({ id: entry.id, kind: entry.kind, ...(entry.layer === "personal" ? { yours: true as const } : {}), title: oneLine(entry.title), ...(entry.kind === "lesson" ? { when: oneLine(whenOf(entry)) } : entry.areas.length ? { areas: entry.areas.map(oneLine) } : {}), status: standingOf(entry) });
+const brief = (entry: Entry & { layer?: Layer }) => ({ id: entry.id, kind: entry.kind, ...(entry.layer === "personal" ? { yours: true as const } : {}), title: oneLine(entry.title), ...(entry.kind === "lesson" ? { when: oneLine(whenOf(entry)) } : entry.areas.length ? { areas: entry.areas.map(oneLine) } : {}), status: standingOf(entry), ...(entry.status === "dormant" ? { setAside: true as const } : {}) });
 const whole = (entry: Entry & { layer?: Layer }) => ({ ...brief(entry), text: visible(entry.body), ...(entry.kind === "lesson" && entry.meta.ticket ? { ticket: entry.meta.ticket } : {}) });
 
 const REMEMBERED: Record<Exclude<Result["state"], "there">, string> = {
   kept: "The next sessions are given its title, marked unconfirmed until the user confirms it in Project settings → Lessons.",
   held: "This conversation has read, or may have read, what someone outside wrote, so no agent is given the lesson until the user has read it in Project settings → Lessons.",
-  proposed: "Kept as a proposal.", declined: "The user declined.", waits: "It waits for the user.", ask: "Ask the user first."
+  proposed: "Kept as a proposal.", declined: "The user declined.", resting: "The user set it aside.", waits: "It waits for the user.", ask: "Ask the user first."
 };
 
-function sayThere({ like, withdrawn }: Extract<Result, { state: "there" }>): string {
+function sayThere({ like, withdrawn, passedOn, often }: Extract<Result, { state: "there" }>): string {
   if (withdrawn) return "The user withdrew a lesson that says this, so it is not kept again. If it cost you a detour all the same, tell them.";
   if (!like) return "A lesson like this is there already. Nothing was changed.";
-  if (isConfirmed(like)) return "The user confirmed a lesson that says this, and an agent does not rewrite one. If it is wrong or lacks something, tell them.";
+  if (passedOn) return "The user confirmed that lesson, and an agent does not rewrite one. They are shown your words beside it in Project settings → Lessons and decide there; tell them so in a sentence.";
+  if (like.status === "dormant") return "The user has a lesson that says this and set it aside, so no agent is told it. They are shown that you ran into it again.";
+  if (often) return "A lesson like this is there already, and at least three conversations have run into it by now: knowing it is not enough. Tell the user in a sentence; in Project settings → Lessons they can make it a rule or file a ticket for the cause.";
+  if (isConfirmed(like)) return "The user confirmed a lesson that says this. Nothing was changed. If it is wrong or lacks something, tell them.";
   return `A lesson like this is there already. If yours says more, or this one is wrong, call remember again with the whole lesson and replaces: "${like.id}"; if not, there is nothing to do.`;
 }
 
@@ -59,7 +63,8 @@ export function registerTools(ctx: Context, memory: Memory, host: ToolHost): voi
       when: z.string().describe(`How it shows: the symptom, error or situation the next agent will have in front of it, in the words it would search for, at most ${LESSON_MAX.when} characters`),
       body: z.string().describe(`What went wrong and how you know, what to do instead, and what is still fragile about that; where it rests on a web page or on somebody else's issue, say so: two to six lines, at most ${LESSON_MAX.body} characters`),
       from: z.enum(["person", "found"]).describe("How you know it. person: the user said it or corrected you; found: you ran into it yourself"),
-      replaces: z.string().optional().describe("The id of an unconfirmed lesson this one takes the place of, because it is wrong or says less"),
+      replaces: z.string().optional().describe("The id of a lesson this one takes the place of, because it is wrong or says less. One the user confirmed stays as it is, and they are shown yours beside it"),
+      until: z.string().optional().describe("The key of an open ticket that will do away with the problem, if there is one: once it is closed, the user is asked whether the lesson still holds"),
       projectId: z.string().optional()
     }),
     async execute({ projectId, ...input }, inv) {
@@ -113,7 +118,7 @@ export function registerTools(ctx: Context, memory: Memory, host: ToolHost): voi
       if (!found.length) return { found: 0, note: id ? "There is no such entry, or the user withdrew it." : "Nothing here says this." };
       if (found.some(({ layer }) => layer === "personal")) memory.toldPersonal(projectId, caller);
       const open = found.length <= WHOLE ? found : [];
-      if (inv.by !== "human") host.opened(projectId, open.map((entry) => entry.id));
+      if (inv.by !== "human") host.opened(projectId, open.map((entry) => entry.id), caller);
       return { found: found.length, entries: open.length ? open.map(whole) : found.slice(0, FOUND_MAX).map(brief), ...(open.length ? {} : { note: "Titles only: call recall with an id to read one." }) };
     }
   }));

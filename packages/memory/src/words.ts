@@ -47,7 +47,10 @@ export const MEMORY_WORDS = defineWords("memory", {
     when: "Shows as: {{when}}",
     confirm: "It is right",
     withdraw: "Withdraw it",
-    leave: "Leave it as it is"
+    leave: "Leave it as it is",
+    causeTitle: "Fix the cause: {{title}}",
+    causeBody: "Agents keep running into this. Knowing it has not been enough, so what is behind it is to go. The lesson, as an agent left it:",
+    noTickets: "Tickets cannot be filed right now."
   },
   zh: {
     addRule: "加入规则",
@@ -95,6 +98,9 @@ export const MEMORY_WORDS = defineWords("memory", {
     when: "表现为：{{when}}",
     confirm: "对，确认",
     withdraw: "撤掉",
-    leave: "先不动"
+    leave: "先不动",
+    causeTitle: "修根因：{{title}}",
+    causeBody: "智能体一再踩到这个坑，光记住还不够，需要去掉它背后的原因。下面是智能体留下的教训原文：",
+    noTickets: "现在没法建工单。"
   }
 });

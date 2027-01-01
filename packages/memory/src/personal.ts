@@ -39,8 +39,13 @@ export interface OfferedBy {
 }
 
 /** `waits`: an offer. `declined`: the person said no, which holds for the same words. */
-export type PersonalStanding = "waits" | "inUse" | "changed" | "declined";
-export type PersonalVerdict = "confirm" | "decline";
+export type PersonalStanding = "waits" | "inUse" | "changed" | "resting" | "declined";
+/** `rest`: told no more, and still found. `keep`: looked at again, and right as it is. */
+export type PersonalVerdict = "confirm" | "decline" | "rest" | "keep";
+/** The person's own is of no project: what the ledger knows of it is under this. */
+export const OWN = "";
+
+const STATUS_BY = { confirm: "active", rest: "dormant", decline: "withdrawn" } as const;
 
 /** What was said, as it would be kept. Throws, in words for an agent, where it is not to be. */
 export function personalWords(kind: PersonalKind, text: string): string {
@@ -62,7 +67,7 @@ const applies = (entry: Entry, projectId: string | null): boolean => {
   return projects === null || (projectId !== null && projects.includes(projectId));
 };
 export const personalStanding = (entry: Entry): PersonalStanding =>
-  entry.status === "active" ? (isConfirmed(entry) ? "inUse" : "changed") : entry.status === "withdrawn" ? "declined" : "waits";
+  entry.status === "active" || entry.status === "dormant" ? (!isConfirmed(entry) ? "changed" : entry.status === "active" ? "inUse" : "resting") : entry.status === "withdrawn" ? "declined" : "waits";
 
 /** Stands for whoever wrote in a copy of the person's own, other than by way of Tomrade. `via` is that place's name. */
 export const fromPlace = (title: string): OfferedBy => ({ by: "place", via: title, projectId: null, session: null, said: null, doubted: true });
@@ -111,19 +116,24 @@ export class Personal {
   }
 
   /** What agents are told in a project, or where none is named. Whether whoever asks may hear it is the caller's to know. */
-  told(projectId: string | null, kind?: PersonalKind): Stored[] {
-    return this.entries().filter((entry) => (!kind || entry.kind === kind) && entry.status === "active" && isConfirmed(entry) && applies(entry, projectId));
+  told(projectId: string | null): Stored[] {
+    return this.agreed(projectId, "active");
+  }
+
+  /** `dormant`: what they set aside, for whoever searches. */
+  agreed(projectId: string | null, status: "active" | "dormant"): Stored[] {
+    return this.entries().filter((entry) => entry.status === status && isConfirmed(entry) && applies(entry, projectId));
   }
 
   /** An agent's offer. It changes nothing for anybody until the person agreed. */
-  async offer(input: PersonalInput, from: OfferedBy): Promise<"waits" | "there" | "declined"> {
+  async offer(input: PersonalInput, from: OfferedBy): Promise<"waits" | "there" | "resting" | "declined"> {
     const text = personalWords(input.kind, input.text);
     const all = this.entries();
     const like = likeOf(all, input, text);
     // One somebody else's words may be behind neither answers for the person nor keeps their own agents from offering it.
     if (like && !(personalStanding(like) === "waits" && offeredBy(like)?.doubted && !from.doubted)) {
       const standing = personalStanding(like);
-      return standing === "declined" ? "declined" : standing === "waits" ? "waits" : "there";
+      return standing === "declined" || standing === "waits" || standing === "resting" ? standing : "there";
     }
     if (!like) {
       const waiting = all.filter((entry) => personalStanding(entry) === "waits" && !isFromPlace(entry) && !!offeredBy(entry)?.doubted === from.doubted);
@@ -170,14 +180,16 @@ export class Personal {
   async save(id: string | null, rev: string | null, input: PersonalInput): Promise<void> {
     const read = id === null ? null : this.at(id, rev);
     const old = read && this.standsFor(read);
-    this.room(input.kind, old);
+    // Edited where it is set aside, it stays so; what takes its place is in use.
+    const isAside = old?.status === "dormant" && old.id === read?.id;
+    if (!isAside) this.room(input.kind, old);
     const entry = entryFor(input, personalWords(input.kind, input.text));
     const { of: _of, ...meta } = old?.meta ?? {};
     const agreed = { ...entry, confirmed: contentHash(entry), meta: { ...meta, projects: input.projects } };
     // The same words waiting, or turned down before, are settled by this, and so is what it was read from.
     const settled = this.entries().filter((one) => one.id !== old?.id && (one.id === read?.id ||
       (same(one.title, entry.title) && ["waits", "declined"].includes(personalStanding(one)) && covers(input.projects, projectsOf(one)))));
-    await this.put(old ? { ...agreed, id: old.id, order: old.order } : agreed, old?.rev ?? null, settled);
+    await this.put(old ? { ...agreed, id: old.id, order: old.order, status: isAside ? "dormant" : "active" } : agreed, old?.rev ?? null, settled);
     // What it was read from is answered, whatever they made of it.
     for (const one of settled) this.gone(one.id, one.id === read?.id);
   }
@@ -185,13 +197,15 @@ export class Personal {
   /** The person's answer to one as they read it. */
   async judge(id: string, rev: string, verdict: PersonalVerdict): Promise<void> {
     const old = this.at(id, rev);
+    // Nothing of the entry changes: that it was looked at is the ledger's.
+    if (verdict === "keep") return;
     // Words for others that are in use take their place, as the person's own would.
     if (verdict === "confirm" && changeOf(old)) return this.save(id, rev, { kind: old.kind as PersonalKind, text: old.title, projects: projectsOf(old) });
     if (verdict === "confirm") this.room(old.kind as PersonalKind, old);
     const { rev: _rev, ...entry } = old;
     // One no to the same words is enough.
     const before = verdict === "decline" ? this.entries().filter((one) => one.id !== id && personalStanding(one) === "declined" && one.kind === old.kind && same(one.title, old.title) && covers(projectsOf(old), projectsOf(one))) : [];
-    await this.put({ ...entry, status: verdict === "confirm" ? "active" : "withdrawn", confirmed: verdict === "confirm" ? contentHash(entry) : null, updatedAt: Date.now() }, rev, before);
+    await this.put({ ...entry, status: STATUS_BY[verdict], confirmed: verdict === "confirm" ? contentHash(entry) : verdict === "rest" ? entry.confirmed : null, updatedAt: Date.now() }, rev, before);
     for (const one of before) this.gone(one.id, false);
   }
 

@@ -6,11 +6,12 @@ export type Layer = "project" | "personal";
 
 /**
  * `proposed`: told, and marked as not agreed on. `active`: in force. `held`: told to nobody until a person looked at it.
- * `withdrawn` and `superseded`: told to nobody any more.
+ * `dormant`: set aside by the person, told to nobody of itself and still found by whoever searches. `withdrawn` and
+ * `superseded`: told to nobody any more.
  */
-export type Status = "proposed" | "active" | "held" | "withdrawn" | "superseded";
+export type Status = "proposed" | "active" | "held" | "dormant" | "withdrawn" | "superseded";
 
-export const STATUSES: readonly Status[] = ["proposed", "active", "held", "withdrawn", "superseded"];
+export const STATUSES: readonly Status[] = ["proposed", "active", "held", "dormant", "withdrawn", "superseded"];
 
 /** What one entry says, as a store keeps it. */
 export interface Entry {

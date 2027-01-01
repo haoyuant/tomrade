@@ -3,6 +3,7 @@ import { hasMarkers, hasSecret, languageTag, type UndoRunResult } from "@tomrade
 import { errorMessage, localeOf } from "@tomradex/contracts";
 import type { Context } from "cordis";
 import { DECISIONS_DIR, decisionOf, fileOf, newNote, nextNumber, noteEntry, supersededBy, withStatus, type DecisionInput, type DecisionStatus } from "./decisions.js";
+import { rests } from "./due.js";
 import { contentHash, inOrder, isConfirmed, revOf, stored } from "./entry.js";
 import { noteName, type Folder } from "./folder.js";
 import type { Changed, Ledger, Origin, Waiting, Whose, Written } from "./ledger.js";
@@ -40,8 +41,8 @@ export interface RulesNow {
   unread: boolean;
 }
 
-/** The person's word on a lesson. */
-export type Verdict = "confirm" | "withdraw";
+/** The person's word on a lesson. `rest`: told no more, and still found. */
+export type Verdict = "confirm" | "withdraw" | "rest";
 
 /** What does not read, by the page that says so. */
 export type BrokenOf = "rules" | "lessons";
@@ -117,6 +118,25 @@ export class Keeper {
   /** Every lesson there is, those out of use too; not what waits. */
   lessons(projectId: string): Stored[] {
     return this.kind(projectId, "lesson");
+  }
+
+  /** Those agents are told of: neither set aside nor at rest. */
+  lessonsInUse(projectId: string): Stored[] {
+    const [traceOf, now] = [this.ledger.traces(projectId), Date.now()];
+    return this.lessons(projectId).filter((entry) => entry.status === "active" && !rests(entry, traceOf(entry.id), now));
+  }
+
+  /** The lesson as the person read it. */
+  lessonAt(projectId: string, id: string, rev: string): Stored {
+    const lesson = this.lessons(projectId).find((one) => one.id === id);
+    if (!lesson) throw new Error(this.words()("gone"));
+    if (lesson.rev !== rev) throw new Error(this.words()("reviewMoved"));
+    return lesson;
+  }
+
+  /** Whether anybody can read the project's rules and tickets. */
+  isPublic(projectId: string): boolean {
+    return this.ctx.get("storage")?.entry(projectId)?.visibility === "public";
   }
 
   /** As the person edits them: what is there, agreed to or not. */
@@ -304,13 +324,17 @@ export class Keeper {
 
   /** The person's word on the lesson as they read it. */
   async judge(projectId: string, id: string, rev: string, verdict: Verdict, origin: Origin = PERSON): Promise<void> {
-    const lesson = this.lessons(projectId).find((one) => one.id === id);
-    if (!lesson) throw new Error(this.words()("gone"));
-    if (lesson.rev !== rev) throw new Error(this.words()("reviewMoved"));
+    const lesson = this.lessonAt(projectId, id, rev);
     const { rev: expected, ...now } = lesson;
-    const next: Entry = verdict === "withdraw" ? { ...now, status: "withdrawn", confirmed: null, updatedAt: Date.now() } : { ...this.agreedTo(lesson).entry, status: "active" };
+    const next: Entry = verdict === "rest" ? { ...now, status: "dormant", updatedAt: Date.now() } : verdict === "withdraw" ? { ...now, status: "withdrawn", confirmed: null, updatedAt: Date.now() } : { ...this.agreedTo(lesson).entry, status: "active" };
     if (next.status === now.status && next.confirmed === now.confirmed) return;
     await this.commit(projectId, [{ op: "put", entry: next, expected }], now.title, origin);
+  }
+
+  /** The person has a lesson say something else, or stand otherwise. */
+  rewrite(projectId: string, id: string, rev: string, to: (entry: Entry) => Entry): Promise<void> {
+    const { rev: expected, ...now } = this.lessonAt(projectId, id, rev);
+    return this.commit(projectId, [{ op: "put", entry: to(now), expected }], now.title, PERSON);
   }
 
   // ── what waits for the person ──────────────────────────────────────────────
@@ -373,6 +397,7 @@ export class Keeper {
     }
     if (entry.kind === "lesson") {
       const now = Date.now();
+      if (from?.session) this.ledger.hit(projectId, entry.id, [from.session], from.runId);
       return this.commit(projectId, [{ op: "put", entry: { ...entry, order: now, confirmed: contentHash(entry), updatedAt: now }, expected: null }], entry.title, origin);
     }
     await this.ready(projectId, "decisions");
@@ -469,7 +494,7 @@ export class Keeper {
 
   /** All that a run or a conversation recorded, newest first; what was changed since stays, and is named. */
   async takeBack(projectId: string, whose: Whose): Promise<UndoRunResult> {
-    const result: UndoRunResult = { reverted: this.ledger.unwait(projectId, whose), kept: [] };
+    const result: UndoRunResult = { reverted: this.ledger.unwait(projectId, whose) + this.ledger.unsay(projectId, whose), kept: [] };
     for (const row of this.ledger.of(projectId, whose)) {
       try {
         await this.revert(row);
