@@ -180,6 +180,14 @@ const ORDERS: Record<string, (p: Pair) => Promise<unknown>> = {
     await a.storage.sync(id);
     await a.on();
   },
+  "its plugin was switched off before the change was written out": async ({ a, b, id, change }) => {
+    change(a, "a");
+    await a.off();
+    change(b, "b");
+    await b.storage.publish(id);
+    await a.storage.sync(id);
+    await a.on();
+  },
   "its plugin was off for a merge that could not be sent, and a snapshot without them came then": async ({ a, b, id, change, silent, refused }) => {
     change(a, "a");
     await refused(() => a.storage.publish(id));
