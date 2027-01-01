@@ -1,0 +1,250 @@
+/**
+ * Two machines each do something to the same table that always travels: every pair of changes, a table for each, so that one
+ * run of an order of syncing tries them all. Whatever the order, each row taken away is gone and every other one is there.
+ */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Context } from "cordis";
+import { afterAll, describe, expect, it } from "vitest";
+import { disposeFresh, fresh, settle, spawnBudget } from "@tomradex/testkit";
+import { Storage, digestState, readArtifact, writeArtifact, writeHubManifest } from "@tomradex/storage";
+import storageGit from "@tomradex/storage-git";
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-grid-"));
+afterAll(async () => {
+  await disposeFresh();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
+const QUIET = { snapshotIdleMs: 3_600_000, snapshotMaxMs: 3_600_000, watch: false, reconcileMs: 0, remoteFreshMs: 0, remoteRetryMs: 0, autoRestore: false };
+
+type Act = { name: string; gone: string[]; made: string[] };
+const act = (name: string, gone: string[] = [], made: string[] = []): Act => ({ name, gone, made });
+const acts = (start: string[], who: string): Act[] => {
+  const all = [act("keeps"), act("adds", [], [who])];
+  if (start.length) all.push(act("clears", start), act("replaces", start, [who]));
+  if (start.length > 1) all.push(act("drops one", [who === "a" ? "x" : "y"]));
+  return all;
+};
+type Cell = { table: string; start: string[]; a: Act; b: Act; end: string[] };
+const CELLS: Cell[] = [[], ["x"], ["x", "y"]]
+  .flatMap((start) => acts(start, "a").flatMap((a) => acts(start, "b").map((b) => ({ start, a, b, end: [...start.filter((row) => !a.gone.includes(row) && !b.gone.includes(row)), ...a.made, ...b.made].sort() }))))
+  .map((cell, i) => ({ table: `plugin_grid_t${i}`, ...cell }));
+const said = (cell: Cell) => `[${cell.start}] a ${cell.a.name}, b ${cell.b.name}`;
+
+const grid = {
+  name: "grid",
+  inject: ["db"],
+  apply(ctx: Context) {
+    ctx.db.migrate("grid", [{ version: 1, up: CELLS.map(({ table }) => `CREATE TABLE ${table} (id TEXT PRIMARY KEY, project_id TEXT NOT NULL);`).join("\n") }], {
+      tables: Object.fromEntries(CELLS.map(({ table }) => [table, { project: "project_id", export: { order: "id", always: true } }]))
+    });
+  }
+};
+
+let n = 0;
+async function machine(name: string) {
+  const hubDir = path.join(root, `${name}-${n++}`);
+  fs.mkdirSync(hubDir, { recursive: true });
+  const bag = await fresh({ hubDir, cacheDir: path.join(root, `cache-${n++}`), device: name, plugins: [[Storage, QUIET], storageGit] });
+  await settle();
+  await bag.ctx.storage.ready;
+  let plugin: { dispose(): unknown };
+  const on = async () => {
+    plugin = (await bag.ctx.plugin(grid)) as unknown as { dispose(): unknown };
+    await settle();
+  };
+  const off = async () => {
+    await plugin.dispose();
+    await settle();
+  };
+  await on();
+  return { ...bag, storage: bag.ctx.storage, hubDir, on, off };
+}
+type Machine = Awaited<ReturnType<typeof machine>>;
+
+async function pair() {
+  const a = await machine("grid-a");
+  const id = a.project.id;
+  const put = (bag: Machine, table: string, rows: string[]) => rows.forEach((row) => bag.dbFor(id).prepare(`INSERT INTO ${table} (id, project_id) VALUES (?, ?)`).run(row, id));
+  for (const cell of CELLS) put(a, cell.table, cell.start);
+  const remote = path.join(root, `remote-${n++}.git`);
+  git(["init", "-q", "--bare", "-b", "main", remote], root);
+  const config = { remote, branch: "main" };
+  await a.storage.bind(id, "git", config);
+  const b = await machine("grid-b");
+  writeHubManifest(b.hubDir, { v: 1, projects: [{ id, name: "P", keyPrefix: "PRJ", remote: { provider: "git", config }, hint: null, updatedAt: 1 }], repos: [], removed: [] });
+  expect(await b.storage.attachAll()).toEqual([id]);
+  const change = (bag: Machine, who: "a" | "b", cells = CELLS) => {
+    for (const cell of cells) {
+      for (const row of cell[who].gone) bag.dbFor(id).prepare(`DELETE FROM ${cell.table} WHERE id = ?`).run(row);
+      put(bag, cell.table, cell[who].made);
+    }
+  };
+  const rows = (bag: Machine, table: string) => (bag.dbFor(id).prepare(`SELECT id FROM ${table} ORDER BY id`).all() as { id: string }[]).map((r) => r.id);
+  /** A snapshot without these tables, as from a machine that knows nothing of them. */
+  const silent = () => {
+    const work = path.join(root, `silent-${n++}`);
+    git(["clone", "-q", "--branch", "main", remote, work], root);
+    const state = readArtifact(work)!;
+    delete state.plugins.grid;
+    state.manifest.snapshot!.digest = digestState(state);
+    writeArtifact(work, state, {});
+    git(["add", "-A"], work);
+    git(["-c", "user.name=O", "-c", "user.email=o@localhost", "commit", "-q", "-m", "without them"], work);
+    expect(git(["ls-tree", "-r", "--name-only", "HEAD"], work)).not.toContain("plugins/grid");
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], work);
+  };
+  /** The remote takes nothing while this runs. */
+  const refused = async (run: () => Promise<unknown>) => {
+    const hook = path.join(remote, "hooks", "pre-receive");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await run().catch(() => undefined);
+    fs.rmSync(hook);
+  };
+  const agreed = async (cells = CELLS) => {
+    for (let round = 0; round < 3; round++) for (const bag of [a, b]) await bag.storage.sync(id);
+    for (const bag of [a, b]) {
+      expect(cells.filter((cell) => String(rows(bag, cell.table)) !== String(cell.end)).map((cell) => `${said(cell)}: [${rows(bag, cell.table)}], not [${cell.end}]`)).toEqual([]);
+      expect((await bag.storage.statusFor(id)).state).toBe("synced");
+    }
+  };
+  return { a, b, id, config, change, silent, refused, agreed };
+}
+type Pair = Awaited<ReturnType<typeof pair>>;
+
+const ORDERS: Record<string, (p: Pair) => Promise<unknown>> = {
+  "the one syncs over what the other has pushed": async ({ a, b, id, change }) => {
+    change(a, "a");
+    change(b, "b");
+    await b.storage.publish(id);
+    await a.storage.sync(id);
+  },
+  "its own push was refused first": async ({ a, b, id, change, refused }) => {
+    change(a, "a");
+    await refused(() => a.storage.publish(id));
+    change(b, "b");
+    await b.storage.publish(id);
+    await a.storage.sync(id);
+  },
+  "its push was refused and its cache rebuilt": async ({ a, b, id, change, refused }) => {
+    change(a, "a");
+    await refused(() => a.storage.publish(id));
+    await refused(() => a.storage.rebuild(id));
+    change(b, "b");
+    await b.storage.publish(id);
+    await a.storage.sync(id);
+  },
+  "a snapshot without them came before": async ({ a, b, id, change, silent }) => {
+    silent();
+    change(a, "a");
+    await a.storage.sync(id);
+    change(b, "b");
+    await b.storage.sync(id);
+  },
+  "a snapshot without them came between the change and the push": async ({ a, b, id, change, silent, refused }) => {
+    change(a, "a");
+    change(b, "b");
+    await refused(() => a.storage.publish(id));
+    silent();
+    await a.storage.sync(id);
+  },
+  "the remote was let go in between": async ({ a, b, id, config, change }) => {
+    await a.storage.unbind(id);
+    change(a, "a");
+    await a.storage.publish(id);
+    change(b, "b");
+    await b.storage.publish(id);
+    await a.storage.bind(id, "git", config);
+  },
+  "the project was in another folder in between": async ({ a, b, id, config, change }) => {
+    const { dir } = a.hub.catalog.project(id)!;
+    await a.storage.setFolder(id, path.join(root, `elsewhere-${n++}`));
+    change(a, "a");
+    await a.storage.publish(id);
+    change(b, "b");
+    await b.storage.publish(id);
+    await a.storage.setFolder(id, dir!);
+    await a.storage.claim(id);
+    await a.storage.bind(id, "git", config);
+  },
+  "its push was refused and its plugin switched off until after the merge": async ({ a, b, id, change, refused }) => {
+    change(a, "a");
+    await refused(() => a.storage.publish(id));
+    await a.off();
+    change(b, "b");
+    await b.storage.publish(id);
+    await a.storage.sync(id);
+    await a.on();
+  },
+  "its plugin was switched off before the change was written out": async ({ a, b, id, change }) => {
+    change(a, "a");
+    await a.off();
+    change(b, "b");
+    await b.storage.publish(id);
+    await a.storage.sync(id);
+    await a.on();
+  },
+  "its plugin was off for a merge that could not be sent, and a snapshot without them came then": async ({ a, b, id, change, silent, refused }) => {
+    change(a, "a");
+    await refused(() => a.storage.publish(id));
+    await a.off();
+    change(b, "b");
+    await b.storage.publish(id);
+    await refused(() => a.storage.sync(id));
+    await a.on();
+    await b.storage.sync(id);
+    silent();
+    await a.storage.sync(id);
+  },
+  "its plugin was off for a merge that could not be sent, and for a snapshot without them": async ({ a, b, id, change, silent, refused }) => {
+    change(a, "a");
+    await refused(() => a.storage.publish(id));
+    await a.off();
+    change(b, "b");
+    await b.storage.publish(id);
+    await refused(() => a.storage.sync(id));
+    silent();
+    await a.storage.sync(id);
+    await a.on();
+  }
+};
+
+describe("two changes to one table", { timeout: spawnBudget(60_000) }, () => {
+  it.each(Object.keys(ORDERS))("are both kept where %s", async (order) => {
+    const p = await pair();
+    await ORDERS[order]!(p);
+    await p.agreed();
+  });
+
+  const QUIETLY: Record<string, (p: Pair) => Promise<unknown>> = {
+    "": async () => undefined,
+    ", and a snapshot without them comes then": async ({ a, id, silent }) => {
+      silent();
+      await a.storage.sync(id);
+    },
+    ", and a snapshot without them comes then, which the other takes in first": async ({ a, b, id, silent }) => {
+      silent();
+      await b.storage.sync(id);
+      await a.storage.sync(id);
+    },
+    ", and a snapshot without them is only read then": async ({ a, id, silent }) => {
+      silent();
+      await a.storage.refresh(id);
+    }
+  };
+  it.each(Object.keys(QUIETLY))("are both kept where the plugin of the one that changed nothing is off meanwhile%s", async (then) => {
+    const p = await pair();
+    const cells = CELLS.filter((cell) => cell.a.name === "keeps");
+    await p.a.off();
+    p.change(p.b, "b", cells);
+    await p.b.storage.publish(p.id);
+    await p.a.storage.sync(p.id);
+    await QUIETLY[then]!(p);
+    await p.a.on();
+    await p.agreed(cells);
+  });
+});

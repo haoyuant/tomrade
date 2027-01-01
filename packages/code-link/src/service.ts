@@ -2382,7 +2382,8 @@ export class CodeLink extends Service implements CodeLinkReader {
     const read = busy() ? null : await this.landing.prStanding(projectId, itemId);
     if (this.asked.get(itemId) !== turn) return;
     const item = this.ctx.db.has(projectId) ? this.ctx.items.get(projectId, itemId) : null;
-    const landed = !!item && deliveryMerged(this.currentLinks(projectId, itemId));
+    // Done with a merge in it: what other branches it left behind were passed over.
+    const landed = !!item && deliveryMerged(this.currentLinks(projectId, itemId), undefined, () => item.status === "done");
     if (item?.status !== "verifying" || landed || !this.wantsMerge(projectId, itemId)) {
       this.asked.delete(itemId);
       if (!item) return;
