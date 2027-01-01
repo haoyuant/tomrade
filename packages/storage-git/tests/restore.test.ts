@@ -11,7 +11,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { disposeFresh, fresh, settle } from "@tomradex/testkit";
-import { ARTIFACT_DIR, ForeignProjectError, Storage, digestState, readArtifact, readHubManifest, writeArtifact, writeHubManifest, type HubProject } from "@tomradex/storage";
+import { ARTIFACT_DIR, ForeignProjectError, Storage, artifactFilesOf, digestFiles, digestState, readArtifact, readHubManifest, writeArtifact, writeHubManifest, type HubProject } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 import { Onboarding } from "@tomradex/onboarding";
 import { Contributions } from "@tomradex/contributions";
@@ -465,6 +465,15 @@ describe("what reaches the backup", () => {
   const bindingOf = (bag: Awaited<ReturnType<typeof machine>>, projectId: string) =>
     (bag.dbFor(projectId).prepare("SELECT backend FROM plugin_files_remotes").all() as { backend: string }[]).map((r) => r.backend);
 
+  /** The table as an early version wrote it out where there was no binding: an empty file. */
+  async function writtenEmpty(bag: Awaited<ReturnType<typeof machine>>, id: string): Promise<void> {
+    bag.dbFor(id).prepare("INSERT OR REPLACE INTO plugin_files_remotes (project_id, backend) VALUES (?, 'gone')").run(id);
+    await bag.storage.publish(id);
+    bag.dbFor(id).exec("DELETE FROM plugin_files_remotes");
+    await bag.storage.publish(id);
+    expect(readArtifact(bag.hub.catalog.project(id)!.dir!)!.plugins.files).toEqual({ plugin_files_remotes: [] });
+  }
+
   /** What every backup made before the fix looks like: the digest counts plugins/files/, git never received it. */
   function pushedShort(remote: string): void {
     const work = path.join(root, `short-work-${n++}`);
@@ -483,6 +492,7 @@ describe("what reaches the backup", () => {
     a.items.create({ title: "Kept", projectId: a.project.id, boardId: a.board.id, by: "human" });
     const remote = bareRemote();
     await a.storage.bind(a.project.id, "git", { remote, branch: "main" });
+    await writtenEmpty(a, a.project.id);
     pushedShort(remote);
     const head = git(["rev-parse", "main"], remote);
 
@@ -851,6 +861,7 @@ describe("what reaches the backup", () => {
     const { a, b, id, item } = await heldBack(`held-only-${empties}-${by}`);
     b.hub.catalog.patchProject(id, { withheld: [] });
     if (!empties) b.dbFor(id).prepare("INSERT INTO plugin_files_remotes (project_id, backend) VALUES (?, 'gitlab')").run(id);
+    else await writtenEmpty(b, id);
     await publishedEarly(b, id);
     const dir = a.hub.catalog.project(id)!.dir!;
     pulled(dir);
@@ -904,6 +915,7 @@ describe("what reaches the backup", () => {
     const { a, b, id, item, entryOfB, pushed } = await heldBack("held-empty-here");
     // It came before there was a binding, so its empty table was once the project's.
     b.hub.catalog.patchProject(id, { withheld: [] });
+    b.dbFor(id).prepare("UPDATE tomrade_known SET state = 'empty' WHERE key = 'files/plugin_files_remotes'").run();
     a.items.update(id, item.id, { title: "Edited" }, "human");
     await publishedEarly(a, id);
     await b.storage.sync(id);
@@ -964,4 +976,125 @@ describe("what reaches the backup", () => {
     withFilesTable(c);
     await expect(c.storage.attach(dir)).rejects.toThrow(/still being written/);
   }, 20_000);
+
+  /** As a machine that does not know the binding leaves the repository: nothing is amiss with the snapshot, it only lacks the table. */
+  async function pushedWithout(label: string) {
+    const held = await heldBack(label);
+    held.b.items.update(held.id, held.item.id, { title: "Edited without the binding" }, "human");
+    await held.b.storage.publish(held.id);
+    expect(held.pushed()).not.toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
+    return held;
+  }
+
+  it("sends out no empty binding from a machine that came by a whole snapshot without one", async () => {
+    const { a, b, id, item, remote, pushed } = await pushedWithout("held-later");
+    const c = await machine("held-later-c", {}, { device: "device-c" });
+    withFilesTable(c);
+    names(c.hubDir, record(id, { remote: viaGit(remote) }));
+    await c.storage.attachAll();
+    expect(c.hub.catalog.project(id)!.withheld).toEqual(["files/plugin_files_remotes"]);
+    c.items.update(id, item.id, { title: "Edited on the third" }, "human");
+    await c.storage.publish(id);
+    expect(pushed()).not.toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
+    await c.storage.rebuild(id);
+    for (const bag of [a, b, c, a]) await bag.storage.sync(id);
+    for (const bag of [a, b, c]) expect(bindingOf(bag, id)).toEqual(["github"]);
+  }, 30_000);
+
+  it.each(["attach", "rebuild"])("does not send out an empty binding in place of one beside git that the snapshot does not count, by %s", async (by) => {
+    const { a, id, item, pushed } = await pushedWithout(`held-uncounted-${by}`);
+    const dir = a.hub.catalog.project(id)!.dir!;
+    pulled(dir);
+    let bag = a;
+    if (by === "attach") {
+      const copy = path.join(root, `uncounted-${n++}`);
+      fs.cpSync(dir, copy, { recursive: true });
+      bag = await machine("held-uncounted-c", {}, { device: "device-c" });
+      withFilesTable(bag);
+      await bag.storage.attach(copy);
+    } else {
+      a.dbFor(id).exec("DROP TABLE plugin_files_remotes");
+      await a.storage.rebuild(id);
+    }
+    bag.items.update(id, item.id, { title: "Edited" }, "human");
+    await bag.storage.publish(id);
+    expect(readArtifact(bag.hub.catalog.project(id)!.dir!)!.plugins.files?.plugin_files_remotes).not.toEqual([]);
+    if (by === "rebuild") expect(pushed()).not.toContain(`${ARTIFACT_DIR}/${FILES_BINDING}`);
+  }, 30_000);
+
+  it.each([
+    ["not written out yet", false],
+    ["written out and refused by the remote", true]
+  ])("goes on with a binding taken away here where an early version has pushed meanwhile: %s", async (_, written) => {
+    const { a, b, id, remote, item } = await heldBack(`held-removed-${written}`);
+    for (const bag of [a, b, a]) await bag.storage.sync(id);
+    await a.storage.publish(id);
+    await b.storage.sync(id);
+    expect(bindingOf(b, id)).toEqual(["github"]);
+    const work = path.join(root, `early-${n++}`);
+    git(["clone", "-q", "--branch", "main", remote, work], root);
+    fs.writeFileSync(path.join(work, ARTIFACT_DIR, ".gitignore"), "*.tmp\nfiles/\n");
+    git(["rm", "-q", "--cached", `${ARTIFACT_DIR}/${FILES_BINDING}`], work);
+    git(["-c", "user.name=O", "-c", "user.email=o@localhost", "commit", "-q", "-am", "as an early version pushed it"], work);
+    a.dbFor(id).exec("DELETE FROM plugin_files_remotes");
+    if (written) {
+      // Its last word before the other's commit came.
+      a.items.update(id, item.id, { title: "Edited" }, "human");
+      const url = git(["remote", "get-url", "origin"], a.hub.catalog.project(id)!.dir!);
+      fs.renameSync(url, `${url}-away`);
+      await a.storage.publish(id).catch(() => undefined);
+      fs.renameSync(`${url}-away`, url);
+      expect(readArtifact(a.hub.catalog.project(id)!.dir!)!.plugins.files).toEqual({ plugin_files_remotes: [] });
+    }
+    git(["push", "-q", "origin", "HEAD:refs/heads/main"], work);
+    for (const bag of [a, b, a, b]) await bag.storage.sync(id);
+    for (const bag of [a, b]) {
+      expect(bindingOf(bag, id)).toEqual([]);
+      expect((await bag.storage.statusFor(id)).state).toBe("synced");
+    }
+  }, 40_000);
+
+  it.each([
+    ["this version's rows", false],
+    ["rows of an earlier version, short of a column", true]
+  ])("reads its folder again after a restart where the binding beside git was committed and the merge then failed: %s", async (_, old) => {
+    const { a, b, id, item } = await heldBack(`held-restart-${old}`);
+    const dir = a.hub.catalog.project(id)!.dir!;
+    // The manifest here is of a machine with another binding, which its commit lacks.
+    b.hub.catalog.patchProject(id, { withheld: [] });
+    b.dbFor(id).prepare("INSERT INTO plugin_files_remotes (project_id, backend) VALUES (?, 'gitlab')").run(id);
+    await publishedEarly(b, id);
+    if (old) {
+      const at = b.hub.catalog.project(id)!.dir!;
+      const items = path.join(at, ARTIFACT_DIR, "state", "items.jsonl");
+      const rows = fs.readFileSync(items, "utf8").trim().split("\n").map((line) => ({ ...(JSON.parse(line) as Record<string, unknown>), evidence_json: undefined }));
+      fs.writeFileSync(items, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+      const manifest = path.join(at, ARTIFACT_DIR, "project.json");
+      const written = JSON.parse(fs.readFileSync(manifest, "utf8")) as { snapshot: { digest: string } };
+      const files = [...artifactFilesOf(at)].filter(([rel]) => rel.endsWith(".jsonl"));
+      written.snapshot.digest = digestFiles(new Map(files));
+      fs.writeFileSync(manifest, `${JSON.stringify(written, null, 2)}\n`);
+      git(["commit", "-q", "-am", "as an earlier version wrote it"], at);
+      git(["push", "-q", "origin", "HEAD:refs/heads/main"], at);
+    }
+    pulled(dir);
+    b.items.update(id, item.id, { title: "Edited" }, "human");
+    fs.writeFileSync(path.join(b.hub.catalog.project(id)!.dir!, "local.txt"), "theirs");
+    await b.storage.publish(id);
+    // Not committed here, so the remote's cannot take its place.
+    fs.writeFileSync(path.join(dir, ".git", "info", "exclude"), "local.txt\n");
+    fs.writeFileSync(path.join(dir, "local.txt"), "ours");
+    await a.storage.sync(id).catch(() => undefined);
+    expect(a.items.get(id, item.id)?.title).toBe("Shared");
+    expect(git(["ls-tree", "-r", "--name-only", "HEAD"], dir)).toContain(FILES_BINDING);
+    // Nothing remembered from before is needed to read it.
+    expect(readArtifact(dir)!.plugins.files).toEqual({ plugin_files_remotes: [{ project_id: id, backend: "github" }] });
+    fs.rmSync(path.join(dir, "local.txt"));
+    for (const bag of [a, b, a, b]) await bag.storage.sync(id);
+    for (const bag of [a, b]) {
+      expect((await bag.storage.statusFor(id)).state).toBe("synced");
+      expect(bag.items.get(id, item.id)?.title).toBe("Edited");
+    }
+    expect(bindingOf(a, id)).toEqual(bindingOf(b, id));
+  }, 30_000);
 });
