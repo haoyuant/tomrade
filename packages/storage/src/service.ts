@@ -2647,23 +2647,26 @@ export class Storage extends Service implements StorageReader {
 
   /**
    * Nothing goes on top of what others pushed and nobody can read: what came with it would be gone there without a word.
-   * Whoever pushed it from here can make it whole. Asked once all that waits may go, as a push by hand is the other way on.
+   * Whoever sent it can make it whole. Asked once all that waits may go, as a push by hand is the other way on.
    */
   private async heldByUnread(projectId: string, g: GitFolder, branch: string, tip: string): Promise<boolean> {
-    const pushed = await g.pushedHere(branch);
-    if (!pushed || (await this.toldAt(g, tip, pushed))) return false;
+    const sent = await g.sentFrom(branch);
+    if (!sent || (await this.toldAt(g, tip, sent))) return false;
     this.pushFailed.set(projectId, { state: "error", detail: STORAGE_WORDS(localeOf(this.home))("unreadRemote", { where: `origin/${branch}`, dir: g.dir, branch }) });
     this.notify(projectId);
     return true;
   }
 
-  /** Whether nothing that came with a commit is unknown here: it reads, was `pushed` from here, or is a merge somebody did by hand of such. */
-  private async toldAt(g: GitFolder, commit: string, pushed: Set<string>): Promise<boolean> {
-    if (pushed.has(commit) || (await this.readsAt(g, commit))) return true;
-    if (!(await g.listAt(commit, ARTIFACT_DIR)).includes(`${ARTIFACT_DIR}/${MANIFEST}`)) return true;
-    const about = await g.commitAt(commit);
-    if (!about || about.parents.length < 2 || about.subject.startsWith(COMMIT_PREFIX)) return false;
-    for (const parent of about.parents) if (!(await this.toldAt(g, parent, pushed))) return false;
+  /** Whether nothing that came with a commit is unknown here: it is `known`, it reads, or it is a merge of such that somebody did by hand. */
+  private async toldAt(g: GitFolder, commit: string, known: Set<string>): Promise<boolean> {
+    if (known.has(commit)) return true;
+    const has = (await g.listAt(commit, ARTIFACT_DIR)).includes(`${ARTIFACT_DIR}/${MANIFEST}`);
+    if (has && !(await this.readsAt(g, commit))) {
+      const about = await g.commitAt(commit);
+      if (!about || about.parents.length < 2 || about.subject.startsWith(COMMIT_PREFIX)) return false;
+      for (const parent of about.parents) if (!(await this.toldAt(g, parent, known))) return false;
+    }
+    known.add(commit);
     return true;
   }
 

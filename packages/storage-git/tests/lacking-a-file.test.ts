@@ -2,9 +2,10 @@
  * An earlier version could push a snapshot without a file that git ignored, which nobody else can read. Whoever joins it by
  * hand pushes nothing on top of it until it is whole: what came with it would be gone there without a word.
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { spawnBudget } from "@tomradex/testkit";
 import { ARTIFACT_DIR } from "@tomradex/storage";
 import { bareRemote, bind, boot, edit, git, mate, root } from "./ticks-kit.js";
@@ -200,7 +201,7 @@ describe("a snapshot that lacks a file, pushed by an earlier version and joined 
     await a.tick("notes");
     await a.sync();
     const { detail } = await a.storage.statusFor(a.id);
-    expect(detail).toContain(`git push origin HEAD:main in ${a.dir()}`);
+    expect(detail).toContain(`\`git push origin 'HEAD:main'\` in ${a.dir()}`);
     git(["push", "-q", "origin", "HEAD:main"], a.dir());
     expect(git(["log", "-p", "main"], remote)).not.toContain("private");
     await a.sync();
@@ -256,6 +257,50 @@ describe("a snapshot that lacks a file, pushed by an earlier version and joined 
       expect((await m.storage.statusFor(m.id)).state).toBe("synced");
       expect([titles(m), m.said().sort()]).toEqual([["First", "From a", "From b"], ["a1", "b1"]]);
     }
+  }, spawnBudget(40_000));
+
+  it("keeps nobody waiting for their own, once the remote was disconnected and connected again", async () => {
+    const both = await apart();
+    const { a, b, remote } = both;
+    git([...someone, ...MERGE], a.dir());
+    await waits(both);
+    await b.storage.unbind(b.id);
+    await bind(b, remote).catch(() => undefined);
+    await together(both);
+  }, spawnBudget(40_000));
+
+  it("is not written over where git is told to show signatures with every log", async () => {
+    const both = await apart();
+    const { a, b, remote } = both;
+    const key = path.join(fs.mkdtempSync(path.join(root, "key-")), "key");
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key]);
+    fs.writeFileSync(`${key}.allowed`, `o@localhost ${fs.readFileSync(`${key}.pub`, "utf8")}`);
+    const signed = git([...someone, "-c", "gpg.format=ssh", "-c", `user.signingKey=${key}`, "commit-tree", "-S", "HEAD^{tree}", "-p", "HEAD~1", "-m", "tomrade: exports — 1 boards"], b.dir());
+    git(["push", "-q", "--force", "origin", `${signed}:main`], b.dir());
+    fetched(a);
+    for (const [name, value] of [["gpg.ssh.allowedSignersFile", `${key}.allowed`], ["log.showSignature", "true"]]) git(["config", name!, value!], a.dir());
+    expect(git(["log", "-1", "--format=", "origin/main"], a.dir())).toMatch(/signature/);
+    git([...someone, ...MERGE], a.dir());
+    await waits(both);
+  }, spawnBudget(30_000));
+
+  it("is told apart in no time where merges that do not read cross over and over", async () => {
+    const both = await apart();
+    const { a, remote } = both;
+    const work = fs.mkdtempSync(path.join(root, "work-"));
+    git(["clone", "-q", remote, "."], work);
+    const tree = git(["rev-parse", "HEAD^{tree}"], work);
+    const base = git(["rev-parse", "HEAD~1"], work);
+    const make = (...on: string[]) => git([...someone, "commit-tree", tree, "-m", "by hand", ...on.flatMap((each) => ["-p", each])], work);
+    let pair = [base, git([...someone, "commit-tree", `${base}^{tree}`, "-m", "side", "-p", base], work)];
+    for (let i = 0; i < 12; i++) pair = [make(...pair), make(...[...pair].reverse())];
+    git(["push", "-q", "--force", "origin", `${pair[0]}:main`], work);
+    fetched(a);
+    const reads = vi.spyOn(a.storage as unknown as { readsAt(): Promise<boolean> }, "readsAt");
+    const g = (a.storage as unknown as { git(dir: string): { tip(branch: string): Promise<string> } }).git(a.dir());
+    const told = (a.storage as unknown as { toldAt(g: unknown, commit: string, known: Set<string>): Promise<boolean> }).toldAt.bind(a.storage);
+    expect(await told(g, await g.tip("main"), new Set())).toBe(true);
+    expect(reads.mock.calls.length).toBeLessThan(30);
   }, spawnBudget(40_000));
 
   it("gives way to what a person pushes by hand, and whoever pushed it loses nothing by that", async () => {

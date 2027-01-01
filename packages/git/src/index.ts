@@ -538,12 +538,19 @@ export class GitFolder {
     return r.code === 0 ? r.stdout.trim() : null;
   }
 
-  /** The commits a remote's branch was at by a push from here; null where git keeps no word on how it came to where it is. */
-  async pushedHere(branch: string): Promise<Set<string> | null> {
-    const r = await this.git(["reflog", "show", "--format=%H %gs", `refs/remotes/origin/${branch}`], { cwd: this.dir, ok: true });
-    const moves = r.stdout.split("\n").filter(Boolean);
-    if (!moves[0]?.startsWith(`${await this.tip(branch)} `)) return null;
-    return new Set(moves.filter((move) => /^\S+ (update by )?push\b/.test(move)).map((move) => move.split(" ")[0]!));
+  /**
+   * The commits that went to a remote's branch from here: pushed, or made here at all, as git forgets its pushes with the
+   * remote. Null where it keeps no word on how the branch came to where it is.
+   */
+  async sentFrom(branch: string): Promise<Set<string> | null> {
+    const moves = async (ref: string) => {
+      const r = await this.git([...WHOLE_LOG, "-g", "--format=%H %gs", ref, "--"], { cwd: this.dir, ok: true, maxBuffer: WHOLE_LOG_BYTES });
+      return r.stdout.split("\n").filter(Boolean);
+    };
+    const there = await moves(`refs/remotes/origin/${branch}`);
+    if (!there[0]?.startsWith(`${await this.tip(branch)} `)) return null;
+    const sent = [...there.filter((move) => /^\S+ (update by )?push\b/.test(move)), ...(await moves("HEAD")).filter((move) => /^\S+ commit\b/.test(move))];
+    return new Set(sent.map((move) => move.split(" ")[0]!));
   }
 
   /**
