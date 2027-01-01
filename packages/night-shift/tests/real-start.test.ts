@@ -19,7 +19,7 @@ import { NightShifts } from "@tomradex/night-shift";
 import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { disposeFresh, FakeHerdr, fresh, herdrUnsupported, settle } from "@tomradex/testkit";
+import { disposeFresh, FakeHerdr, fresh, herdrUnsupported, setBrief, settle } from "@tomradex/testkit";
 import { Tools, type ToolInvocation } from "@tomradex/tools";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-night-real-"));
@@ -113,7 +113,7 @@ async function machine(engines: Engine[] = []) {
   });
   await settle();
   await bag.ctx.storage.ready;
-  bag.ctx.agent.store.setBrief(bag.project.id, "Test project: the brief is written.");
+  await setBrief(bag.ctx, bag.project.id, "Test project: the brief is written.");
   const repo = bag.ctx.repos.create({ projectId: bag.project.id, remote: checkout });
   bag.boards.update(bag.project.id, bag.board.id, { repoId: repo.id });
   await bag.ctx.repos.setCheckout(repo.remote, checkout);
@@ -284,7 +284,7 @@ it.skipIf(herdrUnsupported)("in terminal panes: what an agent says the person sa
   expect(await own(() => propose("Push straight to main"))).toMatchObject({ added: false, waits: true });
   expect(await propose("Push over a second connection", { connection: "conn-9" })).toMatchObject({ added: false, waits: true });
   expect(await own(() => ctx.tools.execute("record_decision", { title: "Postgres", context: "c", decision: "d", userSaid: "yes" }, { by: "ai:fake-code", projectId: project.id }))).toMatchObject({ status: "proposed" });
-  expect(ctx.memory.deliver({ projectId: project.id }, "ticket").map((section) => section.text)).toEqual(["", "", ""]);
+  expect(ctx.memory.deliver({ projectId: project.id }, "ticket").filter(({ kind }) => kind !== "fact").map((section) => section.text)).toEqual(["", "", ""]);
   // Closing its ticket, or taking another over a new connection, makes it nobody else.
   await own(() => ctx.tools.execute("change_status", { id: first.key, status: "cancelled" }, { by: "ai:fake-code", projectId: project.id }));
   expect(ctx.nightShift.current(project.id)).toBeTruthy();

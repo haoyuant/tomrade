@@ -8,8 +8,8 @@ import { useI18n, type MessageKey } from "~/lib/i18n";
 import { useMemoryRecorded, useMemoryWaiting, useSettleMemory, useTakeBackMemory } from "~/lib/memory";
 import { errorSpec, useToast } from "~/lib/toast";
 
-/** The two ways on differ by why it waits; what came by a stranger is answered like any other proposal. */
-const answers = (why: WaitingView["why"]) => (why === "held" ? "ask" : why);
+/** The two ways on differ by why it waits; what came by a stranger, or takes something out, is answered like any other proposal. */
+const answers = (why: WaitingView["why"]) => (why === "held" || why === "removes" ? "ask" : why);
 
 /** A note as a person reads it: its header is for programs, and its title stands above it already. One made by another way may say anything there. */
 function readable(item: WaitingView, text: string) {
@@ -54,11 +54,16 @@ export function RulesChange({ text, now }: { text: string; now: string }) {
   return <div className="memory-text">{lines}</div>;
 }
 
-/** Lessons are looked at on a page of their own, and all else beside the rules. */
-export const waitsFor = (of: "rules" | "lessons") => (item: WaitingView) => (item.kind === "lesson") === (of === "lessons");
+export type WaitsOn = "rules" | "brief" | "lessons";
+
+/** Lessons and the brief are looked at on pages of their own, and all else beside the rules. */
+export const waitsFor = (of: WaitsOn) => (item: WaitingView) => (item.kind === "lesson" ? "lessons" : item.kind === "fact" ? "brief" : "rules") === of;
+
+/** Of a whole text, what would change in it says more than the text. */
+const compared = (item: WaitingView) => item.text !== null && item.now !== null && (item.kind === "rule" || item.kind === "fact");
 
 /** What of the project's memory is not in force before the person says so. Nothing is shown when nothing waits. */
-export function MemoryWaiting({ projectId, of }: { projectId: string; of: "rules" | "lessons" }) {
+export function MemoryWaiting({ projectId, of }: { projectId: string; of: WaitsOn }) {
   const { t } = useI18n();
   const toast = useToast();
   const waiting = useMemoryWaiting(projectId);
@@ -83,14 +88,14 @@ export function MemoryWaiting({ projectId, of }: { projectId: string; of: "rules
             {item.supersedes && <p className="meta-txt dense">{t("memory.replaces", { decision: [item.supersedes.id, item.supersedes.title].filter(Boolean).join(" ") })}</p>}
             {item.text === null ? (
               <p className="dense">{t("memory.fileGone")}</p>
-            ) : item.kind === "rule" && item.now !== null ? (
-              <RulesChange text={item.text} now={item.now} />
+            ) : compared(item) ? (
+              <RulesChange text={item.text} now={item.now!} />
             ) : (
               <pre className="memory-text">{readable(item, item.text)}</pre>
             )}
             {item.until && <p className="meta-txt dense">{t("lessons.until", { key: item.until })}</p>}
             {item.said && <p className="meta-txt dense">{t("memory.said", { said: item.said })}</p>}
-            {item.now && item.now !== item.text && (item.kind !== "rule" || item.text === null) && (
+            {item.now && item.now !== item.text && !compared(item) && (
               <details>
                 <summary className="meta-txt">{t("memory.now")}</summary>
                 <pre className="memory-text">{readable(item, item.now)}</pre>

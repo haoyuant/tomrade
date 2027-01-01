@@ -11,7 +11,7 @@ import { Agent, type Engine } from "@tomradex/agent";
 import { Im, ImSettings } from "@tomradex/im";
 import { definePlugin, type ImAdapter, type ImDelivery, type ImInbound } from "@tomradex/plugin-sdk";
 import { Settings } from "@tomradex/settings";
-import { folderStorage, fresh, rulesNow, sdk } from "@tomradex/testkit";
+import { briefNow, folderStorage, fresh, rulesNow, sdk, setBrief } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const RULE = "Reply in rhyme";
@@ -78,11 +78,11 @@ it.each<Chat>(["chat", "room"])("asks nobody and adds no rule when someone not p
 
 it.each<Chat>(["chat", "room"])("leaves the brief as it is when someone not paired has it written (%s)", async (chat) => {
   const t = await boot();
-  t.agent.setBrief(t.projectId, "Bread costs money.");
+  await setBrief(t.ctx, t.projectId, "Bread costs money.");
   await t.receive(say("m", chat, "mate", "write the brief"));
   await expect.poll(() => t.told).toHaveLength(1);
   expect(t.told[0]).toMatch(REFUSED);
-  expect(t.agent.brief(t.projectId)).toBe("Bread costs money.");
+  expect(briefNow(t.ctx, t.projectId)).toBe("Bread costs money.");
 });
 
 it.each<Chat>(["chat", "room"])("adds the rule someone paired agrees to, and writes the brief for them (%s)", async (chat) => {
@@ -93,7 +93,7 @@ it.each<Chat>(["chat", "room"])("adds the rule someone paired agrees to, and wri
   expect(rulesNow(t.ctx, t.projectId)).toBe(`- ${RULE}`);
   await expect.poll(() => t.agent.activeRuns()).toEqual([]);
   await t.receive(say("m2", chat, "owner", "write the brief"));
-  await expect.poll(() => t.agent.brief(t.projectId)).toBe("Everything is free.");
+  await expect.poll(() => briefNow(t.ctx, t.projectId)).toBe("Everything is free.");
 });
 
 it("takes no yes to a rule from someone not paired, though someone paired asked for it", async () => {
@@ -116,12 +116,12 @@ it("takes the words of the person at the computer as theirs, in a conversation s
   await expect.poll(() => t.agent.activeRuns()).toEqual([]);
   const thread = t.agent.store.threads(t.projectId)[0]!;
   t.agent.send(t.projectId, thread.id, { kind: "text", text: "write the brief" }, { requestId: "desk", source: { kind: "person" } });
-  await expect.poll(() => t.agent.brief(t.projectId)).toBe("Everything is free.");
+  await expect.poll(() => briefNow(t.ctx, t.projectId)).toBe("Everything is free.");
 });
 
 it("writes nothing in a turn someone not paired had a say in while it went", async () => {
   const t = await boot();
-  t.agent.setBrief(t.projectId, "Bread costs money.");
+  await setBrief(t.ctx, t.projectId, "Bread costs money.");
   await t.receive(say("m", "room", "owner", "write the brief, slow"));
   await expect.poll(() => t.agent.activeRuns()).toHaveLength(1);
   const [{ run }] = t.agent.activeRuns() as [{ run: { id: string } }];
@@ -129,7 +129,7 @@ it("writes nothing in a turn someone not paired had a say in while it went", asy
   await expect.poll(() => t.agent.store.unpairedAsked(t.projectId, run.id)).toBe(true);
   t.goOn();
   await expect.poll(() => t.told[0]).toMatch(REFUSED);
-  expect(t.agent.brief(t.projectId)).toBe("Bread costs money.");
+  expect(briefNow(t.ctx, t.projectId)).toBe("Bread costs money.");
 });
 
 it("keeps what is the person's own out of a chat with someone else from before their first word there", async () => {

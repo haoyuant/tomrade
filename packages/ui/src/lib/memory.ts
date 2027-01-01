@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { BrokenOf, LookAnswer, PersonalInput, PersonalPage, PersonalVerdict, Seen, Verdict } from "@tomradex/memory";
+import type { BriefView, BrokenOf, LookAnswer, PersonalInput, PersonalPage, PersonalVerdict, Seen, Verdict } from "@tomradex/memory";
 import { invoke } from "./api";
 import { keys } from "./queries";
 
@@ -14,6 +14,25 @@ export const useSaveRules = (projectId: string) => {
     onSuccess: (saved) => qc.setQueryData(keys.memory.rules(projectId), saved),
     onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) })
   });
+};
+
+/** The project's brief as every run reads it. */
+export const useBrief = (projectId: string) => useQuery({ queryKey: keys.memory.brief(projectId), queryFn: () => invoke("memory.brief", projectId) });
+
+function useBriefChange<T>(projectId: string, change: (input: T) => Promise<BriefView>) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: change, onSuccess: (now) => qc.setQueryData(keys.memory.brief(projectId), now), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
+}
+
+/** `seen`: the text the editor began from. */
+export const useSaveBrief = (projectId: string) => useBriefChange(projectId, ({ body, seen }: { body: string; seen: string }) => invoke("memory.setBrief", projectId, body, seen));
+export const useRestoreBrief = (projectId: string) => useBriefChange(projectId, (_: void) => invoke("memory.restoreBrief", projectId));
+export const useConfirmFact = (projectId: string) => useBriefChange(projectId, ({ id, rev }: { id: string; rev: string }) => invoke("memory.confirmFact", projectId, id, rev));
+
+/** What comes of it waits for the person; false where there was nothing to cut. */
+export const useShortenBrief = (projectId: string) => {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: () => invoke("memory.shortenBrief", projectId), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
 };
 
 /** What of the project's memory waits for the person: not in force yet, or changed by another way than theirs. */

@@ -8,10 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import type { Context } from "cordis";
-import { Agent, BRIEF_MAX_CHARS, promptParts, type TurnInput, type TurnIO } from "@tomradex/agent";
-import { RULES_MAX_CHARS } from "@tomradex/memory";
+import { Agent, promptParts, type TurnInput, type TurnIO } from "@tomradex/agent";
+import { BRIEF_MAX_CHARS, RULES_MAX_CHARS } from "@tomradex/memory";
 import { Settings } from "@tomradex/settings";
-import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, setRules, settle, writeDecisions } from "@tomradex/testkit";
+import { briefNow, folderStorage, fresh, memoryOutline, mentions, REMEMBERED, setBrief, setRules, settle, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const { rules, prose, brief } = REMEMBERED;
@@ -73,7 +73,7 @@ it("hands the assistant no rules and says that no brief is recorded, when there 
 it("hands the assistant the rules second and the brief last, in the part a provider caches", async () => {
   const t = await boot();
   await setRules(t.ctx, t.projectId, rules);
-  t.agent.setBrief(t.projectId, brief);
+  await setBrief(t.ctx, t.projectId, brief);
   expect(await t.say()).toMatchInlineSnapshot(`
     {
       "stable": [
@@ -130,7 +130,7 @@ it("hands rules in prose over as they were written", async () => {
 it("hands the same words to every turn of a conversation, and what changed to the next", async () => {
   const t = await boot();
   await setRules(t.ctx, t.projectId, rules);
-  t.agent.setBrief(t.projectId, brief);
+  await setBrief(t.ctx, t.projectId, brief);
   const thread = t.agent.newThread(t.projectId, "listen").id;
   await t.say(thread);
   await t.say(thread);
@@ -145,7 +145,7 @@ it("cuts rules past the limit where a hand-made file has them, and drops nothing
   const long = `- ${"r".repeat(RULES_MAX_CHARS + 50)}`;
   fs.writeFileSync(path.join(t.artifact, "rules.md"), `${long}\n`);
   const full = "b".repeat(BRIEF_MAX_CHARS);
-  t.agent.setBrief(t.projectId, full);
+  await setBrief(t.ctx, t.projectId, full);
   await t.say();
   const { stable } = t.turns[0]!.parts;
   expect(stable[1]!.slice(stable[1]!.indexOf("\n") + 1)).toBe(long.slice(0, RULES_MAX_CHARS));
@@ -155,7 +155,7 @@ it("cuts rules past the limit where a hand-made file has them, and drops nothing
 it("hands general work in the background the rules and the brief, with what the ticket needs between them", async () => {
   const t = await boot();
   await setRules(t.ctx, t.projectId, rules);
-  t.agent.setBrief(t.projectId, brief);
+  await setBrief(t.ctx, t.projectId, brief);
   const item = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Prepare the workshop", workType: "general", by: "human" });
   const { runId } = await t.agent.startGeneral(t.projectId, item.id, { engine: "listen" });
   await expect.poll(() => t.agent.store.run(t.projectId, runId)?.status).not.toBe("running");
@@ -195,10 +195,10 @@ it("hands general work in the background the rules and the brief, with what the 
   `);
 });
 
-it("hands general work in a terminal the rules in its one file, and neither the brief nor a word that there is one", async () => {
+it("hands general work in a terminal the headings of the brief and the rules in its one file", async () => {
   const t = await boot();
   await setRules(t.ctx, t.projectId, rules);
-  t.agent.setBrief(t.projectId, brief);
+  await setBrief(t.ctx, t.projectId, brief);
   const item = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Prepare the workshop", workType: "general", by: "human" });
   const { prompt } = await t.agent.prepareGeneral(t.projectId, item.id, { engine: "listen", surface: "code" });
   expect(outlineWithoutMethod([prompt])[0]).toMatchInlineSnapshot(`
@@ -219,7 +219,7 @@ it("hands general work in a terminal the rules in its one file, and neither the 
 
     · Tomrade…"
   `);
-  expect(mentions(prompt)).toEqual(["rules"]);
+  expect(mentions(prompt)).toEqual(["rules", "brief"]);
   await setRules(t.ctx, t.projectId, "");
   expect((await t.agent.prepareGeneral(t.projectId, item.id, { engine: "listen", surface: "code" })).prompt).not.toContain("Project rules");
 });
@@ -269,7 +269,10 @@ it("writes a proposed rule as one more line of the file, once the person agreed"
 
 it("writes the brief whole or by section, and answers with its size and its headings", async () => {
   const t = await boot();
-  const stored = () => t.agent.brief(t.projectId);
+  const stored = () => briefNow(t.ctx, t.projectId);
+  // Of a terminal whose conversation nobody knows, the words wait.
+  expect(await t.tool("update_project_brief", { body: brief })).toMatchObject({ ok: false, waits: true });
+  t.ctx.memory.witness(() => ({ session: "terminal" }));
   expect(await t.tool("update_project_brief", { body: brief })).toEqual({ ok: true, size: brief.length, max: BRIEF_MAX_CHARS, sections: ["Stack", "Data"] });
   expect(stored()).toBe(brief);
   await t.tool("update_project_brief", { section: "stack", text: "Svelte.\n" });
@@ -289,7 +292,7 @@ it("writes the brief whole or by section, and answers with its size and its head
   expect(await t.tool("update_project_brief", { section: "Data", remove: true })).toMatchObject({ sections: ["Stack", "Words"] });
   await expect(t.tool("update_project_brief", {})).rejects.toThrowErrorMatchingInlineSnapshot(`[Error: update_project_brief: pass body, or section with text (or remove: true), or compact: true]`);
   await expect(t.tool("update_project_brief", { body: "b".repeat(BRIEF_MAX_CHARS + 1) })).rejects.toThrowErrorMatchingInlineSnapshot(`[Error: The project brief is kept under 6000 characters (about 1500 tokens) because every run reads it; this would make it 6001. Shorten it — merge or drop sections, keep facts over prose — or compact it.]`);
-  expect(t.agent.briefView(t.projectId).body).toBe("Shop: a storefront for small bakeries.\n\n## Stack\nSvelte.\n\n## Words\nA batch is one oven load.");
+  expect(stored()).toBe("Shop: a storefront for small bakeries.\n\n## Stack\nSvelte.\n\n## Words\nA batch is one oven load.");
 });
 
 /** A playbook's own text is its author's to change: one line stands for it. */

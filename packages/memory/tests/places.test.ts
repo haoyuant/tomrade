@@ -333,6 +333,80 @@ describe("a merge the person does by hand", () => {
     expect([asked(a), asked(b)]).toEqual([[], [["contested", `- Tests first, says ${later === "A" ? "B" : "A"}`]]]);
   });
 
+  it.each(["--ours", "--theirs"])("keeps the parts of the brief both sides wrote, settled with %s", async (side) => {
+    const write = async (m: Seat, text: string) => {
+      const was = m.ctx.memory.deliver({ projectId: m.id }, "turn").find((one) => one.kind === "fact")?.text ?? "";
+      await m.desk.editFacts(m.id, { text, was }, { by: "human", via: "settings", runId: null, session: null, said: null });
+      await m.storage.wrote(m.id);
+    };
+    const { a, b, remote } = await pair((m) => write(m, "Shop.\n\n## Data\nA feed."));
+    fs.renameSync(remote, `${remote}-away`);
+    await write(b, "Shop.\n\n## Data\nA feed.\n\n## Of B\nb");
+    await b.publish().catch(() => {});
+    fs.renameSync(`${remote}-away`, remote);
+    await write(a, "Shop.\n\n## Data\nA feed.\n\n## Of A\na");
+    await a.sync();
+    merge(b.dir());
+    git(["checkout", side === "--ours" ? "HEAD" : "MERGE_HEAD", "--", ".tomrade"], b.dir());
+    git(["add", "-A"], b.dir());
+    git(["commit", "-qm", "by hand"], b.dir());
+    await both(b, a);
+    for (const m of [a, b]) {
+      const told = m.ctx.db.for(m.id).prepare("SELECT body FROM plugin_brief_texts").get() as { body: string };
+      expect(told.body).toContain("## Of A");
+      expect(told.body).toContain("## Of B");
+      expect(m.waiting()).toEqual([]);
+    }
+  });
+
+  it("still asks before an agent takes out what the person agreed to, where the other side wrote too", async () => {
+    const body = (m: Seat) => (m.ctx.db.for(m.id).prepare("SELECT body FROM plugin_brief_texts").get() as { body: string }).body;
+    const write = async (m: Seat, text: string) => {
+      await m.desk.editFacts(m.id, { text, was: m.ctx.memory.deliver({ projectId: m.id }, "turn").find((one) => one.kind === "fact")?.text ?? "" }, { by: "human", via: "settings", runId: null, session: null, said: null });
+      await m.storage.wrote(m.id);
+    };
+    const agent = (m: Seat, input: { section: string; text?: string; remove?: true }) =>
+      m.memory.remember({ kind: "fact", projectId: m.id, input }, { by: "ai:test", via: "update_project_brief", run: { id: "r", projectId: m.id, threadId: "t" } });
+    const { a, b, meet } = await pair((m) => write(m, "Shop."));
+    await write(b, "Shop.\n\n## Data\nfrom the feed");
+    await agent(b, { section: "Data", text: "." });
+    await agent(a, { section: "Of A", text: "a" });
+    await meet();
+    expect(body(b)).toContain("## Of A");
+    expect((await agent(b, { section: "Data", remove: true })).state).toBe("waits");
+    expect(body(b)).toContain("## Data");
+  });
+
+  it.each(["--ours", "--theirs"])("keeps two briefs begun apart where one is changed before the merge is done, settled with %s", async (side) => {
+    const body = (m: Seat) => (m.ctx.db.for(m.id).prepare("SELECT body FROM plugin_brief_texts").get() as { body: string } | undefined)?.body ?? "";
+    const write = (m: Seat, text: string) => m.desk.editFacts(m.id, { text, was: body(m) }, { by: "human", via: "settings", runId: null, session: null, said: null });
+    const tick = async (m: Seat) => m.storage.setExports(m.id, [...(await m.storage.info(m.id)).exports, "brief"]);
+    const { a, b, remote } = await pair();
+    for (const m of [a, b]) {
+      await tick(m);
+      await both(a, b);
+    }
+    await write(a, "Shop.\n\n## Of A\na");
+    await a.sync();
+    await wait();
+    fs.renameSync(remote, `${remote}-away`);
+    await write(b, "Shop.\n\n## Of B\nb");
+    await b.publish().catch(() => {});
+    fs.renameSync(`${remote}-away`, remote);
+    merge(b.dir());
+    await wait();
+    await write(b, "Shop.\n\n## Of B\nb, and more");
+    git(["checkout", side === "--ours" ? "HEAD" : "MERGE_HEAD", "--", ".tomrade"], b.dir());
+    git(["add", "-A"], b.dir());
+    git(["commit", "-qm", "by hand"], b.dir());
+    await both(b, a);
+    for (const m of [a, b]) {
+      expect(body(m)).toContain("## Of A\na");
+      expect(body(m)).toContain("## Of B\nb, and more");
+      expect(m.waiting()).toEqual([]);
+    }
+  });
+
   it("is not asked about again at a later one on top of it", async () => {
     const { a, b, remote } = await pair((m) => m.setRules("- Tests first"));
     await a.setRules("- Tests first, says A");

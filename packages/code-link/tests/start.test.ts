@@ -25,7 +25,7 @@ import { Repos, normalizeRemote } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { disposeFresh, FakeGh, FakeHerdr, fakeProgram, fresh, herdrUnsupported, setRules, settle } from "@tomradex/testkit";
+import { briefNow, disposeFresh, FakeGh, FakeHerdr, fakeProgram, fresh, herdrUnsupported, setBrief, setRules, settle } from "@tomradex/testkit";
 import { Herdr, herdrInstall } from "@tomradex/herdr";
 import { Tools, defineTool } from "@tomradex/tools";
 import { z } from "zod";
@@ -150,7 +150,7 @@ async function machine(repo: { remote: string; checkout: string } | null, opts: 
   await settle();
   await bag.ctx.storage.ready;
   // A project that already knows its code: no orientation starts under a test about something else.
-  if (opts.brief !== false) bag.ctx.agent.store.setBrief(bag.project.id, "Test project: the brief is written.");
+  if (opts.brief !== false) await setBrief(bag.ctx, bag.project.id, "Test project: the brief is written.");
   let row = null as ReturnType<typeof bag.ctx.repos.create> | null;
   if (repo) {
     row = bag.ctx.repos.create({ projectId: bag.project.id, remote: repo.remote });
@@ -1071,8 +1071,8 @@ describe("starting a ticket", () => {
 
       world.boards.update(project.id, board.id, { repoId: repo.id });
       await codeLink.scan(project.id);
-      await until(() => !!agent.brief(project.id));
-      expect(agent.brief(project.id)).toContain("pulled from the supplier feed");
+      await until(() => !!briefNow(ctx, project.id));
+      expect(briefNow(ctx, project.id)).toContain("pulled from the supplier feed");
       const threads = agent.store.threads(project.id);
       expect(threads.map((t) => t.title)).toEqual([`Orientation · ${path.basename(folder)}`]);
       expect(threads[0].boardId).toBe(board.id);
@@ -1100,7 +1100,7 @@ describe("starting a ticket", () => {
       const { repo } = await ctx.repos.addFromFolder(project.id, folder);
       world.boards.update(project.id, board.id, { repoId: repo.id });
       await codeLink.scan(project.id);
-      const brief = agent.brief(project.id)!;
+      const brief = briefNow(ctx, project.id);
       expect(brief).toContain("not by an agent that read the code");
       expect(brief).toContain("Manifests: package.json.");
       expect(brief).toContain("## CLAUDE.md\nVue 3, pnpm test.");
@@ -1144,14 +1144,14 @@ describe("starting a ticket", () => {
       await empty.ctx.repos.setCheckout(empty.repo!.remote, empty.checkout!);
       await empty.codeLink.scan(empty.project.id);
       expect(empty.codeLink.repoStates(empty.project.id)[0]).toMatchObject({ readiness: "empty" });
-      expect(empty.agent.brief(empty.project.id)).toBeNull();
+      expect(briefNow(empty.ctx, empty.project.id)).toBe("");
       expect(empty.agent.store.threads(empty.project.id)).toEqual([]);
 
       const known = await machine(codeRepo());
-      known.agent.store.setBrief(known.project.id, "Already known.");
+      await setBrief(known.ctx, known.project.id, "Already known.");
       await known.ctx.repos.setCheckout(known.repo!.remote, known.checkout!);
       await known.codeLink.scan(known.project.id);
-      expect(known.agent.brief(known.project.id)).toBe("Already known.");
+      expect(briefNow(known.ctx, known.project.id)).toBe("Already known.");
       expect(known.agent.store.threads(known.project.id)).toEqual([]);
       expect(known.turns).toEqual([]);
     }, 20_000);
@@ -2168,7 +2168,7 @@ describe("starting a ticket", () => {
     expect(fs.readFileSync(path.join(dir, "prompt.md"), "utf8")).toContain(`Implement ${item.key}`);
     expect(fs.readFileSync(path.join(dir, "prompt.md"), "utf8")).toContain(`this run owns exactly ${item.key}`);
     expect(fs.readFileSync(path.join(dir, "prompt.md"), "utf8")).toContain("inspect the full diff");
-    expect(fs.readFileSync(path.join(dir, "prompt.md"), "utf8")).toContain("\n\nPR #9 conflicts with main: merge origin/main first\n\nProject rules");
+    expect(fs.readFileSync(path.join(dir, "prompt.md"), "utf8")).toMatch(/\n\nPR #9 conflicts with main: merge origin\/main first\n\nThis project has a brief [^\n]*\n\nProject rules/);
     expect(fs.readFileSync(path.join(dir, "prompt.md"), "utf8")).toMatch(/Project rules — [^\n]*\n- Commit messages in English$/);
     expect(fs.existsSync(path.join(dir, "run.command"))).toBe(true);
 

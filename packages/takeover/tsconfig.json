@@ -24,6 +24,7 @@
     { "path": "../ipc" },
     { "path": "../items" },
     { "path": "../llm" },
+    { "path": "../memory" },
     { "path": "../repos" },
     { "path": "../settings" }
   ]

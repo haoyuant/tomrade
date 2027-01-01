@@ -15,6 +15,9 @@ import type { Asking, CallIdentity } from "@tomradex/tools";
 import { decisionOf, type Decision, type DecisionInput, type DecisionStatus } from "./decisions.js";
 import { Looks, untilMeta } from "./looks.js";
 import { contentHash, isConfirmed, isTicket } from "./entry.js";
+import { Brief } from "./brief.js";
+import { BRIEF, BRIEF_MIGRATIONS, BRIEF_TABLES, BRIEF_TEXTS, BriefStore } from "./brief-store.js";
+import { BRIEF_MAX_CHARS, briefMerged, briefText, namesOf, tidyBrief, type FactInput } from "./facts.js";
 import { Folder, NOWHERE } from "./folder.js";
 import { Keeper, PERSON, RULES_MAX_CHARS } from "./keeper.js";
 import type { Elsewheres } from "./elsewhere.js";
@@ -50,11 +53,15 @@ export interface Reader {
 
 /**
  * Where it is told, which decides what of it: before every turn, to an agent that connects from outside, at the start of
- * a ticket, or to a session the person drives, as it opens or takes a ticket up.
+ * a ticket, to a session the person drives, as it opens or takes a ticket up, or to a model Tomrade itself asks something.
  */
-export type Outlet = "turn" | "connect" | "ticket" | "session";
-const TOLD: Record<Outlet, readonly Kind[]> = { turn: ["rule", "lesson"], connect: ["rule"], ticket: ["rule", "decision", "lesson"], session: ["decision", "lesson"] };
-const PERSONAL_TOLD: Record<Outlet, readonly PersonalKind[]> = { turn: ["rule", "fact"], connect: ["rule"], ticket: ["rule", "fact"], session: ["fact"] };
+export type Outlet = "turn" | "connect" | "ticket" | "session" | "model";
+const TOLD: Record<Outlet, readonly Kind[]> = { turn: ["rule", "fact", "lesson"], connect: ["rule"], ticket: ["rule", "fact", "decision", "lesson"], session: ["fact", "decision", "lesson"], model: ["fact"] };
+/** Given the brief whole; any other is told what it is about, and reads it with `recall`. */
+const BRIEF_WHOLE: ReadonlySet<Outlet> = new Set(["turn", "model"]);
+const PERSONAL_TOLD: Record<Outlet, readonly PersonalKind[]> = { turn: ["rule", "fact"], connect: ["rule"], ticket: ["rule", "fact"], session: ["fact"], model: [] };
+/** Of so many parts of the brief that two machines changed, the person is asked about each. */
+const ASKED_MAX = 10;
 /** So much of what the person said is kept with an offer, for them to recognise it by. */
 const SAID_MAX = 300;
 /** What an agent reads as it connects is cut off by its client: rules past this together are left for it to fetch. */
@@ -86,7 +93,7 @@ export interface Query {
 export type Recalled = Stored & { layer: Layer };
 
 /** What a caller wants kept. */
-export type Draft = { kind: "rule"; projectId: string; text: string } | { kind: "decision"; projectId: string; input: DecisionInput } | { kind: "lesson"; projectId: string; input: LessonInput } | { kind: "personal"; projectId: string; input: PersonalInput };
+export type Draft = { kind: "rule"; projectId: string; text: string } | { kind: "decision"; projectId: string; input: DecisionInput } | { kind: "lesson"; projectId: string; input: LessonInput } | { kind: "personal"; projectId: string; input: PersonalInput } | { kind: "fact"; projectId: string; input: FactInput; /** Read from the repository's files by a program, and not all of them. */ scan?: true };
 
 /** One call as it came in. What it claims of the person counts only as far as a `Witness` bears it out. */
 export interface Caller {
@@ -132,14 +139,14 @@ export interface Standing {
 export type Witness = (projectId: string, caller: Caller) => Standing | null;
 
 /**
- * `kept`: in force for every agent, a lesson as what nobody has checked; `proposed`: a decision told as not agreed on yet.
+ * `written`: the project's brief says it now, as what nobody has checked. `kept`: in force for every agent, a lesson as what nobody has checked; `proposed`: a decision told as not agreed on yet.
  * `there`: it was already, with `like` where the caller may know which, or `withdrawn` where the person took it out of use;
  * `passedOn`: they are shown the caller's words against it; `often`: conversation after conversation ran into it.
  * `resting`: the person set it aside. `declined`: the person said
  * no. `waits`: for the person, and told to nobody before. `held`: the same, as it came by someone or something not to be
  * taken at its word. `ask`: nothing was done, as the person's word is needed and the caller has to get it.
  */
-export type Result = { state: "kept" | "proposed"; entry: Stored } | { state: "there"; like?: Stored; withdrawn?: true; passedOn?: true; often?: true } | { state: "declined" | "resting" | "waits" | "held" | "ask" };
+export type Result = { state: "kept" | "proposed"; entry: Stored } | { state: "there"; like?: Stored; withdrawn?: true; passedOn?: true; often?: true } | { state: "written" | "declined" | "resting" | "waits" | "held" | "ask" };
 
 declare module "cordis" {
   interface Context {
@@ -224,6 +231,8 @@ export class Memory extends Service {
   private looks!: Looks;
   private own!: Personal;
   private copy!: PersonalCopy;
+  private brief!: Brief;
+  private briefs!: BriefStore;
 
   constructor(
     ctx: Context,
@@ -240,6 +249,7 @@ export class Memory extends Service {
     const ledger = new Ledger(own);
     const store = projectStore(db);
     const here = ownStore(own);
+    const briefs = (this.briefs = new BriefStore(db));
     this.own = new Personal(here, () => {
       this.copy.lookSoon();
       this.personalChanged();
@@ -259,10 +269,12 @@ export class Memory extends Service {
       dir: (projectId) => ctx.get("storage")?.artifactDirFor(projectId) ?? null,
       wrote: (projectId) => void ctx.get("storage")?.wrote?.(projectId).catch((error: unknown) => ctx.logger.warn(error))
     });
-    const keeper = (this.keeper = new Keeper(ctx, new Shelves({ project: store, here: here }), folder, ledger, changed));
+    const keeper = (this.keeper = new Keeper(ctx, new Shelves({ project: store, here, brief: briefs }), folder, ledger, changed));
+    const brief = (this.brief = new Brief(ctx, keeper, briefs));
     const looks = (this.looks = new Looks(ctx, keeper));
     desks.set(ctx.root, keeper);
     (ctx.db as Db).migrate(NAMESPACE, MIGRATIONS, { tables: TABLES });
+    (ctx.db as Db).migrate(BRIEF, BRIEF_MIGRATIONS, { tables: BRIEF_TABLES });
     const copy = () => {
       try {
         copyPrivate(own, this.config.dir);
@@ -297,12 +309,17 @@ export class Memory extends Service {
       const heard = (projectId: string) => {
         keeper.keepAgreed(projectId);
         store.changed(projectId);
+        briefs.arrived(projectId);
         changed(projectId);
+        // In its turn: what both sides wrote is told of after this, and puts back the parts only this computer has.
+        void inTurn(projectId, async () => {
+          if ((ctx.db as Db).has(projectId)) keeper.forgetGone(projectId);
+        }).catch((error: unknown) => ctx.logger.warn(error));
       };
       inner.on("storage/imported", heard);
       inner.on("storage/contested", (projectId, rows) => this.contested(projectId, rows));
     });
-    ctx.inject(["ipc"], (inner) => new Screens(ctx, keeper, looks, { lessonsOn: () => this.lessonsOn(), inTurn }).serve(inner));
+    ctx.inject(["ipc"], (inner) => new Screens(ctx, keeper, looks, brief, { lessonsOn: () => this.lessonsOn(), inTurn }).serve(inner));
     ctx.inject(["ipc"], (inner) => servePersonal(inner, this.own, {
       on: () => this.personalOn(),
       inTurn: (run) => this.ownTurn(run),
@@ -329,6 +346,8 @@ export class Memory extends Service {
     ctx.inject(["settings"], (inner) => void inner.settings.register(SECTION));
     ctx.inject(["digest"], (inner) => void inner.digest.source({ id: "lessons", facts: (projectId) => (this.lessonsOn() && (ctx.db as Db).has(projectId) ? lessonFacts(keeper, projectId) : []) }));
     ctx.inject(["tools"], (inner) => registerTools(inner, this, {
+      brief: (projectId) => brief.view(projectId),
+      shortenBrief: (projectId, caller) => this.shortenBrief(projectId, caller),
       lessonsOn: () => this.lessonsOn(),
       opened: (projectId, ids, caller) => {
         const { stranger, outside, session } = this.standing(projectId, caller);
@@ -351,6 +370,7 @@ export class Memory extends Service {
   deliver(reader: Reader, outlet: Outlet): Section[] {
     const { projectId, about } = reader;
     const project = projectId === null ? [] : TOLD[outlet].flatMap((kind) => {
+      if (kind === "fact") return this.factsTold(projectId, BRIEF_WHOLE.has(outlet));
       if (kind === "lesson") return this.lessonsOn() ? [this.lessonsTold(projectId, about)] : [];
       return [kind === "rule" ? this.rulesTold(projectId) : this.decisionsTold(projectId)];
     });
@@ -394,6 +414,11 @@ export class Memory extends Service {
     return { kind: "rule", layer: "project", text: visible(text.slice(0, RULES_MAX_CHARS)), stable: true, omitted: omitted + (cut ? 1 : 0), ...(unread ? { unread: true as const } : {}) };
   }
 
+  private factsTold(projectId: string, whole: boolean): Section[] {
+    const facts = this.keeper.facts(projectId);
+    return facts.length ? [{ kind: "fact", layer: "project", text: whole ? visible(briefText(facts)) : namesOf(facts), stable: true, omitted: 0 }] : [];
+  }
+
   private decisionsTold(projectId: string): Section {
     const { entries, unreadable, unread } = this.keeper.now(projectId);
     const decisions = entries.filter((entry) => entry.kind === "decision").map(decisionOf);
@@ -425,6 +450,7 @@ export class Memory extends Service {
     if (draft.kind === "rule") return this.rememberRule(draft, caller);
     if (draft.kind === "lesson") return this.rememberLesson(draft, caller);
     if (draft.kind === "personal") return this.offerPersonal(draft, caller);
+    if (draft.kind === "fact") return this.rememberFacts(draft, caller);
     return this.inTurn(draft.projectId, () => this.rememberDecision(draft, caller));
   }
 
@@ -539,6 +565,37 @@ export class Memory extends Service {
     const agreed = this.spokenFor(caller, standing);
     const entry = await this.keeper.addDecision(projectId, input, agreed, this.originOf(caller, standing, agreed ? caller.said! : null));
     return { state: entry.status === "proposed" ? "proposed" : "kept", entry };
+  }
+
+  /** Of the brief, whose words every agent is given: what has an outsider's words in it, or comes from an agent nobody can name, waits. */
+  private async rememberFacts({ projectId, input, scan }: Extract<Draft, { kind: "fact" }>, caller: Caller): Promise<Result> {
+    const standing = this.standing(projectId, caller);
+    this.refuseStranger(standing, caller);
+    // Of a connection alone, nothing tells what it read before it was made.
+    const doubted = standing.outside || (caller.by.startsWith("ai:") && !standing.session);
+    const origin = this.originOf(caller, standing);
+    return this.inTurn(projectId, async (): Promise<Result> => {
+      const was = this.brief.body(projectId);
+      // Somebody wrote one while the files were read.
+      if (scan && was) return { state: "there" };
+      const text = this.brief.with(projectId, input);
+      if (doubted) return { state: this.keeper.waitWithFacts(projectId, "held", text, was, origin) ? "held" : "there" };
+      // What an agent changes is shown as not checked. What it takes out would be seen nowhere.
+      if (caller.by !== "human" && this.keeper.takesOut(projectId, text)) return { state: this.keeper.waitWithFacts(projectId, "removes", text, was, origin) ? "waits" : "there" };
+      await this.keeper.editFacts(projectId, { text, was }, origin, { agreed: false, scan: !!scan });
+      return { state: was === this.brief.body(projectId) ? "there" : "written" };
+    });
+  }
+
+  /** What a model makes of it waits for the person, whoever asked; a stranger does not spend their model on it. */
+  private async shortenBrief(projectId: string, caller: Caller): Promise<boolean> {
+    const standing = this.standing(projectId, caller);
+    this.refuseStranger(standing, caller);
+    return this.brief.shorten(projectId, this.originOf(caller, standing));
+  }
+
+  private refuseStranger({ stranger }: Standing, { via }: Caller): void {
+    if (stranger) throw new Error(`${via}: nothing was written. What every agent of this project goes by is set by the owner of this computer or someone paired with it, and this was asked for or answered by someone who is neither, or goes on from what such a person asked. Say so in your reply; the owner can ask for it themselves.`);
   }
 
   /** Only ever an offer: it would reach every project, so no word passed on by an agent counts for the person's. */
@@ -659,6 +716,28 @@ export class Memory extends Service {
         if (entry && (entry.kind === "rule" || entry.kind === "decision") && (!stands || stands.body !== entry.body)) this.keeper.lost(projectId, entry);
       }
     }
+    for (const row of rows) if (row.namespace === BRIEF && row.table === BRIEF_TEXTS) this.contestedBrief(projectId, row);
+  }
+
+  /** Two machines wrote the brief: each part one of them changed is taken from that one; of a part both did, the one that lost is shown to the person, and so is the other brief where there is no room for both. Without a text both began from, nothing in either was taken out. */
+  private contestedBrief(projectId: string, { base, ours, theirs, took }: ContestedRow): void {
+    const now = this.brief.body(projectId);
+    const bodyOf = (row: Record<string, unknown> | null) => (typeof row?.body === "string" ? row.body : null);
+    // Told by who won, not by what stands: it may have been changed here since.
+    const other = bodyOf(took === "ours" ? theirs : ours);
+    if (other === null || tidyBrief(other) === now) return;
+    const was = bodyOf(base) ?? "";
+    const { text, unsettled } = briefMerged(projectId, was, other, now, "now");
+    const fits = text.length <= BRIEF_MAX_CHARS || text.length <= now.length;
+    if (text !== now && fits) {
+      this.briefs.settle(projectId, text);
+      this.keeper.keepAgreed(projectId);
+      this.changed(projectId);
+      void this.home.get("storage")?.wrote?.(projectId).catch((error: unknown) => this.home.logger.warn(error));
+    }
+    if (!fits) this.keeper.lostBrief(projectId, "crowded", other, was);
+    else if (unsettled.length > ASKED_MAX) this.keeper.lostBrief(projectId, "contested", other, was);
+    else for (const fact of unsettled) this.keeper.lost(projectId, fact);
   }
 }
 

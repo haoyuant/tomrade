@@ -1,6 +1,7 @@
 import type {} from "@tomradex/ipc";
 import { hasSecret, type UndoRunResult } from "@tomradex/domain";
 import type { Context } from "cordis";
+import type { Brief, BriefView } from "./brief.js";
 import { supersededBy } from "./decisions.js";
 import { rests, type Seen, type Doubt, type Due } from "./due.js";
 import { isConfirmed } from "./entry.js";
@@ -10,7 +11,7 @@ import type { WaitReason } from "./ledger.js";
 import { LESSONS_TOLD_MAX, ruleLineOf, whenOf, type LessonFrom } from "./lessons.js";
 import { RULES_FILE } from "./rules.js";
 import { hashOf } from "./split.js";
-import { shown } from "./text.js";
+import { shown, withoutGaps } from "./text.js";
 import type { Entry, Kind } from "./types.js";
 
 export interface RulesView {
@@ -105,6 +106,14 @@ export interface RecordedView {
 
 declare module "@tomradex/ipc" {
   interface Channels {
+    "memory.brief": (projectId: string) => BriefView;
+    /** `seen`: the text the editor began from; what others changed since stands. */
+    "memory.setBrief": (projectId: string, body: string, seen: string) => BriefView;
+    "memory.restoreBrief": (projectId: string) => BriefView;
+    /** Has a model write it shorter, which then waits for the person. False where there is nothing to cut. */
+    "memory.shortenBrief": (projectId: string) => boolean;
+    /** `rev`: of the part as the person read it. */
+    "memory.confirmFact": (projectId: string, id: string, rev: string) => BriefView;
     "memory.rules": (projectId: string) => RulesView;
     /** `seen`: the text the editor began from; other rules by now are not written over. */
     "memory.setRules": (projectId: string, body: string, seen: string) => RulesView;
@@ -142,6 +151,7 @@ export class Screens {
     private readonly home: Context,
     private readonly keeper: Keeper,
     private readonly looks: Looks,
+    private readonly brief: Brief,
     private readonly host: ScreensHost
   ) {}
 
@@ -167,19 +177,20 @@ export class Screens {
     const replaced = (number: string | null) => number === null ? null : { id: number, title: entries.find((entry) => entry.kind === "decision" && entry.meta.number === number)?.title ?? null };
     const view = (item: Omit<WaitingView, "rev">): WaitingView => {
       const said = {
-        ...item, title: shown(item.title), areas: item.areas.map(shown), text: item.text === null ? null : shown(item.text), now: item.now === null ? null : shown(item.now),
+        ...item, title: shown(item.title), areas: item.areas.map(shown), text: item.text === null ? null : withoutGaps(shown(item.text)), now: item.now === null ? null : withoutGaps(shown(item.now)),
         said: item.said === null ? null : shown(item.said), supersedes: item.supersedes && { id: shown(item.supersedes.id), title: item.supersedes.title && shown(item.supersedes.title) }
       };
       return { ...said, rev: hashOf(JSON.stringify([said.why, said.title, said.areas, said.supersedes, said.text, said.now, said.until])) };
     };
     const waiting = this.keeper.ledger.waiting(projectId).map((item): WaitingView => {
-      const kind: Kind = item.entry?.kind ?? (item.about === RULES_FILE ? "rule" : "decision");
+      const kind: Kind = item.entry?.kind ?? (item.about === "fact" ? "fact" : item.about === RULES_FILE ? "rule" : "decision");
       const file = item.why === "outside" ? item.about : null;
       const old = file ? this.keeper.changedBy(projectId, item) : item.why === "contested" ? entries.find((entry) => entry.id === item.entry?.id) : undefined;
       const isRules = file === RULES_FILE;
+      const isBrief = kind === "fact" && !item.entry;
       return view({
-        id: item.id, why: item.why, until: this.untilOf(projectId, item.entry), kind, title: item.entry?.title ?? old?.title ?? item.about, areas: item.entry?.areas ?? [], supersedes: replaced(item.supersedes),
-        text: isRules && item.text !== null ? this.keeper.rulesWith(projectId, item) : item.text, now: isRules ? rules : (old?.body ?? null), file,
+        id: item.id, why: item.why, until: this.untilOf(projectId, item.entry), kind, title: item.entry?.title ?? old?.title ?? (isBrief ? this.keeper.words()("brief") : item.about), areas: item.entry?.areas ?? [], supersedes: replaced(item.supersedes),
+        text: isRules && item.text !== null ? this.keeper.rulesWith(projectId, item) : isBrief ? this.keeper.briefWith(projectId, item) : item.text, now: isRules ? rules : isBrief ? this.brief.body(projectId) : (old?.body ?? null), file,
         by: item.origin?.by ?? null, said: item.origin?.said ?? null, at: item.at
       });
     });
@@ -256,6 +267,15 @@ export class Screens {
       await keeper.editRules(projectId, body, PERSON, seen);
       return this.rulesView(projectId);
     }));
+    ctx.ipc.handle("memory.brief", (projectId) => this.brief.view(projectId));
+    const written = (projectId: string, write: () => Promise<void>) => this.host.inTurn(projectId, async () => {
+      await write();
+      return this.brief.view(projectId);
+    });
+    ctx.ipc.handle("memory.setBrief", (projectId, body, seen) => written(projectId, () => this.brief.save(projectId, body, seen)));
+    ctx.ipc.handle("memory.restoreBrief", (projectId) => written(projectId, () => this.brief.back(projectId)));
+    ctx.ipc.handle("memory.shortenBrief", (projectId) => this.brief.shorten(projectId, PERSON));
+    ctx.ipc.handle("memory.confirmFact", (projectId, id, rev) => written(projectId, () => keeper.confirmFact(projectId, id, rev)));
     ctx.ipc.handle("memory.dropBroken", (projectId, of, seen) => this.host.inTurn(projectId, () => keeper.dropBroken(projectId, of, seen)));
     ctx.ipc.handle("memory.waiting", (projectId) => this.waitingViews(projectId));
     ctx.ipc.handle("memory.settle", (projectId, id, yes, rev) => this.host.inTurn(projectId, () => this.answer(projectId, id, yes, rev)));

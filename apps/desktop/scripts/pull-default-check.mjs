@@ -37,7 +37,7 @@ const run = async () => {
   const project = ctx.projects.create({ name: "Alpha", keyPrefix: "AL" });
   await ctx.storage.ready;
   // A project that already knows its code: no agent of the machine's is started to read the repository.
-  ctx.agent.store.setBrief(project.id, "App: a small web app.");
+  await ctx.memory.remember({ kind: "fact", projectId: project.id, input: { body: "App: a small web app." } }, { by: "human", via: "check" });
   ctx.settings.set({ ...ctx.settings.get(), language: "en", onboarding: { seen: ["*"] } });
   const board = ctx.boards.list(project.id)[0];
 

@@ -7,12 +7,13 @@ import { rests } from "./due.js";
 import { contentHash, inOrder, isConfirmed, revOf, stored } from "./entry.js";
 import { noteName, type Folder } from "./folder.js";
 import type { Changed, Ledger, Origin, Waiting, Whose, Written } from "./ledger.js";
+import { BRIEF_MAX_CHARS, agreedFact, briefMerged, briefText, factsAfter, factsEdited, hasHeading, pairs, takenOut, tidyBrief } from "./facts.js";
 import { RULES_FILE, asAgreed, ownWords, rulesEdited, rulesMerged, rulesText, tidy, titleOf } from "./rules.js";
 import { shelfOf, type Shelves } from "./shelves.js";
 import { hashOf } from "./split.js";
 import type { Taken } from "./tables.js";
 import { oneLine, visible } from "./text.js";
-import type { Change, CommitResult, Entry, Loaded, Problem, Stored } from "./types.js";
+import type { Change, CommitResult, Entry, Kind, Loaded, Problem, Stored } from "./types.js";
 import { MEMORY_WORDS } from "./words.js";
 
 /** Past this a project's rules are refused, and a longer file made by hand is cut: every run reads them. */
@@ -144,6 +145,11 @@ export class Keeper {
     return rulesText(this.inForce(projectId));
   }
 
+  /** What is so about the project, in the order its brief says it. */
+  facts(projectId: string): Stored[] {
+    return this.kind(projectId, "fact");
+  }
+
   decisions(projectId: string): Stored[] {
     return this.kind(projectId, "decision");
   }
@@ -153,10 +159,25 @@ export class Keeper {
     return this.now(projectId).entries.filter((entry) => (entry.kind === "rule" ? entry.status === "active" && !isConfirmed(entry) : entry.status === "proposed"));
   }
 
-  /** Keeps the words of every rule that is agreed to, to have them should somebody change them. */
+  /** Parts of the brief the person agreed to, as they stand or as they stood before an agent changed them, that `text` has not. */
+  takesOut(projectId: string, text: string): boolean {
+    const agreed = this.ledger.agreed(projectId);
+    return takenOut(projectId, this.facts(projectId), text).some((fact) => isConfirmed(fact) || agreed.has(fact.id));
+  }
+
+  /** Keeps the words of every rule, and every part of the brief, that is agreed to, to have them should somebody change them. */
   keepAgreed(projectId: string): void {
     this.ledger.transaction(() => {
-      for (const { rev: _rev, ...entry } of this.inForce(projectId)) if (isConfirmed(entry)) this.ledger.agree(projectId, entry);
+      for (const { rev: _rev, ...entry } of [...this.inForce(projectId), ...this.facts(projectId)]) if (isConfirmed(entry)) this.ledger.agree(projectId, entry);
+    });
+  }
+
+  /** Lets go of the agreed words of parts of the brief that somebody took out elsewhere: another part by that name is not the one that was agreed to. */
+  forgetGone(projectId: string): void {
+    this.ledger.transaction(() => {
+      const facts = this.facts(projectId);
+      const there = new Set(facts.map(({ id }) => id));
+      for (const { id, kind } of this.ledger.agreed(projectId).values()) if (kind === "fact" && !there.has(id)) this.ledger.forgetAgreed(projectId, id);
     });
   }
 
@@ -185,20 +206,40 @@ export class Keeper {
       const [was, words] = [before.get(id) ?? null, agreed.get(id)];
       return { before: was, after: change.op === "put" ? change.entry : null, ...(was && !isConfirmed(was) && words ? { agreed: words } : {}) };
     });
-    // What is there already, or comes back, may have one; only new words are refused.
-    if (origin && done.some(({ before: was, after }) => after && newSecret(allOf(after), was ? allOf(was) : ""))) throw new Error(this.words()("secret"));
+    const facts = done.some(({ before: was, after }) => (after ?? was)?.kind === "fact") ? this.facts(projectId) : null;
+    const next = facts && factsAfter(facts, changes);
+    const brief = facts && next && { before: briefText(facts), after: briefText(next) };
+    if (brief && brief.after.length > BRIEF_MAX_CHARS && brief.after.length > brief.before.length) throw new Error(this.words()("briefTooLong", { max: BRIEF_MAX_CHARS, size: brief.after.length }));
+    // What is there already, or comes back, may have one; only new words are refused. Those of the brief may come to stand under another heading.
+    const had = facts?.map(allOf).join("\n");
+    if (origin && done.some(({ before: was, after }) => after && newSecret(allOf(after), had ?? (was ? allOf(was) : "")))) throw new Error(this.words()("secret"));
+    if (brief) done[0]!.brief = brief;
     landed(await this.shelves.commit(projectId, changes));
     this.ledger.transaction(() => {
       for (const { before: was, after } of done) {
         if (after?.kind === "rule" && isConfirmed(after)) this.ledger.agree(projectId, after);
         else if (was && (!after || back)) this.ledger.forgetAgreed(projectId, was.id);
       }
+      if (facts && next) this.agreeFacts(projectId, facts, next, agreed, back);
       for (const entry of back ?? []) this.ledger.agree(projectId, entry);
       if (origin) this.ledger.write({ projectId, at: Date.now(), label, origin, changes: done });
     });
     this.changed(projectId);
     // What stays on this computer is in none of the project's files.
     if (done.some(({ before: was, after }) => shelfOf((after ?? was)?.kind ?? "rule") === "project")) this.goOut(projectId);
+  }
+
+  /** What was agreed to of the brief goes with the part, which may have another id once one of its name is gone. */
+  private agreeFacts(projectId: string, before: readonly Entry[], after: readonly Entry[], agreed: ReadonlyMap<string, Entry>, back?: readonly Entry[]): void {
+    const kept = new Map<string, Entry>();
+    for (const [was, now] of pairs(before, after)) {
+      const words = agreed.get(was.id);
+      // Taken back, a part is agreed to only as it was before.
+      if (words && !(back && isConfirmed(was) && !isConfirmed(now))) kept.set(now.id, { ...words, id: now.id });
+    }
+    for (const fact of before) this.ledger.forgetAgreed(projectId, fact.id);
+    for (const words of kept.values()) this.ledger.agree(projectId, words);
+    for (const fact of after) if (isConfirmed(fact)) this.ledger.agree(projectId, fact);
   }
 
   /** To the project's files, in storage's own time: it may be busy with the network, and what was written holds already. */
@@ -257,7 +298,8 @@ export class Keeper {
   }
 
   private agreedTo({ rev, ...entry }: Stored): Extract<Change, { op: "put" }> {
-    return { op: "put", entry: { ...entry, confirmed: contentHash(entry), updatedAt: Date.now() }, expected: rev };
+    const agreed = entry.kind === "fact" ? agreedFact(entry) : { ...entry, confirmed: contentHash(entry) };
+    return { op: "put", entry: { ...agreed, updatedAt: Date.now() }, expected: rev };
   }
 
   /** `agreed`: with the person's word, which it is not told in force without. */
@@ -337,38 +379,75 @@ export class Keeper {
     return this.commit(projectId, [{ op: "put", entry: to(now), expected }], now.title, PERSON);
   }
 
+  // ── the brief ──────────────────────────────────────────────────────────────
+
+  /**
+   * The brief as somebody left it who began from `was`, part by part on what it is by now: theirs stands where both
+   * changed one. `agreed`: the person wrote it, and agrees to what is new in it; `scan`: a program read it from the files.
+   */
+  editFacts(projectId: string, { text, was }: { text: string; was: string }, origin: Origin, { agreed = true, scan = false } = {}): Promise<void> {
+    const there = this.facts(projectId);
+    const said = briefMerged(projectId, was, text, briefText(there), "text").text;
+    if (hasMarkers(said)) throw new Error(this.words()("markers"));
+    if (said.length > BRIEF_MAX_CHARS) throw new Error(this.words()("briefTooLong", { max: BRIEF_MAX_CHARS, size: said.length }));
+    const changes = factsEdited(projectId, there, said, (fact) => (agreed ? agreedFact(fact) : scan ? { ...fact, meta: { ...fact.meta, from: "scan" } } : fact), Date.now());
+    const names = changes.flatMap((change) => (change.op === "put" && there.find(({ id }) => id === change.entry.id)?.body !== change.entry.body ? [change.entry.title] : []));
+    return this.commit(projectId, changes, names.length === 1 ? this.words()("briefPart", { title: names[0]! }) : this.words()("brief"), origin);
+  }
+
+  /** The person read this part of the brief, and it is right. */
+  async confirmFact(projectId: string, id: string, rev: string): Promise<void> {
+    const fact = this.facts(projectId).find((one) => one.id === id);
+    if (!fact || fact.rev !== rev) throw new Error(this.words()("reviewMoved"));
+    if (!isConfirmed(fact)) await this.commit(projectId, [this.agreedTo(fact)], this.words()("briefPart", { title: fact.title }), PERSON);
+  }
+
   // ── what waits for the person ──────────────────────────────────────────────
 
   /** `said`: all of what it says, so that the same words again are the same question. */
-  private wait(projectId: string, why: "ask" | "held", entry: Entry, said: unknown, supersedes: string | null, origin: Origin): void {
-    const id = hashOf(JSON.stringify([projectId, entry.kind, said]));
-    const lesson = entry.kind === "lesson";
-    if (!this.ledger.oneWaiting(projectId, id) && this.ledger.proposals(projectId, lesson, { session: origin.session }) >= WAITING_MAX) {
+  private wait(projectId: string, why: "ask" | "held" | "shorter" | "removes", { kind, body, entry, was }: { kind: Kind; body: string; entry: Entry | null; was: string | null }, said: unknown, supersedes: string | null, origin: Origin): void {
+    const id = hashOf(JSON.stringify([projectId, kind, said]));
+    if (!this.ledger.oneWaiting(projectId, id) && this.ledger.proposals(projectId, kind, { session: origin.session }) >= WAITING_MAX) {
       throw new Error(`${WAITING_MAX} proposals from this conversation already wait for the user in Project settings. Tell them so, and propose no more until they have looked at those.`);
     }
-    if (!this.ledger.oneWaiting(projectId, id) && this.ledger.proposals(projectId, lesson) >= PROPOSALS_MAX) {
+    if (!this.ledger.oneWaiting(projectId, id) && this.ledger.proposals(projectId, kind) >= PROPOSALS_MAX) {
       throw new Error("Too many proposals wait for the user in Project settings. Tell them so, and propose no more until they have looked at those.");
     }
-    if (this.ledger.wait({ id, projectId, why, about: entry.kind, text: entry.body, was: null, of: null, entry, supersedes, origin, at: Date.now() })) this.changed(projectId);
+    if (this.ledger.wait({ id, projectId, why, about: kind, text: body, was, of: null, entry, supersedes, origin, at: Date.now() })) this.changed(projectId);
   }
 
   waitWithRule(projectId: string, why: "ask" | "held", line: string, origin: Origin): void {
     const entry = this.ruleFrom(projectId, line);
-    this.wait(projectId, why, entry, entry.body, null, origin);
+    this.wait(projectId, why, proposed(entry), entry.body, null, origin);
   }
 
   waitWithDecision(projectId: string, input: DecisionInput, origin: Origin): void {
     const { name, text } = newNote({ ...input, status: "proposed" }, this.noteNames(projectId), new Date());
-    this.wait(projectId, "held", this.decision(name, text, false), input, input.supersedes ?? null, origin);
+    this.wait(projectId, "held", proposed(this.decision(name, text, false)), input, input.supersedes ?? null, origin);
   }
 
   waitWithLesson(projectId: string, entry: Entry, origin: Origin): void {
-    this.wait(projectId, "held", entry, [entry.title, entry.areas, entry.body], null, origin);
+    this.wait(projectId, "held", proposed(entry), [entry.title, entry.areas, entry.body], null, origin);
+  }
+
+  /** The brief as somebody, or a model, would have it. Whether that is another than it is. */
+  waitWithFacts(projectId: string, why: "held" | "shorter" | "removes", text: string, was: string, origin: Origin): boolean {
+    if (text === was) return false;
+    if (newSecret(text, was)) throw new Error(this.words()("secret"));
+    // One shorter brief is enough to choose from, and the last one was made from what it says now.
+    if (why === "shorter") for (const item of this.ledger.waiting(projectId)) if (item.why === why) this.ledger.settle(projectId, item.id);
+    this.wait(projectId, why, { kind: "fact", body: text, entry: null, was }, [text, was], null, origin);
+    return true;
   }
 
   /** What another machine's change to the same entry was taken over; the person may take it back up. */
   lost(projectId: string, entry: Entry): void {
     if (this.ledger.wait({ id: hashOf(JSON.stringify([projectId, "contested", revOf(entry)])), projectId, why: "contested", about: entry.kind, text: entry.body, was: null, of: null, entry, supersedes: null, origin: null, at: Date.now() })) this.changed(projectId);
+  }
+
+  /** The same of a whole brief: `crowded` where there was no room for both, or where too many parts were lost to ask about each. */
+  lostBrief(projectId: string, why: "contested" | "crowded", text: string, was: string): void {
+    if (this.ledger.wait({ id: hashOf(JSON.stringify([projectId, why, text, was])), projectId, why, about: "fact", text, was, of: null, entry: null, supersedes: null, origin: null, at: Date.now() })) this.changed(projectId);
   }
 
   /** The person's answer to something that waits; `yes` takes it as it was shown. */
@@ -382,9 +461,16 @@ export class Keeper {
     this.goOut(projectId);
   }
 
-  private async takeUp(projectId: string, { why, entry, supersedes, origin: from }: Waiting): Promise<void> {
+  private async takeUp(projectId: string, { why, about, entry, text, was, supersedes, origin: from }: Waiting): Promise<void> {
     const origin: Origin = { ...PERSON, via: from?.via ?? PERSON.via };
-    if (!entry) return;
+    if (!entry) return about === "fact" ? this.editFacts(projectId, { text: text ?? "", was: was ?? "" }, origin) : undefined;
+    if (entry.kind === "fact") {
+      const facts = this.facts(projectId);
+      const now = facts.find((other) => other.id === entry.id);
+      // Where it stood is a place in another text.
+      const placed = { ...entry, order: now?.order ?? (hasHeading(entry) ? facts.length + 1 : 0), meta: { ...entry.meta, lead: now?.meta.lead ?? "\n\n" }, updatedAt: Date.now() };
+      return this.commit(projectId, [{ op: "put", entry: agreedFact(placed), expected: now?.rev ?? null }], this.words()("briefPart", { title: entry.title }), origin);
+    }
     if (why === "contested") {
       const now = this.now(projectId).entries.find((other) => other.id === entry.id);
       // A rule is agreed to as it was shown; a decision says itself how it stands.
@@ -411,6 +497,14 @@ export class Keeper {
   rulesWith(projectId: string, { text, was }: Pick<Waiting, "text" | "was">): string {
     // Too long to be taken over at all, it is shown as it is.
     return tidy(text ?? "").length > RULES_MAX_CHARS ? text! : rulesMerged(was ?? "", text ?? "", this.rulesAsWritten(projectId));
+  }
+
+  /** The brief as it will be once a proposal for it is taken over. */
+  briefWith(projectId: string, { text, was }: Pick<Waiting, "text" | "was">): string {
+    const now = briefText(this.facts(projectId));
+    // Somebody pushed one so long that nothing but a much shorter one can be taken over, and several may wait: it is shown as it is.
+    if (Math.max(now.length, text?.length ?? 0) > 3 * BRIEF_MAX_CHARS) return tidyBrief(text ?? "");
+    return briefMerged(projectId, was ?? "", text ?? "", now, "text").text;
   }
 
   /** The decision a changed file was, if there is one. */
@@ -468,8 +562,20 @@ export class Keeper {
       if (!sameEntry(there, from)) throw new Error(this.words()("movedOn"));
       return to ? { op: "put", entry: { ...to, updatedAt: Date.now() }, expected: there?.rev ?? null } : { op: "remove", id: there!.id, expected: there!.rev };
     });
-    await this.commit(row.projectId, changes, row.label, null, again ? undefined : row.changes.flatMap(({ agreed }) => agreed ?? []));
+    const brief = row.changes.find((change) => change.brief)?.brief;
+    await this.commit(row.projectId, brief ? this.briefBack(row, brief, again) : changes, row.label, null, again ? undefined : row.changes.flatMap(({ agreed }) => agreed ?? []));
     this.ledger.undone(row.seq, again ? null : Date.now());
+  }
+
+  /** The brief as it was before that write, or after it, less what was done to its other parts since. */
+  private briefBack({ projectId, changes }: Written, { before, after }: { before: string; after: string }, again: boolean): Change[] {
+    const [from, to] = again ? [before, after] : [after, before];
+    const facts = this.facts(projectId);
+    const { text } = briefMerged(projectId, from, to, briefText(facts), "text");
+    const back = factsEdited(projectId, facts, text, (fact) => fact, Date.now(), changes.flatMap((change) => (again ? change.after : change.before) ?? []));
+    // It had only put them in another order, and there are others among them now.
+    if (!back.length && tidyBrief(from) !== tidyBrief(to)) throw new Error(this.words()("movedOn"));
+    return back;
   }
 
   /** Entries that do not read are gone for good: there is nothing of them history could bring back. */
@@ -515,8 +621,11 @@ function landed(result: CommitResult): void {
 
 const isRuleInForce = (entry: Entry): boolean => entry.kind === "rule" && entry.status === "active";
 
+/** What waits with an entry made of it already. */
+const proposed = (entry: Entry) => ({ kind: entry.kind, body: entry.body, entry, was: null });
+
 /** All a person reads of it: a rule and a decision have their title from their text. */
-const allOf = (entry: Entry): string => (entry.kind === "lesson" ? [entry.title, ...entry.areas, entry.body].join("\n") : entry.body);
+const allOf = (entry: Entry): string => (entry.kind === "lesson" || (entry.kind === "fact" && hasHeading(entry)) ? [entry.title, ...entry.areas, entry.body].join("\n") : entry.body);
 
 /** What a rule says, however it is marked and spaced. */
 const wordsOf = (body: string): string => oneLine(body).replace(/^(?:[-*+]|\d{1,9}[.)])\s+/, "");
@@ -528,4 +637,6 @@ function newSecret(text: string, was = ""): boolean {
   return !hasSecret(was) || hasSecret(text.split("\n").filter((line) => !had.has(line)).join("\n"));
 }
 
-const sameEntry = (a: Entry | null, b: Entry | null): boolean => (a && b ? revOf({ ...a, updatedAt: 0 }) === revOf({ ...b, updatedAt: 0 }) : a === b);
+/** A fact's place, and the blanks around it, are those of the text it is read from, and change with the others. */
+const itself = (entry: Entry): Entry => ({ ...entry, updatedAt: 0, ...(entry.kind === "fact" ? { order: 0, meta: { from: entry.meta.from } } : {}) });
+const sameEntry = (a: Entry | null, b: Entry | null): boolean => (a && b ? revOf(itself(a)) === revOf(itself(b)) : a === b);

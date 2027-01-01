@@ -1,5 +1,5 @@
 import type { Context, Plugin } from "cordis";
-import { PERSON, deskOf } from "@tomradex/memory";
+import { PERSON, briefTold, deskOf } from "@tomradex/memory";
 import { findCopies, noCopies, putCopies, type CopyWriter } from "@tomradex/storage";
 
 /**
@@ -30,3 +30,9 @@ export async function setRules(ctx: Context, projectId: string, text: string): P
 
 /** The rules agents are told now. */
 export const rulesNow = (ctx: Context, projectId: string): string => ctx.memory.deliver({ projectId }, "turn").find((section) => section.kind === "rule")!.text;
+
+/** The project's brief as the person leaves it, without storage having to write it out. */
+export const setBrief = (ctx: Context, projectId: string, text: string): Promise<void> => deskOf(ctx).editFacts(projectId, { text, was: briefNow(ctx, projectId) }, PERSON);
+
+/** The brief runs are given now; empty where there is none. */
+export const briefNow = (ctx: Context, projectId: string): string => briefTold(ctx.memory, projectId) ?? "";

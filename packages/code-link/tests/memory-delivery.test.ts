@@ -21,7 +21,7 @@ import { personalOf } from "@tomradex/memory";
 import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { disposeFresh, FakeHerdr, fresh, herdrUnsupported, memoryOutline, mentions, REMEMBERED, setRules, settle, spawnBudget } from "@tomradex/testkit";
+import { disposeFresh, FakeHerdr, fresh, herdrUnsupported, memoryOutline, mentions, REMEMBERED, setBrief, setRules, settle, spawnBudget } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const { rules, prose, brief, decisions } = REMEMBERED;
@@ -94,7 +94,7 @@ async function machine() {
   const remember = async (kept: { rules?: string; brief?: boolean; decisions?: boolean }) => {
     if (kept.rules) await setRules(ctx, projectId, kept.rules);
     // Always one, or a first look at the repository starts by itself.
-    ctx.agent.store.setBrief(projectId, kept.brief ? brief : "x");
+    await setBrief(ctx, projectId, kept.brief ? brief : "x");
     if (kept.decisions) for (const decision of decisions) await tool("record_decision", { userSaid: "yes", ...decision });
   };
   /** The file a terminal agent reads first. */
@@ -113,7 +113,7 @@ async function machine() {
   return { ...bag, agent: ctx.agent, codeLink: ctx.codeLink, projectId, repo, checkout, turns, ticket, tool, remember, promptOf, start, connect };
 }
 
-it("tells a ticket in a terminal that no decision is on record, and nothing of rules or a brief", async () => {
+it("tells a ticket in a terminal that no decision is on record, the heading of the brief, and nothing of rules", async () => {
   const t = await machine();
   await t.remember({});
   const started = await t.start(t.ticket("Add a cart").id, { mode: "terminal" });
@@ -136,11 +136,13 @@ it("tells a ticket in a terminal that no decision is on record, and nothing of r
     · - every commit message names…
     · - this repository has no…
     · - call note_progress with one…
-    · - do not mark the…"
+    · - do not mark the…
+
+    This project has a brief about the product. Its parts: “x”. Read what touches your work with recall, such a name as its text, before you take it from the code."
   `);
 }, LIMIT);
 
-it("tells a ticket in a terminal the accepted decisions by title, then the rules last; the brief is left out", async () => {
+it("tells a ticket in a terminal the accepted decisions by title, then the headings of the brief and the rules last", async () => {
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
   const item = t.ticket("Add a cart");
@@ -169,6 +171,8 @@ it("tells a ticket in a terminal the accepted decisions by title, then the rules
 
     · Start with the total.…
 
+    This project has a brief about the product. Its parts: “Shop: a storefront for small bakeries.”, “Stack”, “Data”. Read what touches your work with recall, such a name as its text, before you take it from the code.
+
     Project rules — the person set these for every agent working in this project; follow them throughout. A repository's CLAUDE.md or AGENTS.md still decides how code is written there; these decide everything else:
     - Write tickets in Chinese
     - Never touch billing
@@ -195,6 +199,8 @@ it("tells a ticket in a terminal the accepted decisions by title, then the rules
     · - this repository has no…
     · - call note_progress with one…
     · - do not mark the…
+
+    This project has a brief about the product. Its parts: “Shop: a storefront for small bakeries.”, “Stack”, “Data”. Read what touches your work with recall, such a name as its text, before you take it from the code.
 
     Project rules — the person set these for every agent working in this project; follow them throughout. A repository's CLAUDE.md or AGENTS.md still decides how code is written there; these decide everything else:
     - Write tickets in Chinese
@@ -342,7 +348,7 @@ it("tells the person's own rules to whoever connects by itself, project or none,
   }
 }, LIMIT);
 
-it("tells a session of the person's own the decisions and the lessons in its opening hook, and only what is new as it claims a ticket", async () => {
+it("tells a session of the person's own the headings of the brief, the decisions and the lessons in its opening hook, and only what is new as it claims a ticket", async () => {
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
   const leave = (title: string, thread: string) => t.ctx.memory.remember({ kind: "lesson", projectId: t.projectId, input: { title, body: title, from: "found" } }, { by: "ai:x", via: "remember", run: { id: "r", projectId: t.projectId, threadId: thread } });
@@ -367,7 +373,9 @@ it("tells a session of the person's own the decisions and the lessons in its ope
     ]
   `);
   // Its rules come with the connection.
-  expect(mentions(heard)).toEqual(["decisions"]);
+  expect(mentions(heard)).toEqual(["brief", "decisions"]);
+  expect(heard).toContain("“Shop: a storefront for small bakeries.”, “Stack”, “Data”");
+  expect(heard).not.toContain("supplier feed");
   expect(heard).toContain("(unconfirmed) “Start redis first”");
   const read = await client.callTool({ name: "get_project_rules", arguments: {} });
   expect(JSON.parse((read.content as { text: string }[])[0]!.text)).toEqual({ rules });
@@ -812,12 +820,13 @@ it("records decisions as numbered notes, and lists them with where each stands",
   `);
 }, LIMIT);
 
-it("tells general work in a terminal the rules in the file its agent reads, and neither the brief nor a decision", async () => {
+it("tells general work in a terminal the headings of the brief and the rules in the file its agent reads, and no decision", async () => {
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
   const item = t.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Prepare the workshop", workType: "general", status: "todo", by: "human" });
   const prompt = t.promptOf((await t.start(item.id, { mode: "terminal" })).sessionId);
-  expect(mentions(prompt)).toEqual(["rules"]);
+  expect(mentions(prompt)).toEqual(["rules", "brief"]);
+  expect(prompt).not.toContain("supplier feed");
   expect(prompt).toContain(`these decide everything else:\n${rules}\n`);
 }, LIMIT);
 

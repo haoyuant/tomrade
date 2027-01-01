@@ -51,13 +51,10 @@ export function rulesEdited(there: readonly Stored[], text: string, newId: () =>
   const from = pair(there.map((entry) => entry.body), pieces.map((piece) => piece.body));
   const kept = new Set(from);
   const changes: Change[] = there.flatMap((entry, i) => (kept.has(i) ? [] : [{ op: "remove" as const, id: entry.id, expected: entry.rev }]));
-  // Places are kept where they still go up, so that adding one rule is one change and not all of them.
-  let last = 0;
+  const places = placesFor(from.map((at) => (at === null ? null : there[at]!.order)));
   pieces.forEach((piece, i) => {
     const old = from[i] === null ? null : there[from[i]!]!;
-    const next = from.slice(i + 1).map((at) => (at === null ? null : there[at]!.order)).find((order) => order !== null && order > last) ?? null;
-    const order = old && old.order > last ? old.order : next === null ? Math.floor(last) + 1 : (last + next) / 2;
-    last = order;
+    const order = places[i]!;
     if (!old) {
       const entry = ruleOf(newId(), piece, order, now);
       changes.push({ op: "put", entry: { ...entry, confirmed: confirmedAs(entry, null) }, expected: null });
@@ -71,6 +68,24 @@ export function rulesEdited(there: readonly Stored[], text: string, newId: () =>
     changes.push({ op: "put", entry: { ...changed, confirmed: confirmedAs(changed, old) }, expected: rev });
   });
   return changes;
+}
+
+/** A place for each of a list, from those they had: kept where they still go up, so that adding one is one change and not all of them. */
+export function placesFor(had: readonly (number | null)[]): number[] {
+  // The greatest from each on: most often none is left to go before, which is not to be looked for each time.
+  const most: number[] = [];
+  for (let i = had.length - 1; i >= 0; i--) most[i] = Math.max(most[i + 1] ?? 0, had[i] ?? 0);
+  const nextAfter = (i: number, last: number): number | null => {
+    if ((most[i + 1] ?? 0) <= last) return null;
+    for (let j = i + 1; j < had.length; j++) if (had[j] !== null && had[j]! > last) return had[j]!;
+    return null;
+  };
+  let last = 0;
+  return had.map((own, i) => {
+    if (own !== null && own > last) return (last = own);
+    const next = nextAfter(i, last);
+    return (last = next === null ? Math.floor(last) + 1 : (last + next) / 2);
+  });
 }
 
 /** The words `text` has that `was` had not, or not as often; blanks they end in are none. */

@@ -12,7 +12,8 @@ import { z } from "zod";
 import { disposeFresh, fresh, settle, spawnBudget } from "@tomradex/testkit";
 import { ARTIFACT_DIR, Storage, digestState, readArtifact, writeArtifact, type RemoteVisibility } from "@tomradex/storage";
 import storageGit, { createRemoteProvider } from "@tomradex/storage-git";
-import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, MIGRATIONS, TABLES } from "../src/store.js";
+import { BRIEF as NAMESPACE, BRIEF_MIGRATIONS, BRIEF_TABLES, BriefStore } from "@tomradex/memory";
+import { MIGRATIONS, TABLES } from "../src/store.js";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-brief-travels-"));
 afterAll(async () => {
@@ -41,13 +42,13 @@ const checkout = () => {
   return dir;
 };
 
-/** The conversations' and the brief's tables, as the agent plugin declares them now. */
+/** The conversations' and the brief's tables, as they are declared now: the memory plugin is there before the agent's. */
 const now = {
   name: "agent-now",
   inject: ["db"],
   apply(ctx: Context) {
+    ctx.db.migrate(NAMESPACE, BRIEF_MIGRATIONS, { tables: BRIEF_TABLES });
     ctx.db.migrate("agent", MIGRATIONS, { tables: TABLES });
-    ctx.db.migrate("brief", BRIEF_MIGRATIONS, { tables: BRIEF_TABLES });
   }
 };
 /** As it declared them while the brief was one of the conversations' tables. */
@@ -88,22 +89,22 @@ async function boot(device: string, first: typeof now | null = now) {
   await bag.ctx.storage.ready;
   const on = (id: string) => {
     const { storage } = bag.ctx;
-    const store = new AgentStore(bag.ctx.db);
+    const store = new BriefStore((projectId) => bag.ctx.db.for(projectId));
     const db = () => bag.ctx.db.for(id);
     return {
       ...bag,
       id,
       storage,
-      store,
       dir: () => storage.entry(id)!.dir!,
       say: (title: string) => void db().prepare("INSERT INTO plugin_agent_threads (id, project_id, title, engine, created_at, updated_at) VALUES (?, ?, ?, 'claude-code', 1, 1)").run(title, id, title),
       said: () => (db().prepare("SELECT title FROM plugin_agent_threads ORDER BY id").all() as { title: string }[]).map((r) => r.title),
-      brief: () => store.brief(id),
+      brief: () => store.text(id)?.body ?? null,
+      setBrief: (body: string) => store.settle(id, body),
       oldBrief: (body: string, at = Date.now()) => void db().prepare("INSERT OR REPLACE INTO plugin_agent_briefs (project_id, body, updated_at) VALUES (?, ?, ?)").run(id, body, at),
       ticked: async () => (await storage.info(id)).exports,
       tick: (...namespaces: string[]) => storage.setExports(id, namespaces),
       sync: () => storage.sync(id),
-      previous: () => store.briefView(id)?.previous ?? null,
+      previous: () => store.text(id)?.previous ?? null,
       /** The plugin is switched off; `upgrade` has it on again, in this version of Tomrade. */
       off: async () => {
         await loaded?.dispose();
@@ -128,7 +129,7 @@ async function owner(device = "owner") {
   const m = bag.on(bag.ctx.projects.create({ name: "Shop" }).id);
   await m.storage.publish(m.id);
   m.say("a secret plan");
-  m.store.setBrief(m.id, "Shop: sells tea.");
+  m.setBrief("Shop: sells tea.");
   return m;
 }
 /** One whose project was there before the brief had a tick of its own. */
@@ -149,6 +150,8 @@ async function mate(remote: string, first: typeof now | null = now) {
 }
 
 const BRIEF = "brief/plugin_brief_texts.jsonl";
+/** What is known of its parts goes, or stays, with it. */
+const MARKS = "brief/plugin_brief_marks.jsonl";
 const OLD = "agent/plugin_agent_briefs.jsonl";
 const plugins = `${ARTIFACT_DIR}/plugins/`;
 /** Rules and decisions go wherever the project does; nobody is asked about them. */
@@ -173,13 +176,13 @@ describe("the brief of a new project", () => {
     expect(await a.ticked()).toEqual(["brief"]);
     const remote = bareRemote();
     await bind(a, remote);
-    expect(pushed(remote)).toEqual([BRIEF]);
+    expect(pushed(remote)).toEqual([MARKS, BRIEF]);
     expect(everPushed(remote)).not.toContain("a secret plan");
     const b = await mate(remote);
     expect(b.brief()).toBe("Shop: sells tea.");
     expect(await b.ticked()).toEqual(["brief"]);
     b.say("the mate's own talk");
-    b.store.setBrief(b.id, "Shop: sells tea and cups.");
+    b.setBrief("Shop: sells tea and cups.");
     await b.sync();
     await a.sync();
     expect(a.brief()).toBe("Shop: sells tea and cups.");
@@ -209,9 +212,9 @@ describe("the brief of a new project", () => {
     const b = await owner("other");
     const remote = bareRemote();
     await bind(b, remote, "hosted");
-    expect(pushed(remote)).toEqual([BRIEF]);
+    expect(pushed(remote)).toEqual([MARKS, BRIEF]);
     host.visibility = "public";
-    b.store.setBrief(b.id, "Shop: written since.");
+    b.setBrief("Shop: written since.");
     await b.sync();
     expect(pushed(remote)).toEqual([]);
     expect(everPushed(remote)).not.toContain("written since");
@@ -230,14 +233,14 @@ describe("a project from before", () => {
     await a.storage.publish(a.id);
     expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: sells tea."]);
     expect(rowsAt(a.dir(), OLD)).toEqual(["Shop: sells tea."]);
-    a.store.setBrief(a.id, "Shop: sells cups.");
+    a.setBrief("Shop: sells cups.");
     await a.storage.publish(a.id);
     expect(rowsAt(a.dir(), OLD)).toEqual(["Shop: sells cups."]);
     // Without the brief the conversations go alone, and the other way round.
     await a.tick("agent");
     expect(inFolder(a.dir()).filter((f) => f === OLD || f === BRIEF)).toEqual([]);
     await a.tick("brief");
-    expect(inFolder(a.dir())).toEqual([BRIEF]);
+    expect(inFolder(a.dir())).toEqual([MARKS, BRIEF]);
   });
 
   it("has its brief taken out of the folder when it is unticked right after the upgrade", async () => {
@@ -255,7 +258,7 @@ describe("a project from before", () => {
     expect(await a.ticked()).toEqual([]);
     const remote = bareRemote();
     await bind(a, remote);
-    a.store.setBrief(a.id, "Shop: sells cups.");
+    a.setBrief("Shop: sells cups.");
     await a.sync();
     expect(everPushed(remote)).not.toContain("sells");
     // Nor is it taken along by the conversations, on any machine.
@@ -322,7 +325,7 @@ describe("an earlier Tomrade on the same project", () => {
     // Taken out, it would be written there again, by turns and for ever.
     const manifest = path.join(a.dir(), ARTIFACT_DIR, "project.json");
     const left = fs.readFileSync(manifest, "utf8");
-    a.store.setBrief(a.id, "Shop: not for them.");
+    a.setBrief("Shop: not for them.");
     await a.storage.publish(a.id);
     expect(rowsAt(a.dir(), OLD)).toEqual(["Shop: written by the earlier one."]);
     expect(inFolder(a.dir())).not.toContain(BRIEF);
@@ -348,10 +351,10 @@ describe("an earlier Tomrade on the same project", () => {
     await b.tick("agent");
     await b.sync();
     await a.sync();
-    a.store.setBrief(a.id, "Shop: the team's.");
+    a.setBrief("Shop: the team's.");
     // The later of the two, all the same.
     await new Promise((resolve) => setTimeout(resolve, 5));
-    b.store.setBrief(b.id, "the mate's private notes");
+    b.setBrief("the mate's private notes");
     b.items.create({ title: "Not sent yet", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
     await a.tick("brief");
     await a.sync();
@@ -374,14 +377,14 @@ describe("what a person did not agree to send", () => {
   it("is not in the brief that is sent: what was taken out of it before stays here, to go back to", async () => {
     const a = await owner();
     await a.tick("agent", "brief");
-    a.store.setBrief(a.id, "Shop: the password is tea.");
-    a.store.setBrief(a.id, "Shop: clean.");
+    a.setBrief("Shop: the password is tea.");
+    a.setBrief("Shop: clean.");
     const remote = bareRemote();
     await bind(a, remote);
     expect(everPushed(remote)).toContain("Shop: clean.");
     nowhere("the password", remote, a.dir());
     expect(a.previous()).toBe("Shop: the password is tea.");
-    expect(a.store.restoreBrief(a.id)).toBe(true);
+    a.setBrief(a.previous()!);
     expect([a.brief(), a.previous()]).toEqual(["Shop: the password is tea.", "Shop: clean."]);
   }, spawnBudget(20_000));
 
@@ -394,7 +397,7 @@ describe("what a person did not agree to send", () => {
     const b = await mate(remote);
     await b.tick();
     await b.sync();
-    b.store.setBrief(b.id, "the mate's private notes");
+    b.setBrief("the mate's private notes");
     await a.sync();
     await a.tick("brief");
     await a.sync();
@@ -418,7 +421,7 @@ describe("what a person did not agree to send", () => {
     await bind(a, remote);
     const b = await mate(remote);
     expect([await b.ticked(), (await b.storage.info(b.id)).awaiting]).toEqual([[], ["brief"]]);
-    b.store.setBrief(b.id, "the mate's private notes");
+    b.setBrief("the mate's private notes");
     await b.sync();
     nowhere("private notes", remote, b.dir());
     await b.tick("brief");
@@ -434,7 +437,7 @@ describe("what a person did not agree to send", () => {
     byAnEarlierTomrade(code, (state) => void (state.plugins = {}));
     const bag = await boot("reader");
     const b = bag.on(await bag.ctx.storage.attach(code));
-    b.store.setBrief(b.id, "written from a private talk");
+    b.setBrief("written from a private talk");
     b.items.create({ title: "A change", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
     await b.storage.publish(b.id);
     expect(b.storage.entry(b.id)!.git).toBe("shared");
@@ -473,7 +476,7 @@ async function waiting() {
   const b = await mate(remote);
   await b.tick("agent");
   await b.sync();
-  b.store.setBrief(b.id, "the mate's private notes");
+  b.setBrief("the mate's private notes");
   await a.sync();
   await a.tick("brief");
   await a.sync();
@@ -486,7 +489,7 @@ describe("a brief that waits here", () => {
   it("is not sent once the project has one, though it is the later and the plugin was off meanwhile", async () => {
     const { a, b, remote } = await waiting();
     await b.off();
-    a.store.setBrief(a.id, "Shop: the team's.");
+    a.setBrief("Shop: the team's.");
     b.ctx.db.for(b.id).prepare("UPDATE plugin_brief_texts SET updated_at = ?").run(Date.now() + 60_000);
     await a.sync();
     await b.sync();
@@ -512,7 +515,7 @@ describe("where the brief waits", () => {
     expect(b.storage.entry(b.id)!.ticks.brief).toBeUndefined();
     await a.sync();
     expect(await a.ticked()).toEqual(["brief"]);
-    a.store.setBrief(a.id, "Shop: the team's.");
+    a.setBrief("Shop: the team's.");
     // Not read by B yet: neither tick nor untick of its conversations takes it from the project.
     await a.sync();
     await b.storage.setExports(b.id, [], ["agent"]);
@@ -538,8 +541,8 @@ describe("where the brief waits", () => {
 
   it.each(["pulled", "merged", "rebuilt", "read with the plugin off"])("one that was emptied (%s) neither starts it nor takes the place of the one here", async (how) => {
     const { a, b, remote } = await waiting();
-    a.store.setBrief(a.id, "Shop: the team's.");
-    a.store.setBrief(a.id, "");
+    a.setBrief("Shop: the team's.");
+    a.setBrief("");
     await a.sync();
     if (how === "merged") {
       b.items.create({ title: "Not sent yet", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
@@ -554,7 +557,7 @@ describe("where the brief waits", () => {
     if (how === "read with the plugin off") await b.upgrade();
     await b.sync();
     expect([b.brief(), await b.ticked(), (await b.storage.info(b.id)).awaiting]).toEqual(["the mate's private notes", ["agent"], ["brief"]]);
-    b.store.setBrief(b.id, "more private notes");
+    b.setBrief("more private notes");
     await b.sync();
     nowhere("private notes", remote, b.dir());
     // The person's own word sends it.
@@ -569,7 +572,7 @@ describe("where the brief waits", () => {
     const remote = bareRemote();
     await bind(a, remote);
     const b = await mate(remote);
-    a.store.setBrief(a.id, "");
+    a.setBrief("");
     await a.sync();
     await b.sync();
     expect([b.brief() || "", b.previous(), await b.ticked()]).toEqual(["", "Shop: sells tea.", ["brief"]]);
@@ -581,7 +584,7 @@ describe("a rebuild of the cache", () => {
   /** As `waiting`, with the project's own brief come into the folder and not read yet. */
   async function unread() {
     const all = await waiting();
-    all.a.store.setBrief(all.a.id, TEAMS);
+    all.a.setBrief(TEAMS);
     await all.a.sync();
     git(["pull", "-q", "origin", "main"], all.b.dir());
     return all;
@@ -663,20 +666,20 @@ describe("a brief written here while it waited is not sent over the project's ow
   /** The project's repository, cloned by a person and opened as their own folder, where its brief waits. */
   async function cloned() {
     const a = await owner();
-    a.store.setBrief(a.id, TEAMS);
+    a.setBrief(TEAMS);
     const remote = bareRemote();
     await bind(a, remote);
     const clone = tmp("clone");
     git(["clone", "-q", remote, clone], root);
     const bag = await boot("claimer");
     const b = bag.on(await bag.ctx.storage.attach(clone));
-    b.store.setBrief(b.id, "the mate's private notes");
+    b.setBrief("the mate's private notes");
     return { a, b, remote };
   }
 
   it("on a pull", async () => {
     const { a, b, remote } = await waiting();
-    a.store.setBrief(a.id, TEAMS);
+    a.setBrief(TEAMS);
     await a.sync();
     await b.sync();
     await stands(b, a, remote);
@@ -684,7 +687,7 @@ describe("a brief written here while it waited is not sent over the project's ow
 
   it("on a merge with other work not sent yet", async () => {
     const { a, b, remote } = await waiting();
-    a.store.setBrief(a.id, TEAMS);
+    a.setBrief(TEAMS);
     await a.sync();
     b.items.create({ title: "Not sent yet", projectId: b.id, boardId: b.ctx.boards.defaultFor(b.id).id, by: "human" });
     await b.storage.publish(b.id);
@@ -711,7 +714,7 @@ describe("a brief written here while it waited is not sent over the project's ow
   it("on opening it, while its host is asked who can read it", async () => {
     host.visibility = "private";
     const a = await owner();
-    a.store.setBrief(a.id, TEAMS);
+    a.setBrief(TEAMS);
     const remote = bareRemote();
     await bind(a, remote, "hosted");
     const bag = await boot("opener");
@@ -719,7 +722,7 @@ describe("a brief written here while it waited is not sent over the project's ow
     host.asked = () => {
       if (!b.storage.entry(a.id)) return;
       host.asked = null;
-      b.store.setBrief(a.id, "the mate's private notes");
+      b.setBrief("the mate's private notes");
     };
     await bag.ctx.storage.attachRemote("hosted", { remote, branch: "main" });
     expect(host.asked).toBe(null);
@@ -749,7 +752,7 @@ it("a public repository opened and left at once gets no brief", async () => {
   host.visibility = "public";
   const bag = await boot("visitor");
   const b = bag.on(await bag.ctx.storage.attachRemote("hosted", { remote, branch: "main" }));
-  b.store.setBrief(b.id, "written on the way out");
+  b.setBrief("written on the way out");
   await b.storage.flushAll();
   expect(everPushed(remote)).not.toContain("on the way out");
 }, spawnBudget(20_000));
@@ -852,7 +855,7 @@ describe("no brief is lost", () => {
     await a.storage.publish(a.id);
     const first = a.dir();
     await a.storage.setFolder(a.id, checkout());
-    a.store.setBrief(a.id, "Shop: changed meanwhile.");
+    a.setBrief("Shop: changed meanwhile.");
     await a.storage.publish(a.id);
     await a.storage.setFolder(a.id, first);
     expect(a.brief()).toBe("Shop: changed meanwhile.");
@@ -861,7 +864,7 @@ describe("no brief is lost", () => {
   it("by rebuilding the cache before a change of it was written out", async () => {
     const a = await owner();
     await a.storage.publish(a.id);
-    a.store.setBrief(a.id, "Shop: not written yet.");
+    a.setBrief("Shop: not written yet.");
     await a.storage.rebuild(a.id);
     expect([a.brief(), a.previous()]).toEqual(["Shop: not written yet.", "Shop: sells tea."]);
   });
@@ -877,7 +880,7 @@ describe("no brief is lost", () => {
   it("by rebuilding the cache, when only the conversations are ticked by hand", async () => {
     const a = await owner();
     await a.tick("brief", "agent");
-    a.store.setBrief(a.id, "Shop: not written yet either.");
+    a.setBrief("Shop: not written yet either.");
     await a.storage.rebuild(a.id);
     expect(a.brief()).toBe("Shop: not written yet either.");
     expect(await a.ticked()).toEqual(["agent", "brief"]);
@@ -914,12 +917,12 @@ it("commits of the brief go out where only the conversations wait to be ticked",
   const b = await mate(remote);
   const away = `${remote}.away`;
   fs.renameSync(remote, away);
-  b.store.setBrief(b.id, "Shop: one.");
+  b.setBrief("Shop: one.");
   await b.storage.publish(b.id);
   fs.writeFileSync(path.join(b.dir(), "own.txt"), "mine");
   git(["add", "own.txt"], b.dir());
   git(["-c", "user.name=Me", "-c", "user.email=me@localhost", "commit", "-qm", "my own"], b.dir());
-  b.store.setBrief(b.id, "Shop: two.");
+  b.setBrief("Shop: two.");
   await b.storage.publish(b.id);
   fs.renameSync(away, remote);
   expect((await b.sync()).state).toBe("synced");
@@ -933,7 +936,7 @@ it("a brief unticked here while a teammate pushed is in the repository under nei
   await bind(a, remote);
   const b = await mate(remote);
   await b.tick("agent", "brief");
-  b.store.setBrief(b.id, "Shop: from the mate.");
+  b.setBrief("Shop: from the mate.");
   await b.sync();
   await a.tick("agent");
   await a.sync();

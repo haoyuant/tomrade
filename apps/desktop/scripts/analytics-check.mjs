@@ -45,7 +45,7 @@ const run = async () => {
   for (const seeded of ctx.projects.list()) ctx.projects.remove(seeded.id);
   const project = ctx.projects.create({ name: "Alpha", keyPrefix: "AL" });
   await ctx.storage.ready;
-  ctx.agent.store.setBrief(project.id, "App: a small web app.");
+  await ctx.memory.remember({ kind: "fact", projectId: project.id, input: { body: "App: a small web app." } }, { by: "human", via: "check" });
   ctx.settings.set({ ...ctx.settings.get(), language: "en", onboarding: { seen: ["*"] } });
 
   const win = new BrowserWindow({ width: 1500, height: 900, show: !!process.env.TOMRADE_SHOW, webPreferences: { preload: path.join(dir, "../preload.cjs"), contextIsolation: true } });

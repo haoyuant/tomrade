@@ -1,4 +1,4 @@
-import { lessonsText, personalTold, type Audience, type Memory, type Section } from "@tomradex/memory";
+import { factsLine, lessonsText, personalTold, type Audience, type Memory, type Section } from "@tomradex/memory";
 import type { SessionView } from "./store.js";
 
 const SESSIONS_KEPT = 1_000;
@@ -62,6 +62,7 @@ export class Remembered {
     const isNew = (text: string) => !heard.has(text) && !!heard.add(text);
     const paragraphs = this.memory.deliver({ projectId, ...(about ? { about } : {}) }, "session").flatMap((section): string[] => {
       if (section.layer === "personal") return [];
+      if (section.kind === "fact") return [factsLine(section.text)].filter(isNew);
       if (section.kind !== "lesson") return [decisionsLine(section)].filter((line) => line && isNew(line));
       const lines = section.text.split("\n").filter((line) => line && isNew(line));
       return lines.length ? [lessonsText(lines, section.omitted)] : [];

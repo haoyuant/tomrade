@@ -15,7 +15,7 @@ import GitHubAccount from "@tomradex/github";
 import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
-import { disposeFresh, fresh, settle } from "@tomradex/testkit";
+import { disposeFresh, fresh, setBrief, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-worktrees-"));
@@ -96,7 +96,7 @@ async function machine() {
   await bag.ctx.storage.ready;
   const ctx = bag.ctx as Context;
   const projectId = bag.project.id;
-  ctx.agent.store.setBrief(projectId, "Test project: the brief is written.");
+  await setBrief(ctx, projectId, "Test project: the brief is written.");
   const row = ctx.repos.create({ projectId, remote: repo.remote });
   bag.boards.update(projectId, bag.board.id, { repoId: row.id });
   await ctx.repos.setCheckout(repo.remote, repo.checkout);

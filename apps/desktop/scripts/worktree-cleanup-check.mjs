@@ -37,7 +37,7 @@ const run = async () => {
   const project = ctx.projects.create({ name: "Alpha", keyPrefix: "AL" });
   await ctx.storage.ready;
   // A project that already knows its code: no agent of the machine's is started to read the repository.
-  ctx.agent.store.setBrief(project.id, "App: a small web app.");
+  await ctx.memory.remember({ kind: "fact", projectId: project.id, input: { body: "App: a small web app." } }, { by: "human", via: "check" });
   // One commit per ticket, and what an install leaves: ignored by git, and most of what a worktree weighs.
   ctx.agent.engine({
     id: "fake-code", title: "Fake coder", author: "ai:fake-code", capabilities: ["code"], available: async () => ({ ok: true }),

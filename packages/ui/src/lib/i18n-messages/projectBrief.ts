@@ -13,7 +13,13 @@ export const projectBrief = {
     restored: "The previous brief is back; the one it replaced is kept one step back.",
     compact: "Compact with the worker model",
     compacting: "Compacting…",
-    compacted: "Brief compacted to {{n}} characters, facts kept; the long one is one step back."
+    compacted: "A shorter brief is ready above. Look at what it changes; it takes this one's place once you accept it.",
+    notCompacted: "There is nothing to shorten.",
+    uncheckedTitle: "Not checked by you",
+    uncheckedLede: "Agents wrote these parts, and every agent reads them. Confirm a part that is right, or correct it above.",
+    fromScan: "Read from the repository's files, and only some of them",
+    confirm: "Confirm",
+    confirmOne: "Confirm “{{title}}”"
   },
   zh: {
     label: "项目简报",
@@ -29,6 +35,12 @@ export const projectBrief = {
     restored: "已回到上一版，被替换的那版保留为上一版。",
     compact: "用 worker 模型压缩",
     compacting: "压缩中…",
-    compacted: "简报已压缩到 {{n}} 字符，事实保留；长版本留在上一版。"
+    compacted: "更短的一版在上方等你看。你同意后，它才会替换现在的简报。",
+    notCompacted: "没有可压缩的内容。",
+    uncheckedTitle: "你还没确认过",
+    uncheckedLede: "这些部分是智能体写的，每个智能体都会读到。内容对就点确认，不对就在上面改。",
+    fromScan: "由程序从仓库文件里读出，只读了一部分",
+    confirm: "确认",
+    confirmOne: "确认“{{title}}”"
   }
 };

@@ -7,7 +7,7 @@ import { afterAll, expect, it } from "vitest";
 import { disposeFresh, fresh, settle, spawnBudget } from "@tomradex/testkit";
 import { Storage, readArtifact } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
-import { AgentStore, BRIEF_MIGRATIONS, BRIEF_TABLES, MIGRATIONS, TABLES } from "../src/store.js";
+import { AgentStore, MIGRATIONS, TABLES } from "../src/store.js";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-ledger-travels-"));
 afterAll(async () => {
@@ -23,7 +23,6 @@ async function boot(device: string) {
     inject: ["db"],
     apply(ctx: { db: { migrate(ns: string, up: unknown, opts: unknown): void } }) {
       ctx.db.migrate("agent", MIGRATIONS, { tables: TABLES });
-      ctx.db.migrate("brief", BRIEF_MIGRATIONS, { tables: BRIEF_TABLES });
     }
   };
   const { ctx } = await fresh({ hubDir: tmp("hub"), cacheDir: tmp("cache"), device, plugins: [[Storage, QUIET], storageGit, agent as never] });

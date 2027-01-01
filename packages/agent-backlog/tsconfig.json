@@ -15,6 +15,7 @@
     { "path": "../domain" },
     { "path": "../items" },
     { "path": "../llm" },
+    { "path": "../memory" },
     { "path": "../tools" }
   ]
 }
