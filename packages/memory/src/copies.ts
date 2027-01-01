@@ -68,7 +68,7 @@ export function editsOfMerge(sides: readonly { place: FoundCopies; own: Copies |
     for (const path of pathsOf(place.files.keys(), (own ?? base.files).keys())) {
       if (hidden(place, path)) continue;
       const [text, should, before] = [place.files.get(path), (own ?? base.files).get(path), base.files.get(path)];
-      if (text === undefined ? should === undefined : same(text, should) || same(text, before) || textHash(text) === put?.get(path)) continue;
+      if (text === undefined ? should === undefined || (put && !put.has(path)) : same(text, should) || same(text, before) || textHash(text) === put?.get(path)) continue;
       const undone = text !== undefined && known.has(copyId(path, text));
       // Its own rows still say what both had: the file was changed there, and by no Tomrade.
       if (undone && !(own && same(should, before))) continue;
