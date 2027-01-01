@@ -643,10 +643,26 @@ it("tells whether a guest asked for what a run does: in it, said into it, or bef
     expect(guest(await ask("sent back", { kind: "change-review", auto: "true" }))).toBe(true);
     expect(guest(await ask("passed on", { kind: "relay" }))).toBe(false);
     expect(guest(await ask("passed on for them", { kind: "relay", guest: "true" }))).toBe(true);
-    store.recordSteer(t.project.id, t.thread.id, again, "person", "said", true);
+    store.recordSteer(t.project.id, t.thread.id, again, "person", "said", { guest: true });
     expect(guest(again)).toBe(true);
     // Paired between a try and the next: the same message still.
     expect(t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: "theirs" }, { requestId: "theirs", source: { kind: "person" } }).runId).toBe(theirs);
+  } finally { await t.done(); }
+});
+
+it("does not take what began by itself after someone not paired spoke for the person's own once they say a word into it", async () => {
+  const t = await setup();
+  try {
+    const { store } = t.ctx.agent;
+    const ask = async (requestId: string, source: Record<string, string>) => { const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: requestId }, { requestId, source }); await t.idle(); return runId; };
+    const by = (runId: string) => store.asker(t.project.id, runId);
+    expect(by(await ask("in an hour", { kind: "person", unpaired: "true" }))).toEqual({ unpaired: true });
+    const woken = await ask("the hour is over", { kind: "wakeup" });
+    store.recordSteer(t.project.id, t.thread.id, woken, "person", "keep it short");
+    expect(by(woken)).toEqual({ unpaired: true });
+    const own = await ask("mine", { kind: "person" });
+    store.recordSteer(t.project.id, t.thread.id, own, "person", "keep it short");
+    expect(by(own)).toEqual({});
   } finally { await t.done(); }
 });
 

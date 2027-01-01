@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Context, Service } from "cordis";
 import type {} from "@tomradex/agent";
-import { MAX_MEDIA_BYTES, type AgentEvent, type Block, type PendingView, type ThreadSummary, type UserInput } from "@tomradex/agent";
+import { MAX_MEDIA_BYTES, askerMarks, type AgentEvent, type Asker, type Block, type PendingView, type ThreadSummary, type UserInput } from "@tomradex/agent";
 import type {} from "@tomradex/contributions";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/ipc";
@@ -136,7 +136,7 @@ type StartOutcome =
 /** The part of `ctx.codeLink` IM uses; code link is optional and never imported. */
 interface CodeHost extends CodeLookup {
   resolve(projectId: string, proposalId: string, accept: boolean): { state: string };
-  start(projectId: string, itemId: string, opts: { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; guest?: boolean; message?: string; source?: Record<string, string> }): Promise<StartOutcome>;
+  start(projectId: string, itemId: string, opts: { mode: "run"; engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string; allowBlocked?: boolean; releaseBranch?: boolean; message?: string; source?: Record<string, string> } & Asker): Promise<StartOutcome>;
   guestChoice(projectId: string, itemId: string): Promise<{ engine?: string; ready: boolean; options?: Record<string, unknown>; permissionMode?: string; playbook?: string }>;
   startDefaults(): { engine?: string; options?: Record<string, unknown>; permissionMode?: string; playbook?: string } | null;
 }
@@ -1271,7 +1271,7 @@ export class Im extends Service {
         const steer = /^\/steer\s+([\s\S]+)$/.exec(text)?.[1].trim() ?? (!row.input_json && steering(event) ? text : null);
         if (steer !== null && running) {
           const engine = this.home.agent.engineOf(running.thread.engine);
-          if (engine?.steering && await this.home.agent.steer(b.project_id, b.thread_id, `im:${row.id}`, steer, undefined, "person", !this.maySetMode(b, event.actor.id))) {
+          if (engine?.steering && await this.home.agent.steer(b.project_id, b.thread_id, `im:${row.id}`, steer, undefined, "person", this.asker(b, event.actor.id))) {
             this.store.run("INSERT OR IGNORE INTO plugin_im_runs (binding_id, run_id) VALUES (?, ?)", b.id, `im:${row.id}`);
             this.react(b, event.messageId, "received");
             if (!this.capsOf(b)?.reactions) this.enqueue(b, `steered:${row.id}`, { text: this.w("steered") }, reply);
@@ -1346,7 +1346,7 @@ export class Im extends Service {
       // Identity is provenance, never a forged human author or a policy bypass.
       const { runId } = this.home.agent.send(b.project_id, b.thread_id, input, { requestId: `im:${row.id}`, source: {
         kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId,
-        actor: event.actor.id, event: event.eventId, ...(others ? { others: "true" } : {}), ...(this.maySetMode(b, event.actor.id) ? {} : { guest: "true" })
+        actor: event.actor.id, event: event.eventId, ...(others ? { others: "true" } : {}), ...askerMarks(this.asker(b, event.actor.id))
       } });
       if (input.kind === "text") this.store.run("UPDATE plugin_im_bindings SET actor_id = ?, anchor = ? WHERE id = ?", event.actor.id, reply.anchor, b.id);
       if (event.kind === "message") this.react(b, event.messageId, "received");
@@ -1577,7 +1577,7 @@ export class Im extends Service {
     const asked = this.askedIn(this.home.agent.thread(projectId, a.thread_id));
     const { runId } = this.home.agent.send(projectId, a.thread_id, { kind: "answer", questionId, value: answer as string | string[] }, { requestId: `im:${row.id}`, source: {
       kind: "person", connection: b.connection_id, tenant: event.address.tenantId, conversation: event.address.conversationId, actor: actorId, event: event.eventId,
-      ...(this.maySetMode(b, actorId) ? {} : { guest: "true" })
+      ...askerMarks(this.asker(b, actorId))
     } });
     // A chat that was asked hears what comes of the answer, though it was given here.
     for (const chat of this.store.bindings()) if (asked && chat.project_id === projectId && chat.thread_id === a.thread_id && this.owns(chat, asked)) {
@@ -1725,6 +1725,11 @@ export class Im extends Service {
    */
   private maySetMode(b: Binding, actorId: string): boolean {
     return !this.isGroup(b) || this.pairedOn(b.connection_id, actorId);
+  }
+
+  /** What someone sets going here is marked with, unless they are paired with this computer. */
+  private asker(b: Binding, actorId: string): Asker {
+    return this.pairedOn(b.connection_id, actorId) ? {} : { unpaired: true, ...(this.maySetMode(b, actorId) ? {} : { guest: true }) };
   }
 
   /**
@@ -2395,12 +2400,12 @@ export class Im extends Service {
     const { w } = this;
     const settle = (on: Binding, text: string) => this.settleStart(on, draft.card, text);
     settle(b, this.startingText(projectId, item));
-    const guest = !this.maySetMode(b, actorId);
-    const options = guest ? draft.changed : draft.options;
+    const by = this.asker(b, actorId);
+    const options = by.guest ? draft.changed : draft.options;
     let result: StartOutcome;
     try {
       result = await code.start(projectId, item.id, { mode: "run",
-        ...(draft.engine ? { engine: draft.engine } : {}), ...(options ? { options } : {}), ...(guest ? { guest } : {}),
+        ...(draft.engine ? { engine: draft.engine } : {}), ...(options ? { options } : {}), ...by,
         ...(draft.permissionMode && !general ? { permissionMode: draft.permissionMode } : {}), ...(draft.playbook && general ? { playbook: draft.playbook } : {}),
         ...(draft.allowBlocked ? { allowBlocked: true } : {}), ...(draft.releaseBranch ? { releaseBranch: true } : {}), ...(draft.task ? { message: draft.task } : {}),
         source: { connection: b.connection_id, tenant: address.tenantId, conversation: address.conversationId, actor: actorId } });
