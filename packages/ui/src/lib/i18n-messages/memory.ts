@@ -33,7 +33,7 @@ export const memory = {
     takeBack: "Take back",
     tookBack: "Taken back.",
     keptSome: "Taken back, except what was changed since: {{labels}}",
-    unread: "The rules file is there but cannot be read: it is a link that leads out of the project, or not plain text. Agents are told so.",
+    unread: "The rules file cannot be read just now: a merge or rebase in the project's folder is not finished, or the file is a link that leads out of the project, or not plain text. Agents are told so.",
     secrets: "This looks like it holds a key or a token, and every agent reads it: {{titles}}"
   },
   zh: {
@@ -70,7 +70,7 @@ export const memory = {
     takeBack: "撤回",
     tookBack: "已撤回。",
     keptSome: "已撤回，只留下之后又被改过的：{{labels}}",
-    unread: "规则文件在那里，但读不了：它是一个指向项目外面的链接，或者不是纯文本。智能体会知道这一点。",
+    unread: "规则文件现在读不了：项目文件夹里的合并或变基还没完成，或者它是一个指向项目外面的链接，或者不是纯文本。智能体会知道这一点。",
     secrets: "这里面像是有密钥或令牌，而每个智能体都会读到：{{titles}}"
   }
 };
