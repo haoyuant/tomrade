@@ -1864,7 +1864,13 @@ describe("a folder something else changed, not read here yet", () => {
       await a.sync();
       expect([fs.existsSync(over), inFolder(a.dir(), "files")]).toEqual([true, []]);
       expect((await a.storage.statusFor(a.id)).state).toBe("synced");
-      expect(titles(await mate(remote))).toEqual(["From a"]);
+      const b = await mate(remote);
+      expect(titles(b)).toEqual(["From a"]);
+      // Nor does it keep what others send from coming in.
+      b.ticket("From b");
+      await b.sync();
+      await a.sync();
+      expect(titles(a).sort()).toEqual(["From a", "From b"]);
       // With something in it, it is missed.
       a.db.prepare("INSERT INTO plugin_files_remotes VALUES (?, ?)").run(a.id, "git");
       await a.sync();
@@ -3126,4 +3132,163 @@ describe("data of a plugin that does not run here, not pushed yet when a teammat
     await b.sync();
     for (const m of [a, b]) expect(m.noted()).toEqual(["mine", "p1", "theirs"]);
   }, spawnBudget(30_000));
+});
+
+describe("a snapshot that lacks a file, pushed by an earlier version and joined by hand on another machine", () => {
+  const someone = ["-c", "user.email=o@localhost", "-c", "user.name=O"];
+  const titles = (m: Awaited<ReturnType<typeof mate>>) => m.items.list({ projectId: m.id }).map((i) => i.title).sort();
+
+  /** b changed, added and took away, and sent a talk nobody else can have with it; a, with `plugins`, has news of its own. */
+  async function apart(plugins = [talkPlugin, notesPlugin]) {
+    const bag = await boot("owner", plugins);
+    const a = bag.on(bag.project.id);
+    a.note("p0");
+    a.note("p1");
+    a.ticket("First");
+    await a.tick("notes");
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    fs.renameSync(remote, `${remote}.away`);
+    a.ticket("From a");
+    a.note("pa");
+    await a.storage.publish(a.id);
+    b.say("b1");
+    b.ticket("From b");
+    b.note("pb");
+    b.note("p1", "p1, by b");
+    b.ctx.db.for(b.id).prepare("DELETE FROM plugin_notes_pages WHERE id = 'p0'").run();
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "talk/\n");
+    await b.tick("notes", "talk");
+    fs.renameSync(`${remote}.away`, remote);
+    // As the earlier version did by itself.
+    git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    return { a, b, remote };
+  }
+
+  const MERGE = ["merge", "-q", "-X", "ours", "-m", "by hand", "origin/main"];
+
+  /** a has the rest at once and can send it; b waits for its rule to go, and then both have all of it. */
+  async function together({ a, b }: Awaited<ReturnType<typeof apart>>, talk = ["b1"]) {
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect([titles(a), a.noted()]).toEqual([["First", "From a", "From b"], ["p1, by b", "pa", "pb"]]);
+    await expect(b.sync()).rejects.toThrow(/plugins\/talk\/.*ignores/);
+    expect([titles(b), b.said()]).toEqual([["First", "From b"], ["b1"]]);
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "");
+    for (const m of [b, a, b, a]) await m.sync();
+    for (const m of [a, b]) {
+      expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+      expect([titles(m), m.noted(), m.said().sort()]).toEqual([["First", "From a", "From b"], ["p1, by b", "pa", "pb"], talk]);
+    }
+  }
+
+  it.each([
+    ["merged, with ours where both changed", MERGE],
+    ["merged, with all files as they were here", ["merge", "-q", "-s", "ours", "-m", "by hand", "origin/main"]],
+    ["merged, with theirs where both changed", ["merge", "-q", "-X", "theirs", "-m", "by hand", "origin/main"]],
+    ["rebased, with ours where both changed", ["rebase", "-q", "-X", "theirs", "origin/main"]],
+    ["rebased, with theirs where both changed", ["rebase", "-q", "-X", "ours", "origin/main"]]
+  ])("loses nothing of either: %s", async (_, how) => {
+    const both = await apart();
+    // git tells a commit that was put elsewhere by its time, in seconds.
+    if (how[0] === "rebase") await new Promise((resolve) => setTimeout(resolve, 1100));
+    git([...someone, ...how], both.a.dir());
+    await together(both);
+  }, spawnBudget(40_000));
+
+  it("loses nothing where somebody changed it by hand before it was joined, which is not taken for what it says", async () => {
+    const both = await apart();
+    const { a, remote } = both;
+    const work = fs.mkdtempSync(path.join(root, "work-"));
+    git(["clone", "-q", remote, "."], work);
+    const file = path.join(work, ARTIFACT_DIR, "plugins/notes/plugin_notes_pages.jsonl");
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").split("\n").filter((line) => !line.includes('"pb"')).join("\n"));
+    git([...someone, "commit", "-q", "-a", "-m", "by hand"], work);
+    git(["push", "-q", "origin", "HEAD:main"], work);
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    git([...someone, ...MERGE], a.dir());
+    await together(both);
+  }, spawnBudget(40_000));
+
+  it("loses nothing where the one who joined it has talk of its own by then", async () => {
+    const both = await apart();
+    const { a } = both;
+    git([...someone, ...MERGE], a.dir());
+    await a.sync();
+    a.say("a1");
+    await a.tick("notes", "talk");
+    await together(both, ["a1", "b1"]);
+  }, spawnBudget(40_000));
+
+  it("loses nothing where the one who joined it has never had the plugin", async () => {
+    const both = await apart([notesPlugin]);
+    const { a, b, remote } = both;
+    git([...someone, ...MERGE], a.dir());
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect([titles(a), a.noted()]).toEqual([["First", "From a", "From b"], ["p1, by b", "pa", "pb"]]);
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "");
+    for (const m of [b, a, b, a]) await m.sync();
+    for (const m of [a, b, await mate(remote, "later")]) {
+      expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+      expect([titles(m), m.noted()]).toEqual([["First", "From a", "From b"], ["p1, by b", "pa", "pb"]]);
+      if (m !== a) expect(m.said()).toEqual(["b1"]);
+    }
+  }, spawnBudget(40_000));
+
+  it.each(["is ignored no more", "is taken away"])("loses nothing where it lacks one table of a plugin and has the other, and that file %s", async (then) => {
+    const pair = {
+      name: "pair",
+      inject: ["db"],
+      apply(ctx: Context) {
+        const columns = "(id TEXT PRIMARY KEY, project_id TEXT NOT NULL)";
+        const kept = { project: "project_id", export: { order: "id" } };
+        ctx.db.migrate("pair", [{ version: 1, up: `CREATE TABLE plugin_pair_left ${columns}; CREATE TABLE plugin_pair_right ${columns}` }], { tables: { plugin_pair_left: kept, plugin_pair_right: kept } });
+      }
+    };
+    const { a, b, remote } = await apart();
+    const rows = (m: typeof a) => ["left", "right"].map((side) => m.ctx.db.for(m.id).prepare(`SELECT id FROM plugin_pair_${side}`).all().length);
+    for (const m of [a, b]) await m.load(pair);
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "plugin_pair_right.jsonl\n");
+    for (const side of ["left", "right"]) b.ctx.db.for(b.id).prepare(`INSERT INTO plugin_pair_${side} VALUES ('b', ?)`).run(b.id);
+    b.ticket("Later");
+    fs.renameSync(remote, `${remote}.away`);
+    await b.tick("notes", "talk", "pair");
+    fs.renameSync(`${remote}.away`, remote);
+    git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    git([...someone, ...MERGE], a.dir());
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect([titles(a), rows(a)]).toEqual([["First", "From a", "From b", "Later"], [1, 0]]);
+    // An empty file would say that it was emptied.
+    expect(fs.readdirSync(path.join(a.dir(), ARTIFACT_DIR, "plugins/pair"))).toEqual(["plugin_pair_left.jsonl"]);
+    if (then === "is taken away") {
+      for (const file of ["talk/plugin_talk_lines.jsonl", "pair/plugin_pair_right.jsonl"]) fs.rmSync(path.join(b.dir(), ARTIFACT_DIR, "plugins", file), { force: true });
+      for (let i = 0; i < 2; i++) await b.sync().catch(() => undefined);
+      expect([rows(b), b.said()]).toEqual([[1, 1], ["b1"]]);
+    }
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "");
+    for (const m of [b, a, b, a]) await m.sync();
+    expect([a, b].map(rows)).toEqual([[1, 1], [1, 1]]);
+  }, spawnBudget(40_000));
+
+  it("takes no ticket for deleted where it lacks those", async () => {
+    const { a, b } = await apart();
+    git(["rm", "-q", "--cached", `${ARTIFACT_DIR}/state/items.jsonl`], b.dir());
+    git([...someone, "commit", "-q", "-m", "tomrade: write"], b.dir());
+    git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    git([...someone, "merge", "-q", "-s", "ours", "-m", "by hand", "origin/main"], a.dir());
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect(titles(a)).toEqual(["First", "From a", "From b"]);
+  }, spawnBudget(30_000));
+
+  it("loses nothing where the one who joined it took the snapshot away and chose the folder again", async () => {
+    const both = await apart();
+    const { a } = both;
+    git([...someone, ...MERGE], a.dir());
+    fs.rmSync(path.join(a.dir(), ARTIFACT_DIR), { recursive: true });
+    await a.storage.setFolder(a.id, a.dir());
+    await together(both);
+  }, spawnBudget(40_000));
 });

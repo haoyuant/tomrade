@@ -2654,12 +2654,10 @@ export class Storage extends Service implements StorageReader {
     if (!tip) throw new Error(`origin/${branch} is not there any more`);
     await this.refuseLinksAt(g, tip, `origin/${branch}`);
     // Committed, what was written here is merged with theirs rather than in its way.
-    if (!forward) {
-      await this.commit(projectId, g, `${COMMIT_PREFIX}catch-up`);
-      // Git would leave it beside theirs, where neither reads.
-      const left = await this.leftOut(g);
-      if (left) throw left;
-    }
+    if (!forward) await this.commit(projectId, g, `${COMMIT_PREFIX}catch-up`);
+    // Git would leave it beside theirs, where neither reads.
+    const left = await this.leftOut(g);
+    if (left && !(forward && (await this.readsAt(g, "HEAD")))) throw left;
     // After it: concluding a merge of our own, the data of which is in here already, moves the last common commit on.
     const base = await g.mergeBase(tip);
     // Their snapshot whole, not what git makes of the two: the folder reads at any moment, and what it holds is told by its digest.
@@ -2931,9 +2929,21 @@ export class Storage extends Service implements StorageReader {
   }
 
   /**
+   * What a commit says that lacks the files of a plugin its manifest lists, as where git ignored them: the rest is as good
+   * as any, and of those tables nothing is known. Null where that is not what is wrong with it.
+   */
+  private async partAt(projectId: string, g: GitFolder, commit: string): Promise<ProjectState | null> {
+    const state = await this.snapshotAt(projectId, g, commit, { settled: (odd) => odd.whole });
+    if (!state) return null;
+    const tablesOf = (ns: string) => (this.declared(ns)?.ticked ?? []).map((table) => `${ns}/${table}`).filter((key) => !rowsOf(state, key));
+    const lacking = listOf(state.manifest).filter((ns) => !state.plugins[ns] || tablesOf(ns).length);
+    return lacking.length ? { ...state, missing: union(state.missing ?? [], lacking.flatMap(tablesOf)) } : null;
+  }
+
+  /**
    * Tells what a commit says of the project; the same on every machine. It is taken at its word, but for a merge done by
    * hand: whoever settled the files may have dropped either side's, so what its parents say is merged again. One that
-   * does not read says what its parents do.
+   * does not read says what can be read of it, or else what its parents do.
    */
   private reader(projectId: string, g: GitFolder): (commit: string | null) => Promise<Said | null> {
     const known = new Map<string, Promise<Said | null>>();
@@ -2963,7 +2973,12 @@ export class Storage extends Service implements StorageReader {
       if (!about) return null;
       const tree = await treeOf(commit);
       const own: Said | null = await inFiles(tree, commit);
-      if (about.parents.length < 2) return own ?? (tree === null ? null : said(about.parents[0] ?? null));
+      if (about.parents.length < 2) {
+        if (own || tree === null) return own;
+        // Put elsewhere or made by a person, its files may be what git or they made of several.
+        const part = about.subject.startsWith(COMMIT_PREFIX) && !about.moved ? await this.partAt(projectId, g, commit) : null;
+        return part ? { state: part, logs: await this.logsAt(g, commit), at: null } : said(about.parents[0] ?? null);
+      }
       if (own && about.subject.startsWith(COMMIT_PREFIX)) return own;
       const sides: { id: string; side: Said }[] = [];
       let settled = 0;
@@ -3030,7 +3045,7 @@ export class Storage extends Service implements StorageReader {
     const [mine, others] = [countedIn(ours), countedIn(theirs)];
     const top = Object.fromEntries(union(Object.keys(mine), Object.keys(others)).map((device) => [device, Math.max(mine[device] ?? 0, others[device] ?? 0)]));
     merged.manifest = { ...merged.manifest, exports: union(listOf(ours.manifest), listOf(theirs.manifest)), ...(Object.keys(ticks).length ? { ticks } : {}), snapshot: { ...merged.manifest.snapshot!, checkpoint: top } };
-    const missing = (a.state.missing ?? []).filter((table) => b.state.missing?.includes(table));
+    const missing = union(a.state.missing ?? [], b.state.missing ?? []).filter((key) => !rowsOf(merged, key));
     if (missing.length) merged.missing = missing;
     const lines = new Map<string, Map<string, LogLine>>();
     for (const { device, ops: each } of [...a.logs, ...b.logs]) for (const op of each) lines.set(device, (lines.get(device) ?? new Map<string, LogLine>()).set(op.id, op));
