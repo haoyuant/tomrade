@@ -116,6 +116,25 @@ it("waits for the turn before to settle, and opens nothing once another turn lis
   } finally { await t.done(); }
 });
 
+it("waits for another conversation at work in the same folder, and says so when its agent did not wait that long", async () => {
+  const t = await setup();
+  try {
+    await t.send();
+    await t.idle();
+    const beside = vi.spyOn(t.ctx.agent, "busyBeside").mockReturnValue(true);
+    let still = true;
+    const [waits, late] = [t.goesOn("the tests passed"), t.goesOn(null, () => still)];
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    still = false;
+    expect(await late).toBe(true);
+    expect([t.turns.length, t.said().at(-1)]).toEqual([1, ["system", expect.stringMatching(/^Coder wanted to go on after a background task, but another conversation/)]]);
+    beside.mockReturnValue(false);
+    expect(await waits).toBe(true);
+    await t.idle();
+    expect([t.turns.length, t.said().at(-1)]).toEqual([2, ["agent", "Uploaded."]]);
+  } finally { await t.done(); }
+});
+
 it("refuses where the person stopped the work, a plugin holds the conversation, it is archived or on another engine", async () => {
   const t = await setup();
   try {
@@ -656,13 +675,14 @@ it("does not take what began by itself after someone not paired spoke for the pe
     const { store } = t.ctx.agent;
     const ask = async (requestId: string, source: Record<string, string>) => { const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: requestId }, { requestId, source }); await t.idle(); return runId; };
     const by = (runId: string) => store.asker(t.project.id, runId);
-    expect(by(await ask("in an hour", { kind: "person", unpaired: "true" }))).toEqual({ unpaired: true });
+    expect(by(await ask("in an hour", { kind: "person", unpaired: "true" }))).toEqual({ unpaired: true, overheard: true });
     const woken = await ask("the hour is over", { kind: "wakeup" });
     store.recordSteer(t.project.id, t.thread.id, woken, "person", "keep it short");
-    expect(by(woken)).toEqual({ unpaired: true });
+    expect(by(woken)).toEqual({ unpaired: true, overheard: true });
     const own = await ask("mine", { kind: "person" });
     store.recordSteer(t.project.id, t.thread.id, own, "person", "keep it short");
-    expect(by(own)).toEqual({});
+    // Theirs again to write, but still heard by the other.
+    expect(by(own)).toEqual({ overheard: true });
   } finally { await t.done(); }
 });
 

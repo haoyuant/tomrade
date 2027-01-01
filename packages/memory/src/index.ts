@@ -6,7 +6,10 @@ export { RULES_FILE, rulesEdited, rulesFile, rulesMerged, rulesText, takeRules, 
 export { LESSON_MAX } from "./entry.js";
 export { LESSONS_ASK, LESSONS_NOTE, LESSONS_PER_SESSION, LESSONS_TOLD_MAX, lessonWords, lessonsText, lessonsTold, lessonsToTell, sameLesson, type LessonFrom, type LessonInput } from "./lessons.js";
 export type { LessonStanding, LessonView, LessonsView, RecordedView, RulesView, WaitingView } from "./screens.js";
-export { Memory, MemoryConfig, callerFrom, deskOf, type Caller, type Draft, type Outlet, type Query, type Reader, type Result, type Section, type Standing, type Witness } from "./service.js";
+export { Memory, MemoryConfig, callerFrom, deskOf, personalOf, type Audience, type Caller, type Draft, type Outlet, type Query, type Reader, type Recalled, type Result, type Section, type Standing, type Witness } from "./service.js";
+export { PERSONAL_KINDS, PERSONAL_MAX, PERSONAL_TEXT_MAX, personalTold, type PersonalInput, type PersonalKind, type PersonalStanding, type PersonalVerdict } from "./personal.js";
+export type { Elsewhere, Elsewheres, Found } from "./elsewhere.js";
+export type { PersonalPage, PersonalView } from "./personal-screens.js";
 export { hashOf, idsFor, join, split, splitWhole, type Piece } from "./split.js";
 export { MIGRATIONS, NAMESPACE, TABLES, TableStore, entriesOf, projectStore } from "./tables.js";
 export type { Change, CommitResult, Entry, Kind, Layer, Loaded, MemoryStore, Problem, ReadyStore, Scope, Status, Stored } from "./types.js";

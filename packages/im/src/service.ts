@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Context, Service } from "cordis";
 import type {} from "@tomradex/agent";
-import { MAX_MEDIA_BYTES, askerMarks, type AgentEvent, type Asker, type Block, type PendingView, type ThreadSummary, type UserInput } from "@tomradex/agent";
+import { MAX_MEDIA_BYTES, askerMarks, forOthers, type AgentEvent, type Asker, type Block, type PendingView, type ThreadSummary, type UserInput } from "@tomradex/agent";
 import type {} from "@tomradex/contributions";
 import type {} from "@tomradex/db";
 import type {} from "@tomradex/ipc";
@@ -158,7 +158,7 @@ interface Startable { id: string; key: string; title: string; status: string; ki
 /** What a gate means, in the person's language; where the word is empty, the gate's own message. */
 const GATE: Partial<Record<string, ImPlainWord>> = {
   locked: "gateLocked", workstream: "gateWorkstream", checkout: "gateCheckout",
-  remote: "gateRemote", readiness: "gateReadiness", engine: "gateEngine", mcp: "gateMcp", mode: "gateMode"
+  remote: "gateRemote", readiness: "gateReadiness", engine: "gateEngine", mcp: "gateMcp", mode: "gateMode", busy: "gateBusy"
 };
 /** The part of `ctx.items` a delivery card reads and settles, the service review_delivery records through. */
 interface ReviewHost {
@@ -306,6 +306,9 @@ export class Im extends Service {
     if (stored && typeof stored === "object" && "announcePresence" in stored) this.save(ImSettings.parse(stored));
     this.home.on("settings/changed", () => this.reload());
     this.home.on("agent/event", (threadId, event) => this.onAgentEvent(threadId, event));
+    this.home.agent.hearing((projectId, threadId) => this.store.bindings().some(b => b.project_id === projectId && b.thread_id === threadId && this.isGroup(b)));
+    this.home.on("db/opened", projectId => this.settleHeard(projectId));
+    for (const projectId of this.home.db.openIds()) this.settleHeard(projectId);
     // A session's activity alone (every tool call) changes nothing a watch tells.
     this.home.on("codeLink/changed", (projectId, session) => { if (session !== "doing") this.onCode(projectId); });
     this.home.on("schedules/ran", (projectId, run, name) => this.onRoutine(projectId, run, name));
@@ -818,7 +821,9 @@ export class Im extends Service {
     const route = this.settings.routes.find(r => r.id === b.route_id);
     // A ticket's topic gets one named after its ticket instead.
     if (b.thread_id || !route || this.topicOf(b)) return b;
-    this.retarget(b, this.openThread(route, { like: this.likeHere(b, event.actor.id) }).id, 0);
+    const th = this.openThread(route, { like: this.likeHere(b, event.actor.id) });
+    this.noteHearers(b, event.actor.id, th.id);
+    this.retarget(b, th.id, 0);
     return this.store.binding(b.id)!;
   }
 
@@ -876,6 +881,7 @@ export class Im extends Service {
         bindingId, route!.id, this.routeHash(route!), c.id, JSON.stringify(event.address), route!.projectId, th.id, event.actor.id, Date.now(),
         event.kind === "message" ? (event.activation === "dm" ? 0 : 1) : null);
       b = this.store.binding(bindingId)!;
+      this.noteHearers(b, event.actor.id, th.id);
     }
     b = this.ownThread(b, event);
     // The first message in a ticket's topic gives the topic a conversation of its own; so does a press in one that holds none.
@@ -1189,13 +1195,20 @@ export class Im extends Service {
       .flatMap(o => JSON.parse(o.message_ids_json) as string[]);
   }
 
+  /** Whether a message has to wait: for the conversation's own turn, or for another at work in the same folder. */
+  private isBusy(b: Binding): boolean {
+    const { agent } = this.home;
+    const thread = agent.store.thread(b.project_id, b.thread_id);
+    return agent.activeRuns().some(r => r.thread.id === b.thread_id) || (!!thread && agent.busyBeside(b.project_id, thread));
+  }
+
   private async process(b: Binding) {
     this.processing.add(b.thread_id);
     let handling: Inbox | undefined;
     try {
       const rows = this.store.all<Inbox>("SELECT * FROM plugin_im_inbox WHERE binding_id = ? AND state = 'queued' ORDER BY seq", b.id);
       const detail = this.home.agent.thread(b.project_id, b.thread_id);
-      const busy = this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id);
+      const busy = this.isBusy(b);
       const running = this.home.agent.activeRuns().find(r => r.thread.id === b.thread_id);
       const progress = running ? this.progressMessages(b, running.run.id) : [];
       // Replying to what the running turn shows is a steer, like /steer.
@@ -1333,7 +1346,7 @@ export class Im extends Service {
         }
       }
       // A desktop turn may have started while attachment bytes were being downloaded.
-      if (input.kind === "text" && this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id)) return;
+      if (input.kind === "text" && this.isBusy(b)) return;
       // An engine that cannot start would hold this turn, and every message after it, with nothing said.
       const unready = this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id) ? null : await this.unready(b);
       if (unready) {
@@ -1622,6 +1635,7 @@ export class Im extends Service {
    * `home` is the conversation to go back to once a ticket's thread is archived.
    */
   private rebind(b: Binding, threadId: string, cursor: number, actorId: string, also: (rebound: Binding) => void, opts: { home?: string } = {}) {
+    this.noteHearers(b, actorId, threadId);
     this.store.db.transaction(() => {
       this.store.run("UPDATE plugin_im_outbox SET state = 'cancelled' WHERE binding_id = ? AND state IN ('queued', 'uncertain', 'failed')", b.id);
       // A standing offer belongs to the chat, not to the conversation it held.
@@ -1667,7 +1681,7 @@ export class Im extends Service {
     const topic = this.topicOf(b);
     if (topic) return topic.own ? this.release(b, topic) : b;
     const back = b.home_thread ? this.home.agent.store.thread(b.project_id, b.home_thread) : undefined;
-    const home = back && !back.archived && back.surface === "assistant" ? back : undefined;
+    const home = back && !back.archived && back.surface === "assistant" && !this.isClosedTo(b, b.actor_id, back.id) ? back : undefined;
     // Deleted on the desktop, with nowhere to go back to: the conversation holds none until someone writes here, as at first.
     if (!left && !home) {
       this.store.run("UPDATE plugin_im_bindings SET thread_id = '', cursor = 0, anchor = NULL, home_thread = NULL WHERE id = ?", b.id);
@@ -1729,9 +1743,38 @@ export class Im extends Service {
     return !this.isGroup(b) || this.pairedOn(b.connection_id, actorId);
   }
 
+  /** What is the person's own is for them alone: a conversation that knows it goes on with nobody who is not paired. */
+  private refuseToldTo(b: Binding, actorId: string, threadId: string) {
+    if (this.isClosedTo(b, actorId, threadId)) this.refuse(this.w("onlyPairedTold"));
+  }
+
+  private isClosedTo(b: Binding, actorId: string, threadId: string): boolean {
+    return this.home.agent.heard.closedTo(b.project_id, threadId, this.asker(b, actorId));
+  }
+
+  /** From before anybody spoke in it: what is told to it meanwhile, on the desktop, would be told to them. */
+  private noteHearers(b: Binding, actorId: string, threadId: string) {
+    if (forOthers(this.asker(b, actorId))) this.home.agent.store.setOverheard(b.project_id, threadId);
+  }
+
+  /** Conversations from before it was noted who hears them: the chats they were in tell, as long as they are known here, and who wrote there. */
+  private settleHeard(projectId: string) {
+    const { store } = this.home.agent;
+    const direct = new Map<string, boolean>();
+    for (const { threadId, connection, tenant, conversation, actor } of store.heardUnsettled(projectId)) {
+      const chats = this.store.bindings().filter(b => {
+        const at = JSON.parse(b.address_json) as ImAddress;
+        return b.connection_id === connection && at.tenantId === tenant && at.conversationId === conversation;
+      });
+      direct.set(threadId, (direct.get(threadId) ?? true) && !!actor && this.pairedOn(connection, actor) && !!chats.length && chats.every(b => !this.isGroup(b)));
+    }
+    for (const [threadId, alone] of direct) store.settleHeard(projectId, threadId, !alone);
+  }
+
   /** What someone sets going here is marked with, unless they are paired with this computer. */
   private asker(b: Binding, actorId: string): Asker {
-    return this.pairedOn(b.connection_id, actorId) ? {} : { unpaired: true, ...(this.maySetMode(b, actorId) ? {} : { guest: true }) };
+    const overheard = this.isGroup(b) ? { overheard: true } : {};
+    return this.pairedOn(b.connection_id, actorId) ? overheard : { unpaired: true, ...overheard, ...(this.maySetMode(b, actorId) ? {} : { guest: true }) };
   }
 
   /**
@@ -1967,7 +2010,16 @@ export class Im extends Service {
       this.accept(row);
       return;
     }
-    if (kind === "follow") { this.follow(b, row, actorId, value, reply); return; }
+    if (kind === "follow" || kind === "follow!") { this.follow(b, row, actorId, value, reply, kind === "follow!"); return; }
+    if (kind === "fresh") {
+      if (this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id)) this.refuse(this.w("stopFirst"));
+      const th = this.openThread(this.settings.routes.find(r => r.id === b.route_id)!, { like: this.likeHere(b, actorId) });
+      this.rebind(b, th.id, 0, actorId, rebound => {
+        this.accept(row);
+        this.enqueue(rebound, `fresh:${row.id}`, { text: this.w("startedFresh") }, reply);
+      });
+      return;
+    }
     if (kind === "checkout") { await this.fixCheckout(b, row, actorId, value, reply); return; }
     if (kind === "project") { this.switchProject(b, row, actorId, value, reply); return; }
     if (kind === "start" || kind === "start-adjust" || kind === "start!" || kind.startsWith("start-set:")) {
@@ -2010,6 +2062,7 @@ export class Im extends Service {
       if (running) this.refuse(this.w("stopFirst"));
       const own = this.likeHere(b, actorId);
       if (!this.maySetMode(b, actorId) && !(own && this.sameHold(own, target))) this.refuse(this.w("onlyPairedSwitch"));
+      this.refuseToldTo(b, actorId, target.id);
       const title = target.title || this.w("untitled");
       // In a group, the conversation's history becomes visible to everyone there; the person who asked confirms.
       if (kind === "switch" && this.isGroup(b)) {
@@ -2017,7 +2070,9 @@ export class Im extends Service {
         const confirm = caps?.buttons ? [{ label: this.w("continueHere"), token: this.offer(b, "switch!", actorId), style: "primary" as const }] : [];
         // The button carries the conversation in its own row, as a select would.
         if (confirm.length) this.store.run("UPDATE plugin_im_actions SET value_json = ? WHERE token = ?", JSON.stringify(target.id), confirm[0].token);
-        this.enqueue(b, `switch-confirm:${row.id}`, { text: this.w("switchConfirm", { title, reply: confirm.length ? "" : this.w("switchConfirmReply", { n: n ?? "" }) }), actions: confirm }, { ...reply, visibleTo: reply.anchor ? actorId : null });
+        const says = { title, reply: confirm.length ? "" : this.w("switchConfirmReply", { n: n ?? "" }) };
+        const knows = this.home.agent.heard.told(b.project_id, target.id);
+        this.enqueue(b, `switch-confirm:${row.id}`, { text: this.w(knows ? "knowsYou" : "switchConfirm", knows && !confirm.length ? { title, reply: this.w("knowsYouReply", { n: n ?? "" }) } : says), actions: knows && confirm.length ? this.orFresh(b, actorId, confirm[0]!) : confirm }, { ...reply, visibleTo: reply.anchor ? actorId : null });
         this.accept(row); return;
       }
       const cursor = this.home.agent.thread(b.project_id, target.id).messages.at(-1)?.seq ?? 0;
@@ -2426,7 +2481,7 @@ export class Im extends Service {
         const reason = result.gate === "workdir" ? this.workdirReason(result) : (gate && w(gate)) || result.message;
         // A branch held where nothing would be lost is freed by the person's say-so, here.
         const free = result.cause?.code === "branch-in-use" && result.cause.releasable;
-        this.enqueue(b, `start-gate:${row.id}`, { text: w(free || result.gate === "mode" ? "startGateHere" : "startGate", { key: item.key, reason }),
+        this.enqueue(b, `start-gate:${row.id}`, { text: w(free || result.gate === "mode" || result.gate === "busy" ? "startGateHere" : "startGate", { key: item.key, reason }),
           ...(free ? { actions: [{ label: w("freeAndStart"), token: this.offerValue(b, "start!", actorId, JSON.stringify({ ...draft, releaseBranch: true })), style: "primary" as const }] } : {}) }, reply);
       }
       this.accept(row); return;
@@ -2447,7 +2502,8 @@ export class Im extends Service {
       return;
     }
     // In a group with ticket topics the session shows in the ticket's topic, not here.
-    if (this.topical(b) && this.toTopic(b, item.id, result.threadId, result.runId ?? null)) {
+    // One that knows what is the person's own is not shown there before they were asked: following it asks.
+    if (this.topical(b) && !this.home.agent.heard.told(projectId, result.threadId) && this.toTopic(b, item.id, result.threadId, result.runId ?? null)) {
       this.enqueue(b, `started:${row.id}`, { text: [...said, w("followInTopic")].join("\n") }, reply);
       return;
     }
@@ -2455,13 +2511,24 @@ export class Im extends Service {
     this.enqueue(b, `started:${row.id}`, { text: [...said, w("followHint")].join("\n"), actions: [{ label: w("followHere"), token: follow, style: "primary" }] }, reply);
   }
 
+  /** The way on for a conversation that knows what is the person's own: a new one first, or that one all the same. */
+  private orFresh(b: Binding, actorId: string, on: { label: string; token: string }) {
+    return [{ label: this.w("freshHere"), token: this.offer(b, "fresh", actorId), style: "primary" as const }, { label: on.label, token: on.token }];
+  }
+
   /** This conversation follows a ticket's session from now on, and goes back once that session is archived. */
-  private follow(b: Binding, row: Inbox, actorId: string, value: string, reply: { anchor: string | null }) {
+  private follow(b: Binding, row: Inbox, actorId: string, value: string, reply: { anchor: string | null }, sure = false) {
     const { threadId, runId } = JSON.parse(value) as { threadId: string; runId: string | null };
     const target = this.home.agent.store.thread(b.project_id, threadId);
     if (!target || target.archived) this.refuse(this.w("sessionEnded"));
     if (target.id === b.thread_id) { this.enqueue(b, `follow:${row.id}`, { text: this.w("alreadyHere") }, reply); this.accept(row); return; }
     if (this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id)) this.refuse(this.w("stopFirst"));
+    this.refuseToldTo(b, actorId, threadId);
+    if (!sure && this.isGroup(b) && this.home.agent.heard.told(b.project_id, threadId)) {
+      const on = { label: this.w("followHere"), token: this.offerValue(b, "follow!", actorId, value) };
+      this.enqueue(b, `follow-confirm:${row.id}`, { text: this.w("knowsYou", { title: target.title || this.w("untitled"), reply: "" }), actions: this.orFresh(b, actorId, on) }, { ...reply, visibleTo: reply.anchor ? actorId : null });
+      this.accept(row); return;
+    }
     const cursor = this.home.agent.thread(b.project_id, threadId).messages.at(-1)?.seq ?? 0;
     // Back to where this began once the ticket's thread is archived; from one ticket's thread, where that one began.
     const home = this.home.agent.store.thread(b.project_id, b.thread_id)?.itemId ? b.home_thread ?? b.thread_id : b.thread_id;
@@ -2510,7 +2577,7 @@ export class Im extends Service {
     const to = this.store.binding(id)!;
     const live = (threadId: string) => {
       const t = threadId ? this.home.agent.store.thread(projectId, threadId) : undefined;
-      return t && !t.archived && t.surface === "assistant" ? t : undefined;
+      return t && !t.archived && t.surface === "assistant" && !this.isClosedTo(to, actorId, threadId) ? t : undefined;
     };
     // The conversation this chat had in that project last, under whichever of its routes it was.
     const back = live(to.thread_id) ?? this.store.bindings().filter(x => x.connection_id === b.connection_id && x.address_json === b.address_json && x.project_id === projectId)
@@ -2854,6 +2921,7 @@ export class Im extends Service {
 
   /** A ticket topic's conversation becomes `threadId`: what it was about to say still goes out, and its cards keep working. */
   private retarget(t: Binding, threadId: string, cursor: number) {
+    if (this.isGroup(t)) this.home.agent.store.setOverheard(t.project_id, threadId);
     this.store.db.transaction(() => {
       this.store.run("UPDATE plugin_im_outbox SET thread_id = ? WHERE binding_id = ?", threadId, t.id);
       this.store.run("UPDATE plugin_im_actions SET thread_id = ? WHERE binding_id = ? AND question_id LIKE 'cmd:%' AND thread_id != ?", threadId, t.id, STANDING.thread);
@@ -2873,6 +2941,7 @@ export class Im extends Service {
     if (!t || t.own || !route) return b;
     const item = this.items()?.get(b.project_id, t.item_id);
     const th = this.openThread(route, { title: item ? `${item.key} ${item.title}` : undefined, like: this.likeHere(b, actorId) });
+    this.noteHearers(b, actorId, th.id);
     this.retarget(b, th.id, 0);
     this.store.run("UPDATE plugin_im_topics SET own = 1, thread_id = ?, run_id = NULL WHERE id = ?", th.id, t.id);
     return this.store.binding(b.id)!;

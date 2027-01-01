@@ -630,7 +630,7 @@ export class NightShifts extends Service {
     return agent.engineOf(id)?.usesModels ? {} : { preferEngine: id };
   }
 
-  start(projectId: string, input: NightShiftInput, now = Date.now()): NightShiftView {
+  start(projectId: string, input: NightShiftInput, now = Date.now(), overheard = false): NightShiftView {
     const { parsed, tickets } = this.checked(projectId, input);
     // The person took these on the plan, so they are the person's writes, and undo takes them back.
     for (const { from, to } of parsed.dependencies) {
@@ -643,6 +643,7 @@ export class NightShifts extends Service {
       projectId,
       settings: { mode, ...(engine ? { engine } : {}), ...(options ? { options } : {}), ...(permissionMode ? { permissionMode } : {}), concurrency: parsed.concurrency, maxMinutes: parsed.maxMinutes, maxUsd: parsed.maxUsd, maxFailures: parsed.maxFailures, autoMerge: parsed.autoMerge, keepAwake: parsed.keepAwake, judge: parsed.judge, notify: parsed.notify, maxInserts: parsed.maxInserts, maxRounds: parsed.maxRounds, whenLimited: parsed.whenLimited, approver: parsed.approver, ...(parsed.autoReview !== undefined ? { autoReview: parsed.autoReview } : {}), ...(parsed.autoHandBack !== undefined ? { autoHandBack: parsed.autoHandBack } : {}) },
       tickets,
+      ...(overheard ? { overheard: true as const } : {}),
       ...(parsed.goal ? { goal: newGoal(parsed.goal) } : {}),
       status: "running",
       halt: null,
@@ -902,12 +903,12 @@ export class NightShifts extends Service {
   }
 
   /** The run an agent asked for, put to the person. It replaces any earlier ask, whose yes no longer counts. */
-  propose(projectId: string, input: NightShiftInput, now = Date.now()): ShiftProposal {
+  propose(projectId: string, input: NightShiftInput, now = Date.now(), overheard = false): ShiftProposal {
     const { parsed, tickets } = this.checked(projectId, input);
     this.dropProposal(projectId);
     const view: ShiftProposal = { id: randomUUID(), projectId, tickets: tickets.map(({ itemId, key, title }) => ({ itemId, key, title })), ...this.describe(projectId, parsed, tickets), expiresAt: now + PROPOSAL_MS };
     const w = NIGHT_SHIFT_WORDS(this.locale());
-    this.put(view, (at) => this.start(projectId, input, at), { title: w("proposalTitle"), yes: w("askYes"), started: w("proposalStarted"), declined: w("proposalDeclined") });
+    this.put(view, (at) => this.start(projectId, input, at, overheard), { title: w("proposalTitle"), yes: w("askYes"), started: w("proposalStarted"), declined: w("proposalDeclined") });
     return view;
   }
 
@@ -1166,9 +1167,9 @@ export class NightShifts extends Service {
    * here, since the run and the backlog may have moved on since it was asked for; `asked` is what the person was shown,
    * and one that needs their word is made only as they read it.
    */
-  private replan(projectId: string, id: string, change: Replan & { create: (NewTicket & { playbookId?: string | null })[] }, by: Author, caller: Caller | null, asked: { lines: readonly string[]; reasons: readonly AskFirst[] }) {
+  private replan(projectId: string, id: string, change: Replan & { create: (NewTicket & { playbookId?: string | null })[] }, by: Author, caller: Caller | null, asked: { lines: readonly string[]; reasons: readonly AskFirst[] }, overheard = false) {
     const { edit, result } = this.file(projectId, id, change, by, caller, asked);
-    this.accept(projectId, edit);
+    this.accept(projectId, overheard ? { ...edit, overheard: true } : edit);
     this.kick(0);
     return result;
   }
@@ -1865,10 +1866,11 @@ export class NightShifts extends Service {
     // With nobody there to ask, work does not begin without the rules it is to go by.
     if (this.home.memory.deliver({ projectId: shift.projectId }, "ticket").some((section) => section.kind === "rule" && section.unread)) return refused(NIGHT_SHIFT_WORDS(this.locale())("rulesUnread"));
     try {
-      const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, ...(ticket.switches?.length ? { remember: false as const } : {}), late: (late) => this.cameLate(shift, ticket, late) });
+      const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, ...(ticket.switches?.length ? { remember: false as const } : {}), ...(shift.overheard ? { overheard: true as const } : {}), late: (late) => this.cameLate(shift, ticket, late) });
       if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, sessionId: result.threadId ? undefined : result.sessionId, branch: result.branch || ticket.branch, ...fields });
       // Something filed a dependency since the look: it waits like any other blocked ticket.
-      if (result.gate === "blocked") return patch({ state: "queued", startedAt: null, nudgedAt: null });
+      // So does one another conversation is at work on, until that is done.
+      if (result.gate === "blocked" || result.gate === "busy") return patch({ state: "queued", startedAt: null, nudgedAt: null });
       return refused(result.message);
     } catch (err) {
       return refused(errorMessage(err));
@@ -2077,6 +2079,7 @@ export class NightShifts extends Service {
             ...(args.approver ? { approver: args.approver } : {})
           };
           const w = NIGHT_SHIFT_WORDS(this.locale());
+          const overheard = this.home.codeLink.heardByOthers(projectId, { ...inv, via: "start_night_shift" });
           // Where the run can ask, the person answers here, in the conversation; a null is a cancelled call, and starts nothing.
           // Not from someone who is not paired: which agent runs, on what, and how freely, is the person's to say.
           if (inv.ask && !this.byUnpaired(inv)) {
@@ -2084,9 +2087,9 @@ export class NightShifts extends Service {
             const { text } = this.describe(projectId, parsed, tickets);
             if ((await inv.ask(text, [w("askYes"), w("askNo")])) !== w("askYes")) return { started: false, why: "The person said no. Nothing started." };
             if (this.byUnpaired(inv)) return NOT_THEIRS("started");
-            return { started: true, shift: this.start(projectId, input) };
+            return { started: true, shift: this.start(projectId, input, Date.now(), overheard) };
           }
-          const proposal = this.propose(projectId, input);
+          const proposal = this.propose(projectId, input, Date.now(), overheard);
           return { started: false, awaiting: "the person", asked: proposal.text, expiresAt: new Date(proposal.expiresAt).toISOString(), note: "Nothing has started and you cannot start it: tell the person it waits for their Start, in the app or in their direct chat. If they want anything different, call this again; that replaces what they were asked." };
         }
       })
@@ -2141,7 +2144,7 @@ export class NightShifts extends Service {
           await this.refuseDuplicates(projectId, change.create);
           const filed = await this.recommended(projectId, change);
           const make = () => {
-            const made = this.replan(projectId, shift.id, filed, inv.by, caller, { lines, reasons });
+            const made = this.replan(projectId, shift.id, filed, inv.by, caller, { lines, reasons }, this.home.codeLink.heardByOthers(projectId, { ...inv, via: "edit_night_shift" }));
             read?.();
             return made;
           };

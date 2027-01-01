@@ -180,6 +180,8 @@ export interface NightShift {
   projectId: string;
   settings: ShiftSettings;
   tickets: ShiftTicket[];
+  /** Asked for in a conversation others hear: so are those of its tickets. */
+  overheard?: true;
   status: "running" | "ended";
   /** What it is for, when it was told: at rest, it is checked against this before the run ends. */
   goal?: ShiftGoal;

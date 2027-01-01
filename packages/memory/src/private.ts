@@ -20,6 +20,8 @@ export function openPrivate(dir: string, tables: string): ProjectDb {
   const db = new ProjectDb("memory", dir === ":memory:" ? dir : path.join(dir, FILE));
   try {
     if (Number(db.pragma("user_version")) > VERSION) throw new Error(`${path.join(dir, FILE)} was written by a newer Tomrade`);
+    // What the person deletes is not to be found in the file afterwards.
+    db.pragma("secure_delete = ON");
     db.exec(tables);
     db.pragma(`user_version = ${VERSION}`);
   } catch (error) {
@@ -35,15 +37,63 @@ function mine(file: string): void {
   fs.chmodSync(file, 0o600);
 }
 
+export const REMOVED_TABLE = "CREATE TABLE IF NOT EXISTS removed (project_id TEXT PRIMARY KEY) WITHOUT ROWID;";
+export const noteRemoved = (db: ProjectDb, projectId: string): void => void db.prepare("INSERT OR IGNORE INTO removed (project_id) VALUES (?)").run(projectId);
+export const noteBack = (db: ProjectDb, projectId: string): void => void db.prepare("DELETE FROM removed WHERE project_id = ?").run(projectId);
+/** The projects the person removed that have entries here still. One may have come back since. */
+export const removedFrom = (db: ProjectDb): string[] => db.prepare("SELECT project_id FROM removed WHERE project_id IN (SELECT project_id FROM entries)").pluck().all() as string[];
+
+/** Every table a project's words may be in, `Ledger`'s among them. */
+const OF_A_PROJECT = ["entries", "waiting", "agreed", "written"] as const;
+
+/** Deletes a project's entries here, from the copies too. */
+export function forgetProject(db: ProjectDb, dir: string, projectId: string): void {
+  for (const table of OF_A_PROJECT) db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
+  cleanCopies(db, dir, OF_A_PROJECT, "project_id = ?", projectId);
+}
+
+/** Takes a deleted entry of the person's own out of the copies as well: gone is gone. */
+export const forgetInCopies = (db: ProjectDb, dir: string, id: string): void => cleanCopies(db, dir, ["entries"], "project_id = '' AND id = ?", id);
+
+/** One that cannot be cleaned is thrown away. */
+function cleanCopies(db: ProjectDb, dir: string, tables: readonly string[], where: string, value: string): void {
+  if (dir === ":memory:") return;
+  db.pragma("wal_checkpoint(TRUNCATE)");
+  const copies = path.join(dir, COPIES);
+  if (!fs.existsSync(copies)) return;
+  dropHalves(copies);
+  for (const name of fs.readdirSync(copies).filter((name) => COPY.test(name))) {
+    const file = path.join(copies, name);
+    try {
+      const copy = new ProjectDb("memory-copy", file);
+      try {
+        copy.pragma("secure_delete = ON");
+        const has = copy.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+        for (const table of tables) if (has.get(table)) copy.prepare(`DELETE FROM ${table} WHERE ${where}`).run(value);
+        copy.pragma("wal_checkpoint(TRUNCATE)");
+      } finally {
+        copy.close();
+      }
+    } catch {
+      fs.rmSync(file, { force: true });
+    }
+  }
+}
+
+/** A copy that was cut off is none, and would be cleaned by nobody. */
+function dropHalves(copies: string): void {
+  for (const name of fs.readdirSync(copies).filter((name) => name.endsWith(".part"))) fs.rmSync(path.join(copies, name), { force: true });
+}
+
 /** One copy a day, the newest few kept. Written beside and then named, so one that was cut off is never taken for a copy. */
 export function copyPrivate(db: ProjectDb, dir: string, now = new Date()): void {
   if (dir === ":memory:") return;
   const copies = path.join(dir, COPIES);
   const to = path.join(copies, `memory-${now.toISOString().slice(0, 10)}.db`);
-  if (fs.existsSync(to)) return;
   fs.mkdirSync(copies, { recursive: true, mode: 0o700 });
+  dropHalves(copies);
+  if (fs.existsSync(to)) return;
   const half = `${to}.part`;
-  fs.rmSync(half, { force: true });
   mine(half);
   db.handle.prepare("VACUUM INTO ?").run(half);
   fs.renameSync(half, to);

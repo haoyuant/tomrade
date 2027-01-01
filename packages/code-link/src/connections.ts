@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
+import type { ThreadSummary } from "@tomradex/agent";
 import type { Author } from "@tomradex/domain";
 import type { Git } from "@tomradex/git";
 import { sameRepository } from "@tomradex/repos";
@@ -294,6 +295,24 @@ export class Connections {
   }
 
   /**
+   * Of the conversations that share a session's folder, the session of the one an agent's own id is known for, else of
+   * the one at work there. With none at work it is nobody's: what one of them may hear, another may not.
+   */
+  private atWorkWhere(session: SessionView, externalId: string): SessionView | null {
+    const agent = this.ctx.get("agent");
+    const { projectId } = session;
+    const thread = session.threadId ? agent?.store.thread(projectId, session.threadId) : null;
+    const beside = thread ? agent!.besides(projectId, thread) : [];
+    if (!agent || !thread || !beside.length) return session;
+    const live = this.store.sessions(projectId, { live: true });
+    const rowOf = (one: ThreadSummary) => live.find((s) => s.threadId === one.id) ?? live.find((s) => s.threadId === agent.topOf(projectId, one).id) ?? null;
+    const known = new Set([...this.rowsOf(externalId), ...this.threadsOf(externalId)].map((s) => s.threadId));
+    const there = agent.inFolder(projectId, thread);
+    const one = there.find((t) => known.has(t.id)) ?? there.find((t) => agent.holdsFolder(t.id)) ?? there.find((t) => live.some((s) => s.threadId === t.id && s.mode === "terminal" && s.state !== "lost"));
+    return one ? rowOf(one) : null;
+  }
+
+  /**
    * Whether a session was only supposed to be the conversation's whose id it has, and is another client's: one works in
    * it over a connection of its own, or this call says whose it is (`known`), as the claim it was made for did not.
    */
@@ -458,9 +477,11 @@ export class Connections {
       if (!within(path.resolve(dir))) continue;
       made = true;
       for (const projectId of this.ctx.db.openIds()) {
-        const session = this.store.sessions(projectId, { live: true }).find((s) => s.threadId === threadId);
-        if (!session) continue;
-        this.heardHook(projectId, session.repoId, agent);
+        const started = this.store.sessions(projectId, { live: true }).find((s) => s.threadId === threadId);
+        if (!started) continue;
+        this.heardHook(projectId, started.repoId, agent);
+        const session = this.atWorkWhere(started, p.session_id);
+        if (!session || others.some((s) => s.id === session.id)) continue;
         if (!this.isAnothers(p.session_id, session)) return this.heard(projectId, session.id, payload);
         others.push(session);
       }

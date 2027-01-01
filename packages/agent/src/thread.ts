@@ -107,6 +107,8 @@ export interface ThreadSummary {
   branch: string | null;
   /** The conversation this one was opened under, to write its code in the background: it sits under that one in every list, works in its checkout, and reports back into it. */
   parentId: string | null;
+  /** The conversation whose worktree it works in, one at a time, without being opened under it: it knows nothing of what was said there. */
+  worksIn?: string | null;
   title: string;
   engine: string;
   /** Which product surface owns the thread. Code sessions use Agent's worktree machinery without becoming Assistant conversations. */

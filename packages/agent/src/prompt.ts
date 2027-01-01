@@ -154,7 +154,7 @@ export const playbookSection = (playbook: GeneralExecution["playbook"]): string 
  * system prompt from Tomrade, only this file and the MCP tools, so the ticket,
  * the protocol and the playbook all travel in it.
  */
-export function generalPrompt(input: { ticket: { key: string; title: string; body?: string | null; outside?: boolean; waitsOn?: OpenDependency[] }; cwd: string; playbook: GeneralExecution["playbook"]; continued: boolean; filesIndex?: string; lessons?: string; rules?: string }): string {
+export function generalPrompt(input: { ticket: { key: string; title: string; body?: string | null; outside?: boolean; waitsOn?: OpenDependency[] }; cwd: string; playbook: GeneralExecution["playbook"]; continued: boolean; filesIndex?: string; lessons?: string; rules?: string; personal?: string }): string {
   return [
     generalOpener(input.ticket, input.continued),
     "",
@@ -163,6 +163,7 @@ export function generalPrompt(input: { ticket: { key: string; title: string; bod
     playbookSection(input.playbook),
     "",
     ...(input.rules ? [rulesSection(input.rules), ""] : []),
+    ...(input.personal ? [input.personal, ""] : []),
     ...(input.lessons ? [input.lessons, ""] : []),
     ...(input.filesIndex ? [input.filesIndex, ""] : []),
     "Tomrade's tools reach you over MCP (server `tomrade`); the tools named above are there."
@@ -228,6 +229,7 @@ function promptSectionsOf(input: TurnInput, io: TurnIO, opts: { playbooks?: bool
     );
   }
   if (input.rules) stable(rulesSection(input.rules));
+  if (input.personal) stable(input.personal);
   const media = input.messages.filter(m => m.block.type === "media").slice(-8);
   if (media.length) volatile("Conversation media (use read_media_source for an editable diagram source):\n" + media.map(m => {
     if (m.block.type !== "media") return "";

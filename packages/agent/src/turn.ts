@@ -46,6 +46,8 @@ export interface TurnInput {
   filesIndex?: { markdown: string; digest: string };
   /** What earlier sessions left for the next one, with how to take it. */
   lessons?: string;
+  /** What the person has every agent of theirs know, with how to take it; never where others hear the conversation. */
+  personal?: string;
   /** The project's rules, as the person wrote them: every engine follows them. */
   rules?: string;
   /** Ephemeral subprocess credentials supplied by plugins; never persist or include in prompts. */

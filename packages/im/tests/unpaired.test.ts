@@ -61,7 +61,8 @@ async function boot() {
     return shown()!.token;
   };
   const press = async (id: string, chat: Chat, actor: string, label: string) => receive({ kind: "action", eventId: id, token: await button(label), actor: { id: actor, isBot: false }, address: where(chat) });
-  return { ctx, agent: ctx.agent, projectId: project.id, delivered, told, receive, press, goOn };
+  const bound = (chat: Chat) => ctx.im.store.bindings().find((b) => JSON.parse(b.address_json).conversationId === chat)?.thread_id;
+  return { bound, ctx, agent: ctx.agent, projectId: project.id, delivered, told, receive, press, goOn };
 }
 
 const REFUSED = /nothing was written.*asked for or answered by someone who is neither/;
@@ -129,4 +130,64 @@ it("writes nothing in a turn someone not paired had a say in while it went", asy
   t.goOn();
   await expect.poll(() => t.told[0]).toMatch(REFUSED);
   expect(t.agent.brief(t.projectId)).toBe("Bread costs money.");
+});
+
+it("keeps what is the person's own out of a chat with someone else from before their first word there", async () => {
+  const t = await boot();
+  await t.receive(say("1", "chat", "mate", "/new"));
+  await expect.poll(() => t.bound("chat")).toBeTruthy();
+  await expect.poll(() => t.agent.store.marked("overheard", t.projectId, [t.bound("chat")!])).toBe(true);
+});
+
+it("goes on with nobody else in a conversation that knows the person's own, however they come to it", async () => {
+  const t = await boot();
+  const said = (words: RegExp) => expect.poll(() => t.delivered.some((d) => words.test(d.content.text))).toBe(true);
+  await t.receive(say("1", "chat", "owner", "hello"));
+  await expect.poll(() => t.bound("chat")).toBeTruthy();
+  await expect.poll(() => t.agent.activeRuns()).toEqual([]);
+  const thread = t.bound("chat")!;
+  t.agent.store.setTold(t.projectId, thread);
+  const runs = () => t.agent.thread(t.projectId, thread).messages.length;
+  await expect.poll(runs).toBeGreaterThan(0);
+  await expect.poll(() => t.agent.activeRuns()).toEqual([]);
+  const before = runs();
+  await t.receive(say("2", "chat", "mate", "what do you know?"));
+  await said(/given the personal memory.*\/new/s);
+  expect(runs()).toBe(before);
+  // Nor by way of another project.
+  const garden = t.ctx.projects.create({ name: "Garden", keyPrefix: "GA" });
+  await t.receive(say("3", "chat", "mate", "/project Garden"));
+  await said(/Garden/);
+  const home = t.ctx.projects.get(t.projectId)!.name;
+  await t.receive(say("4", "chat", "mate", `/project ${home}`));
+  await expect.poll(() => t.ctx.im.store.bindings().some((b) => b.project_id === t.projectId && b.thread_id && b.thread_id !== thread)).toBe(true);
+  expect(garden.id).not.toBe(t.projectId);
+});
+
+it("takes an old conversation of a direct chat for the person's alone, and one of a group for heard", async () => {
+  const t = await boot();
+  for (const chat of ["chat", "room"] as const) await t.receive(say(chat, chat, "owner", "hello"));
+  await expect.poll(() => (["chat", "room"] as const).every((chat) => t.bound(chat) && t.agent.thread(t.projectId, t.bound(chat)!).messages.length)).toBe(true);
+  await expect.poll(() => t.agent.activeRuns()).toEqual([]);
+  const db = t.ctx.db.for(t.projectId);
+  db.exec("UPDATE plugin_agent_threads SET overheard = 2");
+  t.ctx.db.hub.exec("DELETE FROM plugin_heard_marks");
+  t.ctx.emit("db/opened", t.projectId);
+  expect((["chat", "room"] as const).map((chat) => db.prepare("SELECT overheard FROM plugin_agent_threads WHERE id = ?").pluck().get(t.bound(chat)))).toEqual([0, 1]);
+});
+
+it("takes an old conversation of a direct chat for heard where somebody not paired wrote, or nobody knows who did", async () => {
+  const t = await boot();
+  const db = t.ctx.db.for(t.projectId);
+  await t.receive(say("1", "chat", "mate", "hello"));
+  await expect.poll(() => t.bound("chat") && t.agent.thread(t.projectId, t.bound("chat")!).messages.length).toBeTruthy();
+  await expect.poll(() => t.agent.activeRuns()).toEqual([]);
+  // As an earlier Tomrade left it, which told who wrote and not that they were not paired.
+  db.exec("UPDATE plugin_agent_inputs SET source_json = json_remove(source_json, '$.unpaired', '$.guest', '$.overheard')");
+  for (const gone of ["$.nothing", "$.actor"]) {
+    db.exec(`UPDATE plugin_agent_threads SET overheard = 2; UPDATE plugin_agent_inputs SET source_json = json_remove(source_json, '${gone}')`);
+    t.ctx.db.hub.exec("DELETE FROM plugin_heard_marks");
+    t.ctx.emit("db/opened", t.projectId);
+    expect(db.prepare("SELECT overheard FROM plugin_agent_threads WHERE id = ?").pluck().get(t.bound("chat"))).toBe(1);
+  }
 });

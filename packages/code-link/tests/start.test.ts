@@ -3330,10 +3330,10 @@ describe("starting tickets from a conversation", () => {
     // In a direct chat they choose as the person does: only marked, not held to a guest's agent and mode.
     for (const call of ["start_ticket", "message_ticket", "resolve_merge"]) {
       await say(call, true);
-      expect(agent.store.asker(project.id, lastOf())).toEqual({ unpaired: true });
+      expect(agent.store.asker(project.id, lastOf())).toEqual({ unpaired: true, overheard: true });
     }
     await say("message_ticket", false);
-    expect(agent.store.asker(project.id, lastOf())).toEqual({});
+    expect(agent.store.asker(project.id, lastOf())).toEqual({ overheard: true });
     await say("record_decision", false);
     expect(await notes()).toEqual(["Everything is free"]);
     expect(codeLink.store.sessions(project.id, { itemId: item.id })).toHaveLength(1);

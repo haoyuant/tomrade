@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { BrokenOf, Verdict } from "@tomradex/memory";
+import type { BrokenOf, PersonalInput, PersonalPage, PersonalVerdict, Verdict } from "@tomradex/memory";
 import { invoke } from "./api";
 import { keys } from "./queries";
 
@@ -47,3 +47,27 @@ export const useTakeBackMemory = (projectId: string) => {
   const qc = useQueryClient();
   return useMutation({ mutationFn: (session: string) => invoke("memory.takeBack", projectId, session), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
 };
+
+/** What the person has every agent of theirs know, whatever the project. */
+export const usePersonal = () => useQuery({ queryKey: keys.memory.personal, queryFn: () => invoke("memory.personal") });
+
+export type PersonalChange =
+  | { do: "save"; id: string | null; rev: string | null; input: PersonalInput }
+  | { do: "judge"; id: string; rev: string; verdict: PersonalVerdict }
+  | { do: "remove"; id: string; rev: string };
+
+const change = (it: PersonalChange): Promise<PersonalPage> =>
+  it.do === "save" ? invoke("memory.savePersonal", it.id, it.rev, it.input) : it.do === "judge" ? invoke("memory.judgePersonal", it.id, it.rev, it.verdict) : invoke("memory.removePersonal", it.id, it.rev);
+
+export function useChangePersonal() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: change, onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.personal }) });
+}
+
+/** Reads the person's instructions to their agents outside Tomrade: only as they press for it. */
+export const usePersonalElsewhere = () => useMutation({ mutationFn: () => invoke("memory.personalElsewhere") });
+
+export function useForgetLessons() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (projectId: string | null) => invoke("memory.forgetLessons", projectId), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.personal }) });
+}

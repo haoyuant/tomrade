@@ -57,6 +57,41 @@ it.each([
   } finally { await t.ctx.fiber.dispose(); }
 });
 
+it("has two conversations of one folder that waited for the same limit go on one after the other", async () => {
+  const { ctx, project, items, board } = await fresh({ plugins: [Tools, [Settings, { path: `/tmp/tomrade-limit-${Date.now()}-${Math.random()}.json` }], Agent] });
+  await settle();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const itemId = items.create({ projectId: project.id, boardId: board.id, title: "Add a cart", workType: "coding", by: "human" }).id;
+  let limited = true;
+  const going: (() => void)[] = [];
+  const said: string[] = [];
+  ctx.agent.engine({ id: "limited", title: "Limited", author: "ai:test", capabilities: ["code"], available: async () => ({ ok: true }),
+    async turn(input) {
+      said.push(input.threadId);
+      if (limited) return { stop: "error", error: "You've hit your limit", limit: { until: Date.now() + 60 * 60_000 } };
+      await new Promise<void>((done) => { going.push(done); });
+      return { stop: "end" };
+    } });
+  const first = ctx.agent.newThread(project.id, "limited", null, { itemId }).id;
+  const second = ctx.agent.newThread(project.id, "limited", null, { itemId, worksIn: first }).id;
+  const idle = () => until(() => !ctx.agent.activeRuns().length);
+  try {
+    for (const id of [first, second]) { ctx.agent.send(project.id, id, { kind: "text", text: "build it" }); await idle(); }
+    limited = false;
+    vi.advanceTimersByTime(61 * 60_000);
+    await until(() => going.length === 1);
+    vi.advanceTimersByTime(10 * 60_000);
+    expect([said.slice(2), !!ctx.agent.parked(project.id, second)]).toEqual([[first], true]);
+    going[0]!();
+    await idle();
+    vi.advanceTimersByTime(60_000);
+    await until(() => going.length === 2);
+    expect([said.slice(2), ctx.agent.parked(project.id, second)]).toEqual([[first, second], null]);
+    going[1]!();
+    await idle();
+  } finally { await ctx.fiber.dispose(); }
+});
+
 it("reads the limit from an error's words when the engine does not flag it, and guesses when they give no time", async () => {
   const t = await boot((n) => (n === 1 ? { stop: "error", error: "LLM request failed 429 Too Many Requests: try again in 2 minutes" } : n === 2 ? { stop: "error", error: "rate limited" } : { stop: "end" }));
   try {

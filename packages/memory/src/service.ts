@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Author } from "@tomradex/domain";
+import { hasSecret, type Author } from "@tomradex/domain";
 import type { Db } from "@tomradex/db";
 import type {} from "@tomradex/digest";
 import type {} from "@tomradex/hub";
@@ -15,9 +15,12 @@ import { decisionOf, type Decision, type DecisionInput, type DecisionStatus } fr
 import { isConfirmed } from "./entry.js";
 import { Folder, NOWHERE } from "./folder.js";
 import { Keeper, PERSON, RULES_MAX_CHARS } from "./keeper.js";
+import type { Elsewheres } from "./elsewhere.js";
+import { servePersonal } from "./personal-screens.js";
+import { Personal, type PersonalInput, type PersonalKind } from "./personal.js";
 import { LEDGER_TABLES, Ledger, type Origin } from "./ledger.js";
 import { LESSONS_PER_SESSION, UNCHECKED_MAX, lessonEntry, lessonLine, lessonWords, lessonsToTell, sameLesson, whenOf, type LessonInput } from "./lessons.js";
-import { copyPrivate, openPrivate } from "./private.js";
+import { copyPrivate, forgetInCopies, forgetProject, openPrivate, noteBack, noteRemoved, REMOVED_TABLE, removedFrom } from "./private.js";
 import { RULES_FILE } from "./rules.js";
 import { Shelves } from "./shelves.js";
 import { ENTRIES, MIGRATIONS, NAMESPACE, OWN_TABLE, TABLES, entryOf, ownStore, projectStore } from "./tables.js";
@@ -29,9 +32,15 @@ import { undoing } from "./undo.js";
 import type { Kind, Layer, Stored } from "./types.js";
 import { MEMORY_WORDS } from "./words.js";
 
-/** Who is told. A project's own entries are for whoever works in it. */
+/** Who hears what a conversation is told: the person alone, or others as well, as in a group chat or in work another account sent here. */
+export type Audience = "person" | "others";
+
+/** Who is told. A project's own entries are for whoever works in it; the person's own only for them. */
 export interface Reader {
-  projectId: string;
+  /** Null where no project is named: only what is the person's own can be told then. */
+  projectId: string | null;
+  /** Others, where nothing is said: whoever cannot tell must not pass on what is the person's own. */
+  audience?: Audience;
   /** What they are at, in words: where there is more than is told, what is nearest to it goes first. */
   about?: string;
 }
@@ -42,6 +51,11 @@ export interface Reader {
  */
 export type Outlet = "turn" | "connect" | "ticket" | "session";
 const TOLD: Record<Outlet, readonly Kind[]> = { turn: ["rule", "lesson"], connect: ["rule"], ticket: ["rule", "decision", "lesson"], session: ["decision", "lesson"] };
+const PERSONAL_TOLD: Record<Outlet, readonly PersonalKind[]> = { turn: ["rule", "fact"], connect: ["rule"], ticket: ["rule", "fact"], session: ["fact"] };
+/** So much of what the person said is kept with an offer, for them to recognise it by. */
+const SAID_MAX = 300;
+/** What an agent reads as it connects is cut off by its client: rules past this together are left for it to fetch. */
+export const CONNECT_RULES_MAX = 2000;
 
 /** What is told of one kind, ready to be put into words around it. */
 export interface Section {
@@ -65,8 +79,11 @@ export interface Query {
   id?: string;
 }
 
+/** An entry an agent asked for, and whose it is. */
+export type Recalled = Stored & { layer: Layer };
+
 /** What a caller wants kept. */
-export type Draft = { kind: "rule"; projectId: string; text: string } | { kind: "decision"; projectId: string; input: DecisionInput } | { kind: "lesson"; projectId: string; input: LessonInput };
+export type Draft = { kind: "rule"; projectId: string; text: string } | { kind: "decision"; projectId: string; input: DecisionInput } | { kind: "lesson"; projectId: string; input: LessonInput } | { kind: "personal"; projectId: string; input: PersonalInput };
 
 /** One call as it came in. What it claims of the person counts only as far as a `Witness` bears it out. */
 export interface Caller {
@@ -96,6 +113,8 @@ export interface Standing {
   stranger?: boolean;
   /** It has read what an outsider wrote, so the words it passes on may be theirs. A question Tomrade puts still counts: the person sees what they agree to. */
   outside?: boolean;
+  /** Others hear what it is told: nothing of the person's own goes there, nor whether there is any. */
+  others?: boolean;
   /** Nobody is there: whatever it says the person said, they did not say now. */
   unattended?: boolean;
   /** The person wrote in this very run. */
@@ -124,6 +143,10 @@ declare module "cordis" {
   interface Events {
     /** What agents are told of a project, or what waits for the person there, is no longer what it was. */
     "memory/changed"(projectId: string): void;
+    /** The same of what is the person's own, which every project is told. */
+    "memory/personal-changed"(): void;
+    /** A caller was handed what is the person's own. */
+    "memory/personal-told"(projectId: string, caller: Caller): void;
   }
 }
 
@@ -136,22 +159,24 @@ export type MemoryConfig = z.infer<typeof MemoryConfig>;
 const COPY_EVERY_MS = 6 * 3_600_000;
 interface Prefs {
   lessons: boolean;
+  personal: boolean;
 }
 const [en, zh] = [MEMORY_WORDS("en"), MEMORY_WORDS("zh")];
 const SECTION: SettingsSection<Prefs> = {
   id: "memory",
   title: en("settingsTitle"),
   description: en("settingsDescription"),
-  schema: z.object({ lessons: z.boolean().default(true).meta({ title: en("lessonsTitle") }).describe(en("lessonsDescription")) }),
-  defaults: { lessons: true },
+  schema: z.object({ lessons: z.boolean().default(true).meta({ title: en("lessonsTitle") }).describe(en("lessonsDescription")), personal: z.boolean().default(true).meta({ title: en("personalTitle") }).describe(en("personalDescription")) }),
+  defaults: { lessons: true, personal: true },
   order: 18,
   scope: "machine",
   agent: "read",
-  words: { zh: { title: zh("settingsTitle"), description: zh("settingsDescription"), fields: { lessons: { title: zh("lessonsTitle"), description: zh("lessonsDescription") } } } }
+  words: { zh: { title: zh("settingsTitle"), description: zh("settingsDescription"), fields: { lessons: { title: zh("lessonsTitle"), description: zh("lessonsDescription") }, personal: { title: zh("personalTitle"), description: zh("personalDescription") } } } }
 };
 /** Told at the start of every ticket: what nobody agreed to yet takes no more room than this. */
 const PROPOSALS_TOLD = 20;
 const desks = new WeakMap<Context, Keeper>();
+const persons = new WeakMap<Context, Personal>();
 
 /** One decision in a line of its own: a title or an area is anybody's to write, and stands among Tomrade's own words. */
 const AREAS_TOLD = 8;
@@ -166,6 +191,13 @@ export function deskOf(ctx: Context): Keeper {
   return desk;
 }
 
+/** What only the person may do with what is their own: as `deskOf`. */
+export function personalOf(ctx: Context): Personal {
+  const own = persons.get(ctx.root);
+  if (!own) throw new Error("memory is not running");
+  return own;
+}
+
 /**
  * What a project remembers for every agent that works in it: the only way in, and the only way out. Where entries are
  * kept is a store's business; who may write, what the person agreed to and what agents are told is decided here.
@@ -178,9 +210,11 @@ export class Memory extends Service {
   private readonly home: Context;
   private readonly witnesses = new Set<Witness>();
   private readonly listeners = new Set<(projectId: string) => void>();
+  private readonly elsewheres = new Set<Elsewheres>();
   /** Writes of a project go one at a time: each is made on what the one before left. */
   private readonly turns = new Map<string, Promise<unknown>>();
   private keeper!: Keeper;
+  private own!: Personal;
 
   constructor(
     ctx: Context,
@@ -193,9 +227,12 @@ export class Memory extends Service {
   [Service.init](): () => void {
     const ctx = this.home;
     const db = (projectId: string) => (ctx.db as Db).for(projectId);
-    const own = openPrivate(this.config.dir, LEDGER_TABLES + OWN_TABLE);
+    const own = openPrivate(this.config.dir, LEDGER_TABLES + OWN_TABLE + REMOVED_TABLE);
     const ledger = new Ledger(own);
     const store = projectStore(db);
+    const here = ownStore(own);
+    this.own = new Personal(here, () => this.personalChanged(), (id) => forgetInCopies(own, this.config.dir, id));
+    persons.set(ctx.root, this.own);
     const changed = (projectId: string) => this.changed(projectId);
     const folder = new Folder({
       db, store, ledger, changed,
@@ -203,7 +240,7 @@ export class Memory extends Service {
       dir: (projectId) => ctx.get("storage")?.artifactDirFor(projectId) ?? null,
       wrote: (projectId) => void ctx.get("storage")?.wrote?.(projectId).catch((error: unknown) => ctx.logger.warn(error))
     });
-    const keeper = (this.keeper = new Keeper(ctx, new Shelves({ project: store, here: ownStore(own) }), folder, ledger, changed));
+    const keeper = (this.keeper = new Keeper(ctx, new Shelves({ project: store, here: here }), folder, ledger, changed));
     desks.set(ctx.root, keeper);
     (ctx.db as Db).migrate(NAMESPACE, MIGRATIONS, { tables: TABLES });
     const copy = () => {
@@ -216,9 +253,14 @@ export class Memory extends Service {
     copy();
     const copying = setInterval(copy, COPY_EVERY_MS);
     copying.unref();
+    // Only what the person removed: a project that is merely not on the list may be one whose list did not read.
+    ctx.on("db/opened", (projectId) => noteBack(own, projectId));
+    const removed = () => removedFrom(own).filter((id) => !!ctx.get("projects") && !ctx.get("projects")!.get(id));
     const inTurn = <T>(projectId: string, run: () => Promise<T>) => this.inTurn(projectId, run);
     ctx.oplog.provide(undoing(ctx, keeper, inTurn));
     ctx.on("projects/removed", (projectId, { forGood }) => {
+      if (forGood) forgetProject(own, this.config.dir, projectId);
+      else noteRemoved(own, projectId);
       this.turns.delete(projectId);
       ledger.forget(projectId, forGood);
     });
@@ -233,6 +275,27 @@ export class Memory extends Service {
       inner.on("storage/contested", (projectId, rows) => this.contested(projectId, rows));
     });
     ctx.inject(["ipc"], (inner) => new Screens(ctx, keeper, { lessonsOn: () => this.lessonsOn(), inTurn }).serve(inner));
+    ctx.inject(["ipc"], (inner) => servePersonal(inner, this.own, {
+      on: () => this.personalOn(),
+      inTurn: (run) => this.ownTurn(run),
+      rulesOf: (projectId) => ((ctx.db as Db).has(projectId) ? keeper.told(projectId).filter((entry) => entry.kind === "rule") : []),
+      elsewhere: async () => (await Promise.all([...this.elsewheres].map(async (texts) => {
+        try {
+          return await texts();
+        } catch (error) {
+          ctx.logger.warn(error);
+          return [];
+        }
+      }))).flat(),
+      left: () => removed().reduce((n, projectId) => n + here.peek({ layer: "project", projectId }).entries.length, 0),
+      forgetLessons: async (projectId) => {
+        for (const id of projectId === null ? removed() : [projectId]) {
+          await inTurn(id, async () => forgetProject(own, this.config.dir, id));
+          changed(id);
+        }
+      },
+      words: () => keeper.words()
+    }));
     ctx.inject(["settings"], (inner) => void inner.settings.register(SECTION));
     ctx.inject(["digest"], (inner) => void inner.digest.source({ id: "lessons", facts: (projectId) => (this.lessonsOn() && (ctx.db as Db).has(projectId) ? lessonFacts(keeper, projectId) : []) }));
     ctx.inject(["tools"], (inner) => registerTools(inner, this, {
@@ -243,6 +306,7 @@ export class Memory extends Service {
     return () => {
       clearInterval(copying);
       desks.delete(ctx.root);
+      persons.delete(ctx.root);
       own.close();
     };
   }
@@ -251,17 +315,39 @@ export class Memory extends Service {
 
   /** What an agent is told, at once: whoever asks cannot wait, and it comes from what is at hand. */
   deliver(reader: Reader, outlet: Outlet): Section[] {
-    return TOLD[outlet].flatMap((kind) => {
-      if (kind === "lesson") return this.lessonsOn() ? [this.lessonsTold(reader)] : [];
-      return [kind === "rule" ? this.rulesTold(reader.projectId) : this.decisionsTold(reader.projectId)];
+    const { projectId, about } = reader;
+    const project = projectId === null ? [] : TOLD[outlet].flatMap((kind) => {
+      if (kind === "lesson") return this.lessonsOn() ? [this.lessonsTold(projectId, about)] : [];
+      return [kind === "rule" ? this.rulesTold(projectId) : this.decisionsTold(projectId)];
     });
+    return [...project, ...this.personalTold(reader, outlet, project.find(({ kind }) => kind === "rule")?.text.length ?? 0)];
+  }
+
+  /** The person's own, only where nobody but them hears it. */
+  private personalFor({ projectId, audience }: Reader): Stored[] {
+    return audience === "person" && this.personalOn() ? this.own.told(projectId) : [];
+  }
+
+  private personalTold(reader: Reader, outlet: Outlet, before: number): Section[] {
+    const mine = this.personalFor(reader);
+    return PERSONAL_TOLD[outlet].flatMap((kind): Section[] => {
+      const lines = mine.filter((entry) => entry.kind === kind).map((entry) => `- ${oneLine(entry.title)}`);
+      if (!lines.length) return [];
+      let room = outlet === "connect" ? CONNECT_RULES_MAX - before : Infinity;
+      const fit = lines.filter((line) => (room -= line.length + 1) >= 0);
+      return [{ kind, layer: "personal", text: fit.join("\n"), stable: true, omitted: lines.length - fit.length }];
+    });
+  }
+
+  private personalOn(): boolean {
+    return (this.home.get("settings")?.get().memory as Partial<Prefs> | undefined)?.personal ?? SECTION.defaults.personal;
   }
 
   private lessonsOn(): boolean {
     return (this.home.get("settings")?.get().memory as Partial<Prefs> | undefined)?.lessons ?? SECTION.defaults.lessons;
   }
 
-  private lessonsTold({ projectId, about }: Reader): Section {
+  private lessonsTold(projectId: string, about?: string): Section {
     const inUse = this.keeper.told(projectId).filter((entry) => entry.kind === "lesson" && entry.status === "active");
     const lines = lessonsToTell(inUse, about).map(lessonLine);
     return { kind: "lesson", layer: "project", text: lines.join("\n"), stable: true, omitted: inUse.length - lines.length };
@@ -288,11 +374,13 @@ export class Memory extends Service {
   }
 
   /** Entries by their words or their id, as agents are given them. What waits for the person is not among them, nor a lesson they withdrew. */
-  async recall({ projectId }: Reader, query: Query = {}): Promise<Stored[]> {
+  async recall(reader: Reader, query: Query = {}): Promise<Recalled[]> {
+    const { projectId } = reader;
     const words = (query.text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
     const has = (text: string) => words.every((word) => text.toLowerCase().includes(word));
     const on = this.lessonsOn();
-    const given = this.keeper.told(projectId).filter((entry) => (entry.kind === "decision" ? entry.status !== "held" && entry.status !== "withdrawn" : entry.status === "active" && (on || entry.kind !== "lesson")));
+    const project = projectId === null ? [] : this.keeper.told(projectId).filter((entry) => (entry.kind === "decision" ? entry.status !== "held" && entry.status !== "withdrawn" : entry.status === "active" && (on || entry.kind !== "lesson")));
+    const given: Recalled[] = [...project.map((entry) => Object.freeze({ ...entry, layer: "project" as const })), ...this.personalFor(reader).map((entry) => Object.freeze({ ...entry, layer: "personal" as const }))];
     const found = given.filter((entry) => (!query.kind || entry.kind === query.kind) && (!query.id || entry.id === query.id) && has(`${entry.title}\n${entry.areas.join(" ")}\n${entry.body}`));
     // One that says it in its title comes first; else as they are kept.
     return words.length ? [...found.filter((entry) => has(entry.title)), ...found.filter((entry) => !has(entry.title))] : found;
@@ -302,6 +390,7 @@ export class Memory extends Service {
   remember(draft: Draft, caller: Caller): Promise<Result> {
     if (draft.kind === "rule") return this.rememberRule(draft, caller);
     if (draft.kind === "lesson") return this.rememberLesson(draft, caller);
+    if (draft.kind === "personal") return this.offerPersonal(draft, caller);
     return this.inTurn(draft.projectId, () => this.rememberDecision(draft, caller));
   }
 
@@ -318,6 +407,25 @@ export class Memory extends Service {
       this.witnesses.add(witness);
       return () => void this.witnesses.delete(witness);
     }, "memory.witness");
+  }
+
+  /** Who hears what a call is answered. */
+  audienceOf(projectId: string, caller: Caller): Audience {
+    const { stranger, others } = this.standing(projectId, caller);
+    return stranger || others ? "others" : "person";
+  }
+
+  /** What is the person's own was handed to a caller, for who knows its conversation to note. */
+  toldPersonal(projectId: string, caller: Caller): void {
+    this.home.emit("memory/personal-told", projectId, caller);
+  }
+
+  /** Has a plugin that knows an agent hand over what the person told that agent outside Tomrade. It is read only as they ask for it. */
+  elsewhere(texts: Elsewheres): () => void {
+    return this.ctx.effect(() => {
+      this.elsewheres.add(texts);
+      return () => void this.elsewheres.delete(texts);
+    }, "memory.elsewhere");
   }
 
   // ── who may write what ─────────────────────────────────────────────────────
@@ -338,6 +446,7 @@ export class Memory extends Service {
     return {
       stranger: all.some((said) => said.stranger),
       outside: all.some((said) => said.outside),
+      others: all.some((said) => said.others),
       unattended: all.some((said) => said.unattended),
       spoke: all.some((said) => said.spoke),
       ...(session ? { session } : {}),
@@ -391,6 +500,17 @@ export class Memory extends Service {
     const agreed = this.spokenFor(caller, standing);
     const entry = await this.keeper.addDecision(projectId, input, agreed, this.originOf(caller, standing, agreed ? caller.said! : null));
     return { state: entry.status === "proposed" ? "proposed" : "kept", entry };
+  }
+
+  /** Only ever an offer: it would reach every project, so no word passed on by an agent counts for the person's. */
+  private async offerPersonal({ projectId, input }: Extract<Draft, { kind: "personal" }>, caller: Caller): Promise<Result> {
+    if (!this.personalOn()) throw new Error("The user turned personal memory off in Settings, so nothing was kept. Go on without it.");
+    const standing = this.standing(projectId, caller);
+    const others = !!standing.stranger || !!standing.others;
+    const { by, via, session, said } = this.originOf(caller, standing, caller.said ?? null);
+    const state = await this.ownTurn(() => this.own.offer(input, { by, via, projectId, session, said: said && !hasSecret(said) ? clip(oneLine(said), SAID_MAX) : null, doubted: others || !!standing.outside || !standing.session }));
+    // Whoever is not the person alone does not learn what is there.
+    return others ? { state: "held" } : { state };
   }
 
   private async rememberLesson({ projectId, input }: Extract<Draft, { kind: "lesson" }>, caller: Caller): Promise<Result> {
@@ -452,6 +572,16 @@ export class Memory extends Service {
     const turn = (this.turns.get(projectId) ?? Promise.resolve()).then(run);
     this.turns.set(projectId, turn.catch(() => {}));
     return turn;
+  }
+
+  /** The person's own is of no project, and goes one at a time as well. */
+  private ownTurn<T>(run: () => Promise<T>): Promise<T> {
+    return this.inTurn("", run);
+  }
+
+  private personalChanged(): void {
+    this.home.emit("memory/personal-changed");
+    this.home.get("ipc")?.send("memory.personalChanged");
   }
 
   private changed(projectId: string): void {

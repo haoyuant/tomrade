@@ -104,6 +104,7 @@ declare module "@tomradex/ipc" {
   }
   interface Broadcasts {
     "memory.changed": (projectId: string) => void;
+    "memory.personalChanged": () => void;
   }
 }
 

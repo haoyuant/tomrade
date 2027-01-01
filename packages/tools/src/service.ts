@@ -89,6 +89,8 @@ export interface ToolDefinition<S extends z.ZodObject = z.ZodObject> {
   mcp?: boolean | "run";
   /** True when the tool only reads: MCP clients such as Codex then run it without asking (`readOnlyHint`). */
   readOnly?: boolean;
+  /** What it is given or answers is the person's own, always or for such a result (null when it failed): a conversation's record keeps only that it was called. */
+  ofThePerson?: true | ((result: unknown) => boolean);
   /** The result is reference the model needs in full — a schema, a playbook: never compacted into short rows, and the loop reads up to 100k characters of it. */
   whole?: boolean;
   /**

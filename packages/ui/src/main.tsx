@@ -74,6 +74,7 @@ if (window.tomrade) {
   // The store answered: installs, updates, revocations or a submission moved.
   subscribe("community.changed", () => void queryClient.invalidateQueries({ queryKey: keys.community.root }));
   // An agent, the person elsewhere or another machine changed what a project remembers, or something waits for the person.
+  subscribe("memory.personalChanged", () => void queryClient.invalidateQueries({ queryKey: keys.memory.personal }));
   subscribe("memory.changed", (projectId) => void queryClient.invalidateQueries({ queryKey: keys.memory.project(projectId) }));
   // A workspace in Plugin Studio was created, changed or removed.
   subscribe("studio.changed", () => void queryClient.invalidateQueries({ queryKey: keys.studio.root }));

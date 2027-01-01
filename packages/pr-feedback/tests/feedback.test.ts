@@ -59,11 +59,15 @@ class FakeAgent extends Service {
   sent: { threadId: string; text: string; requestId: string }[] = [];
   running: string[] = [];
   asking: string[] = [];
+  beside = false;
   refuse: string | null = null;
   ran: { startedAt: number; endedAt: number | null }[] = [];
-  store = { runs: () => this.ran, pending: (_projectId: string, threadId: string) => (this.asking.includes(threadId) ? {} : null) };
+  store = { runs: () => this.ran, thread: (_projectId: string, id: string) => ({ id }), pending: (_projectId: string, threadId: string) => (this.asking.includes(threadId) ? {} : null) };
   constructor(ctx: Context) {
     super(ctx, "agent");
+  }
+  busyBeside() {
+    return this.beside;
   }
   activeRuns() {
     return this.running.map((id) => ({ thread: { id } }));
@@ -258,6 +262,11 @@ it("waits for a turn or a question to end, and what came meanwhile goes along", 
   await s.look();
   expect(agent.sent).toEqual([]);
   agent.asking = [];
+  // Another conversation on the ticket is at work in its folder.
+  agent.beside = true;
+  await s.look();
+  expect(agent.sent).toHaveLength(0);
+  agent.beside = false;
   await s.look();
   expect(agent.sent).toHaveLength(1);
   expect(agent.sent[0]!.text).toContain("words 1");
