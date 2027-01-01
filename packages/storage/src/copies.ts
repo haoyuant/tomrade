@@ -58,14 +58,15 @@ export const noCopies = (unread: readonly string[] = [], away = false): FoundCop
 
 /** Texts by path below `.tomrade`, as one place has them: which are the writer's files and which its rows. */
 export function placeOf(writer: Pick<CopyWriter, "under" | "owns" | "rows">, texts: ReadonlyMap<string, string>): FoundCopies {
-  if (!texts.has(MANIFEST)) return { ...noCopies(), files: new Map([...texts].filter(([rel]) => writer.owns(rel))) };
+  const files = [...texts].filter(([rel]) => writer.owns(rel));
+  const read = { files: new Map(files.filter(([, text]) => !hasMarkers(text))), unread: files.filter(([, text]) => hasMarkers(text)).map(([rel]) => rel) };
+  if (!texts.has(MANIFEST)) return { ...noCopies(), ...read };
   const rows = new Map<string, readonly Record<string, unknown>[]>();
   for (const table of writer.rows.tables) {
     const text = texts.get(pluginFile(writer.rows.namespace, table));
     if (text !== undefined) rows.set(table, rowsOf(text));
   }
-  const files = [...texts].filter(([rel]) => writer.owns(rel));
-  return { files: new Map(files.filter(([, text]) => !hasMarkers(text))), unread: files.filter(([, text]) => hasMarkers(text)).map(([rel]) => rel), rows, away: false };
+  return { ...read, rows, away: false };
 }
 
 /** The files a writer's `placeOf` goes by beside its own. */

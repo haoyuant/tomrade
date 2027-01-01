@@ -16,7 +16,7 @@ import type {} from "./channels.js";
 import { GitFolder, GitMissingError, GitTooOldError, InTheWayError, SyncRecorder, UnderWayError, UnreadableNameError, clearStaleIndexLock, underWayIn, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type Held, type Landing, type PushResult, type SyncTrace } from "@tomradex/git";
 import { HUB_MANIFEST, HubManifestUnreadableError, emptyHub, hubProjectOf, mergeHubManifests, parseHubManifest, readHubManifest, sameHubProject, usableProjects, writeHubManifest, writeOwn, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, mendLogs, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
-import { CORE_RULES, commonState, evidenceAttention, mergeStates, mergeUnread, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeResult, type MergeState, type Renumbered, type TableRule } from "./merge.js";
+import { CORE_RULES, commonState, evidenceAttention, mergeStates, mergeUnread, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeResult, type MergeState, type Renumbered, type Row, type TableRule } from "./merge.js";
 import { Restorer, fetchProject, type Adoption, type RestoreEntry, type RestoreSummary } from "./restore.js";
 import {
   ARTIFACT_DIR,
@@ -118,6 +118,18 @@ interface Said {
   state: ProjectState;
   logs: DeviceLog[];
   at: string | null;
+  /** Rows of plugins that both sides of a merge by hand had changed, which whoever did it may not have seen. */
+  contested?: ContestedRow[];
+}
+
+/** The rows of plugins among them, each once. */
+function contestedIn(conflicts: readonly ConflictNote[]): ContestedRow[] {
+  const rows = new Map<string, ContestedRow>();
+  for (const { table, entityId, rows: both } of conflicts) {
+    const slash = table.indexOf("/");
+    if (slash > 0) rows.set(`${table}\0${entityId}`, { namespace: table.slice(0, slash), table: table.slice(slash + 1), ...both });
+  }
+  return [...rows.values()];
 }
 
 /** What the folder holds, for the next change in it to be told by. */
@@ -778,6 +790,8 @@ export class Storage extends Service implements StorageReader {
     this.schedule(projectId);
     await this.inTurn(projectId, async () => {
       const dir = this.entry(projectId)?.dir;
+      // A conflict may be known to git's index alone.
+      if (dir && this.copyWriters.size && this.entry(projectId)?.git === "dedicated" && (await this.personAt(dir).catch(() => null))) return;
       if (dir && this.copyWriters.size && !this.isTheirs(projectId) && hasArtifact(dir) && this.reads(projectId, dir)) this.putCopiesIn(projectId, dir, this.copiesToWrite(projectId, dir));
     });
   }
@@ -788,7 +802,7 @@ export class Storage extends Service implements StorageReader {
     if (!entry?.dir) return noCopies();
     // Known from a snapshot, on this machine: that there is none now tells nothing of the project.
     const seen = entry.lastPublishedDigest !== null && entry.lastPublishedDigest !== undefined;
-    if (!fs.existsSync(entry.dir) || this.linkProblem(entry.dir)) return noCopies(writer.under, seen);
+    if (!fs.existsSync(entry.dir) || this.linkProblem(entry.dir) || this.isTheirs(projectId)) return noCopies(writer.under, seen);
     const found = findCopies(path.join(entry.dir, ARTIFACT_DIR), writer);
     return found.rows ? found : { ...found, away: seen };
   }
@@ -2437,7 +2451,7 @@ export class Storage extends Service implements StorageReader {
   private async refreshInTurn(projectId: string): Promise<void> {
     await this.takeNews(projectId);
     const dir = this.entry(projectId)?.dir;
-    if (dir && this.copyWriters.size && !this.isTheirs(projectId) && hasArtifact(dir) && !this.linkProblem(dir) && this.reads(projectId, dir)) this.eachWriter(projectId, (writer) => writer.look(projectId, this.copies(projectId, writer)));
+    if (dir && this.copyWriters.size && !this.heldUp.has(projectId) && !this.isTheirs(projectId) && hasArtifact(dir) && !this.linkProblem(dir) && this.reads(projectId, dir)) this.eachWriter(projectId, (writer) => writer.look(projectId, this.copies(projectId, writer)));
   }
 
   /** One plugin that fails keeps neither the others nor the project from being read and written. */
@@ -2473,7 +2487,9 @@ export class Storage extends Service implements StorageReader {
       const place = placeOf(writer, found);
       return { ...place, unread: [...place.unread, ...torn] };
     } catch {
-      return noCopies(writer.under);
+      // Marks were left among the rows: what the files say is told without them.
+      const place = placeOf(writer, new Map([...found].filter(([rel]) => writer.owns(rel))));
+      return { ...place, unread: [...place.unread, ...torn] };
     }
   }
 
@@ -2701,7 +2717,7 @@ export class Storage extends Service implements StorageReader {
     if (theirs && projectIdOf(theirs) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(theirs));
     const theirLogs = theirs ? await this.logsAt(g, landing.theirs) : [];
     const sides = new Map<string, CopySides>();
-    if (theirs) {
+    if (theirs || byHand) {
       for (const writer of this.copyWriters.values()) {
         const [common, ours, others] = await Promise.all([baseCommit, landing.head, landing.theirs].map((commit) => this.copiesAt(g, commit, writer)));
         sides.set(writer.id, { base: common!, ours: ours!, theirs: others! });
@@ -3016,7 +3032,7 @@ export class Storage extends Service implements StorageReader {
     const checkpoint = base ? countedIn(base.state) : {};
     const ops = (logs: DeviceLog[]) => logs.flatMap((log) => opsAfter(log, checkpoint));
     const [last, ours, theirs] = [base && broughtForward(base.state), broughtForward(a.state), broughtForward(b.state)];
-    const { merged } = this.threeWay(projectId, last, ours, theirs, { ours: ops(a.logs), theirs: ops(b.logs) }, this.rulesFor(projectId, () => true));
+    const { merged, conflicts } = this.threeWay(projectId, last, ours, theirs, { ours: ops(a.logs), theirs: ops(b.logs) }, this.rulesFor(projectId, () => true));
     const ticks = laterTicks(recordedIn(ours.manifest) ?? {}, recordedIn(theirs.manifest) ?? {});
     const [mine, others] = [countedIn(ours), countedIn(theirs)];
     const top = Object.fromEntries(union(Object.keys(mine), Object.keys(others)).map((device) => [device, Math.max(mine[device] ?? 0, others[device] ?? 0)]));
@@ -3025,17 +3041,29 @@ export class Storage extends Service implements StorageReader {
     if (missing.length) merged.missing = missing;
     const lines = new Map<string, Map<string, LogLine>>();
     for (const { device, ops: each } of [...a.logs, ...b.logs]) for (const op of each) lines.set(device, (lines.get(device) ?? new Map<string, LogLine>()).set(op.id, op));
-    return { state: merged, logs: [...lines].map(([device, each]) => ({ device, ops: [...each.values()] })), at: null };
+    return { state: merged, logs: [...lines].map(([device, each]) => ({ device, ops: [...each.values()] })), at: null, contested: [...(a.contested ?? []), ...(b.contested ?? []), ...contestedIn(conflicts)] };
   }
 
   /** Merges what commits say into the cache. `stands` is what the folder holds, by which its next change is told; as before where that did not change. */
-  private takeSaid(projectId: string, { state, logs }: Said, base: Said | null, stands?: Stands): void {
+  private takeSaid(projectId: string, { state, logs, contested = [] }: Said, base: Said | null, stands?: Stands): void {
     const { dir, lastPublishedDigest } = this.mustEntry(projectId);
     const held = stands ?? { state: this.loadCommon(projectId), digest: lastPublishedDigest };
     if (hasArtifact(dir!)) this.mend(projectId, dir!, logs);
     this.appendTail(projectId);
     const entry = this.mustEntry(projectId);
+    const here = contested.length ? this.pluginRows(projectId) : null;
     this.mergeWith(projectId, entry, base?.state ?? null, state, logs, this.settled(entry, state, () => base?.state ?? null), { stands: held });
+    if (!here) return;
+    // Each machine is told of its own that gave way, and of no other's: those have one that tells them.
+    const now = this.pluginRows(projectId);
+    const has = (rows: typeof now, { namespace, table }: ContestedRow, side: Row | null) => side !== null && !!rows[namespace]?.[table]?.some((row) => Object.entries(side).every(([column, value]) => JSON.stringify(row[column] ?? null) === JSON.stringify(value ?? null)));
+    const gaveWay = contested.filter((each) => [each.ours, each.theirs].some((side) => has(here, each, side) && !has(now, each, side)));
+    if (gaveWay.length) this.home.emit("storage/contested", projectId, gaveWay);
+  }
+
+  private pluginRows(projectId: string): ProjectState["plugins"] {
+    const entry = this.mustEntry(projectId);
+    return this.exportFor(projectId, { ...entry, exports: this.listed(entry), awaiting: [] }).plugins;
   }
 
   /** Puts lines back into the logs in the folder, `others`' and those of ours that were counted as there. */
@@ -3257,12 +3285,8 @@ export class Storage extends Service implements StorageReader {
   /** What the merge decided against someone: one history row per contested field, by "ai:sync", stepped over by undo. */
   private noteConflicts(projectId: string, conflicts: ConflictNote[], renumbered: Renumbered[]): void {
     const now = Date.now();
-    const contested = new Map<string, ContestedRow>();
-    for (const c of conflicts) {
-      const slash = c.table.indexOf("/");
-      if (slash > 0) contested.set(`${c.table}\0${c.entityId}`, { namespace: c.table.slice(0, slash), table: c.table.slice(slash + 1), ...c.rows });
-    }
-    if (contested.size) this.home.emit("storage/contested", projectId, [...contested.values()]);
+    const contested = contestedIn(conflicts);
+    if (contested.length) this.home.emit("storage/contested", projectId, contested);
     for (const c of conflicts) {
       if (!c.entity) continue;
       const loser = c.took === "ours" ? c.theirs : c.ours;
