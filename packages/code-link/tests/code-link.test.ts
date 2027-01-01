@@ -12,6 +12,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { CodeLink, GitMemo, TABLES, askLineIn, scanRepo, deliveryMerged, doingLine, permissionAsk, questionAsk, type CodeLinkView, type ForgePull } from "@tomradex/code-link";
 import { CODE_WORDS } from "../src/words.js";
 import { Contributions } from "@tomradex/contributions";
+import type { Item } from "@tomradex/domain";
 import { Digest } from "@tomradex/digest";
 import { Repos } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
@@ -717,6 +718,289 @@ describe("code link", () => {
     await codeLink.scan(project.id);
     expect(codeLink.links(project.id, item.id).find((l) => l.branch === "early-name")).toMatchObject({ mergedSha: null });
     expect(items.get(project.id, item.id)!.status).toBe("verifying");
+  });
+
+  describe("a branch left beside a merged pull request", () => {
+    /** A ticket whose pull request is squash-merged; `beside` leaves its branches before the merge. */
+    async function landed(beside: (w: Awaited<ReturnType<typeof machine>> & { item: Item; key: string; branch: string }) => void | Promise<void>, status: "doing" | "verifying" = "verifying") {
+      const world = await machine(codeRepo());
+      const { codeLink, project, repo, checkout } = world;
+      const item = world.ticket("Landed", status);
+      const branch = `tom-${item.keyNum}/work`;
+      const all = { ...world, item, key: `TOM-${item.keyNum}`, branch };
+      const head = commitOn(checkout, branch, "work.ts", `${all.key}: the work`);
+      git(["push", "-q", "origin", branch], checkout);
+      codeLink.store.ensureActiveDelivery(project.id, item.id);
+      codeLink.store.upsertLink(project.id, { itemId: item.id, repoId: repo.id, branch }, { headSha: head, ahead: 1, prNumber: 7, prUrl: "https://github.com/example/app/pull/7", prState: "open", source: "mcp" });
+      await beside(all);
+      git(["checkout", "-q", "main"], checkout);
+      await codeLink.scan(project.id);
+      git(["merge", "-q", "--squash", branch], checkout);
+      git(["commit", "-q", "-m", `${all.key}: the work (#7)`], checkout);
+      git(["push", "-q", "origin", "main"], checkout);
+      return {
+        ...all,
+        status: () => world.items.get(project.id, item.id)!.status,
+        asks: () => codeLink.proposals(project.id, item.id).map((p) => [p.toStatus, p.reason]),
+        besides: () => codeLink.links(project.id, item.id).filter((l) => l.branch !== branch)
+      };
+    }
+
+    it("does not hold the ticket when it is a draft named after it, and is never taken for merged", async () => {
+      const w = await landed(({ checkout, item, key }) => void commitOn(checkout, `tom-${item.keyNum}-first-draft`, "draft.ts", `${key}: first draft`));
+      expect(w.besides()).toEqual([expect.objectContaining({ branch: `tom-${w.item.keyNum}-first-draft`, source: "scan", ahead: 1 })]);
+      await w.codeLink.scan(w.project.id);
+      expect(w.status()).toBe("done");
+      expect(w.asks()).toEqual([]);
+      expect(w.besides()).toEqual([expect.objectContaining({ mergedSha: null, prState: null })]);
+      expect(git(["branch", "--list", `tom-${w.item.keyNum}-first-draft`], w.checkout)).not.toBe("");
+    });
+
+    it("does not hold the ticket when only its commits name it, even with another ticket's work on top of what merged", async () => {
+      const w = await landed(({ checkout, ticket, key, branch }) => {
+        const next = ticket("Next", "doing");
+        git(["checkout", "-q", "-b", "backup/stack", branch], checkout);
+        commitOn(checkout, "backup/stack", "next.ts", `TOM-${next.keyNum}: builds on ${key}`);
+      });
+      expect(w.besides()).toEqual([expect.objectContaining({ branch: "backup/stack" })]);
+      await w.codeLink.scan(w.project.id);
+      expect(w.status()).toBe("done");
+    });
+
+    it("does not hold the ticket once it was deleted", async () => {
+      const w = await landed(({ checkout, item, key }) => void commitOn(checkout, `trial/tom-${item.keyNum}`, "trial.ts", `${key}: try it`));
+      git(["branch", "-q", "-D", `trial/tom-${w.item.keyNum}`], w.checkout);
+      await w.codeLink.scan(w.project.id);
+      expect(w.besides()).toHaveLength(1);
+      expect(w.status()).toBe("done");
+    });
+
+    it("asks by name, once, when the branch goes on from what merged, and takes the person's yes", async () => {
+      const w = await landed(({ checkout, item, key, branch }) => {
+        git(["checkout", "-q", "-b", `tom-${item.keyNum}/more`, branch], checkout);
+        commitOn(checkout, `tom-${item.keyNum}/more`, "more.ts", `${key}: more`);
+      });
+      const more = `tom-${w.item.keyNum}/more`;
+      await w.codeLink.scan(w.project.id);
+      expect(w.status()).toBe("verifying");
+      expect(w.asks()).toEqual([["done", `merged, but not the commits on ${more}`]]);
+      expect((await w.codeLink.scan(w.project.id)).proposals).toBe(0);
+      w.codeLink.resolve(w.project.id, w.codeLink.proposals(w.project.id, w.item.id)[0]!.id, true);
+      await w.codeLink.scan(w.project.id);
+      expect(w.status()).toBe("done");
+      expect(w.asks()).toEqual([]);
+    });
+
+    it("asks when the branch was committed to after the merge, is checked out, or was linked by hand", async () => {
+      const later = await landed(({ checkout, item, key }) => void commitOn(checkout, `tom-${item.keyNum}/later`, "later.ts", `${key}: start`));
+      const file = path.join(later.checkout, "later.ts");
+      git(["checkout", "-q", `tom-${later.item.keyNum}/later`], later.checkout);
+      fs.writeFileSync(file, "later still\n");
+      const after = new Date(Date.now() + 60_000).toISOString();
+      execFileSync("git", ["commit", "-q", "-am", `${later.key}: later`], { cwd: later.checkout, env: { ...process.env, GIT_COMMITTER_DATE: after } });
+      git(["checkout", "-q", "main"], later.checkout);
+
+      const open = await landed(({ checkout, item, key }) => void commitOn(checkout, `tom-${item.keyNum}/open`, "open.ts", `${key}: by hand`));
+      git(["worktree", "add", "-q", path.join(root, `wt-${n++}`), `tom-${open.item.keyNum}/open`], open.checkout);
+
+      const manual = await landed(({ codeLink, project, repo, checkout, item, key }) => {
+        commitOn(checkout, "by-hand", "hand.ts", `${key}: by hand`);
+        codeLink.store.upsertLink(project.id, { itemId: item.id, repoId: repo.id, branch: "by-hand" }, { source: "manual" });
+      });
+      for (const [w, name] of [[later, `tom-${later.item.keyNum}/later`], [open, `tom-${open.item.keyNum}/open`], [manual, "by-hand"]] as const) {
+        await w.codeLink.scan(w.project.id);
+        expect(w.status(), name).toBe("verifying");
+        expect(w.asks(), name).toEqual([["done", `merged, but not the commits on ${name}`]]);
+      }
+    });
+
+    it("waits without asking while a session is on the branch, and asks once it has ended", async () => {
+      const w = await landed(({ codeLink, project, repo, checkout, item, key }) => {
+        const branch = `tom-${item.keyNum}/part-two`;
+        commitOn(checkout, branch, "two.ts", `${key}: part two`);
+        codeLink.store.createSession(project.id, { repoId: repo.id, branch, itemIds: [item.id], mode: "terminal", agent: "claude-code", threadId: null, device: "test" });
+      });
+      await w.codeLink.scan(w.project.id);
+      expect(w.status()).toBe("verifying");
+      expect(w.asks()).toEqual([]);
+      const [session] = w.codeLink.store.sessions(w.project.id, { itemId: w.item.id });
+      w.codeLink.store.patchSession(w.project.id, session!.id, { state: "ended" });
+      await w.codeLink.scan(w.project.id);
+      expect(w.status()).toBe("verifying");
+      expect(w.asks()).toEqual([["done", `merged, but not the commits on tom-${w.item.keyNum}/part-two`]]);
+    });
+
+    it("asks when the session that was on the branch was lost to a restart, or sits idle with no terminal", async () => {
+      for (const state of ["lost", "idle"] as const) {
+        const w = await landed(({ codeLink, project, repo, checkout, item, key }) => {
+          const branch = `tom-${item.keyNum}/part-two`;
+          commitOn(checkout, branch, "two.ts", `${key}: part two`);
+          const session = codeLink.store.createSession(project.id, { repoId: repo.id, branch, itemIds: [item.id], mode: "headless", agent: "claude-code", threadId: null, device: "test" });
+          codeLink.store.patchSession(project.id, session.id, { state });
+        });
+        await w.codeLink.scan(w.project.id);
+        expect(w.status(), state).toBe("verifying");
+        expect(w.asks(), state).toEqual([["done", `merged, but not the commits on tom-${w.item.keyNum}/part-two`]]);
+      }
+    });
+
+    it("never finishes the ticket between scans on what an earlier one made of the branch", async () => {
+      const w = await landed(({ checkout, item, key, codeLink, project, repo }) => {
+        commitOn(checkout, `tom-${item.keyNum}/draft`, "draft.ts", `${key}: draft`);
+        const two = `tom-${item.keyNum}/two`;
+        const head = commitOn(checkout, two, "two.ts", `${key}: two`);
+        git(["push", "-q", "origin", two], checkout);
+        codeLink.store.upsertLink(project.id, { itemId: item.id, repoId: repo.id, branch: two }, { headSha: head, ahead: 1, prNumber: 8, prUrl: "https://github.com/example/app/pull/8", prState: "open", source: "mcp" });
+      });
+      const { codeLink, project, repo, checkout, item, key } = w;
+      await codeLink.scan(project.id);
+      expect(w.status()).toBe("verifying");
+      git(["merge", "-q", "--squash", `tom-${item.keyNum}/two`], checkout);
+      git(["commit", "-q", "-m", `${key}: two (#8)`], checkout);
+      git(["push", "-q", "origin", "main"], checkout);
+      const draft = `tom-${item.keyNum}/draft`;
+      const session = codeLink.store.createSession(project.id, { repoId: repo.id, branch: draft, itemIds: [item.id], mode: "terminal", agent: "claude-code", threadId: null, device: "test" });
+      codeLink.pulls = async () => ({ merged: true, state: "closed", mergeSha: git(["rev-parse", "main"], checkout), base: "main" });
+      await codeLink.scans.settleTicket(project.id, item.id);
+      expect(codeLink.links(project.id, item.id).filter((l) => l.prState === "merged")).toHaveLength(2);
+      expect(w.status()).toBe("verifying");
+      await codeLink.scan(project.id);
+      expect(w.status()).toBe("verifying");
+      expect(w.asks()).toEqual([]);
+      codeLink.store.patchSession(project.id, session.id, { state: "ended" });
+      await codeLink.scan(project.id);
+      expect(w.asks()).toEqual([["done", `merged, but not the commits on ${draft}`]]);
+    });
+
+    it("keeps its question through a look that weighs no branch, holds to a no, and asks again once the branch moves", async () => {
+      const w = await landed(({ checkout, item, key, branch }) => {
+        git(["checkout", "-q", "-b", `tom-${item.keyNum}/more`, branch], checkout);
+        commitOn(checkout, `tom-${item.keyNum}/more`, "more.ts", `${key}: more`);
+      });
+      const { codeLink, project, repo, item, key, checkout } = w;
+      await codeLink.scan(project.id);
+      const [first] = codeLink.proposals(project.id, item.id);
+      codeLink.reevaluate(project.id, item.id, repo.id);
+      expect(codeLink.proposals(project.id, item.id).map((p) => p.id)).toEqual([first!.id]);
+      codeLink.resolve(project.id, first!.id, false);
+      await codeLink.scan(project.id);
+      expect(w.asks()).toEqual([]);
+      commitOn(checkout, `tom-${item.keyNum}/more`, "more.ts", `${key}: still more`);
+      await codeLink.scan(project.id);
+      expect(w.asks()).toHaveLength(1);
+    });
+
+    it("asks when the branch was cut from the pull request before its last commit", async () => {
+      const w = await landed(({ checkout, item, key, branch, codeLink, project, repo }) => {
+        git(["checkout", "-q", "-b", `tom-${item.keyNum}/more`, branch], checkout);
+        commitOn(checkout, `tom-${item.keyNum}/more`, "more.ts", `${key}: more`);
+        const head = commitOn(checkout, branch, "fix.ts", `${key}: what the review found`);
+        git(["push", "-q", "origin", branch], checkout);
+        codeLink.store.upsertLink(project.id, { itemId: item.id, repoId: repo.id, branch }, { headSha: head, ahead: 2 });
+      });
+      await w.codeLink.scan(w.project.id);
+      expect(w.status()).toBe("verifying");
+      expect(w.asks()).toEqual([["done", `merged, but not the commits on tom-${w.item.keyNum}/more`]]);
+    });
+
+    describe("built on the pull request", () => {
+      type World = Awaited<ReturnType<typeof machine>>;
+      const cases: Record<string, (w: World, work: string, more: string, key: string) => void> = {
+        "merge commit": ({ checkout }, work) => void git(["merge", "-q", "--no-ff", "-m", `Merge ${work}`, work], checkout),
+        "fast-forward": ({ checkout }, work) => void git(["merge", "-q", "--ff-only", work], checkout),
+        "fast-forward past where it was cut": ({ checkout }, work, _more, key) => {
+          commitOn(checkout, work, "fix.ts", `${key}: what the review found`);
+          git(["checkout", "-q", "main"], checkout);
+          git(["merge", "-q", "--ff-only", work], checkout);
+        },
+        "both merged main": ({ checkout }, work, more, key) => {
+          commitOn(checkout, "main", "else.ts", "something else");
+          for (const branch of [work, more]) {
+            git(["checkout", "-q", branch], checkout);
+            git(["merge", "-q", "--no-edit", "main"], checkout);
+          }
+          git(["checkout", "-q", "main"], checkout);
+          git(["merge", "-q", "--squash", work], checkout);
+          git(["commit", "-q", "-m", `${key}: the work (#7)`], checkout);
+        }
+      };
+      it.each(Object.entries(cases))("is asked about however that landed: %s", async (name, land) => {
+        const w = await machine(codeRepo());
+        const { codeLink, project, repo, checkout } = w;
+        const item = w.ticket(name, "verifying");
+        const key = `TOM-${item.keyNum}`;
+        const [work, more] = [`tom-${item.keyNum}/work`, `tom-${item.keyNum}/more`];
+        commitOn(checkout, work, "work.ts", `${key}: the work`);
+        git(["checkout", "-q", "-b", more], checkout);
+        commitOn(checkout, more, "more.ts", `${key}: more`);
+        git(["checkout", "-q", "main"], checkout);
+        land(w, work, more, key);
+        const squash = git(["rev-parse", "main"], checkout);
+        git(["push", "-q", "origin", "main", work], checkout);
+        codeLink.store.ensureActiveDelivery(project.id, item.id);
+        codeLink.store.upsertLink(project.id, { itemId: item.id, repoId: repo.id, branch: work }, { headSha: git(["rev-parse", work], checkout), ahead: 1, prNumber: 7, prUrl: "https://github.com/example/app/pull/7", prState: "open", source: "mcp" });
+        codeLink.pulls = async () => ({ merged: true, state: "closed", mergeSha: squash, base: "main" });
+        await codeLink.scan(project.id);
+        expect(w.items.get(project.id, item.id)!.status).toBe("verifying");
+        expect(codeLink.proposals(project.id, item.id).map((p) => p.reason)).toEqual([`merged, but not the commits on ${more}`]);
+      });
+    });
+
+    it("counts from a merge commit itself, not from what the default branch held when the scan ran", async () => {
+      const w = await machine(codeRepo());
+      const { codeLink, project, repo, checkout, items } = w;
+      const at = (minutes: number, args: string[]) => execFileSync("git", args, { cwd: checkout, env: { ...process.env, GIT_COMMITTER_DATE: new Date(Date.now() + minutes * 60_000).toISOString() } });
+      const made = (["before", "after"] as const).map((when) => {
+        const item = w.ticket(when, "verifying");
+        const branch = `tom-${item.keyNum}/work`;
+        const head = commitOn(checkout, branch, `${when}.ts`, `TOM-${item.keyNum}: the work`);
+        git(["push", "-q", "origin", branch], checkout);
+        codeLink.store.ensureActiveDelivery(project.id, item.id);
+        codeLink.store.upsertLink(project.id, { itemId: item.id, repoId: repo.id, branch }, { headSha: head, ahead: 1, prNumber: item.keyNum + 20, prUrl: `https://github.com/example/app/pull/${item.keyNum + 20}`, prState: "open", source: "mcp" });
+        commitOn(checkout, `tom-${item.keyNum}/side`, "side.ts", `TOM-${item.keyNum}: on the side`);
+        if (when === "after") at(20, ["commit", "-q", "--amend", "--no-edit"]);
+        return { item, branch };
+      });
+      git(["checkout", "-q", "main"], checkout);
+      for (const [i, m] of made.entries()) at(10 + i, ["merge", "-q", "--no-ff", "-m", `Merge ${m.branch}`, m.branch]);
+      at(30, ["commit", "-q", "--allow-empty", "-m", "unrelated"]);
+      git(["push", "-q", "origin", "main"], checkout);
+      await codeLink.scan(project.id);
+      expect(made.map((m) => items.get(project.id, m.item.id)!.status)).toEqual(["done", "verifying"]);
+      expect(codeLink.proposals(project.id, made[1]!.item.id)).toHaveLength(1);
+    });
+
+    it("asks about a branch that is only on the remote", async () => {
+      const w = await landed(({ checkout, item, key }) => {
+        const branch = `tom-${item.keyNum}/theirs`;
+        commitOn(checkout, branch, "theirs.ts", `${key}: a teammate's part`);
+        git(["push", "-q", "origin", branch], checkout);
+        git(["checkout", "-q", "main"], checkout);
+        git(["branch", "-q", "-D", branch], checkout);
+      });
+      await w.codeLink.scan(w.project.id);
+      expect(w.status()).toBe("verifying");
+      expect(w.asks()).toEqual([["done", `merged, but not the commits on tom-${w.item.keyNum}/theirs`]]);
+    });
+
+    it("still waits, without asking, on a branch of another repository and on another open pull request", async () => {
+      const two = await landed(async ({ ctx, project, item, key }) => {
+        const second = codeRepo();
+        ctx.repos.create({ projectId: project.id, remote: second.remote });
+        await ctx.repos.setCheckout(second.remote, second.checkout);
+        commitOn(second.checkout, `tom-${item.keyNum}/other-half`, "half.ts", `${key}: the other half`);
+      });
+      const open = await landed(({ codeLink, project, repo, checkout, item, key }) => {
+        commitOn(checkout, `tom-${item.keyNum}/second`, "second.ts", `${key}: second`);
+        codeLink.store.upsertLink(project.id, { itemId: item.id, repoId: repo.id, branch: `tom-${item.keyNum}/second` }, { prNumber: 8, prUrl: "https://github.com/example/app/pull/8", prState: "open", source: "mcp" });
+      });
+      for (const w of [two, open]) {
+        await w.codeLink.scan(w.project.id);
+        expect(w.besides()).toHaveLength(1);
+        expect(w.status()).toBe("verifying");
+        expect(w.asks()).toEqual([]);
+      }
+    });
   });
 
   it("does not take another ticket's squash commit that mentions this one as its merge", async () => {
