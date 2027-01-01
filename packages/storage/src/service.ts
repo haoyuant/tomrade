@@ -107,16 +107,11 @@ class LeftOutError extends Error {
 
 const standsAt = (dir: string, head: string | null): string => `${head ?? ""} ${dir}`;
 
-/**
- * What a commit says of the project, and `at` which one the snapshot is, where it is one as committed. `partly`: some of
- * it is from one that could only be read in part. `part`: what it says with that, where `state` is without.
- */
+/** What a commit says of the project, and `at` which one the snapshot is, where it is one as committed. */
 interface Said {
   state: ProjectState;
   logs: DeviceLog[];
   at: string | null;
-  partly?: boolean;
-  part?: ProjectState;
 }
 
 /** What the folder holds, for the next change in it to be told by. */
@@ -127,9 +122,10 @@ interface Stands {
 
 /**
  * Lines beside the cache that outlive a stop: the folder is being `changing`; the commit `read` up to; a commit whose files
- * landed and whose data is still `owed` to the cache; something was taken into the cache and is `unwritten` in the folder.
+ * landed and whose data is still `owed` to the cache; something was taken into the cache and is `unwritten` in the folder;
+ * a commit of others' was `passed` over, as it did not read.
  */
-type Note = "changing" | "read" | "owed" | "unwritten";
+type Note = "changing" | "read" | "owed" | "unwritten" | "passed";
 
 const digestOf = (state: ProjectState): string => state.manifest.snapshot?.digest ?? digestState(state);
 
@@ -2018,6 +2014,7 @@ export class Storage extends Service implements StorageReader {
     // Nothing of ours the remote lacks — nothing changed, or the merge's own publish pushed it: no push to make.
     if (probe === "exists" && (await g.aheadBehind(remote.branch))?.ahead === 0) return true;
     const base = probe === "exists" ? await g.tip(remote.branch) : null;
+    if (this.heldByPassed(projectId, g, remote.branch, base)) return false;
     const clear = probe === "exists" && !base ? "stale" : await this.clearToPush(projectId, g, remote.branch, base, summary);
     if (clear === "no" || (clear === "stale" && again)) return false;
     recorder?.step("pushing");
@@ -2112,6 +2109,7 @@ export class Storage extends Service implements StorageReader {
     this.pushFailed.delete(projectId);
     if (await this.heldByLeftOut(projectId, g)) return false;
     const base = await g.tip(remote.branch);
+    if (this.heldByPassed(projectId, g, remote.branch, base)) return false;
     let head = await g.head();
     if (!(await this.answersFor(projectId, g, remote.branch, head, base))) return false;
     if (!base) {
@@ -2650,6 +2648,31 @@ export class Storage extends Service implements StorageReader {
   }
 
   /**
+   * Nothing goes on top of a snapshot that others pushed and this machine could not read: what came with it would be gone
+   * there without a word. Once something else is there it is over: that is taken in, or a person put it there.
+   */
+  private heldByPassed(projectId: string, g: GitFolder, branch: string, tip: string | null): boolean {
+    const passed = this.noted(projectId, "passed");
+    if (passed === undefined) return false;
+    if (tip !== passed) {
+      this.note(projectId, "passed", null);
+      return false;
+    }
+    this.pushFailed.set(projectId, { state: "error", detail: STORAGE_WORDS(localeOf(this.home))("passedOver", { where: `origin/${branch}`, dir: g.dir }) });
+    this.notify(projectId);
+    return true;
+  }
+
+  /**
+   * Notes that news told without `passed` lacks what came with `unread`, the last of them. Not where one was `read` before,
+   * being this machine's own: whoever can mend a part goes on, or two with a part each would wait for one another.
+   */
+  private async notePassed(projectId: string, g: GitFolder, passed: Set<string>, read: string | null, unread = [...passed][0]): Promise<void> {
+    for (const commit of passed) if (read && (await g.follows(commit, read))) return;
+    if (passed.size && unread) this.note(projectId, "passed", unread);
+  }
+
+  /**
    * What taking the remote's commit in comes to. The commit is named once: another fetch may move the branch while it is
    * read, and what lands must be what was looked through. `base` is the last commit both sides had.
    */
@@ -2659,10 +2682,12 @@ export class Storage extends Service implements StorageReader {
     if (!tip) throw new Error(`origin/${branch} is not there any more`);
     await this.refuseLinksAt(g, tip, `origin/${branch}`);
     // Committed, what was written here is merged with theirs rather than in its way.
-    if (!forward) await this.commit(projectId, g, `${COMMIT_PREFIX}catch-up`);
-    // Git would leave it beside theirs, where neither reads.
-    const left = await this.leftOut(g);
-    if (left && !(forward && (await this.readsAt(g, "HEAD")))) throw left;
+    if (!forward) {
+      await this.commit(projectId, g, `${COMMIT_PREFIX}catch-up`);
+      // Git would leave it beside theirs, where neither reads.
+      const left = await this.leftOut(g);
+      if (left) throw left;
+    }
     // After it: concluding a merge of our own, the data of which is in here already, moves the last common commit on.
     const base = await g.mergeBase(tip);
     // Their snapshot whole, not what git makes of the two: the folder reads at any moment, and what it holds is told by its digest.
@@ -2715,8 +2740,10 @@ export class Storage extends Service implements StorageReader {
     };
     // All of it is here already: committing what lay in the folder concluded the merge that brought it.
     if (baseCommit === landing.theirs) return publish();
-    const commits = this.reader(projectId, g);
-    const [common, news] = [await commits.common(baseCommit), await commits.said(landing.theirs)];
+    const passed = new Set<string>();
+    const said = this.reader(projectId, g, passed);
+    const [common, news] = [await said(baseCommit), await said(landing.theirs)];
+    const base = common?.state ?? null;
     // Merged by hand on the way there, say: the files that land are not what counts.
     const byHand = news?.at === null ? news : null;
     const theirs = await g.filesAt(landing.theirs, ARTIFACT_DIR).then((files) => parseArtifact(files, `origin/${branch}`, COMMITTED)).catch((error: unknown) => {
@@ -2727,7 +2754,10 @@ export class Storage extends Service implements StorageReader {
     const theirLogs = theirs ? await this.logsAt(g, landing.theirs) : [];
     if (!this.inStep(projectId) || this.isTheirs(projectId)) return false;
     // Taken in only after the landing, which what that writes would stand in the way of; stopped in between, it is still owed.
-    if (byHand) this.note(projectId, "owed", landing.theirs);
+    if (byHand) {
+      await this.notePassed(projectId, g, passed, landing.head, landing.theirs);
+      this.note(projectId, "owed", landing.theirs);
+    }
     const land = () => this.orSay(projectId, branch, () => this.changing(projectId, g.dir, standsAt(g.dir, landing.head), () => g.land(landing)));
     // A remote with commits but no project (a README from "initialize this repository", say) has only its history joined.
     if (byHand) {
@@ -2740,7 +2770,6 @@ export class Storage extends Service implements StorageReader {
       if (!theirs) this.noteChanging(projectId, standsAt(g.dir, landing.head));
     } else if (!theirs) await land();
     else {
-      const base = this.inCommon(projectId, common, theirs);
       const settled = () => [this.mustEntry(projectId), this.settled(this.mustEntry(projectId), theirs, () => base ?? this.unreadHere(projectId))] as const;
       const [entry, placed] = settled();
       // What cannot be made one is told before anything is changed.
@@ -2829,8 +2858,8 @@ export class Storage extends Service implements StorageReader {
     const owed = this.noted(projectId, "owed");
     if (owed) {
       const since = read ?? head;
-      const commits = this.reader(projectId, g);
-      const [news, base] = [await commits.said(owed), await commits.common(await g.mergeBase(owed, since))];
+      const said = this.reader(projectId, g);
+      const [news, base] = [await said(owed), await said(await g.mergeBase(owed, since))];
       if (this.isTheirs(projectId)) return false;
       if (news) this.takeSaid(projectId, news, base);
       this.note(projectId, "owed", null);
@@ -2867,9 +2896,11 @@ export class Storage extends Service implements StorageReader {
     let base: Said | null = null;
     let committed: ProjectState | null = null;
     if (!gone && !back) {
-      const commits = this.reader(projectId, g);
+      const passed = new Set<string>();
+      const said = this.reader(projectId, g, passed);
       try {
-        [news, base, committed] = [await commits.said(onto), await commits.common(await g.mergeBase(onto, read)), await this.snapshotAt(projectId, g, head)];
+        [news, base, committed] = [await said(onto), await said(await g.mergeBase(onto, read)), await this.snapshotAt(projectId, g, head)];
+        await this.notePassed(projectId, g, passed, read);
       } catch (error) {
         if (!(error instanceof NewerSchemaError)) throw error;
         return { state: "error", detail: this.why(error) };
@@ -2933,44 +2964,19 @@ export class Storage extends Service implements StorageReader {
     }
   }
 
-  /** What can be read of a commit that lacks a file, as where git ignored it; of the tables known to be absent it says nothing. */
-  private async partAt(projectId: string, g: GitFolder, commit: string): Promise<ProjectState | null> {
-    const state = await this.snapshotAt(projectId, g, commit, { settled: (odd) => odd.whole });
-    if (!state) return null;
-    const absent = listOf(state.manifest).flatMap((ns) => (this.declared(ns)?.ticked ?? []).map((table) => `${ns}/${table}`)).filter((key) => !rowsOf(state, key));
-    return { ...state, missing: union(state.missing ?? [], absent) };
-  }
-
-  /** What two sides last had in common, by what a commit both have says. */
-  private inCommon(projectId: string, base: Said | null, theirs: ProjectState, ours?: ProjectState): ProjectState | null {
-    if (!base?.part) return base?.state ?? null;
-    const entry = this.mustEntry(projectId);
-    return hadByBoth(base.state, base.part, ours ?? this.exportFor(projectId, { ...entry, exports: this.listed(entry), awaiting: [] }), theirs, this.rulesFor(projectId, () => true));
-  }
-
   /**
    * Tells what a commit says of the project; the same on every machine. It is taken at its word, but for a merge done by
    * hand: whoever settled the files may have dropped either side's, so what its parents say is merged again. One that
-   * does not read says what can be read of it, or else what its parents do.
-   *
-   * `common` is for a commit two sides go on from. Either may have passed over what reads in part, as earlier versions do,
-   * and what it brought would read as deleted there: so that says what it does without.
+   * does not read says what its parents do, and is put in `passed`.
    */
-  private reader(projectId: string, g: GitFolder): Record<"said" | "common", (commit: string | null) => Promise<Said | null>> {
+  private reader(projectId: string, g: GitFolder, passed = new Set<string>()): (commit: string | null) => Promise<Said | null> {
     const known = new Map<string, Promise<Said | null>>();
     const files = new Map<string, Promise<Pick<Said, "state" | "logs"> | null>>();
-    const said = (commit: string | null, whole = false): Promise<Said | null> => {
+    const said = (commit: string | null): Promise<Said | null> => {
       if (!commit) return Promise.resolve(null);
-      const key = `${commit} ${whole}`;
-      let told = known.get(key);
-      if (!told) known.set(key, (told = tell(commit, whole)));
+      let told = known.get(commit);
+      if (!told) known.set(commit, (told = tell(commit)));
       return told;
-    };
-    const common = async (commit: string | null): Promise<Said | null> => {
-      const all = await said(commit);
-      if (!all?.partly) return all;
-      const without = await said(commit, true);
-      return without && { ...without, part: all.state };
     };
     const trees = new Map<string, Promise<string | null>>();
     const treeOf = (commit: string): Promise<string | null> => {
@@ -2986,23 +2992,22 @@ export class Storage extends Service implements StorageReader {
       const each = await read;
       return each && { ...each, at: commit };
     };
-    const tell = async (commit: string, whole: boolean): Promise<Said | null> => {
+    const tell = async (commit: string): Promise<Said | null> => {
       const about = await g.commitAt(commit);
       if (!about) return null;
       const tree = await treeOf(commit);
       const own: Said | null = await inFiles(tree, commit);
       if (about.parents.length < 2) {
         if (own || tree === null) return own;
-        // Put elsewhere or made by a person, its files may be what git or they made of several.
-        const part = !whole && about.subject.startsWith(COMMIT_PREFIX) && !about.moved ? await this.partAt(projectId, g, commit) : null;
-        return part ? { state: part, logs: await this.logsAt(g, commit), at: null, partly: true } : said(about.parents[0] ?? null, whole);
+        passed.add(commit);
+        return said(about.parents[0] ?? null);
       }
       if (own && about.subject.startsWith(COMMIT_PREFIX)) return own;
       const sides: { id: string; side: Said }[] = [];
       let settled = 0;
       for (const id of about.parents) {
         const at = await treeOf(id);
-        const side = at === null ? null : await said(id, whole);
+        const side = at === null ? null : await said(id);
         if (side) sides.push({ id, side });
         if (side?.at && at === tree) settled++;
       }
@@ -3015,8 +3020,7 @@ export class Storage extends Service implements StorageReader {
       let all = sides[0]!.side;
       for (const [n, { id, side }] of sides.entries()) {
         if (!n) continue;
-        const from = await g.mergeBase(sides[n - 1]!.id, id);
-        const base = whole ? await said(from, true) : await common(from);
+        const base = await said(await g.mergeBase(sides[n - 1]!.id, id));
         try {
           all = this.joined(projectId, base, all, side);
         } catch (error) {
@@ -3027,7 +3031,7 @@ export class Storage extends Service implements StorageReader {
       }
       return { ...all, at: null };
     };
-    return { said: (commit) => said(commit), common };
+    return said;
   }
 
   /** Where `head` goes on from, less the commits on top that are ones of `read` put elsewhere: what those had is here, and what they lack may be what somebody dropped in moving them. */
@@ -3056,20 +3060,19 @@ export class Storage extends Service implements StorageReader {
 
   /** Two that went apart after `base`, as one. */
   private joined(projectId: string, base: Said | null, a: Said, b: Said): Said {
-    const common = this.inCommon(projectId, base, b.state, a.state);
-    const checkpoint = common ? countedIn(common) : {};
+    const checkpoint = base ? countedIn(base.state) : {};
     const ops = (logs: DeviceLog[]) => logs.flatMap((log) => opsAfter(log, checkpoint));
-    const [last, ours, theirs] = [common && broughtForward(common), broughtForward(a.state), broughtForward(b.state)];
+    const [last, ours, theirs] = [base && broughtForward(base.state), broughtForward(a.state), broughtForward(b.state)];
     const { merged } = this.threeWay(projectId, last, ours, theirs, { ours: ops(a.logs), theirs: ops(b.logs) }, this.rulesFor(projectId, () => true));
     const ticks = laterTicks(recordedIn(ours.manifest) ?? {}, recordedIn(theirs.manifest) ?? {});
     const [mine, others] = [countedIn(ours), countedIn(theirs)];
     const top = Object.fromEntries(union(Object.keys(mine), Object.keys(others)).map((device) => [device, Math.max(mine[device] ?? 0, others[device] ?? 0)]));
     merged.manifest = { ...merged.manifest, exports: union(listOf(ours.manifest), listOf(theirs.manifest)), ...(Object.keys(ticks).length ? { ticks } : {}), snapshot: { ...merged.manifest.snapshot!, checkpoint: top } };
-    const missing = union(a.state.missing ?? [], b.state.missing ?? []).filter((key) => !rowsOf(merged, key));
+    const missing = (a.state.missing ?? []).filter((table) => b.state.missing?.includes(table));
     if (missing.length) merged.missing = missing;
     const lines = new Map<string, Map<string, LogLine>>();
     for (const { device, ops: each } of [...a.logs, ...b.logs]) for (const op of each) lines.set(device, (lines.get(device) ?? new Map<string, LogLine>()).set(op.id, op));
-    return { state: merged, logs: [...lines].map(([device, each]) => ({ device, ops: [...each.values()] })), at: null, partly: !!(a.partly || b.partly || base?.part) };
+    return { state: merged, logs: [...lines].map(([device, each]) => ({ device, ops: [...each.values()] })), at: null };
   }
 
   /** Merges what commits say into the cache. `stands` is what the folder holds, by which its next change is told; as before where that did not change. */
@@ -3079,8 +3082,7 @@ export class Storage extends Service implements StorageReader {
     if (hasArtifact(dir!)) this.mend(projectId, dir!, logs);
     this.appendTail(projectId);
     const entry = this.mustEntry(projectId);
-    const common = this.inCommon(projectId, base, state);
-    this.mergeWith(projectId, entry, common, state, logs, this.settled(entry, state, () => common), { stands: held });
+    this.mergeWith(projectId, entry, base?.state ?? null, state, logs, this.settled(entry, state, () => base?.state ?? null), { stands: held });
   }
 
   /** Puts lines back into the logs in the folder, `others`' and those of ours that were counted as there. */
@@ -4490,30 +4492,4 @@ export class Storage extends Service implements StorageReader {
       ids.map((id) => this.inTurn(id, () => this.writeOut(id, reason, { leaving: true })).catch((error) => this.home.logger.warn(`storage: ${id} not published — ${errorMessage(error)}`)))
     );
   }
-}
-
-/**
- * `base`, and of what `part` has beyond it that which both sides took in and went on from: neither has the field as in
- * `base`. Only where no log tells whose change is the later.
- */
-function hadByBoth(base: ProjectState, part: ProjectState, ours: ProjectState, theirs: ProjectState, rules: Record<string, TableRule>): ProjectState {
-  type Row = Record<string, unknown>;
-  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  const settle = (was: Row | undefined, is: Row, here: Row, there: Row): Row =>
-    Object.fromEntries(Object.keys({ ...was, ...is }).map((field) => [field, [here, there].some((row) => same(row[field], was?.[field])) ? was?.[field] : is[field]]));
-  const table = (name: string, of: (state: ProjectState) => Row[] | undefined): Row[] => {
-    const { key = ["id"], entity } = rules[name] ?? {};
-    const rowsIn = (state: ProjectState) => new Map((of(state) ?? []).map((row): [unknown, Row] => [key.every((k) => row[k] != null) ? JSON.stringify(key.map((k) => row[k])) : row, row]));
-    const [rows, here, there] = [rowsIn(base), rowsIn(ours), rowsIn(theirs)];
-    for (const [id, is] of entity ? [] : rowsIn(part)) if (here.has(id) && there.has(id)) rows.set(id, settle(rows.get(id), is, here.get(id)!, there.get(id)!));
-    return [...rows.values()];
-  };
-  const state: ProjectState = { ...base, plugins: { ...base.plugins } };
-  state.manifest = { ...base.manifest, project: settle(base.manifest.project, part.manifest.project, ours.manifest.project, theirs.manifest.project) };
-  state.tables = Object.fromEntries(Object.keys(base.tables).map((name) => [name, table(name, (each) => each.tables[name])]));
-  for (const [ns, byTable] of Object.entries(part.plugins)) {
-    state.plugins[ns] = { ...state.plugins[ns], ...Object.fromEntries(Object.keys(byTable).map((name) => [name, table(`${ns}/${name}`, (each) => each.plugins[ns]?.[name])])) };
-  }
-  state.manifest.snapshot = { ...base.manifest.snapshot!, digest: digestState(state) };
-  return state;
 }

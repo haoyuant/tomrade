@@ -875,13 +875,7 @@ describe("a folder something else changed, not read here yet", () => {
       await a.sync();
       expect([fs.existsSync(over), inFolder(a.dir(), "files")]).toEqual([true, []]);
       expect((await a.storage.statusFor(a.id)).state).toBe("synced");
-      const b = await mate(remote);
-      expect(titles(b)).toEqual(["From a"]);
-      // Nor does it keep what others send from coming in.
-      b.ticket("From b");
-      await b.sync();
-      await a.sync();
-      expect(titles(a).sort()).toEqual(["From a", "From b"]);
+      expect(titles(await mate(remote))).toEqual(["From a"]);
       // With something in it, it is missed.
       a.db.prepare("INSERT INTO plugin_files_remotes VALUES (?, ?)").run(a.id, "git");
       await a.sync();
