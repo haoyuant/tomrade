@@ -10,7 +10,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { looksOutOfBalance, looksRateLimited, redactSecrets } from "@tomradex/agent";
+import { looksOutOfBalance, looksRateLimited } from "@tomradex/agent";
+import { redactSecrets } from "@tomradex/domain";
 
 const SIGN_IN = /\bnot (?:logged|signed) in\b|\/login\b|\b(?:codex|claude) login\b|\b(?:log|sign) ?in again\b|\b(?:oauth )?(?:token|session|login)(?: has| is)? expired\b|\binvalid[ _-](?:x-)?api[ _-]?key\b|\bincorrect api key\b|\bauthentication_error\b|\b401 unauthori[sz]ed\b|(?:^|\b(?:status|code|http|error)\b\W*)401\b/i;
 const SPENT = /\bout of (?:extra )?usage\b|\breached your (?:\w+ )?limit\b/i;

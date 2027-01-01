@@ -185,6 +185,16 @@ describe("two computers", () => {
     for (const rule of ["One", "A's", "B's"]) expect(a.read("rules.md")).toContain(rule);
   });
 
+  it("are not asked whether the rules were taken away where one has just emptied them", async () => {
+    const { a, b } = await pair((m) => m.setRules("- One"));
+    await b.setRules("- One\n- B's");
+    await b.sync();
+    await a.setRules("");
+    for (const m of [a, b, a]) await m.sync();
+    expect([waits(a), waits(b)]).toEqual([[], []]);
+    expect([a.told().text, b.told().text]).toEqual(["- B's", "- B's"]);
+  });
+
   it("that gave two decisions one name keep both, each in a file of its own", async () => {
     const { a, b, meet } = await pair();
     await a.decide("State", { said: "ok" }, { decision: "Signals." });
@@ -287,7 +297,56 @@ describe("a merge the person does by hand", () => {
     }
   });
 
-  it("is asked about where the one who did it changed the rules in the file", async () => {
+  it.each(["--ours", "--theirs"])("asks the one whose words of a rule gave way, whichever side they settled for: %s", async (side) => {
+    const { a, b, remote } = await pair((m) => m.setRules("- Tests first"));
+    await b.setRules("- Tests first, says B");
+    // Committed, and not sent.
+    fs.renameSync(remote, `${remote}-away`);
+    await b.publish().catch(() => {});
+    fs.renameSync(`${remote}-away`, remote);
+    await wait();
+    await a.setRules("- Tests first, says A");
+    await a.sync();
+    merge(b.dir());
+    git(["checkout", side === "--ours" ? "HEAD" : "MERGE_HEAD", "--", ".tomrade"], b.dir());
+    git(["add", "-A"], b.dir());
+    git(["commit", "-qm", "by hand"], b.dir());
+    await both(b, a);
+    expect([a.told().text, b.told().text]).toEqual(["- Tests first, says A", "- Tests first, says A"]);
+    expect([a.waiting(), b.waiting().map((w) => [w.why, w.entry?.body])]).toEqual([[], [["contested", "- Tests first, says B"]]]);
+  });
+
+  it("is the person's folder too while git's index has a conflict, and their own rules are not taken in from it", async () => {
+    const { b } = await pair((m) => m.setRules("- One"));
+    await b.setRules("- One\n- B's");
+    await b.publish();
+    b.write("rules.md", "- One\n- Stashed\n");
+    git(["stash"], b.dir());
+    await b.setRules("- One\n- Else");
+    await b.publish();
+    expect(() => git(["stash", "pop"], b.dir())).toThrow();
+    const torn = b.read("rules.md");
+    await b.setRules("- One\n- Meanwhile");
+    await b.decide("Meanwhile");
+    await b.refresh();
+    expect([b.read("rules.md"), b.notes(), b.waiting().filter((w) => w.why === "outside")]).toEqual([torn, [], []]);
+  });
+
+  it("takes in no rules from before there were entries until it is over", async () => {
+    const { b } = await pair((m) => m.setRules("- One"));
+    git(["checkout", "-qb", "topic"], b.dir());
+    b.write("rules.md", "- One\n- Of a topic\n");
+    commit(b.dir(), "topic");
+    git(["checkout", "-q", "main"], b.dir());
+    anew(b);
+    git(["merge", "--no-commit", "--no-ff", "topic"], b.dir());
+    await expect(b.setRules("- Mine")).rejects.toThrow();
+    git(["merge", "--abort"], b.dir());
+    await b.refresh();
+    expect([b.told().text, b.waiting()]).toEqual(["- One", []]);
+  });
+
+  it.each([["the data settled", false], ["marks left in the data", true]])("is asked about where the one who did it changed the rules in the file: %s", async (_what, torn) => {
     const { a, b, remote } = await pair((m) => m.setRules("- One"));
     const other = tmp("other");
     git(["clone", "-q", remote, "."], other);
@@ -301,6 +360,8 @@ describe("a merge the person does by hand", () => {
     git(["fetch", "-q"], other);
     git(["merge", "-q", "--no-commit", "--no-ff", "origin/main"], other);
     fs.writeFileSync(path.join(other, ".tomrade/rules.md"), "- One\n- B's\n- By hand\n");
+    const entries = path.join(other, ".tomrade/plugins/memory/plugin_memory_entries.jsonl");
+    if (torn) fs.writeFileSync(entries, `<<<<<<< HEAD\n${fs.readFileSync(entries, "utf8")}=======\n>>>>>>> t\n`);
     commit(other, "by hand");
     git(["push", "-q", "origin", "HEAD:main"], other);
     await a.setRules("- One\n- A's");
