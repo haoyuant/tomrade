@@ -26,8 +26,6 @@ export function bareRemote(): string {
   const dir = path.join(root, `remote-${next()}.git`);
   fs.mkdirSync(dir, { recursive: true });
   git(["init", "--bare", "-b", "main", "."], dir);
-  // Git packs what was pushed in the background, and a clone by path that copies the loose files just then fails.
-  git(["config", "receive.autogc", "false"], dir);
   return dir;
 }
 

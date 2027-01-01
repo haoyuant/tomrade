@@ -7,10 +7,11 @@
 <!-- What you ran or tried. For a UI change, a screenshot or recording (both languages if it adds strings). -->
 
 - [ ] `pnpm typecheck` passes
-- [ ] `pnpm test` ran; its node and **Failures by kind** block are below
+- [ ] The related tests ran (`pnpm test:related`, or the full `pnpm test` where `docs/testing.md` asks for it); the node, which tests, and the **Failures by kind** block are below
 
 ```
 node:
+tests:
 Failures by kind:
 ```
 

@@ -29,13 +29,19 @@ Check which `node` runs the tests. On macOS a notarized node outside Homebrew (n
 
 ## While working on a ticket
 
-Iterate with `pnpm test:related`: it lists the files changed against `origin/main` (commits, staged and unstaged edits, and new untracked files) and runs `vitest related` on them, so only tests that import them run. When no test imports any of them (a script, a fixture), it runs the `tests/` of the packages they are in. A change to `package.json` or the vitest config makes every test related. It never takes the full-run lock.
+Iterate with `pnpm test:related`: it lists the files changed against `origin/main` (commits, staged and unstaged edits, and new untracked files) and runs `vitest related` on them, so only tests that import them run. When no test imports any of them (a script, a fixture), it runs the `tests/` of the packages they are in. A change to `package.json` or the vitest config makes every test related. It never takes the full-run lock. Where it picks far more than the change can affect, run the test files that cover what you changed instead, and say so.
 
-Run the full `pnpm test` once, before opening the pull request; that run is the one the description reports.
+That is enough before opening the pull request too, and again after merging `main` into the branch: CI runs the whole suite on every pull request, while a full run here can take a quarter of an hour and holds up every other full run on the machine. The description reports the last run made here and says which tests it ran.
+
+Run the full `pnpm test` here only when it is needed:
+
+- the change reaches nearly everything: the vitest config, `packages/testkit`, or a package most others build on (`db`, `domain`);
+- the related tests cannot tell: files were deleted or renamed, what changed is found at run time rather than imported, or it matters on macOS or Windows alone, since CI is Linux;
+- CI failed in a way that the related tests do not show.
 
 ## When a pull request may merge with failing tests
 
-A pull request may merge with failing tests only when **both** hold:
+Merge only once CI has finished on the last commit: a green run of the related tests here does not stand in for it. Whether the failures are CI's or this machine's, a pull request may merge with failing tests only when **both** hold:
 
 1. Every failure is `timeout-under-load` or `network`. Any `real` failure blocks the merge.
 2. The same tests fail the same way on `origin/main`: run those test files there and compare the kinds.
