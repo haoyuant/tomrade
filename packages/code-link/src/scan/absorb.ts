@@ -3,10 +3,10 @@ import path from "node:path";
 import type { Context } from "cordis";
 import type { Author, Item, Repo } from "@tomradex/domain";
 import type { Git } from "@tomradex/git";
-import { keysInText, parseBranch, subjectPr } from "../keys.js";
+import { deliveredKeys, keysInText, parseBranch, subjectPr } from "../keys.js";
 import { githubPull, type ForgePull } from "../forge.js";
 import { decide, type Decision, type Evidence } from "../rules.js";
-import { GitMemo, scanRepo, uncommittedBranches, type MergedCommit, type ScanResult, type ScannedBranch } from "../scanner.js";
+import { checkedOutBranches, GitMemo, scanRepo, uncommittedBranches, type MergedCommit, type ScanResult, type ScannedBranch } from "../scanner.js";
 import type { Sessions } from "../sessions.js";
 import type { CodeLinkStore, CodeLinkView, ProposalView, SessionView } from "../store.js";
 import { errorMessage } from "@tomradex/contracts";
@@ -79,14 +79,17 @@ const isMerged = (l: CodeLinkView): boolean => !!l.mergedSha || l.prState === "m
 const isAbandoned = (l: CodeLinkView): boolean =>
   !l.mergedSha && (l.prState === "closed" || (l.prNumber === null && !l.prUrl && !l.prState && l.ahead === 0));
 
+/** A bare branch with commits of its own: no pull request says what becomes of them. */
+const isBare = (l: CodeLinkView): boolean => !!l.branch && !l.mergedSha && l.prNumber === null && !l.prUrl && !l.prState && l.ahead > 0;
+
 /**
  * A delivery is merged once something merged and every other link merged too or was abandoned. A branch with
  * uncommitted work (`underway`) is not abandoned while nothing in its repository has merged: that repository's
- * part has yet to land.
+ * part has yet to land. A backup, draft or trial branch beside what merged in its repository (`leftover`) is passed over.
  */
-export function deliveryMerged(links: CodeLinkView[], underway: (link: CodeLinkView) => boolean = () => false): boolean {
+export function deliveryMerged(links: CodeLinkView[], underway: (link: CodeLinkView) => boolean = () => false, leftover: (link: CodeLinkView) => boolean = () => false): boolean {
   const landed = new Set(links.filter(isMerged).map((l) => l.repoId));
-  return landed.size > 0 && links.every((l) => isMerged(l) || (isAbandoned(l) && (landed.has(l.repoId) || !underway(l))));
+  return landed.size > 0 && links.every((l) => isMerged(l) || (isAbandoned(l) && (landed.has(l.repoId) || !underway(l))) || (landed.has(l.repoId) && isBare(l) && leftover(l)));
 }
 
 const signature = (kind: string, to: string | null, reason: string): string => `${kind}|${to ?? ""}|${reason}`;
@@ -153,6 +156,28 @@ export class GitScan {
 
   private currentLinks(projectId: string, itemId: string): CodeLinkView[] {
     return currentLinks(this.store, projectId, itemId);
+  }
+
+  /**
+   * What the last pass made of each bare branch beside merged work, at the head it had then. Kept here and not on the
+   * link: the branch did not merge, and nothing may read it as if it had.
+   */
+  private readonly bare = new Map<string, { sha: string | null; is: "leftover" | "unsure" }>();
+
+  private bareIs(link: CodeLinkView): "leftover" | "unsure" | null {
+    const seen = this.bare.get(link.id);
+    return seen && seen.sha === link.headSha ? seen.is : null;
+  }
+
+  /** Whether the delivery these links make up has landed, by what the last pass knows of its branches. */
+  merged(links: CodeLinkView[]): boolean {
+    return deliveryMerged(links, this.underway, (l) => this.bareIs(l) === "leftover");
+  }
+
+  /** The branches that alone keep the delivery open, when whether they belong to it is for the person to say. */
+  private unsettled(links: CodeLinkView[]): string[] {
+    if (this.merged(links) || !deliveryMerged(links, this.underway, (l) => this.bareIs(l) !== null)) return [];
+    return links.filter((l) => isBare(l) && this.bareIs(l) === "unsure").map((l) => l.branch).sort();
   }
 
   private readonly underway = (link: CodeLinkView): boolean => !!link.branch && !!this.uncommitted.get(link.repoId)?.has(link.branch);
@@ -568,14 +593,73 @@ export class GitScan {
 
     let changed = 0;
     let proposals = passed;
+    const weigh = this.weigher(projectId, repo, result);
     for (const itemId of touched) {
       const item = this.ctx.items.get(projectId, itemId);
       if (!item) continue;
+      await weigh(item);
       const r = this.judge(projectId, item, repo.id, previous, seen, autoDone);
       changed += r.changed;
       proposals += r.proposals;
     }
     return { links, changed, proposals };
+  }
+
+  /**
+   * Weighs a ticket's bare branches in this repository once something of it merged here. A pull request is the
+   * delivery its author named; a branch only the scan found beside it, last committed to before the merge, that no one
+   * is on and that does not go on from what merged, is a backup, a draft or a trial. In doubt the person is asked.
+   */
+  private weigher(projectId: string, repo: Repo, result: ScanResult): (item: Item) => Promise<void> {
+    const cwd = this.ctx.repos.checkout(repo.remote).checkout!;
+    const prefix = this.prefixOf(projectId);
+    let out: Promise<Set<string> | null> | undefined;
+    const committedAt = (sha: string) => this.memo.once([cwd, "committed", sha].join("\u0000"), async () => {
+      const shown = await this.git(["show", "-s", "--format=%ct", sha], { cwd, ok: true });
+      return shown.code === 0 ? Number(shown.stdout.trim()) * 1000 || undefined : undefined;
+    });
+    /** Whether the branch carries on from a merged head with more of this ticket; true when git cannot tell. */
+    const goesOn = async (item: Item, link: CodeLinkView, head: string): Promise<boolean> => {
+      const inside = await this.isAncestor(cwd, head, link.headSha!);
+      if (inside !== 0) return inside !== 1;
+      const past = await this.memo.once([cwd, "past", head, link.headSha, result.defaultSha].join("\u0000"), async () => {
+        const log = await this.git(["log", "--format=%s%x1f%b%x1e", link.headSha!, `^${head}`, `^${result.defaultSha}`], { cwd, ok: true });
+        return log.code === 0 ? log.stdout : undefined;
+      });
+      if (past === undefined) return true;
+      const commits = past.split("\x1e").map((c) => c.trim()).filter(Boolean);
+      if (parseBranch(link.branch, prefix) === item.keyNum) return commits.length > 0;
+      return commits.some((c) => {
+        const [subject, body] = c.split("\x1f");
+        return deliveredKeys(subject ?? "", body ?? "", prefix).includes(item.keyNum);
+      });
+    };
+    const leftover = async (item: Item, link: CodeLinkView, landed: CodeLinkView[]): Promise<boolean> => {
+      if (link.source !== "scan" || link.threadId || !link.headSha || !link.headAt || !result.defaultSha) return false;
+      const pulls = landed.filter((l) => l.mergedSha && (l.prNumber !== null || l.prUrl));
+      if (!pulls.length || this.store.sessions(projectId, { itemId: item.id, delivery: link.delivery }).some((s) => s.branch === link.branch)) return false;
+      const checkedOut = await (out ??= checkedOutBranches(this.git, cwd));
+      if (!checkedOut || checkedOut.has(link.branch)) return false;
+      const merges = await Promise.all(pulls.map((l) => committedAt(l.mergedSha!)));
+      if (!merges.some((at) => at !== undefined && link.headAt! <= at)) return false;
+      for (const l of pulls) {
+        // A pull request linked to a second ticket may have its head only on the first one's link.
+        const head = l.headSha ?? this.store.linksForRepo(projectId, repo.id).find((o) => o.headSha && o.branch === l.branch && o.prNumber === l.prNumber)?.headSha;
+        if (!head || (await goesOn(item, link, head))) return false;
+      }
+      return true;
+    };
+    return async (item) => {
+      const links = this.currentLinks(projectId, item.id).filter((l) => l.repoId === repo.id);
+      const landed = links.filter(isMerged);
+      for (const link of links) {
+        this.bare.delete(link.id);
+        if (!landed.length || !isBare(link)) continue;
+        // Someone is on it: it is waited for, without a question.
+        if (this.store.sessions(projectId, { itemId: item.id, live: true }).some((s) => s.branch === link.branch)) continue;
+        this.bare.set(link.id, { sha: link.headSha, is: (await leftover(item, link, landed)) ? "leftover" : "unsure" });
+      }
+    };
   }
 
   /**
@@ -657,7 +741,7 @@ export class GitScan {
     for (const session of this.store.sessions(projectId, { live: true })) {
       if (session.repoId !== repoId || session.blocked !== "merge") continue;
       const links = session.itemIds.flatMap((id) => this.currentLinks(projectId, id)).filter((l) => l.repoId === repoId);
-      if (!deliveryMerged(links, this.underway)) continue;
+      if (!this.merged(links)) continue;
       if (this.superseded(projectId, session)) this.sessions.end(projectId, session.id, "ended", true, "another session took over from it");
       else this.store.patchSession(projectId, session.id, { blocked: null, state: "idle", activity: null });
     }
@@ -755,10 +839,12 @@ export class GitScan {
     const present = links.filter((l) => l.branch && seen.has(l.id));
     const primary = primaryOf(links);
     const working = hasLiveSession(this.store.sessions(projectId, { itemId: item.id, delivery: delivery.sequence, live: true }));
+    const delivered = this.currentLinks(projectId, item.id);
     const evidence: Evidence = {
       branch: present.length > 0,
       ahead: present.reduce((max, l) => Math.max(max, l.ahead), 0),
-      merged: deliveryMerged(this.currentLinks(projectId, item.id), this.underway),
+      merged: this.merged(delivered),
+      unsettled: this.unsettled(delivered),
       working,
       pr: primary?.prState ?? null,
       movedAfterDone:

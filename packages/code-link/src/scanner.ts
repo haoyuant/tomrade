@@ -290,6 +290,12 @@ export async function scanRepo(git: Git, checkout: string, opts: ScanOptions): P
   return { offline, remote, remoteDetail, defaultRef, defaultSha, branches, mergedKeys, readiness, hasBrief, manifests, sources, summary };
 }
 
+/** The branches checked out in the repository's worktrees; null when git cannot say. */
+export async function checkedOutBranches(git: Git, checkout: string): Promise<Set<string> | null> {
+  const list = await git(["worktree", "list", "--porcelain"], { cwd: checkout, ok: true });
+  return list.code === 0 ? new Set([...list.stdout.matchAll(/^branch refs\/heads\/(.+)$/gm)].map((m) => m[1]!)) : null;
+}
+
 /** The `wanted` branches checked out in a worktree with changes not yet committed: work under way, though nothing is ahead of the default branch. */
 export async function uncommittedBranches(git: Git, checkout: string, wanted: (branch: string) => boolean): Promise<Set<string>> {
   const out = new Set<string>();

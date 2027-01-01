@@ -10,6 +10,8 @@ export interface Evidence {
   ahead: number;
   /** The work reached the default branch: the branch was merged, or a default-branch commit names the key. */
   merged: boolean;
+  /** Branches that alone keep a landed delivery open, when nothing says whether their commits still belong to it. */
+  unsettled?: string[];
   pr: PrState | null;
   /** A coding agent is still actively working on this ticket. */
   working?: boolean;
@@ -48,6 +50,10 @@ export function decide(status: ItemStatus, e: Evidence, policy: RulePolicy): Dec
       if (policy.autoDone) forward("done", "merged into the default branch");
       else propose("done", "merged into the default branch");
     }
+    return out;
+  }
+  if (e.unsettled?.length && BEFORE_DONE.has(status)) {
+    propose("done", `merged, but not the commits on ${e.unsettled.join(", ")}`);
     return out;
   }
   if (status === "done") {
