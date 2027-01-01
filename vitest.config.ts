@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
@@ -25,6 +27,25 @@ function directGit(): void {
   }
 }
 directGit();
+
+/**
+ * Git packs a repository in the background after a push to it, and a clone by path that copies its loose files just then
+ * fails. It is said in the system's file, which the receiving side reads too: what `-c` or GIT_CONFIG_COUNT say does not reach it.
+ */
+function quietRemotes(): void {
+  const git = (args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 }).trim();
+  try {
+    const own = git(["var", "GIT_CONFIG_SYSTEM"]);
+    if (path.basename(own).startsWith(".tomrade-test-gitconfig")) return;
+    const file = path.join(root, "node_modules", `.tomrade-test-gitconfig-${createHash("sha256").update(own).digest("hex").slice(0, 8)}`);
+    const text = `[include]\n\tpath = ${JSON.stringify(own)}\n[receive]\n\tautogc = false\n`;
+    if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== text) fs.writeFileSync(file, text);
+    process.env.GIT_CONFIG_SYSTEM = file;
+  } catch {
+    // GIT_CONFIG_NOSYSTEM is set, and nothing is quieted, or a git older than 2.42, which cannot name it and packs only after thousands of loose objects.
+  }
+}
+quietRemotes();
 
 export default defineConfig({
   resolve: {
