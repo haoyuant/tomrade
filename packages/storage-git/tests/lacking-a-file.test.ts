@@ -129,6 +129,84 @@ describe("a snapshot that lacks a file, pushed by an earlier version and joined 
     await together(both, more);
   }, spawnBudget(40_000));
 
+  it("is not written over by one who does nothing by hand, where the earlier version merged and left the file out again", async () => {
+    const both = await apart();
+    const { a, b, remote } = both;
+    await expect(a.sync()).rejects.toThrow();
+    // As that version does with what came in before its own went out.
+    const work = fs.mkdtempSync(path.join(root, "work-"));
+    git(["clone", "-q", remote, "."], work);
+    git(["push", "-q", "--force", "origin", "HEAD~1:main"], work);
+    await a.sync();
+    fetched(b);
+    git([...someone, "merge", "-q", "-X", "ours", "-m", "tomrade: merge — 1 boards", "origin/main"], b.dir());
+    git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    const was = tip(remote);
+    for (let i = 0; i < 2; i++) await a.sync().catch(() => undefined);
+    a.ticket("Later");
+    await a.sync().catch(() => undefined);
+    expect(tip(remote)).toBe(was);
+    ignore(b, "");
+    for (const m of [b, a, b, a]) await m.sync();
+    for (const m of [a, b]) expect(titles(m)).toEqual(["First", "From a", "From b", "Later"]);
+  }, spawnBudget(40_000));
+
+  it("is not written over where it is the earlier version's merge of two that read, which may have more than those", async () => {
+    const both = await apart();
+    const { a, remote } = both;
+    const work = fs.mkdtempSync(path.join(root, "work-"));
+    git(["clone", "-q", remote, "."], work);
+    git(["reset", "-q", "--hard", "HEAD~1"], work);
+    git(["checkout", "-q", "-b", "side"], work);
+    git([...someone, "commit", "-q", "--allow-empty", "-m", "side"], work);
+    git(["checkout", "-q", "main"], work);
+    git([...someone, "merge", "-q", "--no-ff", "--no-commit", "side"], work);
+    fs.appendFileSync(path.join(work, ARTIFACT_DIR, "plugins/notes/plugin_notes_pages.jsonl"), "{}\n");
+    git([...someone, "commit", "-q", "-a", "-m", "tomrade: merge — 1 boards"], work);
+    expect(git(["rev-list", "--parents", "-1", "HEAD"], work).split(" ")).toHaveLength(3);
+    git(["push", "-q", "--force", "origin", "HEAD:main"], work);
+    fetched(a);
+    git([...someone, ...MERGE], a.dir());
+    await waits(both);
+  }, spawnBudget(40_000));
+
+  it("is not written over where another comes after it, nor once the cache was made anew", async () => {
+    const both = await apart();
+    const { a, b, remote } = both;
+    git([...someone, ...MERGE], a.dir());
+    await waits(both);
+    fs.renameSync(remote, `${remote}.away`);
+    b.ticket("Second from b");
+    await b.storage.publish(b.id);
+    fs.renameSync(`${remote}.away`, remote);
+    git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    fetched(a);
+    git([...someone, ...MERGE], a.dir());
+    await waits(both);
+    await a.storage.rebuild(a.id);
+    await waits(both);
+    ignore(b, "");
+    for (const m of [b, a, b, a, b]) await m.sync();
+    for (const m of [a, b]) expect(titles(m)).toEqual(["First", "From a", "From b", "Second from b"]);
+  }, spawnBudget(40_000));
+
+  it("has what was unticked meanwhile taken out of what waits, before a push by hand is named", async () => {
+    const both = await apart();
+    const { a, remote } = both;
+    git(["reset", "-q", "--hard", "origin/main"], a.dir());
+    await waits(both);
+    a.say("private");
+    await a.tick("notes", "talk");
+    await a.tick("notes");
+    await a.sync();
+    const { detail } = await a.storage.statusFor(a.id);
+    expect(detail).toContain(`git push origin HEAD:main in ${a.dir()}`);
+    git(["push", "-q", "origin", "HEAD:main"], a.dir());
+    expect(git(["log", "-p", "main"], remote)).not.toContain("private");
+    await a.sync();
+    expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+  }, spawnBudget(40_000));
+
   it("is not written over where the one who joined it took the snapshot away and chose the folder again", async () => {
     const both = await apart();
     const { a } = both;

@@ -20,8 +20,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{at}} is a link in {{where}}. It could lead out of the project's folder on this computer, so Tomrade takes nothing from the remote until it is gone. Ask whoever pushed it to remove it there, then choose Sync now.",
     leftOut:
       "{{at}} is part of this project, but on this computer git ignores it or it was kept from being committed, so nobody else could read the project. Until that is settled, Tomrade pushes nothing, and what others pushed may not come in. Take it out of the ignore rules, or have it committed or untick what it belongs to under Project settings → Storage & sync, then choose Sync now.",
-    passedOver:
-      "What was pushed last to {{where}} cannot be read, most often because a file is missing there that git ignores on the computer it came from. Tomrade pushes nothing on top of it, so that nobody's changes are lost; yours stay on this computer. Ask whoever pushed it to update Tomrade and choose Sync now: then theirs come in here and yours go out. If they cannot, git push in {{dir}} puts what is here in its place.",
+    unreadRemote:
+      "What was pushed last to {{where}} cannot be read, most often because a file is missing there that git ignores on the computer it came from. Tomrade pushes nothing on top of it, so that nobody's changes are lost; yours stay on this computer. Ask whoever pushed it to mend it there, or to update Tomrade and choose Sync now: then theirs come in here and yours go out. If they cannot, git push origin HEAD:{{branch}} in {{dir}} puts what is here in its place.",
     overFiles:
       "{{at}} in {{where}} would take the place of files that only this computer has, so Tomrade takes nothing from the remote for now. Move yours out of the project's folder, or ask whoever pushed it to remove it there, then choose Sync now.",
     hubTaken:
@@ -78,8 +78,8 @@ export const STORAGE_WORDS = defineWords("storage", {
       "{{where}} 里的 {{at}} 是一个链接，可能指向这台电脑上项目文件夹以外的地方，所以在它去掉之前，Tomrade 不会读取远端的任何内容。请让推送它的人在远端删掉它，然后点“立即同步”。",
     leftOut:
       "{{at}} 是这个项目的一部分，但在这台电脑上它被 git 忽略了，或者被留着没有提交，别人因此读不了这个项目。这件事解决之前，Tomrade 不会推送，别人推送的内容也可能进不来。请把它从忽略规则里去掉，或在“项目设置 → 存放与同步”里提交它、取消勾选它所属的内容，然后点“立即同步”。",
-    passedOver:
-      "{{where}} 上最后一次推送的内容读不了，通常是因为缺了一个在推送者的电脑上被 git 忽略的文件。为了不弄丢任何人的改动，Tomrade 不会在它上面推送，你的改动先留在这台电脑上。请让推送它的人更新 Tomrade 并点“立即同步”，之后对方的内容会进来，你的也会推送出去。如果对方做不到，可以在 {{dir}} 里运行 git push，用这里的内容代替它。",
+    unreadRemote:
+      "{{where}} 上最后一次推送的内容读不了，通常是因为缺了一个在推送者的电脑上被 git 忽略的文件。为了不弄丢任何人的改动，Tomrade 不会在它上面推送，你的改动先留在这台电脑上。请让推送它的人在那边修好，或者更新 Tomrade 并点“立即同步”，之后对方的内容会进来，你的也会推送出去。如果对方做不到，可以在 {{dir}} 里运行 git push origin HEAD:{{branch}}，用这里的内容代替它。",
     overFiles:
       "{{where}} 里的 {{at}} 会覆盖只存在于这台电脑上的文件，所以 Tomrade 暂时不会读取远端的任何内容。请把你这边的文件移出项目文件夹，或让推送它的人在远端删掉它，然后点“立即同步”。",
     hubTaken:
