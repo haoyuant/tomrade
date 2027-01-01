@@ -3104,9 +3104,9 @@ export class Storage extends Service implements StorageReader {
       this.refuseOffReadable(projectId);
       await this.settleFolder(dir);
       const folder = this.readFolder(dir);
-      // Our rows past the snapshot's checkpoint for this device are what it does not reflect yet; nor does it what a merge left to be written.
+      // Our rows past the snapshot's checkpoint for this device are what it does not reflect yet; nor does it what a merge left to be written. Asked in this order, as a damaged record of edits is told by the first.
       try {
-        if (readable && (this.keptCommon(projectId) !== undefined || this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0))) {
+        if (readable && (this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0) || this.keptCommon(projectId) !== undefined)) {
           let why: string | null = null;
           try {
             if (!(await this.writeOut(projectId, "rebuild"))) why = folder.problem?.detail ?? "the folder could not be written";

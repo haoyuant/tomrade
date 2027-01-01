@@ -2045,6 +2045,25 @@ describe("a folder something else changed, not read here yet", () => {
       if (then !== "it is rebuilt") expect(a.noted()).toContain("by hand");
     }, spawnBudget(30_000));
 
+    it("with the news here and not written yet, is cured where the record of edits is damaged", async () => {
+      const { a, offline } = await behind();
+      edit(a.dir(), (state) => void (state.plugins.maps = { plugin_maps_pins: [{ id: "x", body: "x" }] }));
+      await offline(() => a.storage.publish(a.id));
+      await expect(afterLanding(a, "headOrNone", () => Promise.reject(CUT))).rejects.toThrow("cut off");
+      const db = a.ctx.db.for(a.id);
+      const { rootpage } = db.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'oplog'").get() as { rootpage: number };
+      const size = db.pragma("page_size") as number;
+      a.ctx.db.close(a.id);
+      const file = fs.openSync(a.ctx.db.pathFor(a.id), "r+");
+      fs.writeSync(file, Buffer.alloc(size, 0x5a), 0, size, (rootpage - 1) * size);
+      fs.closeSync(file);
+      a.ctx.db.open(a.id);
+      expect((await a.storage.rebuild(a.id)).unkept).toMatchObject({ unread: true });
+      for (let i = 0; i < 2; i++) await a.sync();
+      expect(titles(a)).toContain("From the mate");
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+    }, spawnBudget(30_000));
+
     it("with nothing in common but the project, does not send what was unticked there", async () => {
       const a = await owner();
       const remote = bareRemote();
