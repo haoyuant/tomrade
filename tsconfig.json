@@ -170,6 +170,9 @@
       "path": "./packages/memory"
     },
     {
+      "path": "./packages/memory-notes"
+    },
+    {
       "path": "./packages/roles"
     },
     {

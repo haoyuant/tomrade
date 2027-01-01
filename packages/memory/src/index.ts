@@ -9,8 +9,9 @@ export type { LessonStanding, LessonView, LessonsView, RecordedView, RulesView, 
 export { Memory, MemoryConfig, callerFrom, deskOf, personalOf, type Audience, type Caller, type Draft, type Outlet, type Query, type Reader, type Recalled, type Result, type Section, type Standing, type Witness } from "./service.js";
 export { PERSONAL_KINDS, PERSONAL_MAX, PERSONAL_TEXT_MAX, personalTold, type PersonalInput, type PersonalKind, type PersonalStanding, type PersonalVerdict } from "./personal.js";
 export type { Elsewhere, Elsewheres, Found } from "./elsewhere.js";
+export { HERE, type Choice, type PlaceState } from "./personal-copy.js";
 export type { PersonalPage, PersonalView } from "./personal-screens.js";
 export { hashOf, idsFor, join, split, splitWhole, type Piece } from "./split.js";
 export { MIGRATIONS, NAMESPACE, TABLES, TableStore, entriesOf, projectStore } from "./tables.js";
-export type { Change, CommitResult, Entry, Kind, Layer, Loaded, MemoryStore, Problem, ReadyStore, Scope, Status, Stored } from "./types.js";
+export type { Change, CommitResult, Entry, Kind, Layer, Loaded, MemoryStore, Problem, ReadyStore, Scope, Status, StoreSource, Stored } from "./types.js";
 export { Memory as default } from "./service.js";

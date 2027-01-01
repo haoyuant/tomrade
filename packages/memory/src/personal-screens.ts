@@ -3,7 +3,8 @@ import { overlap } from "@tomradex/domain";
 import type { Context } from "cordis";
 import type { Elsewhere, Found } from "./elsewhere.js";
 import { pointsIn } from "./elsewhere.js";
-import { Full, Moved, Unfit, PERSONAL_MAX, PERSONAL_TEXT_MAX, offeredBy, personalStanding, projectsOf, type Personal, type PersonalInput, type PersonalKind, type PersonalStanding, type PersonalVerdict } from "./personal.js";
+import type { Choice, PersonalCopy, PlaceState } from "./personal-copy.js";
+import { Full, Moved, Unfit, PERSONAL_MAX, PERSONAL_TEXT_MAX, changeOf, offeredBy, personalStanding, projectsOf, type Personal, type PersonalInput, type PersonalKind, type PersonalStanding, type PersonalVerdict } from "./personal.js";
 import { shown } from "./text.js";
 import type { Stored } from "./types.js";
 import type { MEMORY_WORDS } from "./words.js";
@@ -18,9 +19,13 @@ export interface PersonalView {
   /** Null for all of them. */
   projects: string[] | null;
   /** Null for what the person wrote themselves. */
-  offered: { by: string; projectId: string | null; said: string | null; doubted: boolean } | null;
+  offered: { by: string; projectId: string | null; said: string | null; doubted: boolean; /** The place somebody wrote it in. */ place: string | null } | null;
+  /** What it was made from, and takes the place of once the person agrees. */
+  replaces: { text: string; kind: PersonalKind; projects: string[] | null } | null;
   /** Something in use that says about the same. */
   like: string | null;
+  /** Its copy was deleted where copies are kept. */
+  missing: boolean;
   at: number;
 }
 
@@ -33,6 +38,10 @@ export interface PersonalPage {
   broken: number;
   /** Lessons kept here of projects that were removed, for the day one comes back. */
   left: number;
+  /** Where a copy is kept, and why that cannot be reached now. */
+  place: PlaceState;
+  /** Where plugins offer to keep one. */
+  places: { id: string; title: string; folder: boolean }[];
 }
 
 declare module "@tomradex/ipc" {
@@ -45,6 +54,10 @@ declare module "@tomradex/ipc" {
     "memory.removePersonal": (id: string, rev: string) => PersonalPage;
     /** Deletes, for good, the lessons kept here of a project; null for those of all that were removed. */
     "memory.forgetLessons": (projectId: string | null) => void;
+    /** Writes a copy there and keeps it up; `HERE` ends that. `agreed`: the person knows that it may leave this computer. */
+    "memory.choosePlace": (id: string, folder: string | null, agreed: boolean) => Choice;
+    /** Writes one again whose copy was deleted. */
+    "memory.putBackPersonal": (id: string) => PersonalPage;
     /** Reads what the person told their agents outside Tomrade, only as they ask for it. */
     "memory.personalElsewhere": () => { found: Found[]; skipped: number };
   }
@@ -61,6 +74,7 @@ export interface PersonalHost {
   rulesOf(projectId: string): Pick<Stored, "id" | "title">[];
   elsewhere(): Promise<Elsewhere[]>;
   left(): number;
+  copy: PersonalCopy;
   forgetLessons(projectId: string | null): Promise<void>;
   words(): ReturnType<typeof MEMORY_WORDS>;
 }
@@ -70,17 +84,19 @@ export function servePersonal(ctx: Context, own: Personal, host: PersonalHost): 
   const page = (): PersonalPage => {
     const all = own.entries();
     const inUse = all.filter((entry) => personalStanding(entry) === "inUse");
+    const missing = host.copy.missing();
     const entries = all.map((entry): PersonalView => {
       const offered = offeredBy(entry);
       const standing = personalStanding(entry);
-      const near = standing === "waits" ? [...inUse, ...(offered?.projectId ? host.rulesOf(offered.projectId) : [])].find((one) => one.id !== entry.id && overlap(one.title, entry.title) >= ALIKE) : undefined;
+      const replaces = standing === "waits" || standing === "declined" ? inUse.find(({ id }) => id === changeOf(entry)) : undefined;
+      const near = standing === "waits" ? [...inUse, ...(offered?.projectId ? host.rulesOf(offered.projectId) : [])].find((one) => one.id !== entry.id && one.id !== replaces?.id && overlap(one.title, entry.title) >= ALIKE) : undefined;
       return {
         id: entry.id, rev: entry.rev, kind: entry.kind as PersonalKind, text: shown(entry.title), standing, projects: projectsOf(entry)?.slice() ?? null,
-        offered: offered && { by: offered.by, projectId: offered.projectId, said: offered.said === null ? null : shown(offered.said), doubted: offered.doubted },
-        like: near ? shown(near.title) : null, at: entry.updatedAt
+        offered: offered && { by: offered.by, projectId: offered.projectId, said: offered.said === null ? null : shown(offered.said), doubted: offered.doubted, place: offered.by === "place" ? offered.via : null },
+        replaces: replaces ? { text: shown(replaces.title), kind: replaces.kind as PersonalKind, projects: projectsOf(replaces)?.slice() ?? null } : null, like: near ? shown(near.title) : null, missing: standing === "inUse" && missing.has(entry.id), at: entry.updatedAt
       };
     });
-    return { on: host.on(), entries, max: PERSONAL_MAX, textMax: PERSONAL_TEXT_MAX, broken: own.broken(), left: host.left() };
+    return { on: host.on(), entries, max: PERSONAL_MAX, textMax: PERSONAL_TEXT_MAX, broken: own.broken(), left: host.left(), place: host.copy.state(), places: host.copy.offered() };
   };
   const then = (run: () => Promise<void>) => host.inTurn(async () => {
     try {
@@ -98,6 +114,17 @@ export function servePersonal(ctx: Context, own: Personal, host: PersonalHost): 
   ctx.ipc.handle("memory.savePersonal", (id, rev, input) => then(() => own.save(id, rev, input)));
   ctx.ipc.handle("memory.judgePersonal", (id, rev, verdict) => then(() => own.judge(id, rev, verdict)));
   ctx.ipc.handle("memory.removePersonal", (id, rev) => then(() => own.remove(id, rev)));
+  ctx.ipc.handle("memory.choosePlace", async (id, folder, agreed) => {
+    try {
+      return await host.copy.choose(id, folder, agreed);
+    } catch (error) {
+      throw new Error(host.words()("placeFailed", { why: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  ctx.ipc.handle("memory.putBackPersonal", async (id) => {
+    await host.copy.putBack(id);
+    return page();
+  });
   ctx.ipc.handle("memory.forgetLessons", (projectId) => host.forgetLessons(projectId));
   ctx.ipc.handle("memory.personalElsewhere", async () => pointsIn(await host.elsewhere(), own.entries().filter((entry) => personalStanding(entry) !== "declined").map(({ title }) => title)));
 }

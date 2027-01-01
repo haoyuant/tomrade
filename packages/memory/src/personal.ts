@@ -64,7 +64,22 @@ const applies = (entry: Entry, projectId: string | null): boolean => {
 export const personalStanding = (entry: Entry): PersonalStanding =>
   entry.status === "active" ? (isConfirmed(entry) ? "inUse" : "changed") : entry.status === "withdrawn" ? "declined" : "waits";
 
-const isPersonal = (entry: Stored): boolean => PERSONAL_KINDS.includes(entry.kind as PersonalKind);
+/** Stands for whoever wrote in a copy of the person's own, other than by way of Tomrade. `via` is that place's name. */
+export const fromPlace = (title: string): OfferedBy => ({ by: "place", via: title, projectId: null, session: null, said: null, doubted: true });
+/** The entry an offer would take the place of. */
+export const changeOf = (entry: Pick<Entry, "meta">): string | null => (typeof entry.meta.of === "string" ? entry.meta.of : null);
+
+/** Whether an entry from elsewhere is just what one written here could be. */
+export function keepable(entry: Entry): boolean {
+  try {
+    const { projects } = entry.meta;
+    return (projects === undefined || projects === null || (Array.isArray(projects) && projects.length > 0 && projects.every((id) => typeof id === "string"))) && entry.body === "" && !entry.areas.length && personalWords(entry.kind as PersonalKind, entry.title) === entry.title;
+  } catch {
+    return false;
+  }
+}
+
+export const isPersonal = (entry: Entry): boolean => PERSONAL_KINDS.includes(entry.kind as PersonalKind);
 /** Marks that end or part a sentence make no other one; those that name or compare something, as in C++, C# and > 40, do. */
 const bareWords = (text: string): string => text.toLocaleLowerCase().replace(/[\s.,;:!?'"`()[\]{}“”‘’「」『』（）【】《》。，；：！？、…–—-]+/gu, " ").trim()
   // Beside a Chinese or Japanese word a space parts nothing.
@@ -81,8 +96,8 @@ export class Personal {
   constructor(
     private readonly store: ReadyStore,
     private readonly changed: () => void,
-    /** One was deleted for good. */
-    private readonly gone: (id: string) => void = () => {}
+    /** One is no more. `answered`: by the person, who deleted it or took it over in their own words; else another says the same, or it was taken back. */
+    private readonly gone: (id: string, answered: boolean) => void = () => {}
   ) {}
 
   entries(): Stored[] {
@@ -104,49 +119,93 @@ export class Personal {
   async offer(input: PersonalInput, from: OfferedBy): Promise<"waits" | "there" | "declined"> {
     const text = personalWords(input.kind, input.text);
     const all = this.entries();
-    // The other kind too, where the person said no: it is the same words they did not want. In use before turned down.
-    const likes = all.filter((entry) => same(entry.title, text) && covers(projectsOf(entry), input.projects) && (entry.kind === input.kind || personalStanding(entry) === "declined"));
-    const like = likes.find((entry) => personalStanding(entry) !== "declined") ?? likes[0];
+    const like = likeOf(all, input, text);
     // One somebody else's words may be behind neither answers for the person nor keeps their own agents from offering it.
     if (like && !(personalStanding(like) === "waits" && offeredBy(like)?.doubted && !from.doubted)) {
       const standing = personalStanding(like);
       return standing === "declined" ? "declined" : standing === "waits" ? "waits" : "there";
     }
     if (!like) {
-      const waiting = all.filter((entry) => personalStanding(entry) === "waits" && !!offeredBy(entry)?.doubted === from.doubted);
+      const waiting = all.filter((entry) => personalStanding(entry) === "waits" && !isFromPlace(entry) && !!offeredBy(entry)?.doubted === from.doubted);
       if (waiting.length >= OFFERS_MAX || waiting.filter((entry) => offeredBy(entry)?.session === from.session).length >= OFFERS_PER_SESSION) {
         throw new Error("Too much of this waits for the user already, so nothing was kept. They look through it in Settings → Memory; tell them so.");
       }
     }
-    await this.put({ ...entryFor(input, text), ...(like ? { id: like.id } : {}), status: "held", confirmed: null, meta: { projects: input.projects, offered: from } }, like?.rev ?? null);
+    await this.put({ ...entryFor(input, text), ...(like ? { id: like.id } : {}), status: "held", confirmed: null, meta: { projects: input.projects, offered: from, ...(like && changeOf(like) ? { of: changeOf(like) } : {}) } }, like?.rev ?? null);
     return "waits";
+  }
+
+  /** The entry that says the same, if one does. `standing`: one the person turned down is not counted. */
+  says(input: PersonalInput, standing = false): string | null {
+    const like = likeOf(this.entries(), input, input.text);
+    return like && !(standing && personalStanding(like) === "declined") ? like.id : null;
+  }
+
+  /**
+   * What somebody wrote in a copy, offered as an agent's would be, and again where the person turned it down before:
+   * somebody wrote it once more, and that may be them. `of` is the entry they made it from, which it takes the place of
+   * once the person agrees; `before` was made to ask about what they wrote there last; `id` is one to go by. Returns the
+   * entry that stands for it here; null when no more can wait.
+   */
+  async take(input: PersonalInput, from: OfferedBy, { id, of, before }: { id: string | null; of: string | null; before: string | null }): Promise<string | null> {
+    const all = this.entries();
+    const last = all.find((entry) => entry.id === before && isFromPlace(entry)) ?? null;
+    if (!last && all.filter(isFromPlace).length >= OFFERS_MAX) return null;
+    const entry = entryFor(input, personalWords(input.kind, input.text));
+    const itsOwn = last?.id ?? (id !== null && PLAIN_ID.test(id) ? id : entry.id);
+    await this.put({ ...entry, id: itsOwn, status: "held", meta: { projects: input.projects, offered: from, ...(of !== null ? { of } : {}) } }, last?.rev ?? null);
+    if (last) this.gone(last.id, false);
+    return itsOwn;
+  }
+
+  /** What they wrote there is there no more, and was not answered. */
+  async takeBack(id: string): Promise<void> {
+    const entry = this.entries().find((one) => one.id === id && isFromPlace(one));
+    if (!entry) return;
+    await this.commit([{ op: "remove", id, expected: entry.rev }]);
+    this.gone(id, false);
   }
 
   /** The person's own words, or theirs over what was there: agreed to by writing them. `id` null for a new one. */
   async save(id: string | null, rev: string | null, input: PersonalInput): Promise<void> {
-    const old = id === null ? null : this.at(id, rev);
+    const read = id === null ? null : this.at(id, rev);
+    const old = read && this.standsFor(read);
     this.room(input.kind, old);
     const entry = entryFor(input, personalWords(input.kind, input.text));
-    const agreed = { ...entry, confirmed: contentHash(entry), meta: { ...(old?.meta ?? {}), projects: input.projects } };
-    // The same words waiting, or turned down before, are settled by this.
-    const settled = this.entries().filter((one) => one.id !== old?.id && same(one.title, entry.title) && ["waits", "declined"].includes(personalStanding(one)) && covers(input.projects, projectsOf(one)));
+    const { of: _of, ...meta } = old?.meta ?? {};
+    const agreed = { ...entry, confirmed: contentHash(entry), meta: { ...meta, projects: input.projects } };
+    // The same words waiting, or turned down before, are settled by this, and so is what it was read from.
+    const settled = this.entries().filter((one) => one.id !== old?.id && (one.id === read?.id ||
+      (same(one.title, entry.title) && ["waits", "declined"].includes(personalStanding(one)) && covers(input.projects, projectsOf(one)))));
     await this.put(old ? { ...agreed, id: old.id, order: old.order } : agreed, old?.rev ?? null, settled);
-    for (const { id } of settled) this.gone(id);
+    // What it was read from is answered, whatever they made of it.
+    for (const one of settled) this.gone(one.id, one.id === read?.id);
   }
 
   /** The person's answer to one as they read it. */
   async judge(id: string, rev: string, verdict: PersonalVerdict): Promise<void> {
     const old = this.at(id, rev);
+    // Words for others that are in use take their place, as the person's own would.
+    if (verdict === "confirm" && changeOf(old)) return this.save(id, rev, { kind: old.kind as PersonalKind, text: old.title, projects: projectsOf(old) });
     if (verdict === "confirm") this.room(old.kind as PersonalKind, old);
     const { rev: _rev, ...entry } = old;
-    await this.put({ ...entry, status: verdict === "confirm" ? "active" : "withdrawn", confirmed: verdict === "confirm" ? contentHash(entry) : null, updatedAt: Date.now() }, rev);
+    // One no to the same words is enough.
+    const before = verdict === "decline" ? this.entries().filter((one) => one.id !== id && personalStanding(one) === "declined" && one.kind === old.kind && same(one.title, old.title) && covers(projectsOf(old), projectsOf(one))) : [];
+    await this.put({ ...entry, status: verdict === "confirm" ? "active" : "withdrawn", confirmed: verdict === "confirm" ? contentHash(entry) : null, updatedAt: Date.now() }, rev, before);
+    for (const one of before) this.gone(one.id, false);
   }
 
   /** For good, from the copies too. */
   async remove(id: string, rev: string): Promise<void> {
     this.at(id, rev);
     await this.commit([{ op: "remove", id, expected: rev }]);
-    this.gone(id);
+    this.gone(id, true);
+  }
+
+  /** An offer made from another entry stands for that one, as long as it is there. */
+  private standsFor(entry: Stored): Stored {
+    const of = changeOf(entry);
+    return this.entries().find((one) => one.id === of) ?? entry;
   }
 
   private at(id: string, rev: string | null): Stored {
@@ -185,6 +244,16 @@ export class Full extends Error {
   constructor(readonly kind: PersonalKind, readonly max: number) {
     super(`${max} personal ${kind}s are in use, which is all there may be`);
   }
+}
+
+/** An id from elsewhere that can be one here. */
+const PLAIN_ID = /^[\w-]{1,64}$/;
+const isFromPlace = (entry: Entry): boolean => personalStanding(entry) === "waits" && offeredBy(entry)?.by === "place";
+
+/** What says the same: of the other kind too where the person said no, as it is the same words they did not want. In use before turned down. */
+function likeOf(all: readonly Stored[], input: PersonalInput, text: string): Stored | undefined {
+  const likes = all.filter((entry) => same(entry.title, text) && covers(projectsOf(entry), input.projects) && (entry.kind === input.kind || personalStanding(entry) === "declined"));
+  return likes.find((entry) => personalStanding(entry) !== "declined") ?? likes[0];
 }
 
 const entryFor = (input: PersonalInput, text: string): Entry => {

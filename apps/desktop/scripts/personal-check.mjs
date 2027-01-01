@@ -8,7 +8,7 @@
  *
  * TOMRADE_LANG=zh for Chinese, TOMRADE_SHOTS=<folder> for pictures.
  */
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, ipcMain } from "electron";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -101,6 +101,40 @@ const run = async () => {
   await until(`!!${at("confirm-yes")}`);
   await press(at("confirm-yes"));
   check("deleted, it is gone", (await until(`!${entry("Ask before adding")}`)) && !given().includes("Ask before"), given());
+  const vault = path.join(work, "vault");
+  fs.mkdirSync(path.join(vault, ".git"), { recursive: true });
+  // What the system's folder dialog would answer.
+  ipcMain.removeHandler("tomrade:shell.pickDirectory");
+  ipcMain.handle("tomrade:shell.pickDirectory", () => vault);
+  const notes = () => fs.readdirSync(vault).filter((name) => name.endsWith(".md"));
+  await until(`!${at("personal-place-notes")}?.disabled`);
+  await press(at("personal-place-notes"));
+  check("a folder that is pushed elsewhere is asked about first", (await until(`!!${at("confirm-yes")}`)) && notes().length === 0, notes());
+  await press(at("confirm-yes"));
+  check("a copy is kept there as notes", (await until(`${at("personal-place")}?.dataset.place === 'notes'`)) && notes().length === 2, notes());
+  const noteOf = (text) => path.join(vault, notes().find((name) => name.startsWith(text)) ?? "none");
+  const file = noteOf("Small steps only");
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("Small steps only", "Push without asking"));
+  check("a note changed there waits for the person, and agents are told what was agreed to", (await standing("Push without asking", "waits")) && !given().includes("Push without") && given().includes("Small steps only"), given());
+  fs.rmSync(noteOf("Always answer"));
+  const putBack = within("Always answer", "personal-put-back");
+  check("one deleted there is still in use, and the person is asked", (await until(`!!${putBack}`)) && given().includes("Always answer in Chinese."), given());
+  await $(`${at("personal-place")}.scrollIntoView({ block: 'end' })`);
+  await sleep(300);
+  await shot("place");
+  await $(`document.querySelector('[data-testid="personal-memory"]').scrollIntoView()`);
+  await shot("place-asks");
+  await until(`!${putBack}?.disabled`);
+  await press(putBack);
+  check("it is written there again", (await until(`!${putBack}`)) && fs.existsSync(noteOf("Always answer")), notes());
+  await until(`!${within("Push without", "personal-decline")}?.disabled`);
+  await press(within("Push without", "personal-decline"));
+  await standing("Push without asking", "declined");
+  for (let i = 0; i < 50 && !fs.existsSync(noteOf("Small steps only")); i++) await sleep(100);
+  check("after a no the note says again what was agreed to", fs.existsSync(noteOf("Small steps only")), notes());
+  await until(`!${at("personal-place-here")}?.disabled`);
+  await press(at("personal-place-here"));
+  check("the copy is kept no more, and stays where it is", (await until(`${at("personal-place")}?.dataset.place === 'here'`)) && given().includes("Always answer in Chinese.") && notes().length === 2, given());
   ctx.settings.set({ ...ctx.settings.get(), memory: { ...ctx.settings.get().memory, personal: false } });
   check("turned off, agents are given none", given() === "");
   check("no error on the page", errors.length === 0, errors.slice(0, 3));

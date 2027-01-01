@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { hasSecret, type Author } from "@tomradex/domain";
+import { localeOf } from "@tomradex/contracts";
+import { hasSecret, languageTag, type Author } from "@tomradex/domain";
 import type { Db } from "@tomradex/db";
 import type {} from "@tomradex/digest";
 import type {} from "@tomradex/hub";
@@ -18,6 +19,7 @@ import { Keeper, PERSON, RULES_MAX_CHARS } from "./keeper.js";
 import type { Elsewheres } from "./elsewhere.js";
 import { servePersonal } from "./personal-screens.js";
 import { Personal, type PersonalInput, type PersonalKind } from "./personal.js";
+import { COPY_TABLES, PersonalCopy } from "./personal-copy.js";
 import { LEDGER_TABLES, Ledger, type Origin } from "./ledger.js";
 import { LESSONS_PER_SESSION, UNCHECKED_MAX, lessonEntry, lessonLine, lessonWords, lessonsToTell, sameLesson, whenOf, type LessonInput } from "./lessons.js";
 import { copyPrivate, forgetInCopies, forgetProject, openPrivate, noteBack, noteRemoved, REMOVED_TABLE, removedFrom } from "./private.js";
@@ -29,7 +31,7 @@ import { lessonFacts } from "./news.js";
 import { Screens } from "./screens.js";
 import { registerTools } from "./tools.js";
 import { undoing } from "./undo.js";
-import type { Kind, Layer, Stored } from "./types.js";
+import type { Kind, Layer, StoreSource, Stored } from "./types.js";
 import { MEMORY_WORDS } from "./words.js";
 
 /** Who hears what a conversation is told: the person alone, or others as well, as in a group chat or in work another account sent here. */
@@ -152,7 +154,9 @@ declare module "cordis" {
 
 export const MemoryConfig = z.preprocess((value) => value ?? {}, z.object({
   /** Where what stays on this computer is kept: the account's own folder, not the cache. ":memory:" keeps it in RAM. */
-  dir: z.string().default(":memory:")
+  dir: z.string().default(":memory:"),
+  /** A copy whose store tells of changes without end, its own reading perhaps, is looked at no more often than this. */
+  copyPauseMs: z.number().default(1_000)
 }));
 export type MemoryConfig = z.infer<typeof MemoryConfig>;
 
@@ -215,6 +219,7 @@ export class Memory extends Service {
   private readonly turns = new Map<string, Promise<unknown>>();
   private keeper!: Keeper;
   private own!: Personal;
+  private copy!: PersonalCopy;
 
   constructor(
     ctx: Context,
@@ -227,11 +232,20 @@ export class Memory extends Service {
   [Service.init](): () => void {
     const ctx = this.home;
     const db = (projectId: string) => (ctx.db as Db).for(projectId);
-    const own = openPrivate(this.config.dir, LEDGER_TABLES + OWN_TABLE + REMOVED_TABLE);
+    const own = openPrivate(this.config.dir, LEDGER_TABLES + OWN_TABLE + REMOVED_TABLE + COPY_TABLES);
     const ledger = new Ledger(own);
     const store = projectStore(db);
     const here = ownStore(own);
-    this.own = new Personal(here, () => this.personalChanged(), (id) => forgetInCopies(own, this.config.dir, id));
+    this.own = new Personal(here, () => {
+      this.copy.lookSoon();
+      this.personalChanged();
+    }, (id, answered) => {
+      if (answered) this.copy.dropped(id);
+      forgetInCopies(own, this.config.dir, id);
+    });
+    const beside = (this.copy = new PersonalCopy(own, here, this.own, {
+      words: () => MEMORY_WORDS(languageTag(localeOf(ctx))), on: () => this.personalOn(), warn: (error) => ctx.logger.warn(error), changed: () => this.personalChanged(), pauseMs: this.config.copyPauseMs
+    }));
     persons.set(ctx.root, this.own);
     const changed = (projectId: string) => this.changed(projectId);
     const folder = new Folder({
@@ -294,6 +308,7 @@ export class Memory extends Service {
           changed(id);
         }
       },
+      copy: beside,
       words: () => keeper.words()
     }));
     ctx.inject(["settings"], (inner) => void inner.settings.register(SECTION));
@@ -307,6 +322,7 @@ export class Memory extends Service {
       clearInterval(copying);
       desks.delete(ctx.root);
       persons.delete(ctx.root);
+      beside.close();
       own.close();
     };
   }
@@ -426,6 +442,11 @@ export class Memory extends Service {
       this.elsewheres.add(texts);
       return () => void this.elsewheres.delete(texts);
     }, "memory.elsewhere");
+  }
+
+  /** Offers the person a place to keep a copy of what is their own. It is opened, and given anything, only once they chose it in Settings. */
+  store(source: StoreSource): () => void {
+    return this.ctx.effect(() => this.copy.offer(source), `memory.store(${source.id})`);
   }
 
   // ── who may write what ─────────────────────────────────────────────────────
