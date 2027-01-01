@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { cleanRemote } from "./remotes.js";
 import { declaredIn, heldBack, hold, looseButHeld, noted, settleHeld, type Held } from "./held.js";
-import { LITTER, WHOLE, land, planLanding, refuseUnderWay, type Landing, type Sided } from "./landing.js";
-export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, type Landing } from "./landing.js";
+import { LITTER, WHOLE, land, planLanding, refuseUnderWay, type Landing, type Settling } from "./landing.js";
+export { GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, underWayIn, type Landing } from "./landing.js";
 export type { Held, HeldEntry } from "./held.js";
 
 export interface ExecGitOptions {
@@ -24,6 +25,12 @@ export interface ExecGitOptions {
  * data folder can run past it ("cannot write promisor file …: Filename too long").
  */
 const PLATFORM_CONFIG = process.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
+
+/**
+ * For a transfer of a repository of Tomrade's own: the person's settings, and even a `.gitmodules` somebody pushed, can
+ * have git go on to the submodules, and only the option stands over both. In a person's repository their settings hold.
+ */
+export const NO_SUBMODULES = "--recurse-submodules=no";
 
 /**
  * One git command, never prompting. A failure rejects with execFile's error
@@ -201,6 +208,8 @@ export const sameFolder = (a: string, b: string): boolean => {
 
 /** `git log` as a push would send it: no replacements, and no setting of the person's that leaves files out or puts a signature's words among them. */
 const WHOLE_LOG = ["--no-replace-objects", "-c", "log.showSignature=false", "-c", "log.showRoot=true", "-c", "log.diffMerges=separate", "log"];
+/** A name for every file of every commit. */
+const WHOLE_LOG_BYTES = 512 * 1024 * 1024;
 
 /**
  * Whether the folder of a worktree Tomrade made is still one to git, whatever branch it is on: without a usable `.git`,
@@ -409,6 +418,19 @@ export class GitFolder {
     return true;
   }
 
+  /** The links a commit has that `base` (null: nothing) has not just so. */
+  async newLinks(commit: string, base: string | null): Promise<string[]> {
+    const at = async (tree: string) =>
+      (await this.git(["ls-tree", "-r", "-z", tree], { cwd: this.dir, maxBuffer: WHOLE_LOG_BYTES })).stdout.split("\0").filter((line) => line.startsWith("120000 "));
+    const had = new Set(base ? await at(base) : []);
+    return (await at(commit)).filter((line) => !had.has(line)).map((line) => line.slice(line.indexOf("\t") + 1));
+  }
+
+  /** Whether the last commit here has files of its own under `rel`, rather than nothing or the pointer to a repository. */
+  async tracksIn(rel: string): Promise<boolean> {
+    return (await this.git(["ls-tree", "-z", "HEAD", "--", `:(literal)${rel}`], { cwd: this.dir, ok: true })).stdout.startsWith("040000 ");
+  }
+
   /** git refuses to add anything while a repository without a commit lies in the folder; such a one is left out, as those with commits are. */
   private async stage(subtree?: string): Promise<void> {
     await noted(this.git, this.dir);
@@ -522,8 +544,19 @@ export class GitFolder {
    * Said so, git would bring the tags along, and one that clashes with a tag here fails the whole fetch.
    */
   async fetch(branch: string, name = "origin", onStderr?: (text: string) => void): Promise<boolean> {
-    const r = await this.git(["fetch", onStderr ? "--progress" : "-q", "--no-tags", "--", name, /[:/\\]/.test(name) ? branch : `+refs/heads/${branch}:refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    const r = await this.git(["fetch", NO_SUBMODULES, onStderr ? "--progress" : "-q", "--no-tags", "--", name, `+refs/heads/${branch}:refs/remotes/${name}/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
     return r.code === 0;
+  }
+
+  /** The commit a branch is at in a repository that is no remote here, brought over; null where it could not be. Not by FETCH_HEAD, which any other fetch writes over. */
+  async fetchFrom(url: string, branch: string): Promise<string | null> {
+    const ref = `refs/tomrade/${randomUUID()}`;
+    try {
+      const r = await this.git(["fetch", NO_SUBMODULES, "-q", "--no-tags", "--", url, `+refs/heads/${branch}:${ref}`], { cwd: this.dir, ok: true, timeout: REMOTE_TIMEOUT_MS.transfer });
+      return r.code === 0 ? (await this.git(["rev-parse", "--verify", ref], { cwd: this.dir })).stdout.trim() : null;
+    } finally {
+      await this.git(["update-ref", "-d", ref], { cwd: this.dir, ok: true });
+    }
   }
 
   async aheadBehind(branch: string, name = "origin"): Promise<{ ahead: number; behind: number } | null> {
@@ -556,8 +589,8 @@ export class GitFolder {
   }
 
   /** What it would do here to go on to a commit that has all of ours (`forward`), or to merge one. Throws where that would cost something only this computer has. */
-  plan(theirs: string, forward: boolean, side?: Sided): Promise<Landing> {
-    return planLanding(this.git, this.dir, theirs, forward, side);
+  plan(theirs: string, forward: boolean, how?: Settling): Promise<Landing> {
+    return planLanding(this.git, this.dir, theirs, forward, how);
   }
 
   /**
@@ -580,7 +613,7 @@ export class GitFolder {
     // A lease alone would let a push take back what it does not follow.
     if (onto?.base && !(await this.follows(onto.base, onto.head))) return { ok: false, reach: "denied", stale: true };
     const lease = onto ? [`--force-with-lease=refs/heads/${branch}:${onto.base ?? ""}`] : [];
-    const r = await this.git(["push", onStderr ? "--progress" : "-q", ...lease, "origin", `${onto?.head ?? "HEAD"}:refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
+    const r = await this.git(["push", NO_SUBMODULES, onStderr ? "--progress" : "-q", ...lease, "origin", `${onto?.head ?? "HEAD"}:refs/heads/${branch}`], { cwd: this.dir, ok: true, onStderr, timeout: REMOTE_TIMEOUT_MS.transfer });
     if (r.code === 0 && onto) {
       await this.git(["update-ref", `refs/remotes/origin/${branch}`, onto.head], { cwd: this.dir, ok: true });
       await this.noteSeen(branch, onto.head);
@@ -632,9 +665,39 @@ export class GitFolder {
     return one;
   }
 
-  async mergeBase(theirs: string): Promise<string | null> {
-    const r = await this.git(["merge-base", "HEAD", theirs], { cwd: this.dir, ok: true });
+  async mergeBase(theirs: string, ours = "HEAD"): Promise<string | null> {
+    const r = await this.git(["merge-base", ours, theirs], { cwd: this.dir, ok: true });
     return r.code === 0 ? r.stdout.trim() : null;
+  }
+
+  /** A commit's parents and subject, who wrote it when, and whether it was put where it lies only later (a rebase, `--amend`). Null where it is not here. */
+  async commitAt(id: string): Promise<{ parents: string[]; written: string; moved: boolean; subject: string } | null> {
+    if ((await this.git(["cat-file", "-e", `${id}^{commit}`], { cwd: this.dir, ok: true })).code !== 0) return null;
+    const { stdout } = await this.git([...WHOLE_LOG, "-1", "--format=%P%x09%at%x09%ct%x09%ae%x09%s", id, "--"], { cwd: this.dir });
+    const [parents, made, put, by, ...subject] = stdout.replace(/\n$/, "").split("\t") as [string, string, string, string, ...string[]];
+    return { parents: parents.split(" ").filter(Boolean), written: `${made} ${by}`, moved: made !== put, subject: subject.join("\t") };
+  }
+
+  /** Who wrote when what `tip` has and `other` has not: a commit put elsewhere keeps that. */
+  async writtenIn(tip: string, other: string): Promise<Set<string>> {
+    const { stdout } = await this.git([...WHOLE_LOG, "--format=%at %ae", `${other}..${tip}`, "--"], { cwd: this.dir });
+    return new Set(stdout.split("\n").filter(Boolean));
+  }
+
+  /** What a commit has at a path, by git's name for it; null where there is nothing. */
+  async idAt(commit: string, rel: string): Promise<string | null> {
+    const r = await this.git(["rev-parse", "-q", "--verify", `${commit}:${rel}`], { cwd: this.dir, ok: true });
+    return r.code === 0 ? r.stdout.trim() : null;
+  }
+
+  /** What HEAD was before what a person has not finished here began. */
+  async headBefore(): Promise<string> {
+    for (const name of ["rebase-merge/orig-head", "rebase-apply/orig-head"]) {
+      const at = path.resolve(this.dir, (await this.git(["rev-parse", "--git-path", name], { cwd: this.dir })).stdout.replace(/\r?\n$/, ""));
+      const id = fs.existsSync(at) ? fs.readFileSync(at, "utf8").trim() : "";
+      if (/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(id)) return id;
+    }
+    return this.headOrNone();
   }
 
   /** What a commit made now would stand on: HEAD, and every other side of a merge under way. */
@@ -662,7 +725,7 @@ export class GitFolder {
     const tips = await this.tips();
     if (!tips.length) return [];
     const under = `${rel.split(path.sep).join("/")}/`;
-    const r = await this.git([...WHOLE_LOG, "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, "--", `:(top,literal)${under}`, ...known.map((name) => `:(top,exclude,literal)${under}${name}`)], { cwd: this.dir });
+    const r = await this.git([...WHOLE_LOG, "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, "--", `:(top,literal)${under}`, ...known.map((name) => `:(top,exclude,literal)${under}${name}`)], { cwd: this.dir, maxBuffer: WHOLE_LOG_BYTES });
     return [...new Set(r.stdout.split("\0").filter((p) => p.startsWith(under)).map((p) => p.slice(under.length).split("/")[0]!))].sort();
   }
 
@@ -674,29 +737,31 @@ export class GitFolder {
   async wouldSend(own: string[]): Promise<string[]> {
     const outside = ["--", ".", ...own.map((name) => `:(top,exclude,literal)${name}`)];
     const listed = (stdout: string) => stdout.split("\0").filter(Boolean);
+    const all = { cwd: this.dir, maxBuffer: WHOLE_LOG_BYTES };
     const untracked = ["ls-files", "-o", "--exclude-standard", "--directory", "--no-empty-directory", "-z", ...outside];
     const top = await this.toplevel();
-    const found: string[] = [];
+    const found = new Set<string>();
+    const find = (p: string) => void found.add(p.split("/")[0]!);
     // A repository in here is left out of the commit (`dropEmbeddedRepositories`), if git takes it for one; what the index or the history holds under its name is not.
     const loose = async (paths: string[]) => {
-      for (const p of paths) if (!(p.indexOf("/") === p.length - 1 && fs.existsSync(path.join(this.dir, p, ".git")) && (await isWorktreeRoot(this.git, path.join(this.dir, p))))) found.push(p);
+      for (const p of paths) if (!(p.indexOf("/") === p.length - 1 && fs.existsSync(path.join(this.dir, p, ".git")) && (await isWorktreeRoot(this.git, path.join(this.dir, p))))) find(p);
     };
     if (top && sameFolder(top, this.dir)) {
       const may = await looseButHeld(this.git, this.dir, outside.slice(1));
-      await loose(may ? may.files : listed((await this.git(untracked, { cwd: this.dir })).stdout));
-      found.push(...listed((await this.git(["ls-files", "-c", "-z", ...outside], { cwd: this.dir })).stdout));
+      await loose(may ? may.files : listed((await this.git(untracked, all)).stdout));
+      listed((await this.git(["ls-files", "-c", "-z", ...outside], all)).stdout).forEach(find);
       const tips = await this.tips();
-      if (tips.length) found.push(...listed((await this.git([...WHOLE_LOG, "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, ...outside], { cwd: this.dir })).stdout));
+      if (tips.length) listed((await this.git([...WHOLE_LOG, "--full-history", "-m", "--no-renames", "--name-only", "--format=", "-z", ...tips, ...outside], all)).stdout).forEach(find);
     } else {
       const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-git-"));
       try {
         await this.git(["init", "-q", "--bare", scratch], { cwd: this.dir });
-        await loose(listed((await this.git(["--git-dir", scratch, "--work-tree", this.dir, ...untracked], { cwd: this.dir })).stdout));
+        await loose(listed((await this.git(["--git-dir", scratch, "--work-tree", this.dir, ...untracked], all)).stdout));
       } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
       }
     }
-    return [...new Set(found.map((p) => p.split("/")[0]!))].sort();
+    return [...found].sort();
   }
 
   /** A file's content at a commit, or null when it did not exist there. */
@@ -860,7 +925,7 @@ export async function cloneInto(git: Git, url: string, branch: string, dir: stri
   fs.mkdirSync(dir, { recursive: true });
   await git(["init", "-q", "-b", branch], { cwd: dir });
   await git(["remote", "add", "origin", url], { cwd: dir });
-  const fetched = await git(["fetch", "-q", "--", "origin", branch], { cwd: dir, ok: true, timeout: REMOTE_TIMEOUT_MS.transfer });
+  const fetched = await git(["fetch", NO_SUBMODULES, "-q", "--", "origin", branch], { cwd: dir, ok: true, timeout: REMOTE_TIMEOUT_MS.transfer });
   if (fetched.code === 0) await git(["reset", "-q", "--hard", `origin/${branch}`], { cwd: dir, ok: true });
 }
 

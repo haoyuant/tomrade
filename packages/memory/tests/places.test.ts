@@ -175,6 +175,16 @@ describe("two computers", () => {
     for (const m of [a, b]) expect([m.told().text.split("\n").sort(), m.read("rules.md"), m.waiting()]).toEqual([["- Never push", "- Use tabs"], `${m.told().text}\n`, []]);
   });
 
+  it("are not asked about what one of them has just changed, where it meets the other's news at once", async () => {
+    const { a, b } = await pair((m) => m.setRules("- One"));
+    await b.setRules("- One\n- B's");
+    await b.sync();
+    await a.setRules("- One\n- A's");
+    for (const m of [a, b, a]) await m.sync();
+    expect([a.waiting(), b.waiting(), b.read("rules.md")]).toEqual([[], [], a.read("rules.md")]);
+    for (const rule of ["One", "A's", "B's"]) expect(a.read("rules.md")).toContain(rule);
+  });
+
   it("that gave two decisions one name keep both, each in a file of its own", async () => {
     const { a, b, meet } = await pair();
     await a.decide("State", { said: "ok" }, { decision: "Signals." });
@@ -237,6 +247,68 @@ describe("two computers", () => {
     const before = commits();
     for (let i = 0; i < 2; i++) for (const m of [a, b, c]) await m.sync();
     expect(commits()).toBe(before);
+  });
+});
+
+describe("a merge the person does by hand", () => {
+  const ours = (dir: string) => {
+    for (const rel of git(["diff", "--name-only", "--diff-filter=U"], dir).split("\n").filter(Boolean)) git(["checkout", "--ours", "--", rel], dir);
+    git(["add", "-A"], dir);
+  };
+  const merge = (dir: string) => {
+    git(["fetch", "-q", "origin"], dir);
+    try {
+      git(["merge", "--no-commit", "--no-ff", "origin/main"], dir);
+    } catch {
+      // the conflict
+    }
+  };
+  const both = async (...seats: Seat[]) => { for (const m of [...seats, ...seats, ...seats]) await m.sync(); };
+
+  it("has nothing written into its folder before it is done, and loses neither side's rule", async () => {
+    const { a, b } = await pair((m) => m.setRules("- One"));
+    await b.setRules("- One\n- B's");
+    await b.publish();
+    await a.setRules("- One\n- A's");
+    await a.sync();
+    merge(b.dir());
+    const torn = b.read("rules.md");
+    expect(fs.existsSync(path.join(b.dir(), ".git/MERGE_HEAD"))).toBe(true);
+    await b.setRules("- One\n- B's\n- Said meanwhile");
+    await b.refresh();
+    expect([b.read("rules.md"), b.waiting()]).toEqual([torn, []]);
+    ours(b.dir());
+    git(["commit", "-qm", "by hand"], b.dir());
+    await both(b, a);
+    for (const m of [a, b]) {
+      expect(m.waiting()).toEqual([]);
+      for (const rule of ["One", "A's", "B's", "Said meanwhile"]) expect(m.told().text).toContain(rule);
+      expect(m.read("rules.md")).toBe(a.read("rules.md"));
+    }
+  });
+
+  it("is asked about where the one who did it changed the rules in the file", async () => {
+    const { a, b, remote } = await pair((m) => m.setRules("- One"));
+    const other = tmp("other");
+    git(["clone", "-q", remote, "."], other);
+    git(["config", "user.email", "dev@localhost"], other);
+    git(["config", "user.name", "Dev"], other);
+    // Somebody with git alone, from where both began.
+    fs.writeFileSync(path.join(other, "notes.txt"), "x\n");
+    commit(other, "notes");
+    await b.setRules("- One\n- B's");
+    await b.sync();
+    git(["fetch", "-q"], other);
+    git(["merge", "-q", "--no-commit", "--no-ff", "origin/main"], other);
+    fs.writeFileSync(path.join(other, ".tomrade/rules.md"), "- One\n- B's\n- By hand\n");
+    commit(other, "by hand");
+    git(["push", "-q", "origin", "HEAD:main"], other);
+    await a.setRules("- One\n- A's");
+    await a.publish();
+    await both(a, b);
+    expect(waits(a)).toEqual([["outside", "rules.md", "- One\n- B's\n- By hand\n"]]);
+    expect(a.told().text).toContain("A's");
+    expect(a.told().text).toContain("B's");
   });
 });
 

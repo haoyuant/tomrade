@@ -19,6 +19,8 @@ The reporter is `packages/testkit/src/failure-kinds.ts`, listed after `default` 
 
 When the reporter is unsure, it says `real`. A test with several errors is `real` if any of them is, then `network` (a network wait often ends in a timeout), then `timeout-under-load`.
 
+vitest's own limit is 5 s a test and 10 s a hook on a developer's machine, so a slow test shows there, and 60 s for both on Windows and wherever `CI` is set, whose machines are now and then several times slower. A test that names a limit of its own keeps it, on CI too; on Windows testkit's `spawnBudget` triples the ones written with it.
+
 ## Before calling a failure "load"
 
 Check which `node` runs the tests. On macOS a notarized node outside Homebrew (nvm's, for one) can make every child process wait while the system checks it online: 30–50 s per spawn on the maintainer's Mac, against about 50 ms for Homebrew's. The whole suite took 808 s with 80 failures under nvm's node and 55 s with 1 failure under Homebrew's (2026-10-18). Mass timeouts are this, not the code under test.

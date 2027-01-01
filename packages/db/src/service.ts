@@ -19,6 +19,8 @@ declare module "cordis" {
     "db/closed"(projectId: string): void;
     /** A plugin's tables are declared and applied to every open file; it may be later than the files were read. */
     "db/registered"(namespace: string, scope: "project" | "hub"): void;
+    /** A plugin goes, and with it the word of what its tables are; for the last time they can be read as its own. */
+    "db/unregistering"(namespace: string, scope: "project" | "hub"): void;
   }
 }
 
@@ -300,6 +302,7 @@ export class Db extends Service implements DbReader {
       else for (const db of this.pool.values()) this.apply(db, reg);
       this.home.emit("db/registered", namespace, reg.scope);
       return () => {
+        this.home.emit("db/unregistering", namespace, reg.scope);
         this.registry.delete(namespace);
       };
     }, `db.migrate(${namespace})`);

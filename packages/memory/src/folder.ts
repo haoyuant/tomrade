@@ -245,7 +245,8 @@ export class Folder implements CopyWriter {
       for (const item of LANDING.flatMap((side) => ledger.sided(projectId, side))) ledger.settle(projectId, item.id);
       if (!sides) return;
       const known = this.known(projectId, this.files(projectId));
-      const told = [sides.ours, sides.theirs].map((place) => ({ place, own: ownOf(place) }));
+      const put = ledger.placed(projectId, this.deps.dir(projectId) ?? "");
+      const told = [{ place: sides.ours, own: ownOf(sides.ours), put }, { place: sides.theirs, own: ownOf(sides.theirs) }];
       for (const edit of editsOfMerge(told, sides.base, known)) if (!known.has(declinedId(edit))) this.wait(projectId, edit, edit.missing ? "missing" : edit.undone ? "undoing" : "landing");
     });
     if (sides) this.gone.set(projectId, goneSince(projectId, sides));

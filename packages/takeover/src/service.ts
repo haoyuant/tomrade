@@ -138,7 +138,7 @@ export class Takeover extends Service {
   async scan(projectId: string, input: TakeoverScan): Promise<TakeoverDraft> {
     const w = this.words();
     const notes: string[] = [];
-    const summary = await this.home.codeLink.scan(projectId);
+    const summary = await this.home.codeLink.rescan(projectId);
     if (summary.offline) notes.push(w("offline", { n: summary.offline }));
 
     const placed: Placed[] = [];
@@ -286,7 +286,7 @@ export class Takeover extends Service {
         if (first) this.home.items.addRelation(projectId, first.id, item.id, "human");
       }
     }
-    if (draft.entries.some((e) => e.branch && made.has(e.id))) void this.home.codeLink.scan(projectId).catch((err: unknown) => this.home.logger.warn(`scan after a takeover failed: ${errorMessage(err)}`));
+    if (draft.entries.some((e) => e.branch && made.has(e.id))) void this.home.codeLink.rescan(projectId).catch((err: unknown) => this.home.logger.warn(`scan after a takeover failed: ${errorMessage(err)}`));
     return applied;
   }
 

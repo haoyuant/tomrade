@@ -19,6 +19,14 @@ export default defineConfig(
     }
   },
   {
+    // What these read and write lies in a repository somebody else can write to, links and all.
+    files: ["packages/code-link/src/{connect,connection,orientation}.ts"],
+    rules: {
+      "no-restricted-imports": ["error", { paths: ["fs/promises", "node:fs/promises", ...["fs", "node:fs"].map((name) => ({ name, allowImportNames: ["default"] }))] }],
+      "no-restricted-properties": ["error", { object: "fs", allowProperties: ["existsSync"], message: "Go through `inside` (@tomradex/contracts), or read the file from a commit: a link in the repository could lead out of it." }]
+    }
+  },
+  {
     files: ["packages/ui/**/*.{ts,tsx}"],
     plugins: { "react-hooks": reactHooks },
     // A suppression that no longer hides anything fails, so stale ones cannot pile up again.

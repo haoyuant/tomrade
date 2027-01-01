@@ -33,18 +33,24 @@ export interface HubManifest {
   repos: { remote: string; name: string }[];
   /** Ids removed on purpose; a union must not bring them back. */
   removed: { id: string; at: number }[];
+  /** Records with nothing to go by here, from another build perhaps: they stay in the file as they are. */
+  unread?: { [list in (typeof LISTS)[number]]?: unknown[] };
 }
+
+const LISTS = ["projects", "repos", "removed"] as const;
 
 export const emptyHub = (): HubManifest => ({ v: 1, projects: [], repos: [], removed: [] });
 
-/** A record without so much as a text for an id names nothing, and one of them must not keep the others from being read. */
-const named = <T extends { id: string }>(records: T[]): T[] => records.filter((r) => typeof r?.id === "string");
+/** Whether a record says so much as what it is of. */
+const says = { projects: (r: unknown) => typeof (r as HubProject | null)?.id === "string", repos: (r: unknown) => typeof (r as { remote?: unknown } | null)?.remote === "string", removed: (r: unknown) => typeof (r as { id?: unknown } | null)?.id === "string" };
+const named = <T extends { id: string }>(records: T[]): T[] => records.filter(says.projects);
 
 const sortManifest = (m: HubManifest): HubManifest => ({
   v: 1,
   projects: named(m.projects).sort((a, b) => a.id.localeCompare(b.id)),
   repos: [...m.repos].sort((a, b) => a.remote.localeCompare(b.remote)),
-  removed: named(m.removed).sort((a, b) => a.id.localeCompare(b.id))
+  removed: named(m.removed).sort((a, b) => a.id.localeCompare(b.id)),
+  ...(m.unread ? { unread: m.unread } : {})
 });
 
 /** The Hub folder holds a manifest that cannot be read; nothing is written over it until it can. */
@@ -58,11 +64,29 @@ export class HubManifestUnreadableError extends Error {
   }
 }
 
-/** A record without a name to go by is passed over, so that one does not keep the others from being read. */
+/** A record without a name to go by is put aside, so that one does not keep the others from being read. */
 export function parseHubManifest(text: string): HubManifest {
   const raw = JSON.parse(text) as Partial<HubManifest> | null;
   if (!raw || typeof raw !== "object" || [raw.projects, raw.repos, raw.removed].some((list) => list !== undefined && !Array.isArray(list))) throw new Error("not a Hub manifest");
-  return sortManifest({ v: 1, projects: raw.projects ?? [], repos: (raw.repos ?? []).filter((r) => typeof r?.remote === "string"), removed: raw.removed ?? [] });
+  const aside = LISTS.flatMap((list) => {
+    const odd = ((raw[list] ?? []) as unknown[]).filter((r) => !says[list](r));
+    return odd.length ? [[list, odd] as const] : [];
+  });
+  return sortManifest({ v: 1, projects: raw.projects ?? [], repos: (raw.repos ?? []).filter(says.repos), removed: raw.removed ?? [], ...(aside.length ? { unread: Object.fromEntries(aside) } : {}) });
+}
+
+/** The manifest as the file has it, what was put aside back in its list. */
+function textOf(manifest: HubManifest): string {
+  const { unread = {}, ...sorted } = sortManifest(manifest);
+  return JSON.stringify({ ...sorted, ...Object.fromEntries(LISTS.map((list) => [list, [...sorted[list], ...(unread[list] ?? [])]])) }, null, 2) + "\n";
+}
+
+function unreadOf(...manifests: HubManifest[]): Pick<HubManifest, "unread"> {
+  const lists = LISTS.flatMap((list) => {
+    const texts = new Set(manifests.flatMap((m) => (m.unread?.[list] ?? []).map((r) => JSON.stringify(r))));
+    return texts.size ? [[list, [...texts].sort().map((text) => JSON.parse(text) as unknown)] as const] : [];
+  });
+  return lists.length ? { unread: Object.fromEntries(lists) } : {};
 }
 
 /** The projects as this machine can act on them: what of a record does not read counts as not said. The manifest itself keeps it as it is. */
@@ -75,8 +99,10 @@ export const usableProjects = (projects: HubProject[]): HubProject[] =>
 /** Null when there is no manifest yet. One that is there but does not read throws: written over as empty, it would lose every other machine's projects. */
 export function readHubManifest(dir: string): HubManifest | null {
   const file = path.join(dir, HUB_MANIFEST);
-  if (!fs.existsSync(file)) return null;
+  const there = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!there) return null;
   try {
+    if (there.isSymbolicLink()) throw new Error("it is a link");
     return parseHubManifest(fs.readFileSync(file, "utf8"));
   } catch (error) {
     throw new HubManifestUnreadableError(file, errorMessage(error));
@@ -85,12 +111,12 @@ export function readHubManifest(dir: string): HubManifest | null {
 
 export function writeHubManifest(dir: string, manifest: HubManifest): boolean {
   const file = path.join(dir, HUB_MANIFEST);
-  const body = JSON.stringify(sortManifest(manifest), null, 2) + "\n";
-  try {
-    if (fs.readFileSync(file, "utf8") === body) return false;
-  } catch {
-    // absent
-  }
+  return writeOwn(file, textOf(manifest));
+}
+
+/** Writes a file of Tomrade's own where it does not say just that already; a link in its place is replaced, not followed. */
+export function writeOwn(file: string, body: string): boolean {
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(file, "utf8") === body) return false;
   writeFileAtomic(file, body);
   return true;
 }
@@ -130,5 +156,5 @@ export function mergeHubManifests(ours: HubManifest, theirs: HubManifest): HubMa
   for (const p of projects.values()) removed.delete(p.id);
   const repos = new Map<string, { remote: string; name: string }>();
   for (const r of [...ours.repos, ...theirs.repos]) repos.set(r.remote, r);
-  return sortManifest({ v: 1, projects: [...projects.values()], repos: [...repos.values()], removed: [...removed].map(([id, at]) => ({ id, at })) });
+  return sortManifest({ v: 1, projects: [...projects.values()], repos: [...repos.values()], removed: [...removed].map(([id, at]) => ({ id, at })), ...unreadOf(ours, theirs) });
 }

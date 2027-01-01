@@ -19,6 +19,8 @@ const HOLDER_KEY: Record<InstanceBadge["kind"], MessageKey> = { packaged: "repos
 // "no-connector" comes worded from code-link.
 const SKIPPED_KEY: Record<Exclude<SkipReason, "no-connector">, MessageKey> = {
   tracked: "repositories.agentSkipped_tracked",
+  shown: "repositories.agentSkipped_shown",
+  linked: "repositories.agentSkipped_linked",
   comments: "repositories.agentSkipped_comments",
   invalid: "repositories.agentSkipped_invalid",
   "codex-hooks": "repositories.agentSkipped_codex-hooks"
@@ -99,7 +101,7 @@ export function AgentConnection({ projectId, repoId, hint = false }: { projectId
         {silent.some((agent) => agent.id === "codex") && <> {t("repositories.agentNotHeardCodex")}</>}
       </p>}
       {choose.error && <p role="alert" className="meta-txt">{readableError(choose.error)}</p>}
-      {connect.data?.skipped.map((skip) => <p className="meta-txt dense cli-warn repo-agent-skipped" key={skip.agent} data-agent={skip.agent} data-reason={skip.reason}>
+      {connect.data?.skipped.map((skip) => <p className="meta-txt dense cli-warn repo-agent-skipped" key={`${skip.agent} ${skip.file} ${skip.reason}`} data-agent={skip.agent} data-reason={skip.reason}>
         {skip.reason === "no-connector" ? skip.message : t(SKIPPED_KEY[skip.reason], { agent: agents.find((agent) => agent.id === skip.agent)?.title ?? skip.agent, file: skip.file })}
       </p>)}
       {connect.data && <p role="status" className="meta-txt repo-agent-result">{connect.data.message}</p>}
