@@ -1739,6 +1739,154 @@ describe("a folder something else changed, not read here yet", () => {
     await wellTogether();
   }, spawnBudget(30_000));
 
+  describe("a file of it that git leaves out", () => {
+    const rule = (m: { dir(): string }) => path.join(m.dir(), ".git", "info", "exclude");
+    async function hidden(rules: string) {
+      const bag = await boot("owner");
+      const a = bag.on(bag.project.id);
+      a.say("a1");
+      a.note("p1");
+      await a.tick("notes");
+      const remote = bareRemote();
+      await bind(a, remote);
+      fs.writeFileSync(rule(a), rules);
+      return { a, remote, tip: git(["rev-parse", "main"], remote) };
+    }
+
+    it.each([["a publish", "publish"], ["a sync", "sync"], ["a quit", "quit"]] as const)("holds the push by %s, which names it, until it is ignored no more", async (_, by) => {
+      const { a, remote, tip } = await hidden("talk/\n");
+      // Ticked with the remote away, so that the step under test is the first that could push it.
+      fs.renameSync(remote, `${remote}.away`);
+      await a.tick("notes", "talk");
+      fs.renameSync(`${remote}.away`, remote);
+      a.ticket("From a");
+      if (by === "quit") await a.storage.flushAll();
+      else if (by === "sync") await a.sync();
+      else await a.storage.publish(a.id);
+      expect(git(["rev-parse", "main"], remote)).toBe(tip);
+      expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringMatching(/plugins\/talk\/.*ignores/) });
+      expect(inFolder(a.dir(), "talk")).toEqual(["a1"]);
+      fs.writeFileSync(rule(a), "");
+      await a.sync();
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+      const b = await mate(remote);
+      expect(b.said()).toEqual(["a1"]);
+      expect(titles(b)).toEqual(["From a"]);
+    }, spawnBudget(30_000));
+
+    it("holds the push no longer once what it belongs to is unticked", async () => {
+      const { a, remote } = await hidden("talk/\n");
+      await a.tick("notes", "talk");
+      a.ticket("From a");
+      await a.sync();
+      expect((await a.storage.statusFor(a.id)).state).toBe("error");
+      await a.tick("notes");
+      await a.sync();
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+      expect(titles(await mate(remote))).toEqual(["From a"]);
+      expect(everPushed(remote)).not.toContain('"a1"');
+      expect(a.said()).toEqual(["a1"]);
+    }, spawnBudget(30_000));
+
+    it("holds the push where a teammate's rule came in by a merge that was stopped, and it was ticked only then", async () => {
+      const { a, remote } = await hidden("");
+      const b = await mate(remote);
+      fs.writeFileSync(path.join(b.dir(), ".gitignore"), "talk/\n");
+      b.ticket("From b");
+      await b.sync();
+      const tip = git(["rev-parse", "main"], remote);
+      fs.renameSync(remote, `${remote}.away`);
+      a.ticket("From a");
+      await a.storage.publish(a.id);
+      fs.renameSync(`${remote}.away`, remote);
+      const off = midway(a, "land", async (real) => {
+        await real();
+        throw new Error("stopped");
+      });
+      await a.sync().catch(() => undefined).finally(off);
+      expect(fs.existsSync(path.join(a.dir(), ".git", "MERGE_HEAD"))).toBe(true);
+      expect(fs.existsSync(path.join(a.dir(), ".gitignore"))).toBe(true);
+      await a.tick("notes", "talk");
+      await a.sync().catch(() => undefined);
+      expect(git(["rev-parse", "main"], remote)).toBe(tip);
+      expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringMatching(/plugins\/talk\/.*ignores/) });
+      fs.writeFileSync(path.join(a.dir(), ".gitignore"), "");
+      for (const m of [a, b]) await m.sync();
+      for (const m of [a, b]) {
+        expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+        expect(titles(m).sort()).toEqual(["From a", "From b"]);
+        expect(m.said()).toEqual(["a1"]);
+      }
+    }, spawnBudget(30_000));
+
+    /** The remote counts the file and lacks it, as earlier versions left it. */
+    async function lacking() {
+      const made = await hidden("");
+      const { a } = made;
+      await a.tick("notes", "talk");
+      await a.sync();
+      git(["rm", "-r", "-q", "--cached", "--", `${ARTIFACT_DIR}/plugins/talk`], a.dir());
+      git(["-c", "user.email=o@localhost", "-c", "user.name=O", "commit", "-q", "-m", "as an earlier version left it"], a.dir());
+      git(["push", "-q", "origin", "HEAD:main"], a.dir());
+      fs.writeFileSync(rule(a), "talk/\n");
+      return made;
+    }
+
+    it("is told of where the remote already counts it and there is nothing to push", async () => {
+      const { a, remote } = await lacking();
+      await a.sync();
+      expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringMatching(/plugins\/talk\//) });
+      fs.writeFileSync(rule(a), "");
+      await a.sync();
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+      expect((await mate(remote)).said()).toEqual(["a1"]);
+    }, spawnBudget(30_000));
+
+    it.each(["ignored no more", "unticked"] as const)("is sent after all where somebody pushed on top of a snapshot that lacks it, once it is %s", async (how) => {
+      const { a, remote } = await lacking();
+      a.ticket("Held");
+      await a.sync();
+      const work = fs.mkdtempSync(path.join(root, "work-"));
+      git(["clone", "-q", remote, "."], work);
+      fs.writeFileSync(path.join(work, "README.md"), "by hand\n");
+      git(["add", "-A"], work);
+      git(["-c", "user.email=o@localhost", "-c", "user.name=O", "commit", "-q", "-m", "by hand"], work);
+      git(["push", "-q", "origin", "HEAD:main"], work);
+      await expect(a.sync()).rejects.toThrow(/plugins\/talk\/.*ignores/);
+      if (how === "unticked") await a.tick("notes").catch(() => undefined);
+      else fs.writeFileSync(rule(a), "");
+      await a.sync();
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+      expect(fs.readFileSync(path.join(a.dir(), "README.md"), "utf8")).toBe("by hand\n");
+      expect([titles(a), a.said()]).toEqual([["Held"], ["a1"]]);
+      const b = await mate(remote);
+      expect([titles(b), b.said(), b.noted()]).toEqual([["Held"], how === "unticked" ? [] : ["a1"], ["p1"]]);
+    }, spawnBudget(30_000));
+
+    it("holds no push for a file nobody misses: one left over, or an empty one that always travels", async () => {
+      const { a, remote } = await hidden("* 2.jsonl\nfiles/\n");
+      await a.load({
+        name: "files",
+        inject: ["db"],
+        apply(ctx: Context) {
+          ctx.db.migrate("files", [{ version: 1, up: "CREATE TABLE plugin_files_remotes (project_id TEXT PRIMARY KEY, backend TEXT NOT NULL)" }], { tables: { plugin_files_remotes: { project: "project_id", export: { order: "project_id", always: true } } } });
+        }
+      });
+      a.ticket("From a");
+      await a.storage.publish(a.id);
+      const over = path.join(a.dir(), ARTIFACT_DIR, "state", "items 2.jsonl");
+      fs.writeFileSync(over, "{}\n");
+      await a.sync();
+      expect([fs.existsSync(over), inFolder(a.dir(), "files")]).toEqual([true, []]);
+      expect((await a.storage.statusFor(a.id)).state).toBe("synced");
+      expect(titles(await mate(remote))).toEqual(["From a"]);
+      // With something in it, it is missed.
+      a.db.prepare("INSERT INTO plugin_files_remotes VALUES (?, ?)").run(a.id, "git");
+      await a.sync();
+      expect(await a.storage.statusFor(a.id)).toMatchObject({ state: "error", detail: expect.stringMatching(/plugins\/files\//) });
+    }, spawnBudget(30_000));
+  });
+
   it.each([["sync", "showMany"], ["publish", "showMany"], ["publish", "aheadBehind"]] as const)("is left as it is, and out of any commit, when it stops reading during a %s, at %s", async (by, step) => {
     const { a } = await behind();
     if (by === "publish") a.note("p2");
