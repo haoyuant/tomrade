@@ -1574,8 +1574,9 @@ ctx.memory.store({
 Nothing is opened or given to it before the person chose it. `open` returns a
 `MemoryStore`:
 
-- `info.remote`: whether what is kept there may leave this computer. The person
-  is asked first when it does.
+- `info.remote`: whether what is kept there may leave this computer, as of the
+  last `load`. The person is asked first when it may, and again when it comes to:
+  until they agree nothing new is written there.
 - `load(scope, signal)` gives every entry, and names in `unreadable` those it
   cannot read. A store that is away throws; it never answers with an empty list.
 - `commit(scope, changes, signal)` does all of the changes or none. A change
@@ -1596,6 +1597,7 @@ is slow or away holds nobody up; the copy is brought up to date once it answers.
   answered: with a yes it takes the place of what it was made from, with a no
   that is written there again.
 - One deleted there is not deleted in Tomrade: the person is asked.
+- While personal memory is turned off, only what is deleted goes there.
 - A copy the person left stays where it is. What is deleted for good in Tomrade
   is deleted there too, once it can be reached, unless somebody changed it since.
 

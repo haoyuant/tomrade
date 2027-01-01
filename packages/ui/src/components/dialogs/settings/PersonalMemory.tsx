@@ -85,14 +85,16 @@ function Row({ entry, page, busy, apply }: { entry: PersonalView; page: Personal
   const [editing, setEditing] = useState(false);
   const { id, rev, offered, standing } = entry;
   const nameOf = (projectId: string) => projects.data?.find((project) => project.id === projectId)?.name ?? t("personal.removedProject");
+  const scopeOf = (ids: string[] | null) => (ids ? t("personal.onlyIn", { projects: ids.map(nameOf).join(", ") }) : t("personal.inAll"));
   if (editing) return <Editor kind={entry.kind} page={page} busy={busy} from={entry} onCancel={() => setEditing(false)} onSave={(input) => apply({ do: "save", id, rev, input })} />;
   const remove = async () => {
-    if (await confirm({ body: t("personal.removeConfirm"), yes: t("personal.remove") })) apply({ do: "remove", id, rev });
+    const body = [t("personal.removeConfirm"), entry.missing && t("personal.removeMissing", { place: page.place.title }), page.place.remote && t("personal.removeRemote")].filter(Boolean).join(" ");
+    if (await confirm({ body, yes: t("personal.remove") })) apply({ do: "remove", id, rev });
   };
   const about = [
     standing === "waits" && offered && !offered.place && t("personal.offeredBy", { who: authorLabel(offered.by) }),
     standing === "waits" && offered?.projectId && t("personal.inProject", { project: nameOf(offered.projectId) }),
-    entry.projects && t("personal.onlyIn", { projects: entry.projects.map(nameOf).join(", ") }),
+    entry.projects ? scopeOf(entry.projects) : standing === "waits" && (offered?.place || entry.replaces) && scopeOf(null),
     timeAgo(entry.at)
   ].filter(Boolean).join(" · ");
   return (
@@ -105,7 +107,7 @@ function Row({ entry, page, busy, apply }: { entry: PersonalView; page: Personal
       {standing === "changed" && <p className="meta-txt dense" role="alert">{t("personal.changed")}</p>}
       {standing === "waits" && offered?.doubted && <p className="meta-txt dense" role="alert">{offered.place ? t("personal.fromPlace", { place: offered.place }) : t("personal.doubted")}</p>}
       {standing === "waits" && offered?.said && <p className="meta-txt dense">{t("personal.said", { said: offered.said.replace(/[“”]/g, "'") })}</p>}
-      {entry.replaces && <p className="meta-txt dense">{t("personal.replaces", { text: entry.replaces })}</p>}
+      {entry.replaces && <p className="meta-txt dense">{t("personal.replaces", { text: entry.replaces.text, kind: t(`personal.kind_${entry.replaces.kind}`), scope: scopeOf(entry.replaces.projects) })}</p>}
       {entry.missing && (
         <div className="row memory-actions" role="alert">
           <span className="meta-txt">{t("personal.missing", { place: page.place.title })}</span>
@@ -201,7 +203,12 @@ function Place({ page, busy }: { page: PersonalPage; busy: boolean }) {
           <button key={one.id} type="button" className="btn btn-ghost" data-testid={`personal-place-${one.id}`} disabled={busy || choose.isPending} onClick={() => void go(one.id, one.title, one.folder)}>{one.title}{one.folder ? "…" : ""}</button>
         ))}
       </div>
-      {place.remote && <p className="meta-txt dense">{t("personal.placeMayLeave")}</p>}
+      {place.asks ? (
+        <div className="stack-2" role="alert">
+          <p className="meta-txt dense">{t("personal.placeAsksNow")}</p>
+          <div className="row memory-actions"><button type="button" className="btn btn-ghost" data-testid="personal-place-agree" disabled={busy || choose.isPending} onClick={() => choose.mutate({ id: place.source, folder: place.folder, agreed: true }, { onError: (err) => toast(errorSpec(err)) })}>{t("personal.placeGo")}</button></div>
+        </div>
+      ) : place.remote && <p className="meta-txt dense">{t("personal.placeMayLeave")}</p>}
       {place.away && <p className="meta-txt dense" role="alert">{t("personal.placeAway", { place: place.title, why: place.away, date: new Date(place.at).toLocaleDateString(locale) })}</p>}
       {place.odd > 0 && <p className="meta-txt dense" role="alert">{t("personal.placeOdd", { place: place.title, n: place.odd })}</p>}
       <p className="meta-txt dense">{t("personal.placeHint")}</p>

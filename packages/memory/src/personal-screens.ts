@@ -21,7 +21,7 @@ export interface PersonalView {
   /** Null for what the person wrote themselves. */
   offered: { by: string; projectId: string | null; said: string | null; doubted: boolean; /** The place somebody wrote it in. */ place: string | null } | null;
   /** What it was made from, and takes the place of once the person agrees. */
-  replaces: string | null;
+  replaces: { text: string; kind: PersonalKind; projects: string[] | null } | null;
   /** Something in use that says about the same. */
   like: string | null;
   /** Its copy was deleted where copies are kept. */
@@ -89,11 +89,11 @@ export function servePersonal(ctx: Context, own: Personal, host: PersonalHost): 
       const offered = offeredBy(entry);
       const standing = personalStanding(entry);
       const replaces = standing === "waits" || standing === "declined" ? inUse.find(({ id }) => id === changeOf(entry)) : undefined;
-      const near = standing === "waits" && !replaces ? [...inUse, ...(offered?.projectId ? host.rulesOf(offered.projectId) : [])].find((one) => one.id !== entry.id && overlap(one.title, entry.title) >= ALIKE) : undefined;
+      const near = standing === "waits" ? [...inUse, ...(offered?.projectId ? host.rulesOf(offered.projectId) : [])].find((one) => one.id !== entry.id && one.id !== replaces?.id && overlap(one.title, entry.title) >= ALIKE) : undefined;
       return {
         id: entry.id, rev: entry.rev, kind: entry.kind as PersonalKind, text: shown(entry.title), standing, projects: projectsOf(entry)?.slice() ?? null,
         offered: offered && { by: offered.by, projectId: offered.projectId, said: offered.said === null ? null : shown(offered.said), doubted: offered.doubted, place: offered.by === "place" ? offered.via : null },
-        replaces: replaces ? shown(replaces.title) : null, like: near ? shown(near.title) : null, missing: standing === "inUse" && missing.has(entry.id), at: entry.updatedAt
+        replaces: replaces ? { text: shown(replaces.title), kind: replaces.kind as PersonalKind, projects: projectsOf(replaces)?.slice() ?? null } : null, like: near ? shown(near.title) : null, missing: standing === "inUse" && missing.has(entry.id), at: entry.updatedAt
       };
     });
     return { on: host.on(), entries, max: PERSONAL_MAX, textMax: PERSONAL_TEXT_MAX, broken: own.broken(), left: host.left(), place: host.copy.state(), places: host.copy.offered() };

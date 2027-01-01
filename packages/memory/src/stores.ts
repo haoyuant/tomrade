@@ -15,7 +15,8 @@ type Words = ReturnType<typeof MEMORY_WORDS>;
 
 /** A plugin's store that is open. What it answers was looked at, and it is not waited for without end. */
 export interface OpenStore {
-  remote: boolean;
+  /** As it last said: what is kept there may leave this computer. One that does not say so counts as one that may. */
+  readonly remote: boolean;
   load(): Promise<Loaded>;
   commit(changes: readonly Change[]): Promise<CommitResult>;
   watch(changed: () => void): () => void;
@@ -63,7 +64,9 @@ export class Stores {
     const { scope } = this;
     const asked = store as MemoryStore;
     return {
-      remote: asked.info.remote,
+      get remote() {
+        return (asked.info.remote as unknown) !== false;
+      },
       load: async () => this.sense(await this.within(place, (signal) => asked.load(scope, signal))),
       commit: async (changes) => {
         const result = (await this.within(place, (signal) => asked.commit(scope, changes, signal))) as CommitResult | undefined;
@@ -93,16 +96,17 @@ export class Stores {
     const key = JSON.stringify([source, folder]);
     const gaveUp = () => new Error(this.w()("placeSilent", { n: PATIENCE_MS / 1000 }));
     if (Date.now() - (this.silent.get(key) ?? -Infinity) < ASK_AGAIN_MS) throw gaveUp();
-    const signal = AbortSignal.timeout(PATIENCE_MS);
-    const running = run(signal);
-    return Promise.race([
-      running,
-      new Promise<never>((_, reject) => signal.addEventListener("abort", () => {
+    const giveUp = new AbortController();
+    const running = run(giveUp.signal);
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
         this.silent.set(key, Date.now());
         void running.then((answer) => late?.(answer), () => {}).finally(() => this.silent.delete(key));
+        giveUp.abort();
         reject(gaveUp());
-      }, { once: true }))
-    ]);
+      }, PATIENCE_MS);
+      running.then(resolve, reject).finally(() => clearTimeout(timer));
+    });
   }
 }
 

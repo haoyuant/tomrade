@@ -88,16 +88,38 @@ describe("notes in a folder", () => {
     expect(fs.readFileSync(path.join(dir, "Mine.md"), "utf8")).toMatch(/tags:\n {2}- style\n[\s\S]*Use tabs always/);
   });
 
-  it("goes on with its own note beside a sync program's copy, and deletes both", async () => {
+  it("goes on with its own note beside a sync program's copy, and deletes one that says the same with it", async () => {
     const dir = folder();
     const store = await NotesStore.open(dir);
     await store.commit(scope, [put("a", { title: "Use tabs" })]);
-    fs.writeFileSync(path.join(dir, "Use tabs a (conflicted copy).md"), fs.readFileSync(path.join(dir, "Use tabs a.md"), "utf8").replace("Use tabs", "Use spaces"));
+    const text = fs.readFileSync(path.join(dir, "Use tabs a.md"), "utf8");
+    fs.writeFileSync(path.join(dir, "Use tabs a (conflicted copy).md"), text);
+    fs.writeFileSync(path.join(dir, "Use tabs a 1.md"), text.replace("Use tabs", "My own new thought"));
     const { entries, unreadable } = await store.load(scope);
     expect(entries.map(({ title }) => title)).toEqual(["Use tabs"]);
-    expect(unreadable.map(({ at }) => at)).toEqual(["Use tabs a (conflicted copy).md"]);
+    expect(unreadable.map(({ at }) => at)).toEqual(["Use tabs a (conflicted copy).md", "Use tabs a 1.md"]);
     await store.commit(scope, [{ op: "remove", id: "a", expected: entries[0]!.rev }]);
-    expect(fs.readdirSync(dir)).toEqual([]);
+    expect((await store.load(scope)).entries.map(({ title }) => title)).toEqual(["My own new thought"]);
+  });
+
+  it("leaves the person's properties as they wrote them, and reads past blanks", async () => {
+    const dir = folder();
+    const store = await NotesStore.open(dir);
+    await store.commit(scope, [put("a", { title: "Use tabs" })]);
+    const file = path.join(dir, "Use tabs a.md");
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("---\nUse tabs", "version: 1.10 # mine\nlong: 12345678901234567890\n---\nUse tabs  "));
+    const [{ rev, ...entry }] = (await store.load(scope)).entries as [Stored];
+    expect(entry.title).toBe("Use tabs");
+    await store.commit(scope, [{ op: "put", entry: { ...entry, title: "Use tabs now" }, expected: rev }]);
+    expect(fs.readFileSync(path.join(dir, "Use tabs now a.md"), "utf8")).toMatch(/version: 1\.10 # mine\nlong: 12345678901234567890\n/);
+  });
+
+  it("refuses properties that take long to read, and stops when nobody waits any more", async () => {
+    const dir = folder();
+    fs.writeFileSync(path.join(dir, "Many.md"), `---\ntomrade-memory: 1\n${Array.from({ length: 2000 }, (_, i) => `k${i}: 1`).join("\n")}\n---\nText`);
+    const store = await NotesStore.open(dir);
+    expect((await store.load(scope)).unreadable).toEqual([{ at: "Many.md", why: "its properties are too long" }]);
+    await expect(store.load(scope, AbortSignal.abort())).rejects.toThrow();
   });
 
   it("says that a note of ours grew too long, and clears what a cut-off commit left", async () => {
@@ -141,6 +163,21 @@ describe("notes in a folder", () => {
     rm.mockRestore();
     expect(fs.readdirSync(dir)).toEqual(["Use tabs a.md"]);
     expect((await store.load(scope)).entries.map(({ title }) => title)).toEqual(["Use spaces"]);
+  });
+
+  it("notices that its folder became a repository, or a link into one that is synced", async () => {
+    const dir = folder();
+    const [plain, synced] = [path.join(dir, "plain"), path.join(dir, "Dropbox")];
+    for (const one of [plain, synced]) fs.mkdirSync(one);
+    const store = await NotesStore.open(plain);
+    expect(store.info.remote).toBe(false);
+    fs.mkdirSync(path.join(plain, ".git"));
+    await store.load(scope);
+    expect(store.info.remote).toBe(true);
+    fs.rmSync(plain, { recursive: true });
+    fs.symlinkSync(synced, plain);
+    await store.load(scope);
+    expect(store.info.remote).toBe(true);
   });
 
   it("knows a folder that is copied elsewhere", async () => {

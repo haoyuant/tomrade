@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { constants, watch } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { inOrder, stored, type Change, type CommitResult, type Entry, type Loaded, type MemoryStore, type Problem, type Scope, type Stored } from "@tomradex/memory";
 import { leaves } from "./leaves.js";
 import { BYTES_MAX, entryIn, isOurs, noteOf, type Read } from "./note.js";
@@ -31,11 +32,13 @@ const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoExc
 
 /** One note an entry, in one folder. The folder is the person's: it is never made, and one that is not there is not an empty one. */
 export class NotesStore implements MemoryStore {
-  readonly info: MemoryStore["info"];
   private turn: Promise<unknown> = Promise.resolve();
 
-  private constructor(private readonly dir: string, remote: boolean, private readonly w: ReturnType<typeof NOTES_WORDS>) {
-    this.info = { id: "notes", title: w("title"), layers: ["personal"], remote };
+  /** `dir`: where the folder really is, which may become another. */
+  private constructor(private readonly folder: string, private dir: string, private remote: boolean, private readonly w: ReturnType<typeof NOTES_WORDS>) {}
+
+  get info(): MemoryStore["info"] {
+    return { id: "notes", title: this.w("title"), layers: ["personal"], remote: this.remote };
   }
 
   static async open(folder: string, w = NOTES_WORDS("en")): Promise<NotesStore> {
@@ -44,11 +47,11 @@ export class NotesStore implements MemoryStore {
       throw codeOf(error) === "ENOENT" ? new Error(w("gone", { folder })) : error;
     });
     if (!(await fs.stat(dir)).isDirectory()) throw new Error(w("notFolder", { folder }));
-    return new NotesStore(dir, await leaves(dir), w);
+    return new NotesStore(folder, dir, await leaves(dir), w);
   }
 
-  async load(scope: Scope): Promise<Loaded> {
-    const { notes, unreadable } = await this.read(scope);
+  async load(scope: Scope, signal?: AbortSignal): Promise<Loaded> {
+    const { notes, unreadable } = await this.read(scope, signal);
     return { entries: inOrder([...notes.values()].map(([note]) => note!.entry)), unreadable };
   }
 
@@ -59,7 +62,7 @@ export class NotesStore implements MemoryStore {
   }
 
   private async write(scope: Scope, changes: readonly Change[], signal?: AbortSignal): Promise<CommitResult> {
-    const { notes } = await this.read(scope);
+    const { notes } = await this.read(scope, signal);
     const stale = changes.flatMap((change) => {
       const id = change.op === "put" ? change.entry.id : change.id;
       const now = notes.get(id)?.[0]?.entry ?? null;
@@ -74,12 +77,13 @@ export class NotesStore implements MemoryStore {
       const steps: (() => Promise<void>)[] = [];
       for (const change of changes) {
         if (change.op === "remove") {
-          // Those that say they are the same go too: gone is gone.
-          for (const note of notes.get(change.id)!) steps.push(() => this.remove(note, undo));
+          // Those that say the same go too: gone is gone. One that says something else is somebody's own words.
+          const [first, ...more] = notes.get(change.id)!;
+          for (const note of [first!, ...more.filter(({ entry }) => saysSame(entry, first!.entry))]) steps.push(() => this.remove(note, undo));
           continue;
         }
         const old = notes.get(change.entry.id)?.[0];
-        const half = await this.half(noteOf(change.entry, old?.own));
+        const half = await this.half(noteOf(change.entry, old?.head));
         halves.push(half);
         steps.push(() => (old ? this.replace(old, change.entry, half, undo) : this.create(change.entry, half, undo)));
         entries.push(stored(change.entry));
@@ -109,7 +113,7 @@ export class NotesStore implements MemoryStore {
       const file = path.join(this.dir, nameFor(entry, n));
       if (!(await place(half, file))) {
         if (n < 100) continue;
-        throw new Error(`no free name for ${nameFor(entry)}`);
+        throw new Error(this.w("noName"));
       }
       undo.push(() => fs.rm(file, { force: true }));
       return;
@@ -155,8 +159,13 @@ export class NotesStore implements MemoryStore {
     };
   }
 
-  private async read(scope: Scope): Promise<Found> {
+  private async read(scope: Scope, signal?: AbortSignal): Promise<Found> {
     if (scope.layer !== "personal") throw new Error("notes keep the personal layer only");
+    // A folder may come to be synced, or be a link to another, after it was picked.
+    this.dir = await fs.realpath(this.folder).catch((error: unknown) => {
+      throw codeOf(error) === "ENOENT" ? new Error(this.w("gone", { folder: this.folder })) : error;
+    });
+    this.remote = await leaves(this.dir);
     const all = (await fs.readdir(this.dir, { withFileTypes: true }).catch((error: unknown) => {
       throw codeOf(error) === "ENOENT" ? new Error(this.w("gone", { folder: this.dir })) : error;
     })).filter((one) => one.isFile()).map((one) => one.name);
@@ -166,6 +175,7 @@ export class NotesStore implements MemoryStore {
     const notes = new Map<string, Note[]>();
     const unreadable: Problem[] = [];
     for (const name of names) {
+      signal?.throwIfAborted();
       const file = path.join(this.dir, name);
       try {
         const text = await textOf(file);
@@ -194,6 +204,8 @@ export class NotesStore implements MemoryStore {
     }
   }
 }
+
+const saysSame = (a: Entry, b: Entry): boolean => isDeepStrictEqual([a.kind, a.title, a.body, a.areas, a.meta], [b.kind, b.title, b.body, b.areas, b.meta]);
 
 /** Gives a file a second name, whole or not at all. False where something has that name. */
 async function place(from: string, to: string): Promise<boolean> {

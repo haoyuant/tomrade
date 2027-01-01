@@ -72,7 +72,8 @@ export const changeOf = (entry: Pick<Entry, "meta">): string | null => (typeof e
 /** Whether an entry from elsewhere is just what one written here could be. */
 export function keepable(entry: Entry): boolean {
   try {
-    return entry.body === "" && !entry.areas.length && personalWords(entry.kind as PersonalKind, entry.title) === entry.title;
+    const { projects } = entry.meta;
+    return (projects === undefined || projects === null || (Array.isArray(projects) && projects.length > 0 && projects.every((id) => typeof id === "string"))) && entry.body === "" && !entry.areas.length && personalWords(entry.kind as PersonalKind, entry.title) === entry.title;
   } catch {
     return false;
   }
@@ -95,8 +96,8 @@ export class Personal {
   constructor(
     private readonly store: ReadyStore,
     private readonly changed: () => void,
-    /** One was deleted for good. */
-    private readonly gone: (id: string) => void = () => {}
+    /** One is no more. `answered`: by the person, who deleted it or took it over in their own words; else another says the same, or it was taken back. */
+    private readonly gone: (id: string, answered: boolean) => void = () => {}
   ) {}
 
   entries(): Stored[] {
@@ -125,42 +126,44 @@ export class Personal {
       return standing === "declined" ? "declined" : standing === "waits" ? "waits" : "there";
     }
     if (!like) {
-      const waiting = all.filter((entry) => personalStanding(entry) === "waits" && !!offeredBy(entry)?.doubted === from.doubted);
+      const waiting = all.filter((entry) => personalStanding(entry) === "waits" && !isFromPlace(entry) && !!offeredBy(entry)?.doubted === from.doubted);
       if (waiting.length >= OFFERS_MAX || waiting.filter((entry) => offeredBy(entry)?.session === from.session).length >= OFFERS_PER_SESSION) {
         throw new Error("Too much of this waits for the user already, so nothing was kept. They look through it in Settings → Memory; tell them so.");
       }
     }
-    await this.put({ ...entryFor(input, text), ...(like ? { id: like.id } : {}), status: "held", confirmed: null, meta: { projects: input.projects, offered: from } }, like?.rev ?? null);
+    await this.put({ ...entryFor(input, text), ...(like ? { id: like.id } : {}), status: "held", confirmed: null, meta: { projects: input.projects, offered: from, ...(like && changeOf(like) ? { of: changeOf(like) } : {}) } }, like?.rev ?? null);
     return "waits";
   }
 
+  /** The entry that says the same, if one does. `standing`: one the person turned down is not counted. */
+  says(input: PersonalInput, standing = false): string | null {
+    const like = likeOf(this.entries(), input, input.text);
+    return like && !(standing && personalStanding(like) === "declined") ? like.id : null;
+  }
+
   /**
-   * What somebody wrote in a copy, offered as an agent's would be. `of` is the entry they made it from, which it takes the
-   * place of once the person agrees; `before` stands for what they wrote there last. Returns the entry that stands for it
-   * here, which may be one that says the same already; null when no more can wait. What the person turned down is asked
-   * again: somebody wrote it once more, and that may be them.
+   * What somebody wrote in a copy, offered as an agent's would be, and again where the person turned it down before:
+   * somebody wrote it once more, and that may be them. `of` is the entry they made it from, which it takes the place of
+   * once the person agrees; `before` was made to ask about what they wrote there last; `id` is one to go by. Returns the
+   * entry that stands for it here; null when no more can wait.
    */
-  async take(input: PersonalInput, from: OfferedBy, { id, of, before }: { id: string; of: string | null; before: string | null }): Promise<string | null> {
-    const text = personalWords(input.kind, input.text);
+  async take(input: PersonalInput, from: OfferedBy, { id, of, before }: { id: string | null; of: string | null; before: string | null }): Promise<string | null> {
     const all = this.entries();
     const last = all.find((entry) => entry.id === before && isFromPlace(entry)) ?? null;
-    const like = likeOf(all.filter((entry) => entry !== last && (entry.id !== of || personalStanding(entry) === "declined")), input, text);
-    if (like && personalStanding(like) !== "declined") {
-      if (last) await this.takeBack(last.id);
-      return like.id;
-    }
     if (!last && all.filter(isFromPlace).length >= OFFERS_MAX) return null;
-    const entry = entryFor(input, text);
-    const old = last ?? like;
-    const itsOwn = old?.id ?? (of === null && PLAIN_ID.test(id) ? id : entry.id);
-    await this.put({ ...entry, id: itsOwn, status: "held", meta: { projects: input.projects, offered: from, ...(of !== null && of !== itsOwn ? { of } : {}) } }, old?.rev ?? null);
+    const entry = entryFor(input, personalWords(input.kind, input.text));
+    const itsOwn = last?.id ?? (id !== null && PLAIN_ID.test(id) ? id : entry.id);
+    await this.put({ ...entry, id: itsOwn, status: "held", meta: { projects: input.projects, offered: from, ...(of !== null ? { of } : {}) } }, last?.rev ?? null);
+    if (last) this.gone(last.id, false);
     return itsOwn;
   }
 
   /** What they wrote there is there no more, and was not answered. */
   async takeBack(id: string): Promise<void> {
     const entry = this.entries().find((one) => one.id === id && isFromPlace(one));
-    if (entry) await this.commit([{ op: "remove", id, expected: entry.rev }]);
+    if (!entry) return;
+    await this.commit([{ op: "remove", id, expected: entry.rev }]);
+    this.gone(id, false);
   }
 
   /** The person's own words, or theirs over what was there: agreed to by writing them. `id` null for a new one. */
@@ -175,7 +178,8 @@ export class Personal {
     const settled = this.entries().filter((one) => one.id !== old?.id && (one.id === read?.id ||
       (same(one.title, entry.title) && ["waits", "declined"].includes(personalStanding(one)) && covers(input.projects, projectsOf(one)))));
     await this.put(old ? { ...agreed, id: old.id, order: old.order } : agreed, old?.rev ?? null, settled);
-    for (const { id } of settled) this.gone(id);
+    // What it was read from is answered, whatever they made of it.
+    for (const one of settled) this.gone(one.id, one.id === read?.id);
   }
 
   /** The person's answer to one as they read it. */
@@ -185,14 +189,17 @@ export class Personal {
     if (verdict === "confirm" && changeOf(old)) return this.save(id, rev, { kind: old.kind as PersonalKind, text: old.title, projects: projectsOf(old) });
     if (verdict === "confirm") this.room(old.kind as PersonalKind, old);
     const { rev: _rev, ...entry } = old;
-    await this.put({ ...entry, status: verdict === "confirm" ? "active" : "withdrawn", confirmed: verdict === "confirm" ? contentHash(entry) : null, updatedAt: Date.now() }, rev);
+    // One no to the same words is enough.
+    const before = verdict === "decline" ? this.entries().filter((one) => one.id !== id && personalStanding(one) === "declined" && one.kind === old.kind && same(one.title, old.title) && covers(projectsOf(old), projectsOf(one))) : [];
+    await this.put({ ...entry, status: verdict === "confirm" ? "active" : "withdrawn", confirmed: verdict === "confirm" ? contentHash(entry) : null, updatedAt: Date.now() }, rev, before);
+    for (const one of before) this.gone(one.id, false);
   }
 
   /** For good, from the copies too. */
   async remove(id: string, rev: string): Promise<void> {
     this.at(id, rev);
     await this.commit([{ op: "remove", id, expected: rev }]);
-    this.gone(id);
+    this.gone(id, true);
   }
 
   /** An offer made from another entry stands for that one, as long as it is there. */

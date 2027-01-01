@@ -239,9 +239,12 @@ export class Memory extends Service {
     this.own = new Personal(here, () => {
       this.copy.lookSoon();
       this.personalChanged();
-    }, (id) => forgetInCopies(own, this.config.dir, id));
+    }, (id, answered) => {
+      if (answered) this.copy.dropped(id);
+      forgetInCopies(own, this.config.dir, id);
+    });
     const beside = (this.copy = new PersonalCopy(own, here, this.own, {
-      words: () => MEMORY_WORDS(languageTag(localeOf(ctx))), warn: (error) => ctx.logger.warn(error), changed: () => this.personalChanged(), pauseMs: this.config.copyPauseMs
+      words: () => MEMORY_WORDS(languageTag(localeOf(ctx))), on: () => this.personalOn(), warn: (error) => ctx.logger.warn(error), changed: () => this.personalChanged(), pauseMs: this.config.copyPauseMs
     }));
     persons.set(ctx.root, this.own);
     const changed = (projectId: string) => this.changed(projectId);

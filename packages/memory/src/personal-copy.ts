@@ -1,5 +1,5 @@
 import type { ProjectDb } from "@tomradex/db";
-import { Copied, COPIED_TABLES, isSettled, mayStillCome, saidBy, type Row } from "./copied.js";
+import { Copied, COPIED_TABLES, isOurs, mayStillCome, saidBy, type Row } from "./copied.js";
 import { fromPlace, isPersonal, keepable, personalStanding, projectsOf, type Personal, type PersonalKind } from "./personal.js";
 import { Stores, type OpenStore, type Place } from "./stores.js";
 import type { Change, Entry, Loaded, ReadyStore, StoreSource, Stored } from "./types.js";
@@ -11,28 +11,35 @@ const PERSONAL = { layer: "personal" } as const;
 /** A store may miss telling of a change; none is missed for longer than this. */
 const LOOK_AGAIN_MS = 60_000;
 const ROUNDS = 3;
+/** So many notes somebody else wrote are gone through each time: a folder full of them is not to hold up everything else. */
+const FOREIGN_MAX = 200;
 
 export const COPY_TABLES = `
-CREATE TABLE IF NOT EXISTS personal_place (one INTEGER PRIMARY KEY CHECK (one = 1), source TEXT NOT NULL, title TEXT NOT NULL, folder TEXT, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS personal_place (one INTEGER PRIMARY KEY CHECK (one = 1), source TEXT NOT NULL, title TEXT NOT NULL, folder TEXT, at INTEGER NOT NULL, agreed INTEGER NOT NULL DEFAULT 0);
 ${COPIED_TABLES}`;
 
 interface Chosen extends Place {
   title: string;
   /** When the copy was last as it should be. */
   at: number;
+  /** The person knows that what is kept there may leave this computer. */
+  agreed: 0 | 1;
 }
-export interface PlaceState extends Chosen {
+export interface PlaceState extends Omit<Chosen, "agreed"> {
   /** What is kept there may leave this computer. */
   remote: boolean;
+  /** It may leave this computer since the person chose it, and they were not asked: nothing new is written there until they were. */
+  asks: boolean;
   /** Why it cannot be reached now. Agents are told what is here, whatever becomes of the copy. */
   away: string | null;
-  /** How many changes made there cannot be offered to the person: too long, with a key in them, or more than can wait. */
+  /** How many notes there cannot be offered to the person: too long, with a key in them, a second one of the same entry, or more than can wait. */
   odd: number;
 }
 /** What came of choosing a place. `asks`: what is kept there may leave this computer, so the person is asked first. */
 export type Choice = { state: "copied"; n: number } | { state: "asks" } | { state: "there" } | { state: "here" };
 
 const samePlace = (a: Place | null, b: Place): boolean => a?.source === b.source && a.folder === b.folder;
+const inputOf = (note: Stored) => ({ kind: note.kind as PersonalKind, text: note.title, projects: projectsOf(note) });
 /** What goes out: words the person agreed to, and neither what waits for them nor who offered it. */
 const outgoing = ({ rev: _rev, ...entry }: Stored): Entry => ({ ...entry, meta: { projects: projectsOf(entry) } });
 
@@ -41,18 +48,20 @@ class Here {
   private readonly entries: Map<string, Stored>;
   /** What does not read here is not gone, and nothing says which it is. */
   private readonly isWhole: boolean;
+  private readonly taken: ReadonlySet<string>;
 
   constructor({ entries, unreadable }: Loaded) {
     this.entries = new Map(entries.map((entry) => [entry.id, entry]));
+    this.taken = new Set(unreadable.map(({ at }) => at));
     this.isWhole = !unreadable.length;
   }
 
-  has(id: string): boolean {
-    return this.entries.has(id);
+  get(id: string | null): Stored | null {
+    return (id !== null && this.entries.get(id)) || null;
   }
 
-  inUse(id: string): Stored | null {
-    const entry = this.entries.get(id);
+  inUse(id: string | null): Stored | null {
+    const entry = this.get(id);
     return entry && personalStanding(entry) === "inUse" ? entry : null;
   }
 
@@ -61,13 +70,17 @@ class Here {
   }
 
   waits(id: string | null): boolean {
-    const entry = id === null ? undefined : this.entries.get(id);
+    const entry = this.get(id);
     return !!entry && personalStanding(entry) === "waits";
   }
 
-  /** Deleted for good, and so is what stood for a change somebody made of it. */
-  isGone(id: string, offer: string | null | undefined): boolean {
-    return this.isWhole && !this.entries.has(id) && !(offer && this.entries.has(offer));
+  isFree(id: string): boolean {
+    return !this.entries.has(id) && !this.taken.has(id);
+  }
+
+  /** Deleted for good. */
+  isGone(id: string): boolean {
+    return this.isWhole && !this.entries.has(id);
   }
 }
 
@@ -92,10 +105,10 @@ export class PersonalCopy {
     private readonly db: ProjectDb,
     private readonly here: ReadyStore,
     private readonly own: Personal,
-    private readonly host: { words(): ReturnType<typeof MEMORY_WORDS>; warn(error: unknown): void; /** What the page shows of it is another. */ changed(): void; /** Between one look and the next that a change calls for. */ pauseMs: number }
+    private readonly host: { words(): ReturnType<typeof MEMORY_WORDS>; /** Whether the person has personal memory at all. */ on(): boolean; warn(error: unknown): void; /** What the page shows of it is another. */ changed(): void; /** Between one look and the next that a change calls for. */ pauseMs: number }
   ) {
     this.copied = new Copied(db);
-    this.stores = new Stores(PERSONAL, () => host.words(), (error) => host.warn(error));
+    this.stores = new Stores(PERSONAL, () => host.words(), (error) => this.warn(error));
     if (this.chosen) this.away = host.words()("placeNoPlugin");
     this.timer = setInterval(() => void this.look(), LOOK_AGAIN_MS);
     this.timer.unref();
@@ -111,13 +124,15 @@ export class PersonalCopy {
   // ── which place ────────────────────────────────────────────────────────────
 
   private get chosen(): Chosen | null {
-    return (this.db.prepare("SELECT source, title, folder, at FROM personal_place").get() as Chosen | undefined) ?? null;
+    return (this.db.prepare("SELECT source, title, folder, at, agreed FROM personal_place").get() as Chosen | undefined) ?? null;
   }
 
   state(): PlaceState {
     const chosen = this.chosen;
-    if (!chosen) return { source: HERE, title: "", folder: null, at: 0, remote: false, away: null, odd: 0 };
-    return { ...chosen, title: this.titleOf(chosen), remote: this.open?.store.remote ?? false, away: this.away, odd: this.odd };
+    if (!chosen) return { source: HERE, title: "", folder: null, at: 0, remote: false, asks: false, away: null, odd: 0 };
+    const { agreed, ...place } = chosen;
+    const remote = this.open?.store.remote ?? false;
+    return { ...place, title: this.titleOf(chosen), remote, asks: remote && !agreed, away: this.away, odd: this.odd };
   }
 
   /** In the language of now, while its plugin is there to say it. */
@@ -147,7 +162,11 @@ export class PersonalCopy {
   choose(source: string, folder: string | null, agreed: boolean): Promise<Choice> {
     return this.inTurn(async (): Promise<Choice> => {
       const place: Place = { source, folder };
-      if (source === HERE ? !this.chosen : samePlace(this.chosen, place)) return { state: "there" };
+      if (source === HERE ? !this.chosen : samePlace(this.chosen, place)) {
+        if (agreed) this.db.prepare("UPDATE personal_place SET agreed = 1").run();
+        this.lookSoon();
+        return { state: "there" };
+      }
       if (source === HERE) {
         this.shut();
         this.keep(null);
@@ -161,11 +180,11 @@ export class PersonalCopy {
         // Left before, it may have lost some since; now all of it is wanted there.
         const there = new Set((await store.load()).entries.map(({ id }) => id));
         for (const id of this.copied.rows(place).keys()) if (!there.has(id)) this.copied.note(place, id, { wrote: null, missing: 0 });
-        const odd = await this.bring({ ...place, title }, store);
+        const odd = await this.bring({ ...place, title }, store, agreed);
         const n = await this.arrived(place, store);
         this.shut();
-        this.keep({ ...place, title, at: Date.now() });
-        this.take(store);
+        this.keep({ ...place, title, at: Date.now(), agreed: agreed ? 1 : 0 });
+        this.hold(store);
         [this.odd, kept] = [odd, true];
         return { state: "copied", n };
       } finally {
@@ -177,7 +196,7 @@ export class PersonalCopy {
   private keep(chosen: Chosen | null): void {
     this.db.transaction(() => {
       this.db.prepare("DELETE FROM personal_place").run();
-      if (chosen) this.db.prepare("INSERT INTO personal_place (one, source, title, folder, at) VALUES (1, ?, ?, ?, ?)").run(chosen.source, chosen.title, chosen.folder, chosen.at);
+      if (chosen) this.db.prepare("INSERT INTO personal_place (one, source, title, folder, at, agreed) VALUES (1, ?, ?, ?, ?, ?)").run(chosen.source, chosen.title, chosen.folder, chosen.at, chosen.agreed);
     });
     [this.away, this.odd] = [null, 0];
   }
@@ -192,8 +211,15 @@ export class PersonalCopy {
     return all.length;
   }
 
-  private take(store: OpenStore): void {
-    this.open = { store, stop: store.watch(() => this.lookSoon()) };
+  /** One that cannot tell of changes is looked at by the clock. */
+  private hold(store: OpenStore): void {
+    let stop = () => {};
+    try {
+      stop = store.watch(() => this.lookSoon());
+    } catch (error) {
+      this.warn(error);
+    }
+    this.open = { store, stop };
   }
 
   private shut(): void {
@@ -203,12 +229,18 @@ export class PersonalCopy {
     try {
       open.stop();
     } catch (error) {
-      this.host.warn(error);
+      this.warn(error);
     }
     open.store.close();
   }
 
   // ── keeping it up ──────────────────────────────────────────────────────────
+
+  /** The person is done with one that is no more. */
+  dropped(id: string): void {
+    this.copied.drop(id);
+    this.lookSoon();
+  }
 
   /** Something changed here, or there. */
   lookSoon(): void {
@@ -228,17 +260,20 @@ export class PersonalCopy {
       const shown = () => JSON.stringify([{ ...this.state(), at: 0 }, [...this.missing()]]);
       const before = shown();
       const chosen = this.chosen;
-      if (chosen) await this.keepUp(chosen);
+      // Turned off, nothing goes there and nothing is asked; what is deleted still goes.
+      const keptUp = this.host.on() ? chosen : null;
+      if (keptUp) await this.keepUp(keptUp);
       if (this.closed) return;
-      await this.clearLeft(chosen);
+      await this.clearLeft(keptUp);
       this.lookedAt = Date.now();
       if (shown() !== before) this.host.changed();
     }).catch((error: unknown) => this.warn(error));
   }
 
-  /** What was under way as Tomrade closed ends in an error, which is none. */
+  /** What was under way as Tomrade closed ends in an error, which is none. A note is named by what it says, which is not for the log. */
   private warn(error: unknown): void {
-    if (!this.closed) this.host.warn(error);
+    const { code, name } = (error ?? {}) as { code?: unknown; name?: unknown };
+    if (!this.closed) this.host.warn(new Error(`memory: a copy of the person's own was not kept up (${String(code ?? name ?? "unknown")})`));
   }
 
   private async keepUp(chosen: Chosen): Promise<void> {
@@ -247,13 +282,13 @@ export class PersonalCopy {
         const store = await this.stores.open(chosen);
         // Nothing is given to a store whose plugin went while it opened.
         if (this.closed || !this.stores.has(chosen.source)) return store.close();
-        this.take(store);
+        this.hold(store);
       }
-      this.odd = await this.bring(chosen, this.open!.store);
+      this.odd = await this.bring(chosen, this.open!.store, !!chosen.agreed);
       this.db.prepare("UPDATE personal_place SET at = ?").run(Date.now());
       this.away = null;
     } catch (error) {
-      this.away = error instanceof Error ? error.message : String(error);
+      this.away = (error instanceof Error ? error.message : String(error)) || this.host.words()("placeOdd");
       this.shut();
     }
   }
@@ -263,7 +298,7 @@ export class PersonalCopy {
     for (const place of this.copied.places()) {
       if (samePlace(chosen, place) || !this.stores.has(place.source)) continue;
       const here = new Here(this.here.peek(PERSONAL));
-      const gone = [...this.copied.rows(place).values()].filter(({ id, offer }) => here.isGone(id, offer));
+      const gone = [...this.copied.rows(place).values()].filter((row) => row.dropped || (!row.took && here.isGone(row.id)));
       if (!gone.length) continue;
       try {
         const store = await this.stores.open(place);
@@ -283,9 +318,9 @@ export class PersonalCopy {
 
   /** How one that is deleted here goes from a copy: not where somebody has made something else of it since. */
   private removal(place: Place, { entries, unreadable }: Loaded, id: string): (Change & { op: "remove" })[] {
-    const row = this.copied.rows(place).get(id)!;
+    const row = this.copied.row(place, id)!;
     const note = entries.find((entry) => entry.id === id);
-    if (note && isSettled(row, saidBy(note))) return [{ op: "remove", id, expected: note.rev }];
+    if (note && (row.dropped ? saidBy(note) === row.took : isOurs(row, saidBy(note)))) return [{ op: "remove", id, expected: note.rev }];
     // One that does not read may be it, and one whose answer never came may be there yet.
     if (note || (!unreadable.length && !mayStillCome(row))) this.copied.forget(place, id);
     return [];
@@ -294,19 +329,19 @@ export class PersonalCopy {
   // ── one copy, held against what is here ────────────────────────────────────
 
   /** Makes a copy what it should be. How many changes somebody made there cannot be offered is what comes back. */
-  private async bring(place: Place & { title: string }, store: OpenStore): Promise<number> {
+  private async bring(place: Place & { title: string }, store: OpenStore, agreed: boolean): Promise<number> {
     for (let round = 1; ; round++) {
       const there = await store.load();
       const odd = await this.ask(place, there);
       // Nothing is waited for between looking at what is here and noting what is to be written.
-      const changes = this.db.transaction(() => this.due(place, there));
+      const changes = this.db.transaction(() => this.due(place, there, agreed || !store.remote));
       if (!changes.length) return odd;
       const result = await store.commit(changes);
       if (result.ok) {
         this.db.transaction(() => {
           for (const change of changes) {
             if (change.op === "remove") this.copied.forget(place, change.id);
-            else this.copied.note(place, change.entry.id, { wrote: saidBy(change.entry), next: null, took: null, offer: null, missing: 0 });
+            else this.copied.note(place, change.entry.id, { wrote: saidBy(change.entry), next: null, took: null, offer: null, missing: 0, dropped: 0 });
           }
         });
         return odd;
@@ -315,53 +350,82 @@ export class PersonalCopy {
     }
   }
 
-  /** Offers the person what somebody wrote there. */
+  /** Offers the person what somebody wrote there. How many could not be is what comes back. */
   private async ask(place: Place & { title: string }, there: Loaded): Promise<number> {
     let odd = there.unreadable.length;
+    let foreign = 0;
+    const rows = this.copied.rows(place);
     for (const note of there.entries) {
-      const row = this.copied.rows(place).get(note.id);
-      const here = new Here(this.here.peek(PERSONAL));
-      const now = here.inUse(note.id);
+      const row = rows.get(note.id);
+      const now = new Here(this.here.peek(PERSONAL)).inUse(note.id);
       const said = saidBy(note);
-      if (isSettled(row, said) || (now && saidBy(now) === said)) {
+      if (isOurs(row, said) || (now && saidBy(now) === said)) {
         // Put back there as it was, there is nothing left to answer.
-        if (row?.took && said !== row.took) await this.unask(place, row);
-        continue;
+        if (row?.took) await this.unask(place, row);
+      } else if (++foreign > FOREIGN_MAX) odd += 1;
+      else if (row?.took !== said || !this.isKnown(row, note)) {
+        try {
+          if (!(await this.askOf(place, note, row))) odd += 1;
+        } catch (error) {
+          this.warn(error);
+          odd += 1;
+        }
       }
-      const offer = isPersonal(note) && keepable(note)
-        ? await this.own.take({ kind: note.kind as PersonalKind, text: note.title, projects: projectsOf(note) }, fromPlace(this.titleOf(place)), { id: note.id, of: here.has(note.id) ? note.id : null, before: row?.offer && !this.copied.isShared(place, row) ? row.offer : null })
-        : null;
-      if (offer === null) odd += 1;
-      else this.copied.note(place, note.id, { took: said, offer, missing: 0 });
     }
     // Gone there before the person answered, there is nothing to ask either.
     const noted = new Set(there.entries.map(({ id }) => id));
-    if (!there.unreadable.length) for (const row of this.copied.rows(place).values()) if (row.took && !noted.has(row.id)) await this.unask(place, row);
+    if (!there.unreadable.length) for (const row of rows.values()) if (row.took && !noted.has(row.id)) await this.unask(place, row);
     return odd;
   }
 
+  /** Whether what somebody wrote there is still before the person, was answered, or is said here anyway. */
+  private isKnown({ offer, dropped }: Row, note: Stored): boolean {
+    return !!dropped || this.own.entries().some(({ id }) => id === offer) || this.own.says(inputOf(note)) !== null;
+  }
+
+  private async askOf(place: Place & { title: string }, note: Stored, row: Row | undefined): Promise<boolean> {
+    if (!isPersonal(note) || !keepable(note)) {
+      // What they wrote there before is there no more.
+      if (row?.took) await this.unask(place, row);
+      return false;
+    }
+    const here = new Here(this.here.peek(PERSONAL));
+    const from = here.get(note.id);
+    const of = from && !here.waits(note.id) ? from : null;
+    // Said by another already, a new one has nothing to ask. One made of an entry would change that one, so it does.
+    const like = this.own.says(inputOf(note), true);
+    if (like && (!of || like === of.id)) {
+      if (row?.took) await this.unask(place, row);
+      this.copied.note(place, note.id, { took: saidBy(note), offer: null, missing: 0, dropped: 0 });
+      return true;
+    }
+    const offer = await this.own.take(inputOf(note), fromPlace(this.titleOf(place)), { id: here.isFree(note.id) ? note.id : null, of: of?.id ?? null, before: row?.offer ?? null });
+    if (offer !== null) this.copied.note(place, note.id, { took: saidBy(note), offer, missing: 0, dropped: 0 });
+    return offer !== null;
+  }
+
   private async unask(place: Place, row: Row): Promise<void> {
-    const isShared = this.copied.isShared(place, row);
-    this.copied.note(place, row.id, { took: null, offer: null });
-    if (row.offer && !isShared) await this.own.takeBack(row.offer);
+    this.copied.note(place, row.id, { took: null, offer: null, dropped: 0 });
+    if (row.offer) await this.own.takeBack(row.offer);
   }
 
   /** What is to change there, noted as about to be. */
-  private due(place: Place, there: Loaded): Change[] {
+  private due(place: Place, there: Loaded, mayWrite: boolean): Change[] {
     const here = new Here(this.here.peek(PERSONAL));
     const rows = this.copied.rows(place);
     const changes: Change[] = [];
     const put = (entry: Stored, expected: string | null) => {
+      if (!mayWrite) return;
       changes.push({ op: "put", entry: outgoing(entry), expected });
       this.copied.note(place, entry.id, { next: saidBy(entry), at: Date.now() });
     };
     for (const note of there.entries) {
       const [now, row, said] = [here.inUse(note.id), rows.get(note.id), saidBy(note)];
       if (now && saidBy(now) === said) {
-        if (row?.wrote !== said || row.next || row.took || row.missing) this.copied.note(place, note.id, { wrote: said, next: null, took: null, offer: null, missing: 0 });
-      } else if (!isSettled(row, said) || (said === row!.took && here.waits(row!.offer))) continue;
+        if (row?.wrote !== said || row.next || row.took || row.missing) this.copied.note(place, note.id, { wrote: said, next: null, took: null, offer: null, missing: 0, dropped: 0 });
+      } else if (!row || !(isOurs(row, said) || said === row.took) || (said === row.took && here.waits(row.offer))) continue;
       else if (now) put(now, note.rev);
-      else if (this.isToGo(row!, said, here)) changes.push({ op: "remove", id: note.id, expected: note.rev });
+      else if (this.isToGo(row, said, here)) changes.push({ op: "remove", id: note.id, expected: note.rev });
     }
     const noted = new Set(there.entries.map(({ id }) => id));
     for (const entry of here.allInUse()) {
@@ -375,10 +439,13 @@ export class PersonalCopy {
     return changes;
   }
 
-  /** Turned down or deleted here, Tomrade's words go from there; somebody else's once they are deleted here for good, or stand there in another note. */
-  private isToGo({ id, wrote, took, offer }: Row, said: string, here: Here): boolean {
-    if (said !== took) return here.has(id) || here.isGone(id, null);
-    return here.isGone(id, offer) || (wrote !== null && !here.has(id) && !!offer && !!here.inUse(offer));
+  /**
+   * Turned down or deleted here, Tomrade's words go from there. Somebody else's go only as the person deleted them here
+   * for good, or agreed to them and they stand there in a note of their own.
+   */
+  private isToGo({ id, took, offer, dropped }: Row, said: string, here: Here): boolean {
+    if (said !== took) return !!here.get(id) || here.isGone(id);
+    return !!dropped || (offer !== id && !!here.inUse(offer));
   }
 
   /** Those deleted in the copy, which the person is asked about. */

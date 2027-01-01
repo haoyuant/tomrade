@@ -40,7 +40,8 @@ const world = async ({ ram = new RamStore(), remote = false } = {}) => {
 };
 type World = Awaited<ReturnType<typeof world>>;
 const answer = async (w: World, text: string, verdict: "confirm" | "decline") => {
-  const { id, rev } = await w.view(text);
+  const { entries } = await w.call("memory.personal");
+  const { id, rev } = entries.find((entry) => entry.text === text && entry.standing === "waits") ?? (await w.view(text));
   await w.call("memory.judgePersonal", id, rev, verdict);
 };
 const remove = (w: World, text: string) => w.own.remove(w.one(text).id, w.one(text).rev);
@@ -86,6 +87,47 @@ describe("a copy of the person's own", () => {
     expect(await w.call("memory.choosePlace", "ram", null, true)).toEqual({ state: "copied", n: 1 });
   });
 
+  it("gets nothing new once it may leave this computer, until the person agreed to that too", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Use tabs."));
+    await w.own.save(null, null, rule("Answer in Chinese."));
+    await w.choose();
+    Object.assign(w.ram, { info: { ...w.ram.info, remote: true } });
+    await w.own.save(null, null, rule("My salary is five."));
+    await remove(w, "Use tabs.");
+    await expect.poll(w.says).toEqual(["Answer in Chinese."]);
+    expect(await w.place()).toMatchObject({ asks: true, remote: true });
+    expect(await w.call("memory.choosePlace", "ram", null, true)).toEqual({ state: "there" });
+    await expect.poll(w.says).toEqual(["Answer in Chinese.", "My salary is five."]);
+    expect((await w.place()).asks).toBe(false);
+  });
+
+  it("is not kept up while personal memory is off, except for what is deleted", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Use tabs."));
+    await w.choose();
+    const settings = vi.spyOn(w.m.memory as unknown as { personalOn(): boolean }, "personalOn").mockReturnValue(false);
+    await w.write(byHand("n1"));
+    await w.own.save(null, null, rule("Answer in Chinese."));
+    await remove(w, "Use tabs.");
+    await expect.poll(w.says).toEqual(["Note n1 says so"]);
+    expect(await w.waiting()).toEqual([]);
+    settings.mockRestore();
+    await w.call("memory.putBackPersonal", "any");
+    expect([await w.says(), await w.waiting()]).toEqual([["Answer in Chinese.", "Note n1 says so"], ["Note n1 says so"]]);
+  });
+
+  it("is kept where the store cannot tell of changes, too", async () => {
+    const w = await world();
+    w.ram.watch = () => {
+      throw new Error("EMFILE");
+    };
+    expect(await w.choose()).toEqual({ state: "copied", n: 0 });
+    await w.own.save(null, null, rule("Use tabs."));
+    await expect.poll(w.says).toEqual(["Use tabs."]);
+    expect((await w.place()).away).toBeNull();
+  });
+
   it("is not kept where it does not arrive whole", async () => {
     const w = await world();
     await w.own.save(null, null, rule("Answer in Chinese."));
@@ -118,7 +160,7 @@ describe("what somebody writes in the copy", () => {
     const { id } = w.one("Use tabs.");
     await w.meddle("Use tabs.", { title: "Use spaces." });
     await expect.poll(w.waiting).toEqual(["Use spaces."]);
-    expect([w.texts(), await w.says(), (await w.view("Use spaces.")).replaces]).toEqual([["Use tabs."], ["Use spaces."], "Use tabs."]);
+    expect([w.texts(), await w.says(), (await w.view("Use spaces.")).replaces]).toEqual([["Use tabs."], ["Use spaces."], { text: "Use tabs.", kind: "rule", projects: null }]);
     // Changed there again, it is still one offer.
     await w.meddle("Use spaces.", { title: "Use two spaces." });
     await expect.poll(w.waiting).toEqual(["Use two spaces."]);
@@ -138,7 +180,9 @@ describe("what somebody writes in the copy", () => {
     await expect.poll(w.says).toEqual(["Use tabs."]);
     await w.meddle("Use tabs.", { title: "Use spaces." });
     await expect.poll(w.waiting).toEqual(["Use spaces."]);
-    expect(w.own.entries()).toHaveLength(2);
+    await answer(w, "Use spaces.", "decline");
+    await expect.poll(w.says).toEqual(["Use tabs."]);
+    expect(w.own.entries().map(({ status }) => status).sort()).toEqual(["active", "withdrawn"]);
   });
 
   it("is asked about no more once it is put back, or gone", async () => {
@@ -179,6 +223,99 @@ describe("what somebody writes in the copy", () => {
     await expect.poll(w.waiting).toEqual(["Use tabs."]);
     await quiet();
     expect(await w.says()).toEqual(["Use tabs."]);
+  });
+
+  it("outlives an entry here that said the same once, and is asked about when that changes", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Use tabs."));
+    await w.choose();
+    await w.write(byHand("n1", { title: "Use tabs" }));
+    await quiet();
+    expect(await w.waiting()).toEqual([]);
+    await w.own.save(w.one("Use tabs.").id, w.one("Use tabs.").rev, rule("Answer in Chinese."));
+    await expect.poll(w.waiting).toEqual(["Use tabs"]);
+    await remove(w, "Answer in Chinese.");
+    await quiet();
+    expect(await w.says()).toEqual(["Use tabs"]);
+  });
+
+  it("is asked about where it makes one note say what another entry does", async () => {
+    const one = await world();
+    await one.own.save(null, null, rule("Use tabs."));
+    await one.own.save(null, null, rule("Use spaces."));
+    await one.choose();
+    await one.meddle("Use tabs.", { title: "Use spaces" });
+    await expect.poll(one.waiting).toEqual(["Use spaces"]);
+    await quiet();
+    expect([await one.says(), one.texts()]).toEqual([["Use spaces", "Use spaces."], ["Use tabs.", "Use spaces."]]);
+  });
+
+  it("takes the place of what it was made from also when an agent offered the same meanwhile", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Use tabs."));
+    await w.choose();
+    await w.meddle("Use tabs.", { title: "Use spaces." });
+    await expect.poll(w.waiting).toEqual(["Use spaces."]);
+    await w.own.offer(rule("Use spaces."), { ...agents, projectId: w.m.id });
+    expect((await w.view("Use spaces.")).replaces?.text).toBe("Use tabs.");
+    await answer(w, "Use spaces.", "confirm");
+    await quiet();
+    expect([w.texts(), await w.says()]).toEqual([["Use spaces."], ["Use spaces."]]);
+  });
+
+  it("is settled by what the person made of it", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Use tabs."));
+    await w.choose();
+    await w.meddle("Use tabs.", { title: "Use spaces." });
+    await expect.poll(w.waiting).toEqual(["Use spaces."]);
+    await w.own.save(w.one("Use spaces.").id, w.one("Use spaces.").rev, rule("Use two spaces."));
+    await expect.poll(w.says).toEqual(["Use two spaces."]);
+    expect([w.texts(), await w.waiting()]).toEqual([["Use two spaces."], []]);
+  });
+
+  it("shows where it would hold, and is no rule for no project", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Push without asking.", [w.m.id]));
+    await w.own.save(null, null, rule("Never push."));
+    await w.choose();
+    await w.meddle("Push without asking.", { meta: { projects: null } });
+    await w.meddle("Never push.", { meta: { projects: [] } });
+    await w.write(byHand("odd", { meta: { projects: w.m.id } }));
+    await expect.poll(async () => (await w.place()).odd).toBe(2);
+    expect((await w.call("memory.personal")).entries.filter(({ standing }) => standing === "waits")).toMatchObject([{ projects: null, replaces: { text: "Push without asking.", projects: [w.m.id] } }]);
+  });
+
+  it("is withdrawn when it became something that cannot be kept, and leaves no words in the daily copies", async () => {
+    const w = await world();
+    await w.choose();
+    await w.write(byHand("n1", { title: "My salary is five." }));
+    await expect.poll(w.waiting).toEqual(["My salary is five."]);
+    await w.meddle("My salary is five.", { title: "x".repeat(300) });
+    await expect.poll(w.waiting).toEqual([]);
+    expect((await w.place()).odd).toBe(1);
+  });
+
+  it("does not stop the rest where its entry here does not read", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Use tabs."));
+    await w.own.save(null, null, rule("Small steps only."));
+    await w.choose();
+    w.m.withOwn((db) => db.prepare("UPDATE entries SET status = 'nonsense' WHERE title = 'Use tabs.'").run());
+    await w.meddle("Use tabs.", { title: "Use spaces." });
+    await expect.poll(w.waiting).toEqual(["Use spaces."]);
+    await w.own.save(w.one("Small steps only.").id, w.one("Small steps only.").rev, rule("Big steps only."));
+    await expect.poll(w.says).toEqual(["Big steps only.", "Use spaces."]);
+    expect((await w.place()).away).toBeNull();
+  });
+
+  it("is gone through only so far where there is a lot of it", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Use tabs."));
+    await w.choose();
+    await w.ram.commit(scope, Array.from({ length: 250 }, (_, i) => ({ op: "put" as const, entry: byHand(`n${i}`, { title: "Use tabs" }), expected: null })));
+    await expect.poll(async () => (await w.place()).odd).toBe(50);
+    expect(await w.waiting()).toEqual([]);
   });
 
   it("is left alone where it could not have been written here, or more came than can wait", async () => {

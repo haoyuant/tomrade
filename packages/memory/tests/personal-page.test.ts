@@ -90,7 +90,7 @@ it("lets the person's own words settle what was offered or turned down in the sa
   const gone = vi.spyOn(own as unknown as { gone(id: string): void }, "gone");
   await call("memory.savePersonal", null, null, rule("use C++ for tools"));
   // From the daily copies as well.
-  expect(gone.mock.calls).toEqual([[offer!.id]]);
+  expect(gone.mock.calls).toEqual([[offer!.id, false]]);
   expect(own.entries().map((entry) => entry.title).sort()).toEqual(["Use C# for tools.", "use C++ for tools"]);
   expect(await own.offer(rule("Use C++ for tools."), from)).toBe("there");
   // One that holds in a project alone does not answer for all of them.
