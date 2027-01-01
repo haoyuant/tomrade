@@ -107,11 +107,15 @@ class LeftOutError extends Error {
 
 const standsAt = (dir: string, head: string | null): string => `${head ?? ""} ${dir}`;
 
-/** What a commit says of the project, and `at` which one the snapshot is, where it is one as committed. */
+/**
+ * What a commit says of the project, and `at` which one the snapshot is, where it is one as committed. `before`: it could
+ * only be read in part, and this is what the last one before it says that could be read whole.
+ */
 interface Said {
   state: ProjectState;
   logs: DeviceLog[];
   at: string | null;
+  before?: ProjectState | null;
 }
 
 /** What the folder holds, for the next change in it to be told by. */
@@ -2712,7 +2716,6 @@ export class Storage extends Service implements StorageReader {
     if (baseCommit === landing.theirs) return publish();
     const said = this.reader(projectId, g);
     const [common, news] = [await said(baseCommit), await said(landing.theirs)];
-    const base = common?.state ?? null;
     // Merged by hand on the way there, say: the files that land are not what counts.
     const byHand = news?.at === null ? news : null;
     const theirs = await g.filesAt(landing.theirs, ARTIFACT_DIR).then((files) => parseArtifact(files, `origin/${branch}`, COMMITTED)).catch((error: unknown) => {
@@ -2736,6 +2739,7 @@ export class Storage extends Service implements StorageReader {
       if (!theirs) this.noteChanging(projectId, standsAt(g.dir, landing.head));
     } else if (!theirs) await land();
     else {
+      const base = this.inCommon(projectId, common, theirs);
       const settled = () => [this.mustEntry(projectId), this.settled(this.mustEntry(projectId), theirs, () => base ?? this.unreadHere(projectId))] as const;
       const [entry, placed] = settled();
       // What cannot be made one is told before anything is changed.
@@ -2928,16 +2932,22 @@ export class Storage extends Service implements StorageReader {
     }
   }
 
-  /**
-   * What a commit says that lacks the files of a plugin its manifest lists, as where git ignored them: the rest is as good
-   * as any, and of those tables nothing is known. Null where that is not what is wrong with it.
-   */
+  /** What can be read of a commit that lacks a file, as where git ignored it; of the tables known to be absent it says nothing. */
   private async partAt(projectId: string, g: GitFolder, commit: string): Promise<ProjectState | null> {
     const state = await this.snapshotAt(projectId, g, commit, { settled: (odd) => odd.whole });
     if (!state) return null;
-    const tablesOf = (ns: string) => (this.declared(ns)?.ticked ?? []).map((table) => `${ns}/${table}`).filter((key) => !rowsOf(state, key));
-    const lacking = listOf(state.manifest).filter((ns) => !state.plugins[ns] || tablesOf(ns).length);
-    return lacking.length ? { ...state, missing: union(state.missing ?? [], lacking.flatMap(tablesOf)) } : null;
+    const absent = listOf(state.manifest).flatMap((ns) => (this.declared(ns)?.ticked ?? []).map((table) => `${ns}/${table}`)).filter((key) => !rowsOf(state, key));
+    return { ...state, missing: union(state.missing ?? [], absent) };
+  }
+
+  /**
+   * What two sides last had in common, by what a commit both have says. One read in part may have been passed over on
+   * either: what it says counts only where neither side still has what was before it.
+   */
+  private inCommon(projectId: string, said: Said | null, theirs: ProjectState, ours?: ProjectState): ProjectState | null {
+    if (said?.before === undefined) return said?.state ?? null;
+    const entry = this.mustEntry(projectId);
+    return said.before && pastBoth(said.before, said.state, ours ?? this.exportFor(projectId, { ...entry, exports: this.listed(entry), awaiting: [] }), theirs, this.rulesFor(projectId, () => true));
   }
 
   /**
@@ -2977,7 +2987,8 @@ export class Storage extends Service implements StorageReader {
         if (own || tree === null) return own;
         // Put elsewhere or made by a person, its files may be what git or they made of several.
         const part = about.subject.startsWith(COMMIT_PREFIX) && !about.moved ? await this.partAt(projectId, g, commit) : null;
-        return part ? { state: part, logs: await this.logsAt(g, commit), at: null } : said(about.parents[0] ?? null);
+        const before = await said(about.parents[0] ?? null);
+        return part ? { state: part, logs: await this.logsAt(g, commit), at: null, before: before?.before === undefined ? (before?.state ?? null) : before.before } : before;
       }
       if (own && about.subject.startsWith(COMMIT_PREFIX)) return own;
       const sides: { id: string; side: Said }[] = [];
@@ -3037,9 +3048,10 @@ export class Storage extends Service implements StorageReader {
 
   /** Two that went apart after `base`, as one. */
   private joined(projectId: string, base: Said | null, a: Said, b: Said): Said {
-    const checkpoint = base ? countedIn(base.state) : {};
+    const common = this.inCommon(projectId, base, b.state, a.state);
+    const checkpoint = common ? countedIn(common) : {};
     const ops = (logs: DeviceLog[]) => logs.flatMap((log) => opsAfter(log, checkpoint));
-    const [last, ours, theirs] = [base && broughtForward(base.state), broughtForward(a.state), broughtForward(b.state)];
+    const [last, ours, theirs] = [common && broughtForward(common), broughtForward(a.state), broughtForward(b.state)];
     const { merged } = this.threeWay(projectId, last, ours, theirs, { ours: ops(a.logs), theirs: ops(b.logs) }, this.rulesFor(projectId, () => true));
     const ticks = laterTicks(recordedIn(ours.manifest) ?? {}, recordedIn(theirs.manifest) ?? {});
     const [mine, others] = [countedIn(ours), countedIn(theirs)];
@@ -3059,7 +3071,8 @@ export class Storage extends Service implements StorageReader {
     if (hasArtifact(dir!)) this.mend(projectId, dir!, logs);
     this.appendTail(projectId);
     const entry = this.mustEntry(projectId);
-    this.mergeWith(projectId, entry, base?.state ?? null, state, logs, this.settled(entry, state, () => base?.state ?? null), { stands: held });
+    const common = this.inCommon(projectId, base, state);
+    this.mergeWith(projectId, entry, common, state, logs, this.settled(entry, state, () => common), { stands: held });
   }
 
   /** Puts lines back into the logs in the folder, `others`' and those of ours that were counted as there. */
@@ -4469,4 +4482,29 @@ export class Storage extends Service implements StorageReader {
       ids.map((id) => this.inTurn(id, () => this.writeOut(id, reason, { leaving: true })).catch((error) => this.home.logger.warn(`storage: ${id} not published — ${errorMessage(error)}`)))
     );
   }
+}
+
+/** `before`, but for what neither side has as it was there any more: that is as `part` has it. */
+function pastBoth(before: ProjectState, part: ProjectState, ours: ProjectState, theirs: ProjectState, rules: Record<string, TableRule>): ProjectState {
+  type Row = Record<string, unknown>;
+  const text = (value: unknown) => JSON.stringify(value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)) : (value ?? null));
+  const still = (was: unknown, here: unknown, there: unknown) => text(here) === text(was) || text(there) === text(was);
+  const settle = (was?: Row, is?: Row, here?: Row, there?: Row): Row | undefined => {
+    if (still(was, here, there)) return was;
+    if (!was || !is || !here || !there) return is;
+    return Object.fromEntries(Object.keys({ ...was, ...is }).map((field) => [field, still(was[field], here[field], there[field]) ? was[field] : is[field]]));
+  };
+  const table = (name: string, of: (state: ProjectState) => Row[] | undefined): Row[] => {
+    const key = rules[name]?.key ?? ["id"];
+    const [b, p, o, t] = [before, part, ours, theirs].map((state) => new Map((of(state) ?? []).map((row) => [text(key.every((k) => row[k] != null) ? key.map((k) => row[k]) : row), row])));
+    return [...new Set([...b!.keys(), ...p!.keys()])].map((id) => settle(b!.get(id), p!.get(id), o!.get(id), t!.get(id))).filter((row) => row !== undefined);
+  };
+  const state: ProjectState = { ...before, plugins: { ...before.plugins } };
+  state.manifest = { ...before.manifest, project: settle(before.manifest.project, part.manifest.project, ours.manifest.project, theirs.manifest.project)! };
+  state.tables = Object.fromEntries(Object.keys(before.tables).map((name) => [name, table(name, (each) => each.tables[name])]));
+  for (const [ns, byTable] of Object.entries(part.plugins)) {
+    state.plugins[ns] = { ...state.plugins[ns], ...Object.fromEntries(Object.keys(byTable).map((name) => [name, table(`${ns}/${name}`, (each) => each.plugins[ns]?.[name])])) };
+  }
+  state.manifest.snapshot = { ...before.manifest.snapshot!, digest: digestState(state) };
+  return state;
 }

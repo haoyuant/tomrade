@@ -3283,6 +3283,110 @@ describe("a snapshot that lacks a file, pushed by an earlier version and joined 
     expect(titles(a)).toEqual(["First", "From a", "From b"]);
   }, spawnBudget(30_000));
 
+  it.each(["syncs", "merges by hand too", "syncs, with somebody else's merge on top"])("loses nothing where an earlier version passed it over and sent its own, and whoever pushed it then %s", async (then) => {
+    const both = await apart();
+    const { a, b } = both;
+    const first = (m: typeof a) => m.items.list({ projectId: m.id }).find((i) => i.title.startsWith("First"))!;
+    b.items.update(b.id, first(b).id, { priority: 3 }, "human");
+    fs.renameSync(both.remote, `${both.remote}.away`);
+    await b.storage.publish(b.id);
+    fs.renameSync(`${both.remote}.away`, both.remote);
+    git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    const earlier = vi.spyOn(a.storage as unknown as { partAt(): Promise<null> }, "partAt").mockResolvedValue(null);
+    a.items.update(a.id, first(a).id, { body: "By a" }, "human");
+    await a.storage.publish(a.id).catch(() => undefined);
+    git([...someone, ...MERGE], a.dir());
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect([titles(a), a.noted()]).toEqual([["First", "From a"], ["p0", "p1", "pa"]]);
+    earlier.mockRestore();
+    const more = then.includes("somebody else") ? ["pc"] : [];
+    if (more.length) {
+      const work = fs.mkdtempSync(path.join(root, "work-"));
+      git(["clone", "-q", both.remote, "."], work);
+      git(["checkout", "-q", "-b", "side", git(["rev-list", "--max-parents=0", "HEAD"], work)], work);
+      edit(work, (state) => void state.plugins.notes!.plugin_notes_pages!.push({ ...state.plugins.notes!.plugin_notes_pages![0], id: "pc", body: "pc" }));
+      git([...someone, "commit", "-q", "-a", "-m", "tomrade: write"], work);
+      git([...someone, "merge", "-q", "-X", "ours", "-m", "by hand", "origin/main"], work);
+      git(["push", "-q", "origin", "HEAD:main"], work);
+    }
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "");
+    if (then.includes("by hand too")) {
+      fs.renameSync(both.remote, `${both.remote}.away`);
+      await b.storage.publish(b.id);
+      fs.renameSync(`${both.remote}.away`, both.remote);
+      git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], b.dir());
+      git([...someone, "merge", "-q", "-X", "theirs", "-m", "by hand", "origin/main"], b.dir());
+    }
+    for (const m of [b, a, b, a]) await m.sync();
+    for (const m of [a, b]) {
+      expect((await m.storage.statusFor(m.id)).state).toBe("synced");
+      expect([titles(m), m.noted(), m.said()]).toEqual([["First", "From a", "From b"], ["p1, by b", "pa", "pb", ...more], ["b1"]]);
+      expect(first(m)).toMatchObject({ priority: 3, body: "By a" });
+    }
+  }, spawnBudget(40_000));
+
+  it("keeps what was changed and taken away in a file that was there before and is the one it lacks", async () => {
+    const { a, b, remote } = await apart();
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "");
+    b.say("b2");
+    await b.sync();
+    await a.tick("notes", "talk");
+    for (const m of [a, b]) await m.sync();
+    expect(a.said()).toEqual(["b1", "b2"]);
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "talk/\n");
+    git(["rm", "-r", "-q", "--cached", `${ARTIFACT_DIR}/plugins/talk`], b.dir());
+    fs.renameSync(remote, `${remote}.away`);
+    a.note("p2");
+    await a.storage.publish(a.id);
+    b.say("b1", "b1, again");
+    b.ctx.db.for(b.id).prepare("DELETE FROM plugin_talk_lines WHERE id = 'b2'").run();
+    b.ticket("Later");
+    await b.storage.publish(b.id);
+    fs.renameSync(`${remote}.away`, remote);
+    git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    git([...someone, ...MERGE], a.dir());
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect([titles(a), a.said()]).toEqual([["First", "From a", "From b", "Later"], ["b1", "b2"]]);
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "");
+    for (const m of [b, a, b, a]) await m.sync();
+    for (const m of [a, b]) expect(m.said()).toEqual(["b1, again"]);
+  }, spawnBudget(40_000));
+
+  it("keeps what whoever pushed it has changed since", async () => {
+    const { a, b } = await apart();
+    git([...someone, ...MERGE], a.dir());
+    for (let i = 0; i < 2; i++) await a.sync();
+    b.note("pb", "pb, later");
+    fs.writeFileSync(path.join(b.dir(), ".git", "info", "exclude"), "");
+    for (const m of [b, a, b, a]) await m.sync();
+    for (const m of [a, b]) expect(m.noted()).toEqual(["p1, by b", "pa", "pb, later"]);
+  }, spawnBudget(40_000));
+
+  it("is taken in by one who did nothing by hand, and is whole again for all once that one has sent its own", async () => {
+    const both = await apart();
+    await both.a.sync();
+    expect((await mate(both.remote, "later")).noted()).toEqual(["p1, by b", "pa", "pb"]);
+    await together(both);
+  }, spawnBudget(40_000));
+
+  it("is not taken for what it says where somebody made it anew with other files", async () => {
+    const { a, remote } = await apart();
+    const work = fs.mkdtempSync(path.join(root, "work-"));
+    git(["clone", "-q", remote, "."], work);
+    const file = path.join(work, ARTIFACT_DIR, "plugins/notes/plugin_notes_pages.jsonl");
+    const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n");
+    fs.writeFileSync(file, `${[...lines, lines[0]!.replace(/"id":"[^"]*"/, '"id":"twice"')].join("\n")}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    git([...someone, "commit", "-q", "-a", "--amend", "--no-edit"], work);
+    git(["push", "-q", "--force", "origin", "HEAD:main"], work);
+    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], a.dir());
+    git([...someone, ...MERGE], a.dir());
+    for (let i = 0; i < 2; i++) await a.sync();
+    expect(a.noted()).toEqual(["p0", "p1", "pa"]);
+  }, spawnBudget(30_000));
+
   it("loses nothing where the one who joined it took the snapshot away and chose the folder again", async () => {
     const both = await apart();
     const { a } = both;
