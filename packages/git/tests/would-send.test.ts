@@ -104,6 +104,54 @@ it("names what the history held under a folder, those known aside", async () => 
   expect(await folder.everUnder("plugins", ["files", "talk"])).toEqual([]);
 });
 
+it("pushes and fetches a folder's own repository only, whatever its settings or a pushed file say of submodules", async () => {
+  const inner = repo();
+  inner.commit("inner", { a: "" });
+  const [innerRemote, outerRemote] = ["inner", "outer"].map((name) => {
+    const at = path.join(root, `${name}-${n++}.git`);
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", at]);
+    return at;
+  });
+  const tipOf = (cwd: string, ref = "main") => execFileSync("git", ["rev-parse", ref], { cwd, encoding: "utf8" }).trim();
+  inner.git("push", "-q", innerRemote!, "main");
+  const { git, dir, folder } = repo();
+  git("-c", "protocol.file.allow=always", "submodule", "add", "-q", innerRemote!, "sub");
+  git("config", "-f", ".gitmodules", "submodule.sub.fetchRecurseSubmodules", "true");
+  git("add", "-A");
+  git("commit", "-qm", "with a submodule");
+  git("remote", "add", "origin", outerRemote!);
+  git("config", "submodule.recurse", "true");
+  git("config", "protocol.file.allow", "always");
+  const sub = path.join(dir, "sub");
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "not to go"], { cwd: sub });
+  const before = tipOf(innerRemote!);
+  git("commit", "-qam", "newer");
+  expect(await folder.push("main")).toEqual({ ok: true });
+  expect(tipOf(innerRemote!)).toBe(before);
+  expect(tipOf(outerRemote!)).toBe(git("rev-parse", "HEAD"));
+
+  inner.commit("later", { b: "" });
+  inner.git("push", "-q", innerRemote!, "main");
+  const known = tipOf(sub, "refs/remotes/origin/main");
+  git("commit", "-q", "--allow-empty", "-m", "theirs");
+  git("push", "-q", "--recurse-submodules=no", outerRemote!, "HEAD:main");
+  git("update-ref", "-d", "refs/remotes/origin/main");
+  expect(await folder.fetch("main")).toBe(true);
+  expect(tipOf(sub, "refs/remotes/origin/main")).toBe(known);
+});
+
+it("names what a long history holds, more names than a call takes at once", async () => {
+  const { git, dir, folder } = repo();
+  const names = Array.from({ length: 500 }, (_, i) => `d/${i}`);
+  // Each commit has every file anew: 150,000 names.
+  const [a, b] = ["a", "b"].map((text) => execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, input: text, encoding: "utf8" }).trim());
+  const stream: string[] = [];
+  for (let c = 1; c <= 300; c++) stream.push(`commit refs/heads/long\ncommitter t <t@example.invalid> ${c} +0000\ndata 1\nc\n${names.map((name) => `M 100644 ${c % 2 ? a : b} ${name}`).join("\n")}\n`);
+  execFileSync("git", ["fast-import", "--quiet"], { cwd: dir, input: stream.join("\n"), stdio: ["pipe", "ignore", "inherit"] });
+  git("checkout", "-q", "long");
+  expect(await folder.wouldSend([])).toEqual(["d"]);
+}, 60_000);
+
 it("commits the rest while a repository without a commit lies in the folder, at any depth", async () => {
   const { dir, git, folder } = repo();
   fs.writeFileSync(path.join(dir, "mine"), "");

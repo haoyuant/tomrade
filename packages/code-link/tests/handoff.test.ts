@@ -242,8 +242,11 @@ it.skipIf(herdrUnsupported)("ends a terminal session and cuts its link when its 
     const moved = await codeLink.toTerminal(project.id, thread.id);
     const sessionId = moved.ok ? moved.sessionId : "";
     expect(codeLink.store.session(project.id, sessionId)).toMatchObject({ threadId: thread.id, state: "running" });
+    codeLink.store.readOutside(project.id, [thread.id]);
     expect(agent.deleteThread(project.id, thread.id)).toBe(true);
     expect(codeLink.store.session(project.id, sessionId)).toMatchObject({ threadId: null, state: "ended" });
+    // Its agent may come up yet, and goes on from what an outsider said there.
+    expect(codeLink.store.hasReadOutside(project.id, [sessionId])).toBe(true);
   } finally {
     // a session an older version left behind: its conversation is gone, the link stays until the project opens
     const old = agent.newThread(project.id, "fake-cli", null, { title: "Old chat" });

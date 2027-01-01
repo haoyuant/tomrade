@@ -59,15 +59,16 @@ export function editsInFolder(there: FoundCopies, own: Copies | null, now: Copie
 /**
  * What was changed outside Tomrade on either side of a merge, each told by its own rows, never by what git makes of the
  * two: that is a text nobody wrote, and where git cannot merge it one side's words are gone from it. A side from before
- * there were rows is told by the last common commit.
+ * there were rows is told by the last common commit. What Tomrade `put` there itself may be ahead of the rows committed
+ * with it.
  */
-export function editsOfMerge(sides: readonly { place: FoundCopies; own: Copies | null }[], base: FoundCopies, known: ReadonlySet<string>): OutsideEdit[] {
+export function editsOfMerge(sides: readonly { place: FoundCopies; own: Copies | null; put?: ReadonlyMap<string, string> }[], base: FoundCopies, known: ReadonlySet<string>): OutsideEdit[] {
   const edits = new Map<string, OutsideEdit>();
-  for (const { place, own } of sides) {
+  for (const { place, own, put } of sides) {
     for (const path of pathsOf(place.files.keys(), (own ?? base.files).keys())) {
       if (hidden(place, path)) continue;
       const [text, should, before] = [place.files.get(path), (own ?? base.files).get(path), base.files.get(path)];
-      if (text === undefined ? should === undefined : same(text, should) || same(text, before)) continue;
+      if (text === undefined ? should === undefined : same(text, should) || same(text, before) || textHash(text) === put?.get(path)) continue;
       const undone = text !== undefined && known.has(copyId(path, text));
       // Its own rows still say what both had: the file was changed there, and by no Tomrade.
       if (undone && !(own && same(should, before))) continue;

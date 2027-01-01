@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { GitError, GitFolder, GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, gitRunner, type Git } from "../src/index.js";
+import { GitError, GitFolder, GitTooOldError, InTheWayError, UnderWayError, UnreadableNameError, gitRunner, underWayIn, type Git } from "../src/index.js";
 import { spawnBudget } from "@tomradex/testkit";
 
 let root: string;
@@ -185,10 +185,20 @@ describe("taking a commit in", { timeout: spawnBudget(30_000) }, () => {
 
     const b = repo({ a: "base\n", z: "z" }, { a: "ours\n", z: "z" }, { a: "theirs\n", z: "z" });
     stops(["rebase", b.theirs], b.dir);
-    await expect(b.g.refuseUnderWay()).rejects.toMatchObject({ what: "conflict" });
+    await expect(b.g.refuseUnderWay()).rejects.toMatchObject({ what: "rebase" });
     git(["checkout", "--ours", "--", "a"], b.dir);
     git(["add", "a"], b.dir);
+    await expect(b.g.refuseUnderWay()).rejects.toMatchObject({ what: "rebase" });
+    expect(underWayIn(b.dir)).toBe("rebase");
+    git(["rebase", "--abort"], b.dir);
     await b.g.refuseUnderWay();
+    expect(underWayIn(b.dir)).toBeNull();
+    // In a worktree `.git` is a file.
+    const tree = path.join(root, `worktree-${n++}`);
+    git(["worktree", "add", "-q", "-b", "side", tree], b.dir);
+    expect(underWayIn(tree)).toBeNull();
+    stops(["rebase", b.theirs], tree);
+    expect([underWayIn(tree), underWayIn(b.dir), underWayIn(root)]).toEqual(["rebase", null, null]);
   });
 
   it("does not land on what somebody began after it was planned", async () => {

@@ -32,7 +32,7 @@ export type GitOrigin = "dedicated" | "shared" | "none";
 export type LocalOnly = "data" | "files";
 
 export interface RebuildResult extends StorageStatus {
-  /** Plugins whose data was only in the old cache and could not be put into the new one, and where that cache stays. `unread`: it could not be opened, so edits the folder lacked are only in there too. */
+  /** Plugins whose data was only in the old cache and could not be put into the new one, and where that cache stays. `unread`: it could not be read, so edits the folder lacked are only in there too. */
   unkept?: { plugins: string[]; at: string | null; unread?: true };
 }
 
@@ -42,6 +42,8 @@ export interface SetupCheck {
   others: string[];
   /** The folder's git history holds data meant for the project's people only, ticked now or not (what travels by itself only once unticked): a push sends history too. */
   heldPrivate: boolean;
+  /** What does not travel from the person's own repository, as they ticked it, and would again once that is claimed for the project. */
+  back: string[];
   /** The branch asked about, in the repository the project's data is in: `free` only when that is private just now and has no such branch. Null when none was asked about. */
   branch: "free" | "taken" | "public" | "unknown" | null;
   /** Why the project's data cannot get a remote as things are, in the person's language; null when it can. */

@@ -408,6 +408,33 @@ const run = async () => {
   await escape();
   win.setSize(720, 800);
   await shot("settings-12-narrow");
+  await escape();
+
+  // ── a repository of the person's own, claimed for the project ───────────
+  const own = path.join(WORK, "own-repository");
+  const inOwn = (...args) => git(["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], own);
+  fs.mkdirSync(own);
+  inOwn("init", "-q");
+  fs.writeFileSync(path.join(own, ".env"), "SECRET=1");
+  inOwn("add", "-A");
+  inOwn("commit", "-qm", "in");
+  fs.rmSync(path.join(own, ".env"));
+  inOwn("commit", "-qam", "out");
+  await ctx.storage.setExports(quiet.id, ["agent"]);
+  await ctx.storage.setFolder(quiet.id, own);
+  await go(quiet);
+  await openSettings("storage");
+  await press(`document.querySelector('[data-place="data"] .places__row')`);
+  await until(`!!document.querySelector('.stg-claim')`);
+  await press(`document.querySelector('.stg-claim')`);
+  const named = await until(`(document.querySelector('.stg-claiming .setup-others__names')?.textContent ?? '').includes('.env') && !!document.querySelector('.stg-claim-back')`);
+  check("claiming a repository names what its history would send and what was ticked before, and waits for a yes", named && (await $(`document.querySelector('.stg-claim-yes').disabled`)), await text(".stg-claiming"));
+  await shot("settings-17-claim");
+  await $(`document.querySelector('.stg-claiming .setup-others input').click(); true`);
+  await until(`document.querySelector('.stg-claim-yes')?.disabled === false`);
+  await press(`document.querySelector('.stg-claim-yes')`);
+  await until(`!document.querySelector('.stg-claiming')`);
+  check("agreed to, it is the project's, with what was ticked", ctx.hub.catalog.project(quiet.id)?.git === "dedicated" && ctx.hub.catalog.project(quiet.id)?.exports.includes("agent"), ctx.hub.catalog.project(quiet.id));
 };
 
 app.whenReady().then(async () => {
