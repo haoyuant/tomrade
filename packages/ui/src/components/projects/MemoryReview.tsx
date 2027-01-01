@@ -54,23 +54,27 @@ export function RulesChange({ text, now }: { text: string; now: string }) {
   return <div className="memory-text">{lines}</div>;
 }
 
+/** Lessons are looked at on a page of their own, and all else beside the rules. */
+export const waitsFor = (of: "rules" | "lessons") => (item: WaitingView) => (item.kind === "lesson") === (of === "lessons");
+
 /** What of the project's memory is not in force before the person says so. Nothing is shown when nothing waits. */
-export function MemoryWaiting({ projectId }: { projectId: string }) {
+export function MemoryWaiting({ projectId, of }: { projectId: string; of: "rules" | "lessons" }) {
   const { t } = useI18n();
   const toast = useToast();
   const waiting = useMemoryWaiting(projectId);
   const settle = useSettleMemory(projectId);
-  if (!waiting.data?.length) return null;
+  const items = waiting.data?.filter(waitsFor(of)) ?? [];
+  if (!items.length) return null;
   const answer = ({ id, rev }: WaitingView, yes: boolean) =>
     settle.mutate({ id, yes, rev }, { onSuccess: () => reportAction("project.settings", yes ? "memory_accept" : "memory_discard"), onError: (err) => toast(errorSpec(err)) });
   return (
     <section className="stack-3" data-testid="memory-waiting">
       <h4 className="memory-title">{t("memory.waitingTitle")}</h4>
       <ul className="memory-list">
-        {waiting.data.map((item) => (
+        {items.map((item) => (
           <li key={item.id} className="memory-item" data-why={item.why}>
             <p className="meta-txt dense">{t(`memory.why_${item.why}` as MessageKey, { file: item.file ?? "" })}</p>
-            {item.kind === "decision" && (
+            {item.kind !== "rule" && (
               <p className="dense">
                 {item.title}
                 {item.areas.length > 0 && <span className="meta-txt"> {item.areas.join(", ")}</span>}
@@ -85,7 +89,7 @@ export function MemoryWaiting({ projectId }: { projectId: string }) {
               <pre className="memory-text">{readable(item, item.text)}</pre>
             )}
             {item.said && <p className="meta-txt dense">{t("memory.said", { said: item.said })}</p>}
-            {item.now && item.now !== item.text && (item.kind === "decision" || item.text === null) && (
+            {item.now && item.now !== item.text && (item.kind !== "rule" || item.text === null) && (
               <details>
                 <summary className="meta-txt">{t("memory.now")}</summary>
                 <pre className="memory-text">{readable(item, item.now)}</pre>

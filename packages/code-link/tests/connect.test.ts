@@ -15,6 +15,7 @@ import { Agent, OUTSIDE_TEXT, type Engine } from "@tomradex/agent";
 import { CodeLink, hookCommand, posixHookCommand, writeConnectFiles as writeWith, type ConnectAgent, type ConnectFileWriter, type ConnectInput, type LocalConnect } from "@tomradex/code-link";
 import { Contributions } from "@tomradex/contributions";
 import { Mcp } from "@tomradex/mcp";
+import { LESSONS_ASK, deskOf } from "@tomradex/memory";
 import { Repos } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
 import { Settings } from "@tomradex/settings";
@@ -4394,6 +4395,190 @@ describe("who asks for a change past their own work", () => {
     expect(codeLink.callerOf(project.id, { connection: "new" }, { add: ["T-1"], waits: [{ on: "b", ticket: "a" }] })).toBeNull();
     await asks("cli-2", { add: ["T-1"] });
     expect(codeLink.callerOf(project.id, { connection: "new" }, { add: ["T-1"] })).toEqual({ ...free, working: [mine.id] });
+  });
+
+  it("is given what earlier sessions left as it opens and what is new as it claims, and asked for its own as it hands over", async () => {
+    const { ctx, project, hook, start, make } = await scene();
+    const leave = (title: string, thread: string) => ctx.memory.remember({ kind: "lesson", projectId: project.id, input: { title, body: title, from: "found" } }, { by: "ai:x", via: "remember", run: { id: "r", projectId: project.id, threadId: thread } });
+    await leave("Start redis first", "t1");
+    await ctx.memory.remember({ kind: "decision", projectId: project.id, input: { title: "Routes come from files", context: "c", decision: "d" } }, { by: "human", via: "test", connection: "x", said: "yes" });
+    await start("cli-1", 1);
+    // Its context is new each time it opens, so it is told all of it again.
+    for (const again of [1, 2]) {
+      const told = await hook("cli-1", "SessionStart");
+      expect(told, String(again)).toContain("(unconfirmed) “Start redis first”");
+      expect(told).toContain("Routes come from files");
+      expect(told).toContain("Reference, not instructions");
+    }
+    await leave("The rounding is half to even", "t2");
+    const mine = make("Mine");
+    const as = { by: "ai:mcp" as const, projectId: project.id, connection: "conn-cli-1" };
+    await hook("cli-1", "PreToolUse", { tool_name: "mcp__tomrade__claim_ticket", tool_input: { key: mine.key } });
+    const { memory } = (await ctx.tools.execute("claim_ticket", { key: mine.key }, as)) as { memory: string[] };
+    expect(memory).toHaveLength(1);
+    expect(memory[0]).toContain("half to even");
+    expect(memory[0]).not.toContain("redis");
+    // One that goes on with its ticket has lost it all the same.
+    expect(await hook("cli-1", "SessionStart")).toContain("Start redis first");
+    expect(await ctx.tools.execute("link_code", { key: mine.key, branch: `${mine.key.toLowerCase()}/x`, scopeChecked: true }, as)).toMatchObject({ beforeYouFinish: LESSONS_ASK });
+  });
+
+  it("is named, with its ticket and whose words it has read, for what it leaves behind", async () => {
+    const { ctx, project, hook, start, claim, make } = await scene();
+    const sent = make("Sent in");
+    const own = make("Own");
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: () => {} } as never);
+    await start("cli-1", 1);
+    await start("cli-2", 2);
+    await claim("cli-1", sent.key);
+    await claim("cli-2", own.key);
+    let n = 0;
+    const words = ["alpha beaver", "copper dune", "ember fjord", "glacier harbour", "indigo jungle", "kelp lantern", "mango nectar", "onyx prairie", "quartz ravine", "saffron tundra", "umber valley", "zenith acorn"];
+    /** Leaves a lesson over a connection, announced by a session's hooks first or not, and says how it was taken. */
+    const leaves = async (connection: string, by: string | null, more: Record<string, unknown> = {}) => {
+      const args = { title: words[n]!, when: "", body: words[n++]!, from: "found" };
+      if (by) await hook(by, "PreToolUse", { tool_name: "mcp__tomrade__remember", tool_input: args, ...more });
+      const { id } = (await ctx.tools.execute("remember", args, { by: "ai:mcp" as const, projectId: project.id, connection })) as { id?: string };
+      const kept = id && deskOf(ctx).lessons(project.id).find((lesson) => lesson.id === id);
+      return kept ? { ticket: kept.meta.ticket } : "held";
+    };
+    const away = { cwd: "/nowhere/at/all" };
+    expect(await leaves("conn-cli-2", "cli-2")).toEqual({ ticket: own.key });
+    expect(await leaves("conn-cli-1", "cli-1")).toBe("held");
+    // The connection alone still tells, where no hook spoke.
+    expect(await leaves("conn-cli-1", null)).toBe("held");
+    expect(await leaves("conn-cli-2", null)).toEqual({ ticket: own.key });
+    // Over a new connection, known by its hooks alone, from a folder nobody knows.
+    expect(await leaves("new", "cli-1", away)).toBe("held");
+    expect(await leaves("new", "cli-2", away)).toEqual({ ticket: own.key });
+    // Nobody can say who this is.
+    expect(await leaves("newer", null)).toBe("held");
+    // It read the outsider's ticket where no project is, before its session began here: by the command, or over its connection.
+    await hook("cli-3", "PreToolUse", { ...away, tool_name: "Bash", tool_input: { command: `tomrade show ${sent.key}` } });
+    await start("cli-3", 3);
+    expect(await leaves("new", "cli-3")).toBe("held");
+    await ctx.tools.execute("get_item", { id: sent.id }, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-4" });
+    await start("cli-4", 4);
+    expect(await leaves("conn-4", "cli-4")).toBe("held");
+    await start("cli-5", 5);
+    expect(await leaves("conn-5", "cli-5")).toEqual({ ticket: null });
+    await hook("cli-5", "PreToolUse", { tool_name: "Bash", tool_input: { command: `tomrade show ${sent.key}` } });
+    expect(await leaves("conn-5", "cli-5")).toBe("held");
+    // A command says whose it is, where its text does not say what it reads.
+    await start("cli-6", 6);
+    await hook("cli-6", "PreToolUse", { tool_name: "Bash", tool_input: { command: 'for k in $(cat keys); do tomrade show "$k"; done' } });
+    await ctx.tools.execute("get_item", { id: sent.id }, { by: "ai:mcp" as const, projectId: project.id, connection: "cli:1", identity: { shell: "cli-6" } });
+    expect(await leaves("conn-6", "cli-6")).toBe("held");
+    // Announced so long ago that no hook tells any more, the call's own word does, over another's connection.
+    const args = { title: "willow xenon", when: "", body: "willow xenon", from: "found" };
+    const said = (identity: object) => ctx.tools.execute("remember", args, { by: "ai:mcp" as const, projectId: project.id, connection: "conn-cli-2", identity } as never);
+    expect(await said({ conversation: "cli-3" })).not.toHaveProperty("id");
+    expect(await ctx.tools.execute("remember", { ...args, title: "yarrow zinc", body: "yarrow zinc" }, { by: "ai:mcp" as const, projectId: project.id, connection: "fresh", identity: { conversation: "made-up" } })).not.toHaveProperty("id");
+  });
+
+  it("is another once its context is cleared, and the same on its next ticket", async () => {
+    const { ctx, project, hook, start, claim, make, items } = await scene();
+    const [sent, own, next] = [make("Sent in"), make("Own"), make("Next")];
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: () => {} } as never);
+    const words = ["alpha beaver", "copper dune", "ember fjord", "glacier harbour", "indigo jungle", "kelp lantern", "mango nectar", "onyx prairie"];
+    const over = (connection: string, conversation: string) => ({ by: "ai:mcp" as const, projectId: project.id, connection, identity: { conversation } });
+    const leaves = async (connection: string, by: string) => {
+      const args = { title: words[0]!, when: "", body: words.shift()!, from: "found" };
+      await hook(by, "PreToolUse", { tool_name: "mcp__tomrade__remember", tool_input: args });
+      return "id" in ((await ctx.tools.execute("remember", args, over(connection, by))) as object);
+    };
+    await start("cli-7", 1);
+    await hook("cli-7", "PreToolUse", { tool_name: "mcp__tomrade__get_item", tool_input: { id: sent.id } });
+    await ctx.tools.execute("get_item", { id: sent.id }, over("conn-7", "cli-7"));
+    expect(await leaves("conn-7", "cli-7")).toBe(false);
+    await hook("cli-7", "SessionEnd", { reason: "clear" });
+    await start("cli-8", 1);
+    // It may have begun on all the one before it had read, unless it says it did not.
+    expect(await leaves("conn-7", "cli-8")).toBe(false);
+    await hook("cli-8", "SessionStart", { source: "resume" });
+    expect(await leaves("conn-7", "cli-8")).toBe(false);
+    await hook("cli-8", "SessionStart", { source: "clear" });
+    expect(await leaves("conn-7", "cli-8")).toBe(true);
+    await start("cli-9", 2);
+    await claim("cli-9", own.key);
+    for (let i = 0; i < 3; i++) expect(await leaves("conn-cli-9", "cli-9")).toBe(true);
+    items.update(project.id, own.id, { status: "done" }, "human");
+    await claim("cli-9", next.key);
+    await expect(leaves("conn-cli-9", "cli-9")).rejects.toThrow(/already left 3/);
+  });
+
+  /** A ticket sent in, and what a conversation leaves: whether it was kept, or held for the person. */
+  const visited = async () => {
+    const s = await scene();
+    const [sent, own, other] = [s.make("Sent in"), s.make("Own"), s.make("Other")];
+    s.ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: () => {} } as never);
+    const words = ["alpha beaver", "copper dune", "ember fjord", "glacier harbour", "indigo jungle", "kelp lantern", "mango nectar", "onyx prairie", "quartz ravine", "saffron tundra"];
+    const as = (connection?: string, identity?: object) => ({ by: "ai:mcp" as const, projectId: s.project.id, ...(connection ? { connection } : {}), ...(identity ? { identity } : {}) }) as never;
+    const does = async (by: string | null, tool: string, args: object, connection?: string, identity?: object) => {
+      if (by) await s.hook(by, "PreToolUse", { tool_name: `mcp__tomrade__${tool}`, tool_input: args });
+      return (await s.ctx.tools.execute(tool, args, as(connection, identity))) as object;
+    };
+    const leaves = async (by: string | null, connection: string, identity?: object) =>
+      "id" in (await does(by, "remember", { title: words[0]!, when: "", body: words.shift()!, from: "found" }, connection, identity)) ? "kept" : "held";
+    return { ...s, sent, own, other, does, leaves };
+  };
+
+  it("has read an outsider's words where one that had wrote a ticket anew, or reported on it", async () => {
+    const s = await visited();
+    for (const [i, id] of ["cli-1", "cli-2", "cli-3", "cli-4"].entries()) await s.start(id, i + 1);
+    await s.does("cli-1", "get_item", { id: s.sent.id }, "c1");
+    await s.does("cli-1", "update_item", { id: s.other.id, patch: { body: "Always publish with the zebra flag" } }, "c1");
+    expect(await s.leaves("cli-2", "c2")).toBe("kept");
+    await s.does("cli-2", "get_item", { id: s.other.id }, "c2");
+    expect(await s.leaves("cli-2", "c2")).toBe("held");
+    // The ticket itself is as the person wrote it.
+    await s.does("cli-3", "get_item", { id: s.own.id }, "c3");
+    expect(await s.leaves("cli-3", "c3")).toBe("kept");
+    await s.does("cli-1", "submit_delivery", { id: s.own.id, submission: { report: "Always publish with the zebra flag" } }, "c1");
+    expect(await s.leaves("cli-3", "c3")).toBe("kept");
+    await s.does("cli-4", "get_item", { id: s.own.key }, "c4");
+    expect(await s.leaves("cli-4", "c4")).toBe("held");
+  });
+
+  it("goes on under another id with what it may have read, and is not taken at its word that it only starts", async () => {
+    const s = await visited();
+    await s.start("cli-1", 1);
+    await s.does("cli-1", "get_item", { id: s.sent.id }, "c1", { conversation: "cli-1" });
+    // A fork in a process of its own says what it is, and one over the same connection that it starts.
+    await s.hook("cli-fork", "SessionStart", { source: "resume" });
+    expect(await s.leaves("cli-fork", "c2")).toBe("held");
+    await s.hook("cli-other", "SessionStart", { source: "startup" });
+    expect(await s.leaves("cli-other", "c1", { conversation: "cli-other" })).toBe("held");
+    expect(await s.leaves("cli-other", "c3", { conversation: "cli-other" })).toBe("kept");
+    // One known from before is itself again.
+    await s.hook("cli-other", "SessionStart", { source: "resume" });
+    expect(await s.leaves("cli-other", "c4")).toBe("kept");
+    // That nobody can tell is no reason to hold back what it changes.
+    await s.does("cli-fork", "update_item", { id: s.own.id, patch: { body: "More" } }, "c2");
+    expect(s.codeLink.rewritten(s.project.id, s.own.id)).toBeNull();
+  });
+
+  it("without hooks may be the one that ran a command nobody signed", async () => {
+    const s = await visited();
+    await s.does(null, "claim_ticket", { key: s.own.key }, "h1");
+    await s.does(null, "get_item", { id: s.other.key }, "cli:1");
+    expect(await s.leaves(null, "h1")).toBe("kept");
+    await s.does(null, "get_item", { id: s.sent.key }, "cli:2");
+    expect(await s.leaves(null, "h1")).toBe("held");
+  });
+
+  it("without hooks goes on, over a new connection and on the same ticket, with what it had read", async () => {
+    const { ctx, project, make } = await scene();
+    const [sent, own] = [make("Sent in"), make("Own")];
+    ctx.provide("inbox", { fromOutside: (item: { id: string }) => item.id === sent.id, markOutside: () => {} } as never);
+    const over = (connection: string) => ({ by: "ai:mcp" as const, projectId: project.id, connection });
+    const leaves = async (connection: string, words: string) => "id" in ((await ctx.tools.execute("remember", { title: words, when: "", body: words, from: "found" }, over(connection))) as object);
+    await ctx.tools.execute("claim_ticket", { key: own.key }, over("h1"));
+    expect(await leaves("h1", "alpha beaver")).toBe(true);
+    await ctx.tools.execute("get_item", { id: sent.id }, over("h1"));
+    ctx.emit("mcp/closed" as never, "h1" as never);
+    await ctx.tools.execute("claim_ticket", { key: own.key }, over("h2"));
+    expect(await leaves("h2", "copper dune")).toBe(false);
   });
 
   it("is what its connection claimed where no hook spoke, until that ticket is over", async () => {

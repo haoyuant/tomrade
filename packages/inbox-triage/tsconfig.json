@@ -12,9 +12,6 @@
   ],
   "references": [
     {
-      "path": "../agent-backlog"
-    },
-    {
       "path": "../domain"
     },
     {

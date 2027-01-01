@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { emptyDossier, overlap, readiness, renderDossier } from "@tomradex/agent-backlog";
+import { emptyDossier, readiness, renderDossier } from "@tomradex/agent-backlog";
 import { findGaps, findSimilar, generatePlan, planSchema, proposeDependencies, PLAYBOOKS, REVIEW_TIMEOUT_MS } from "@tomradex/agent-backlog";
 import { completeJson, FakeLlm, type ChatModel, type CompletionRequest, type LlmService } from "@tomradex/llm";
 import { fresh } from "@tomradex/testkit";
-import type { Item } from "@tomradex/domain";
+import { overlap, type Item } from "@tomradex/domain";
 
 const item = (title: string, extra: Partial<Item> = {}): Item => ({
   id: title,

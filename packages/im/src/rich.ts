@@ -242,10 +242,10 @@ export function renderBlock(scope: RenderScope, block: Block, detail: boolean): 
 const TOOL: Record<string, ImPlainWord | null> = {
   find_similar: "toolDuplicates",
   create_item: "toolCreate", plan_and_apply: "toolCreate",
-  update_item: "toolUpdate", change_status: "toolUpdate", delete_item: "toolUpdate", update_dossier: "toolUpdate", link_code: "toolUpdate",
+  update_item: "toolUpdate", change_status: "toolUpdate", delete_item: "toolUpdate", remember: "toolUpdate", review_memory: "toolUpdate", update_dossier: "toolUpdate", link_code: "toolUpdate",
   start_ticket: "toolStart", claim_ticket: "toolStart", offer_start: "toolStart",
   list_items: "toolBacklog", get_item: "toolBacklog", count_items: "toolBacklog", find_gaps: "toolBacklog", review_dependencies: "toolBacklog",
-  search_notes: "toolBacklog", list_decisions: "toolBacklog",
+  search_notes: "toolBacklog", list_decisions: "toolBacklog", recall: "toolBacklog",
   list_repos: "toolProject", list_projects: "toolProject", list_workstreams: "toolProject", get_project_rules: "toolProject", get_settings: "toolProject",
   whoami: "toolProject", list_templates: "toolProject", list_fields: "toolProject", get_code_links: "toolProject", sync_git: "toolProject",
   bash: "toolCommand", shell: "toolCommand", exec_command: "toolCommand",

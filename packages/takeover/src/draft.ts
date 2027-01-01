@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { findGaps, findSimilarBatch, overlap } from "@tomradex/agent-backlog";
-import { languageName, type Item, type LanguageTag } from "@tomradex/domain";
+import { findGaps, findSimilarBatch } from "@tomradex/agent-backlog";
+import { languageName, overlap, type Item, type LanguageTag } from "@tomradex/domain";
 import type { LlmService } from "@tomradex/llm";
 import type { BranchFact, IssueFact, SessionFact, WorktreeFact } from "./facts.js";
 import type { TakeoverWords } from "./words.js";

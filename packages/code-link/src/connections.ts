@@ -5,7 +5,7 @@ import type { Author } from "@tomradex/domain";
 import type { Git } from "@tomradex/git";
 import { sameRepository } from "@tomradex/repos";
 import { cursorHookReader, cursorHookReply } from "./cursor-hooks.js";
-import { namesTicket, type Sessions, type Speaker } from "./sessions.js";
+import { namesTicket, writesMemory, type Sessions, type Speaker } from "./sessions.js";
 import type { CodeLinkStore, SessionView } from "./store.js";
 import { errorMessage } from "@tomradex/contracts";
 
@@ -76,6 +76,8 @@ export class Connections {
   private readonly supposed = new Set<string>();
   /** Conversations begun or resumed aside: one that ends there without having is a terminal's that went there. */
   private readonly begunAside = new Set<string>();
+  /** Conversations, by their agents' own ids, that said they began with nothing of another in them. */
+  private readonly cleared = new Set<string>();
 
   constructor(deps: ConnectionsDeps) {
     this.ctx = deps.ctx;
@@ -374,6 +376,15 @@ export class Connections {
     return false;
   }
 
+  /** Whether a conversation began as its agent's context was cleared. One that only says it starts may be another's fork, over the same connection. */
+  wasCleared(externalId: string | null): boolean {
+    return externalId !== null && this.cleared.has(externalId);
+  }
+
+  private isKnown(externalId: string): boolean {
+    return this.cleared.has(externalId) || this.begunAside.has(externalId) || this.rowsOf(externalId).length > 0 || this.threadsOf(externalId).length > 0;
+  }
+
   disconnected(connection: string): void {
     this.claimedFor.delete(connection);
     const bound = this.connections.get(connection);
@@ -406,6 +417,15 @@ export class Connections {
     const agent = p.tomrade_agent === "codex" || p.tomrade_agent === "workbuddy" || p.tomrade_agent === "pi" || p.tomrade_agent === "hermes" || p.tomrade_agent === "opencode" || p.tomrade_agent === "cursor" ? p.tomrade_agent : "claude-code";
     // Where the transcript lives tells which of the person's Claude Code accounts ran it.
     if (agent === "claude-code" && typeof p.transcript_path === "string") this.ctx.get("agent")?.engineOf("claude-code")?.local?.mcpLink?.sawTranscript?.(p.transcript_path);
+    if (p.hook_event_name === "SessionStart") {
+      if (p.source === "clear") {
+        this.cleared.add(p.session_id);
+        if (this.cleared.size > 1_000) this.cleared.delete(this.cleared.values().next().value!);
+      } else if (p.source && p.source !== "startup" && !this.isKnown(p.session_id)) {
+        // It goes on from another, under an id of its own: which one, and what that had read, nothing tells.
+        for (const projectId of this.ctx.db.openIds()) this.store.mayHaveReadOutside(projectId, [p.session_id]);
+      }
+    }
     const cwd = path.resolve(p.cwd);
     const within = (root: string) => cwd === root || cwd.startsWith(root + path.sep);
     // Resumed, by hand or by herdr after its server restarted, or still going after another process of it ended
@@ -416,9 +436,12 @@ export class Connections {
     // From a folder of no session or project, or of another's session: a worktree nobody named, or one Tomrade made,
     // where its own runs speak too. Only what it is about to do with tickets is taken in, and no session is made.
     const announce = () => {
-      const speaker = namesTicket(payload) ? this.speakerOf(p.session_id!) : null;
+      const speaker = namesTicket(payload) || writesMemory(payload) ? this.speakerOf(p.session_id!) : null;
       if (speaker) this.sessions.hearTickets({ ...speaker, aside: p.session_id! }, payload);
-      else this.sessions.hearClaims({ projectId: "", sessionId: p.session_id!, aside: p.session_id! }, payload);
+      else {
+        this.sessions.hearClaims({ projectId: "", sessionId: p.session_id!, aside: p.session_id! }, payload);
+        this.sessions.hearReadAside(p.session_id!, payload);
+      }
     };
     const endAside = async () => {
       if (p.hook_event_name === "SessionStart") {

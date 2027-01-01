@@ -10,13 +10,13 @@ import type {} from "@tomradex/hub";
 import type {} from "@tomradex/fields";
 import type {} from "@tomradex/oplog";
 import type {} from "@tomradex/storage";
-import { RULES_FILE, callerFrom } from "@tomradex/memory";
+import { RULES_FILE, callerFrom, lessonsTold } from "@tomradex/memory";
 import type {} from "@tomradex/ipc";
 import { writeContext } from "@tomradex/write";
 import { languageName, redactSecrets, type Author, type Item, type Patch, type UndoRunResult } from "@tomradex/domain";
 import type { LlmService } from "@tomradex/llm";
 import type { SettingsSection } from "@tomradex/settings";
-import { defineTool, requireProjectId, type RunHandle, type LedgerEntry, type ToolInvocation } from "@tomradex/tools";
+import { defineTool, requireProjectId, type Asking, type RunHandle, type LedgerEntry, type ToolInvocation } from "@tomradex/tools";
 import { VERSIONS_DIR, loadPlaybookDir, missingPlaybookCapabilities, resolvePlaybook, type PlaybookVariants } from "./playbooks.js";
 import { installPlaybook, PlaybookImportError, readSkills, uninstallLatest, validateSkill, type SkillPreview } from "./playbook-import.js";
 import { composeSkill, DRAFT_SYSTEM, draftPrompt, draftSchema, renameSkill } from "./playbook-draft.js";
@@ -1469,7 +1469,8 @@ export class Agent extends Service implements AgentReader {
     const context: { projectId: string; itemId: string; filesIndex?: string } = { projectId, itemId };
     await this.ctx.parallel("agent/prepare-brief", context);
     const rules = rulesTold(this.ctx.memory, projectId);
-    const prompt = generalPrompt({ ticket, cwd: where.cwd, playbook: selected, continued, ...(context.filesIndex ? { filesIndex: context.filesIndex } : {}), ...(rules ? { rules } : {}) });
+    const lessons = lessonsTold(this.ctx.memory, { projectId, about: item.title }, "ticket");
+    const prompt = generalPrompt({ ticket, cwd: where.cwd, playbook: selected, continued, ...(context.filesIndex ? { filesIndex: context.filesIndex } : {}), ...(rules ? { rules } : {}), ...(lessons ? { lessons } : {}) });
     return { preparation: { threadId: thread.id, continued, engine: engineId, cwd: where.cwd, playbook: selected, opener: generalOpener(ticket, continued), prompt }, item };
   }
 
@@ -2319,12 +2320,12 @@ export class Agent extends Service implements AgentReader {
       this.broadcast(thread.id, { type: "progress", runId: run.id, elapsedMs: Math.round(performance.now() - startedAt), ...p, retry, usage });
     };
     progress({});
-    const requestPermission: NonNullable<TurnIO["requestPermission"]> = (text, options, signal) => {
+    const requestPermission: NonNullable<TurnIO["requestPermission"]> = (text, options, signal, how) => {
       const previous = this.permissionQueues.get(thread.id) ?? Promise.resolve();
       const request = previous.catch(() => {}).then(() => new Promise<string | null>((resolve) => {
         if (abort.signal.aborted || signal?.aborted) { resolve(null); return; }
         const pending: PendingView = { threadId: thread.id, kind: "permission", workflow: null, accepts: "options",
-          question: { id: randomUUID(), text, options, freeText: false } };
+          question: { id: randomUUID(), text, options, freeText: false, ...(how?.whole ? { whole: true } : {}) } };
         const cancel = () => answer(null);
         let held = true;
         holdClock();
@@ -2361,7 +2362,7 @@ export class Agent extends Service implements AgentReader {
         settleRetry(true);
         progress({ activity: name });
         try {
-          const result = await this.ctx.tools.execute(name, args, { by: engine.author, projectId: thread.projectId, run: handle, signal: abort.signal, ask: (text, options) => requestPermission(text, options) });
+          const result = await this.ctx.tools.execute(name, args, { by: engine.author, projectId: thread.projectId, run: handle, signal: abort.signal, ask: (text, options, how) => requestPermission(text, options, undefined, how) });
           const ms = Date.now() - t0;
           const suspended = isSuspended(result);
           const summary = suspended ? "waiting for the user" : summarize(result);
@@ -2519,6 +2520,8 @@ export class Agent extends Service implements AgentReader {
       if (selectedMode) rc.io.permissionMode?.(selectedMode);
       const project = contract(this.ctx, "projects")?.get(rc.projectId);
       const rules = rulesTold(this.ctx.memory, rc.projectId);
+      const ticket = this.ticketOf(rc.thread);
+      const lessons = lessonsTold(this.ctx.memory, { projectId: rc.projectId, ...(ticket ? { about: ticket.title } : {}) }, "turn");
       const messages = this.store.messages(rc.projectId, rc.threadId);
       const turnInput: TurnInput = {
         threadId: rc.threadId,
@@ -2527,10 +2530,11 @@ export class Agent extends Service implements AgentReader {
         purpose: rc.thread.execution ? "general" : rc.thread.itemId ? "code" : "backlog",
         execution: rc.thread.execution ?? undefined,
         permissionMode: selectedMode,
-        ticket: this.ticketOf(rc.thread),
+        ticket,
         ...(recovering ? afterInterruption(input, messages) : { input, messages }),
         ...(onward ? { onward } : {}),
         ...(rules ? { rules } : {}),
+        ...(lessons ? { lessons } : {}),
         cards: this.store.cards(rc.projectId, rc.threadId),
         brief: this.store.brief(rc.projectId),
         pending: pending ? this.pendingView(pending) : null,
@@ -3103,10 +3107,10 @@ export class Agent extends Service implements AgentReader {
           this.refuseUnpaired(inv, "propose_rule");
           const { ask } = inv;
           const result = await this.ctx.memory.remember({ kind: "rule", projectId, text: rule }, {
-            ...callerFrom(inv, "propose_rule"),
+            ...callerFrom(inv, "propose_rule", { rule, ...(userSaid ? { userSaid } : {}), ...(given ? { projectId: given } : {}) }),
             ...(userSaid ? { said: userSaid } : {}),
-            ...(ask ? { ask: async (text: string, options: string[]) => {
-              const answer = await ask(text, options);
+            ...(ask ? { ask: async (text: string, options: string[], how?: Asking) => {
+              const answer = await ask(text, options, how);
               // Someone else in the chat may have given it.
               if (answer === options[0]) this.refuseUnpaired(inv, "propose_rule");
               return answer;

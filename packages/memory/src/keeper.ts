@@ -5,12 +5,13 @@ import type { Context } from "cordis";
 import { DECISIONS_DIR, decisionOf, fileOf, newNote, nextNumber, noteEntry, supersededBy, withStatus, type DecisionInput, type DecisionStatus } from "./decisions.js";
 import { contentHash, inOrder, isConfirmed, revOf, stored } from "./entry.js";
 import { noteName, type Folder } from "./folder.js";
-import type { Ledger, Origin, Waiting, Whose, Written } from "./ledger.js";
+import type { Changed, Ledger, Origin, Waiting, Whose, Written } from "./ledger.js";
 import { RULES_FILE, asAgreed, ownWords, rulesEdited, rulesMerged, rulesText, tidy, titleOf } from "./rules.js";
+import { shelfOf, type Shelves } from "./shelves.js";
 import { hashOf } from "./split.js";
 import type { Taken } from "./tables.js";
 import { oneLine, visible } from "./text.js";
-import type { Change, Entry, Loaded, Problem, ReadyStore, Stored } from "./types.js";
+import type { Change, CommitResult, Entry, Loaded, Problem, Stored } from "./types.js";
 import { MEMORY_WORDS } from "./words.js";
 
 /** Past this a project's rules are refused, and a longer file made by hand is cut: every run reads them. */
@@ -39,6 +40,15 @@ export interface RulesNow {
   unread: boolean;
 }
 
+/** The person's word on a lesson. */
+export type Verdict = "confirm" | "withdraw";
+
+/** What does not read, by the page that says so. */
+export type BrokenOf = "rules" | "lessons";
+
+/** Names what does not read, as the person has it before them. */
+export const seenOf = (rows: readonly Problem[]): string => hashOf(JSON.stringify(rows.map(({ at, rev }) => [at, rev]).sort()));
+
 /**
  * All that is done with entries, whoever asks: read, written, agreed to, taken back. What only the person may do is here
  * and not on `ctx.memory`, which any plugin can reach.
@@ -46,7 +56,7 @@ export interface RulesNow {
 export class Keeper {
   constructor(
     private readonly ctx: Context,
-    private readonly store: ReadyStore,
+    private readonly shelves: Shelves,
     private readonly folder: Folder,
     readonly ledger: Ledger,
     private readonly changed: (projectId: string) => void
@@ -58,9 +68,9 @@ export class Keeper {
 
   // ── reading ────────────────────────────────────────────────────────────────
 
-  /** The store's entries and, until they are taken in, what the files from before hold. */
+  /** What is kept and, until they are taken in, what the files from before hold. */
   now(projectId: string): Known {
-    const { entries, unreadable } = this.store.peek({ layer: "project", projectId });
+    const { entries, unreadable } = this.shelves.peek(projectId);
     const untaken = this.folder.untaken(projectId);
     if (!untaken.length) return { entries, unreadable, unread: [] };
     const have = new Set(entries.map((entry) => entry.id));
@@ -76,27 +86,37 @@ export class Keeper {
   }
 
   private inForce(projectId: string): Stored[] {
-    return this.kind(projectId, "rule").filter((entry) => entry.status === "active");
+    return this.now(projectId).entries.filter(isRuleInForce);
   }
 
   rules(projectId: string): RulesNow {
     const { entries, unreadable, unread } = this.now(projectId);
-    let known: Map<string, Entry> | null = null;
-    const agreed = (id: string) => (known ??= this.ledger.agreed(projectId)).get(id);
-    let omitted = 0;
+    const told: Entry[] = this.told(projectId).filter(isRuleInForce);
+    const omitted = entries.filter(isRuleInForce).length - told.length;
     let unclear = unread.includes(RULES_FILE);
-    const told = entries.filter((entry) => entry.kind === "rule" && entry.status === "active").flatMap((entry): Entry[] => {
-      if (isConfirmed(entry)) return [entry];
-      const last = agreed(entry.id);
-      if (!last) omitted++;
-      return last ? [asAgreed(last, entry)] : [];
-    });
-    for (const row of unreadable.filter(({ kind }) => kind === "rule")) {
-      const last = agreed(row.at);
-      if (last) told.push(last);
+    const broken = unreadable.filter(({ kind }) => kind === "rule");
+    const agreed = broken.length ? this.ledger.agreed(projectId) : null;
+    for (const row of broken) {
+      const last = agreed!.get(row.at);
+      if (last?.kind === "rule") told.push(last);
       else unclear = true;
     }
     return { text: rulesText(inOrder(told)), omitted, unread: unclear };
+  }
+
+  /** Entries as agents are given them: a rule changed without the person in the words they last agreed to, and left out where none are known here. */
+  told(projectId: string): Stored[] {
+    let known: Map<string, Entry> | null = null;
+    return this.now(projectId).entries.flatMap((entry) => {
+      if (!isRuleInForce(entry) || isConfirmed(entry)) return [entry];
+      const last = (known ??= this.ledger.agreed(projectId)).get(entry.id);
+      return last?.kind === "rule" ? [stored(asAgreed(last, entry))] : [];
+    });
+  }
+
+  /** Every lesson there is, those out of use too; not what waits. */
+  lessons(projectId: string): Stored[] {
+    return this.kind(projectId, "lesson");
   }
 
   /** As the person edits them: what is there, agreed to or not. */
@@ -116,10 +136,7 @@ export class Keeper {
   /** Keeps the words of every rule that is agreed to, to have them should somebody change them. */
   keepAgreed(projectId: string): void {
     this.ledger.transaction(() => {
-      for (const rule of this.inForce(projectId)) {
-        const { rev: _rev, ...entry } = rule;
-        if (isConfirmed(entry)) this.ledger.agree(projectId, entry);
-      }
+      for (const { rev: _rev, ...entry } of this.inForce(projectId)) if (isConfirmed(entry)) this.ledger.agree(projectId, entry);
     });
   }
 
@@ -135,30 +152,33 @@ export class Keeper {
     if (this.now(projectId).unread.includes(file)) throw new Error(this.words()("unread", { file }));
   }
 
-  /** Written before it returns, whatever is still to follow: an undo of a run cannot wait. Without an `origin` the history is not told. */
-  private async commit(projectId: string, changes: Change[], label: string, origin: Origin | null, agreedBefore: readonly Entry[] = []): Promise<void> {
+  /**
+   * Written before it returns, whatever is still to follow: an undo of a run cannot wait. Without an `origin` the history
+   * is not told. `back`: an undo, and the words it has the person agree to again; any they agreed to since are taken back.
+   */
+  private async commit(projectId: string, changes: Change[], label: string, origin: Origin | null, back?: readonly Entry[]): Promise<void> {
     if (!changes.length) return;
     const agreed = this.ledger.agreed(projectId);
     const before = new Map(this.now(projectId).entries.map(({ rev: _rev, ...entry }) => [entry.id, entry]));
-    const done = changes.map((change) => {
+    const done = changes.map((change): Changed => {
       const id = change.op === "put" ? change.entry.id : change.id;
       const [was, words] = [before.get(id) ?? null, agreed.get(id)];
       return { before: was, after: change.op === "put" ? change.entry : null, ...(was && !isConfirmed(was) && words ? { agreed: words } : {}) };
     });
     // What is there already, or comes back, may have one; only new words are refused.
-    if (origin && done.some(({ before: was, after }) => after && newSecret(after.body, was?.body))) throw new Error(this.words()("secret"));
-    const result = await this.store.commit({ layer: "project", projectId }, changes);
-    if (!result.ok) throw new Error(`Changed by somebody else meanwhile; read it again: ${result.stale.map(({ id, now }) => now?.title ?? id).join("; ")}`);
+    if (origin && done.some(({ before: was, after }) => after && newSecret(allOf(after), was ? allOf(was) : ""))) throw new Error(this.words()("secret"));
+    landed(await this.shelves.commit(projectId, changes));
     this.ledger.transaction(() => {
       for (const { before: was, after } of done) {
         if (after?.kind === "rule" && isConfirmed(after)) this.ledger.agree(projectId, after);
-        else if (was && !after) this.ledger.forgetAgreed(projectId, was.id);
+        else if (was && (!after || back)) this.ledger.forgetAgreed(projectId, was.id);
       }
-      for (const entry of agreedBefore) this.ledger.agree(projectId, entry);
+      for (const entry of back ?? []) this.ledger.agree(projectId, entry);
       if (origin) this.ledger.write({ projectId, at: Date.now(), label, origin, changes: done });
     });
     this.changed(projectId);
-    this.goOut(projectId);
+    // What stays on this computer is in none of the project's files.
+    if (done.some(({ before: was, after }) => shelfOf((after ?? was)?.kind ?? "rule") === "project")) this.goOut(projectId);
   }
 
   /** To the project's files, in storage's own time: it may be busy with the network, and what was written holds already. */
@@ -267,16 +287,43 @@ export class Keeper {
     return old && old.status !== "superseded" ? [this.standing(old, "superseded")] : [];
   }
 
+  // ── lessons ────────────────────────────────────────────────────────────────
+
+  /** Those a conversation wrote, new or in the place of another's, and those of its that wait. One the person let in is theirs, and no longer counts. */
+  lessonsOf(projectId: string, sessions: readonly string[]): Set<string> {
+    const written = sessions.flatMap((session) => this.ledger.of(projectId, { session })).flatMap(({ changes }) => changes.flatMap(({ after }) => after ?? []));
+    const waiting = this.ledger.waiting(projectId).flatMap((item) => (item.origin?.session && sessions.includes(item.origin.session) ? (item.entry ?? []) : []));
+    return new Set([...written, ...waiting].filter((entry) => entry.kind === "lesson").map((entry) => entry.id));
+  }
+
+  /** Kept on this computer, and given to agents as what no person has checked. */
+  async putLesson(projectId: string, entry: Entry, old: Stored | null, origin: Origin): Promise<Stored> {
+    await this.commit(projectId, [{ op: "put", entry, expected: old?.rev ?? null }], entry.title, origin);
+    return stored(entry);
+  }
+
+  /** The person's word on the lesson as they read it. */
+  async judge(projectId: string, id: string, rev: string, verdict: Verdict, origin: Origin = PERSON): Promise<void> {
+    const lesson = this.lessons(projectId).find((one) => one.id === id);
+    if (!lesson) throw new Error(this.words()("gone"));
+    if (lesson.rev !== rev) throw new Error(this.words()("reviewMoved"));
+    const { rev: expected, ...now } = lesson;
+    const next: Entry = verdict === "withdraw" ? { ...now, status: "withdrawn", confirmed: null, updatedAt: Date.now() } : { ...this.agreedTo(lesson).entry, status: "active" };
+    if (next.status === now.status && next.confirmed === now.confirmed) return;
+    await this.commit(projectId, [{ op: "put", entry: next, expected }], now.title, origin);
+  }
+
   // ── what waits for the person ──────────────────────────────────────────────
 
   /** `said`: all of what it says, so that the same words again are the same question. */
   private wait(projectId: string, why: "ask" | "held", entry: Entry, said: unknown, supersedes: string | null, origin: Origin): void {
     const id = hashOf(JSON.stringify([projectId, entry.kind, said]));
-    if (!this.ledger.oneWaiting(projectId, id) && this.ledger.waitingOf(projectId, origin.session) >= WAITING_MAX) {
-      throw new Error(`${WAITING_MAX} proposals from this conversation already wait for the user in Project settings → Rules. Tell them so, and propose no more until they have looked at those.`);
+    const lesson = entry.kind === "lesson";
+    if (!this.ledger.oneWaiting(projectId, id) && this.ledger.proposals(projectId, lesson, { session: origin.session }) >= WAITING_MAX) {
+      throw new Error(`${WAITING_MAX} proposals from this conversation already wait for the user in Project settings. Tell them so, and propose no more until they have looked at those.`);
     }
-    if (!this.ledger.oneWaiting(projectId, id) && this.ledger.proposals(projectId) >= PROPOSALS_MAX) {
-      throw new Error("Too many proposals wait for the user in Project settings → Rules. Tell them so, and propose no more until they have looked at those.");
+    if (!this.ledger.oneWaiting(projectId, id) && this.ledger.proposals(projectId, lesson) >= PROPOSALS_MAX) {
+      throw new Error("Too many proposals wait for the user in Project settings. Tell them so, and propose no more until they have looked at those.");
     }
     if (this.ledger.wait({ id, projectId, why, about: entry.kind, text: entry.body, was: null, of: null, entry, supersedes, origin, at: Date.now() })) this.changed(projectId);
   }
@@ -289,6 +336,10 @@ export class Keeper {
   waitWithDecision(projectId: string, input: DecisionInput, origin: Origin): void {
     const { name, text } = newNote({ ...input, status: "proposed" }, this.noteNames(projectId), new Date());
     this.wait(projectId, "held", this.decision(name, text, false), input, input.supersedes ?? null, origin);
+  }
+
+  waitWithLesson(projectId: string, entry: Entry, origin: Origin): void {
+    this.wait(projectId, "held", entry, [entry.title, entry.areas, entry.body], null, origin);
   }
 
   /** What another machine's change to the same entry was taken over; the person may take it back up. */
@@ -312,11 +363,17 @@ export class Keeper {
     if (!entry) return;
     if (why === "contested") {
       const now = this.now(projectId).entries.find((other) => other.id === entry.id);
-      return this.commit(projectId, [{ op: "put", entry: { ...entry, updatedAt: Date.now() }, expected: now?.rev ?? null }], entry.title, origin);
+      // A rule is agreed to as it was shown; a decision says itself how it stands.
+      const agreed = isRuleInForce(entry) ? { confirmed: contentHash(entry) } : {};
+      return this.commit(projectId, [{ op: "put", entry: { ...entry, ...agreed, updatedAt: Date.now() }, expected: now?.rev ?? null }], entry.title, origin);
     }
     if (entry.kind === "rule") {
       if (!this.sameRule(projectId, entry.body)) await this.addRule(projectId, entry.body.replace(/^- /, ""), origin);
       return;
+    }
+    if (entry.kind === "lesson") {
+      const now = Date.now();
+      return this.commit(projectId, [{ op: "put", entry: { ...entry, order: now, confirmed: contentHash(entry), updatedAt: now }, expected: null }], entry.title, origin);
     }
     await this.ready(projectId, "decisions");
     // Numbered now: others may have come since.
@@ -386,24 +443,28 @@ export class Keeper {
       if (!sameEntry(there, from)) throw new Error(this.words()("movedOn"));
       return to ? { op: "put", entry: { ...to, updatedAt: Date.now() }, expected: there?.rev ?? null } : { op: "remove", id: there!.id, expected: there!.rev };
     });
-    await this.commit(row.projectId, changes, row.label, null, again ? [] : row.changes.flatMap(({ agreed }) => agreed ?? []));
+    await this.commit(row.projectId, changes, row.label, null, again ? undefined : row.changes.flatMap(({ agreed }) => agreed ?? []));
     this.ledger.undone(row.seq, again ? null : Date.now());
   }
 
-  /** Rules and decisions that do not read are gone for good: there is nothing of them history could bring back. */
-  async dropBroken(projectId: string, seen: string): Promise<void> {
-    if (seen !== this.brokenSeen(projectId)) throw new Error(this.words()("reviewMoved"));
-    const drop = this.broken(projectId).flatMap(({ at, rev }): Change[] => (rev ? [{ op: "remove", id: at, expected: rev }] : []));
-    await this.commit(projectId, drop, "", null);
+  /** Entries that do not read are gone for good: there is nothing of them history could bring back. */
+  async dropBroken(projectId: string, of: BrokenOf, seen: string): Promise<void> {
+    const rows = this.broken(projectId, of);
+    if (seen !== seenOf(rows)) throw new Error(this.words()("reviewMoved"));
+    // Not as a commit: what the person agreed to under the same id is another entry's, and stays.
+    landed(await this.shelves.drop(projectId, of === "lessons" ? "here" : "project", rows));
+    this.changed(projectId);
+    if (of === "rules") this.goOut(projectId);
   }
 
-  /** Names what does not read, as the person has it before them. */
-  brokenSeen(projectId: string): string {
-    return hashOf(JSON.stringify(this.broken(projectId).map(({ at, rev }) => [at, rev]).sort()));
+  /** What does not read, by the page that says so. */
+  broken(projectId: string, of: BrokenOf): Problem[] {
+    return this.now(projectId).unreadable.filter(({ kind }) => (of === "lessons" ? kind === "lesson" : kind === "rule" || kind === "decision"));
   }
 
-  broken(projectId: string): Problem[] {
-    return this.now(projectId).unreadable.filter(({ kind }) => kind === "rule" || kind === "decision");
+  /** How many rows do not belong where they are, or are of no kind this version knows. Another may: nobody is offered to remove them. */
+  unknown(projectId: string, of: BrokenOf): number {
+    return this.now(projectId).unreadable.filter(({ kind, here }) => kind === "other" && !!here === (of === "lessons")).length;
   }
 
   /** All that a run or a conversation recorded, newest first; what was changed since stays, and is named. */
@@ -421,6 +482,16 @@ export class Keeper {
     return result;
   }
 }
+
+/** Whose words are there now is not said: an agent may read this, and nobody may have agreed to them. */
+function landed(result: CommitResult): void {
+  if (!result.ok) throw new Error(`Changed by somebody else meanwhile; read it again: ${result.stale.map(({ id }) => id).join(", ")}`);
+}
+
+const isRuleInForce = (entry: Entry): boolean => entry.kind === "rule" && entry.status === "active";
+
+/** All a person reads of it: a rule and a decision have their title from their text. */
+const allOf = (entry: Entry): string => (entry.kind === "lesson" ? [entry.title, ...entry.areas, entry.body].join("\n") : entry.body);
 
 /** What a rule says, however it is marked and spaced. */
 const wordsOf = (body: string): string => oneLine(body).replace(/^(?:[-*+]|\d{1,9}[.)])\s+/, "");

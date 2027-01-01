@@ -154,7 +154,7 @@ export const playbookSection = (playbook: GeneralExecution["playbook"]): string 
  * system prompt from Tomrade, only this file and the MCP tools, so the ticket,
  * the protocol and the playbook all travel in it.
  */
-export function generalPrompt(input: { ticket: { key: string; title: string; body?: string | null; outside?: boolean; waitsOn?: OpenDependency[] }; cwd: string; playbook: GeneralExecution["playbook"]; continued: boolean; filesIndex?: string; rules?: string }): string {
+export function generalPrompt(input: { ticket: { key: string; title: string; body?: string | null; outside?: boolean; waitsOn?: OpenDependency[] }; cwd: string; playbook: GeneralExecution["playbook"]; continued: boolean; filesIndex?: string; lessons?: string; rules?: string }): string {
   return [
     generalOpener(input.ticket, input.continued),
     "",
@@ -163,6 +163,7 @@ export function generalPrompt(input: { ticket: { key: string; title: string; bod
     playbookSection(input.playbook),
     "",
     ...(input.rules ? [rulesSection(input.rules), ""] : []),
+    ...(input.lessons ? [input.lessons, ""] : []),
     ...(input.filesIndex ? [input.filesIndex, ""] : []),
     "Tomrade's tools reach you over MCP (server `tomrade`); the tools named above are there."
   ].join("\n");
@@ -261,7 +262,8 @@ function promptSectionsOf(input: TurnInput, io: TurnIO, opts: { playbooks?: bool
   }
   if (input.brief) stable("Project brief:\n" + input.brief);
   else if (input.purpose === "backlog") stable("No project brief is recorded yet: nothing is known about what the code already does until you read it.");
-  // An engine that carries the index in its session prompt asks for it to be left out here, so it is not paid for twice.
+  // An engine that carries the lessons and the index in its session prompt asks for them to be left out here, so they are not paid for twice.
+  if (input.lessons && opts.filesIndex !== false) volatile(input.lessons);
   if (input.filesIndex && opts.filesIndex !== false) volatile(input.filesIndex.markdown);
   for (const card of input.cards) volatile(`Card "${card.title}" (${card.id}):\n` + clip(JSON.stringify(card.data), 3000));
   if (input.pending) {

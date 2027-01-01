@@ -38,6 +38,8 @@ const RELAY_WAITS: Record<RelayWait, string> = {
 
 /** What the tools need from the service without importing it. */
 export interface ToolHost {
+  /** What of the project's memory a session that takes a ticket has not been told yet. */
+  remembered(projectId: string, session: SessionView | null, about: string): string[];
   /** Say something to the session working a ticket, now or at its next chance. */
   tell(projectId: string, item: Item, text: string, from: { threadId: string; title: string | null } & Asker): Promise<RelayResult>;
   /** What was said to a ticket's session and still waits. */
@@ -753,6 +755,8 @@ export function registerTools(ctx: Context, host: ToolHost): void {
         // An agent the person runs themselves took the ticket: not a session Tomrade started, nor a repeated claim.
         if (!tokened && !started && !again) contract(ctx, "analytics")?.activate("code.link", "claim_external");
         const outside = contract(ctx, "inbox")?.fromOutside(item) ?? false;
+        // A run, and a terminal Tomrade opened for a conversation of its own, have them in their prompt already.
+        const memory = inv.run || tokened?.threadId ? [] : host.remembered(projectId, session, item.title);
         return {
           key: item.key,
           title: item.title,
@@ -762,6 +766,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
           repository: repo ? { name: repo.name, remote: repo.remote, defaultBranch: repo.defaultBranch, readiness: state?.readiness ?? "unknown", hasBrief: state?.hasBrief ?? false } : null,
           tracking: session ? { tracked: true, sessionId: session.id } : { tracked: false, message: untracked() },
           blockedBy: blockers.map((b) => ({ key: b.key, title: b.title, status: b.status })),
+          ...(memory.length ? { memory } : {}),
           ...(sharing.length
             ? { sharedCheckout: sharing.map((s) => ({ ...holderView(s), tickets: s.itemIds.map((id) => ctx.items.get(projectId, id)?.key).filter((k): k is string => !!k) })) }
             : {}),
@@ -958,7 +963,7 @@ export function registerTools(ctx: Context, host: ToolHost): void {
       execute: async ({ projectId: given, userSaid, ...input }, inv) => {
         const projectId = requireProjectId("record_decision", given, inv);
         ctx.get("agent")?.refuseUnpaired(inv, "record_decision");
-        const result = await ctx.memory.remember({ kind: "decision", projectId, input }, { ...callerFrom(inv, "record_decision"), ...(userSaid ? { said: userSaid } : {}) });
+        const result = await ctx.memory.remember({ kind: "decision", projectId, input }, { ...callerFrom(inv, "record_decision", { ...input, ...(userSaid ? { userSaid } : {}), ...(given ? { projectId: given } : {}) }), ...(userSaid ? { said: userSaid } : {}) });
         if (result.state !== "kept" && result.state !== "proposed") return { recorded: false, waits: true, note: "It is not on record yet: it waits for the user in Project settings → Rules. Do not record it again." };
         const written = decisionOf(result.entry);
         const dir = ctx.get("storage")?.artifactDirFor(projectId);

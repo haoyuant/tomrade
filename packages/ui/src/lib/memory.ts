@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { BrokenOf, Verdict } from "@tomradex/memory";
 import { invoke } from "./api";
 import { keys } from "./queries";
 
@@ -23,9 +24,20 @@ export const useSettleMemory = (projectId: string) => {
   return useMutation({ mutationFn: ({ id, yes, rev }: { id: string; yes: boolean; rev: string }) => invoke("memory.settle", projectId, id, yes, rev), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
 };
 
-export const useDropBroken = (projectId: string) => {
+export const useDropBroken = (projectId: string, of: BrokenOf) => {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: (seen: string) => invoke("memory.dropBroken", projectId, seen), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
+  return useMutation({ mutationFn: (seen: string) => invoke("memory.dropBroken", projectId, of, seen), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
+};
+
+export const useLessons = (projectId: string) => useQuery({ queryKey: keys.memory.lessons(projectId), queryFn: () => invoke("memory.lessons", projectId) });
+
+/** `rev`: of the lesson as the person read it. */
+export const useJudgeLesson = (projectId: string) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, rev, verdict }: { id: string; rev: string; verdict: Verdict }) => invoke("memory.judge", projectId, id, rev, verdict),
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) })
+  });
 };
 
 /** What agents recorded lately, by the conversation it came from. */

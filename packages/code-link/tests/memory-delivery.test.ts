@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Context } from "cordis";
 import { Agent, RULES_INSTRUCTIONS_MAX, type Engine, type TurnInput } from "@tomradex/agent";
-import { CodeLink, HANDOFF_PROMPT } from "@tomradex/code-link";
+import { CodeLink, HANDOFF_PROMPT, sessionContext } from "@tomradex/code-link";
 import { Contributions } from "@tomradex/contributions";
 import GitHubAccount from "@tomradex/github";
 import { Herdr } from "@tomradex/herdr";
@@ -320,9 +320,11 @@ it("hands a connection that names no project, and one of a session Tomrade start
   expect((await t.connect(url, headers)).getInstructions()).toBeUndefined();
 }, LIMIT);
 
-it("tells a session of the person's own nothing of the memory in its opening hook, nor as it claims a ticket", async () => {
+it("tells a session of the person's own the decisions and the lessons in its opening hook, and only what is new as it claims a ticket", async () => {
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
+  const leave = (title: string, thread: string) => t.ctx.memory.remember({ kind: "lesson", projectId: t.projectId, input: { title, body: title, from: "found" } }, { by: "ai:x", via: "remember", run: { id: "r", projectId: t.projectId, threadId: thread } });
+  await leave("Start redis first", "t1");
   const answer = await fetch(t.ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: "SessionStart", session_id: "cli-1", cwd: t.checkout }) });
   const heard = JSON.stringify(await answer.json());
   expect(heard).toContain("Tomrade follows this session");
@@ -342,9 +344,30 @@ it("tells a session of the person's own nothing of the memory in its opening hoo
       "tracking",
     ]
   `);
-  for (const text of [heard, JSON.stringify(result)]) expect(mentions(text)).toEqual([]);
+  // Its rules come with the connection.
+  expect(mentions(heard)).toEqual(["decisions"]);
+  expect(heard).toContain("(unconfirmed) “Start redis first”");
   const read = await client.callTool({ name: "get_project_rules", arguments: {} });
   expect(JSON.parse((read.content as { text: string }[])[0]!.text)).toEqual({ rules });
+}, LIMIT);
+
+it("tells a session that Tomrade opened on the person's own words what its agent does not take as it opens", async () => {
+  const t = await machine();
+  const run = { id: "r", projectId: t.projectId, threadId: "t1" };
+  await t.remember({});
+  await t.ctx.memory.remember({ kind: "lesson", projectId: t.projectId, input: { title: "Start redis first", body: "The tests hang.", from: "found" } }, { by: "ai:x", via: "remember", run });
+  const store = t.codeLink.store;
+  const read = store.session.bind(store);
+  for (const [agent, opens] of [["claude-code", true], ["pi", false]] as const) {
+    const started = await t.codeLink.startLoose(t.projectId, { engine: "fake-code", prompt: "Tidy up" });
+    if (!started.ok) throw new Error(started.message);
+    const { sessionId } = started;
+    // The engine is a stand-in: its session is read as one of this agent's.
+    store.session = (projectId, id) => { const s = read(projectId, id); return s && id === sessionId ? { ...s, agent } : s; };
+    const opened = JSON.stringify(await t.codeLink["sessions"].hook(t.projectId, sessionId, { hook_event_name: "SessionStart", session_id: `own-${agent}`, cwd: t.checkout }, true));
+    const claimed = JSON.stringify(await sessionContext.run({ projectId: t.projectId, sessionId }, () => t.tool("claim_ticket", { key: t.ticket("Add a cart").key })));
+    expect([agent, t.promptOf(sessionId), opened, claimed].map((text) => text.includes("Start redis first"))).toEqual([false, false, opens, !opens]);
+  }
 }, LIMIT);
 
 it("records decisions as numbered notes, and lists them with where each stands", async () => {
@@ -517,4 +540,24 @@ it.skipIf(herdrUnsupported)("tells a session that claimed its ticket itself noth
   const again = await t.start(item.id, { mode: "terminal" });
   expect(again).toMatchObject({ continued: true, sessionId: claimed.id });
   expect(mentions(t.promptOf(again.sessionId))).toEqual([]);
+}, LIMIT);
+
+it("tells a session with its ticket what its agent does not take as it opens, and a conversation nothing twice", async () => {
+  for (const [agent, opens] of [["claude-code", true], ["pi", false], ["opencode", false], ["hermes", false]] as const) {
+    const t = await machine();
+    await t.remember({ rules, brief: true, decisions: true });
+    const run = { id: "r", projectId: t.projectId, threadId: "t1" };
+    await t.ctx.memory.remember({ kind: "lesson", projectId: t.projectId, input: { title: "Start redis first", body: "The tests hang.", from: "found" } }, { by: "ai:x", via: "remember", run });
+    const post = async (body: object) => {
+      const answer = await fetch(t.ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json", "x-tomrade-agent": agent }, body: JSON.stringify({ session_id: "cli-1", cwd: t.checkout, ...body }) });
+      return JSON.stringify(await answer.json());
+    };
+    const claim = async (more: object) => {
+      const args = { key: t.ticket("Add a cart").key, ...more };
+      await post({ hook_event_name: "PreToolUse", tool_name: "mcp__tomrade__claim_ticket", tool_input: args });
+      return JSON.stringify(await t.ctx.tools.execute("claim_ticket", args, { by: "ai:mcp", projectId: t.projectId, connection: "c1" }));
+    };
+    const heard = [await post({ hook_event_name: "SessionStart" }), await claim({}), await claim({ parallel: true })].map((text) => text.includes("Start redis first"));
+    expect([agent, ...heard]).toEqual([agent, opens, !opens, false]);
+  }
 }, LIMIT);

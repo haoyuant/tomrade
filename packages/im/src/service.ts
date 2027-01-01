@@ -23,6 +23,8 @@ import { bestEffort, contract, errorMessage } from "@tomradex/contracts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const token = () => randomBytes(24).toString("hex");
+/** A chat draws a question as Markdown, where a link or a spoiler hides words: one whose every word counts goes as a block of plain text. */
+const asWritten = ({ text, whole }: PendingView["question"]): string => (whole ? `\`\`\`\n${text.replace(/`{3,}/g, (run) => "'".repeat(run.length))}\n\`\`\`` : text);
 /** Platforms drop a typing indicator after a few seconds; refresh it while the run works. */
 const TYPING_MS = 4_000;
 const PAIR_MS = 10 * 60 * 1000;
@@ -1242,7 +1244,7 @@ export class Im extends Service {
           const doing = this.doing(b);
           const asked = this.asked(b, detail);
           const lines = [this.w("currentProject", { project: this.home.projects.get(b.project_id)?.name ?? b.project_id }),
-            asked ? this.w("waitingAnswer", { question: asked.question.text })
+            asked ? this.w("waitingAnswer", { question: asked.question.whole ? `\n${asWritten(asked.question)}` : asked.question.text })
             : busy ? (doing ? this.w("workingOn", { doing: activityText(this.w, doing) }) : this.w("working")) : this.w("noTask")];
           if (queue.length) lines.push(this.w("waitingCount", { n: queue.length }));
           this.enqueue(b, `status:${row.id}`, { text: lines.join("\n") }, reply);
@@ -1551,7 +1553,7 @@ export class Im extends Service {
     const elements: ImElement[] = [];
     if (question.multiple && options.length) elements.push({ type: "select", token: issue(null), multiple: true, options: options.map(o => ({ label: o, value: o })) });
     if (question.freeText || (pending.accepts === "text" && !options.length)) elements.push({ type: "input", token: issue(null), label: this.w("yourAnswer") });
-    return { text: `${head}\n\n${question.text}`, actions, ...(elements.length ? { elements } : {}) };
+    return { text: `${head}\n\n${asWritten(question)}`, actions, ...(elements.length ? { elements } : {}) };
   }
 
   /** An answer from a reminder's buttons. True when the token was a reminder's. */
@@ -2669,7 +2671,7 @@ export class Im extends Service {
     const elements: ImElement[] = [];
     if (question.multiple && options.length) elements.push({ type: "select", token: issue(null), multiple: true, options: options.map(o => ({ label: o, value: o })) });
     if (question.freeText || (pending.accepts === "text" && !options.length)) elements.push({ type: "input", token: issue(null), label: this.w("yourAnswer") });
-    this.replace(b, id, { text: question.text, actions, ...(elements.length ? { elements } : {}) });
+    this.replace(b, id, { text: asWritten(question), actions, ...(elements.length ? { elements } : {}) });
   }
 
   private render(b: Binding, block: Block): ImContent | null {

@@ -2,7 +2,7 @@ export const memory = {
   en: {
     waitingTitle: "Waiting for you",
     why_ask: "An agent proposed this while you were not there to ask. No agent follows it yet.",
-    why_held: "This came from a conversation with someone else's words in it. No agent follows it yet.",
+    why_held: "This came from a conversation with someone else's words in it, or one Tomrade could not identify. No agent follows it yet.",
     why_outside: "{{file}} was changed outside Tomrade. Agents go by what was agreed before until you decide.",
     why_contested: "Another computer changed the same entry later, and that version is in force. This is the one it replaced.",
     why_proposed: "An agent recorded this decision without your word. Agents are told it is only proposed.",
@@ -10,6 +10,7 @@ export const memory = {
     said: "The agent says you said: “{{said}}”",
     now: "What holds now",
     replaces: "Accepting it replaces decision {{decision}}.",
+    unknown: "{{n}} entries of this project's memory do not belong there, or are of a kind this version of Tomrade does not know. Agents are not given them, and they are left as they are.",
     broken: "{{n}} kept rules or decisions cannot be read. Agents are told so, and auto runs do not start while it is a rule.",
     notCompared: "Too long to mark what changes: first the new text, then the one that holds now.",
     dropBrokenConfirm: "They are removed on every computer and cannot be brought back, and agents are no longer given the rules among them. If another computer has a newer Tomrade, update this one first: it may be able to read them.",
@@ -39,7 +40,7 @@ export const memory = {
   zh: {
     waitingTitle: "等你确认",
     why_ask: "智能体提出这条时你不在场，没法问你。现在还没有智能体会遵守它。",
-    why_held: "提出这条的会话里有别人写的内容。现在还没有智能体会遵守它。",
+    why_held: "提出这条的会话里有别人写的内容，或者 Tomrade 认不出是哪个会话。现在还没有智能体会遵守它。",
     why_outside: "{{file}} 在 Tomrade 之外被改过。你决定之前，智能体仍按之前同意的内容做。",
     why_contested: "另一台电脑后来改了同一条，现在生效的是那一版。这是被它替换掉的。",
     why_proposed: "智能体没有得到你的同意就记下了这个决定。其他智能体会知道它只是提议。",
@@ -47,6 +48,7 @@ export const memory = {
     said: "智能体说你说过：“{{said}}”",
     now: "现在生效的内容",
     replaces: "同意后，它会取代决定 {{decision}}。",
+    unknown: "项目记忆里有 {{n}} 条内容不该在这里，或者这个版本的 Tomrade 不认识它们的类型。不会给智能体，也不会动它们。",
     broken: "有 {{n}} 条规则或决定读不了。智能体会知道这一点；其中有规则时，自动运行不会启动。",
     notCompared: "内容太长，没有标出改动：先是新的内容，再是现在的内容。",
     dropBrokenConfirm: "它们会从所有电脑上移除，无法恢复，其中的规则也不会再告诉智能体。如果另一台电脑上的 Tomrade 更新，请先更新这一台：新版本也许能读出它们。",

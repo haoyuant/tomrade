@@ -22,7 +22,7 @@ export type Block =
   /** `tail`: the end of a text result too long for the summary, where a command says how it went (a test run's counts). */
   | { type: "trace"; tool: string; args: unknown; ok: boolean; summary: string; ms: number; tail?: string;
       commandResult?: { status: "success" | "no-match" | "condition-false" | "failed" | "declined" | "timed-out" | "interrupted"; exitCode: number | null; output: string } }
-  | { type: "question"; id: string; text: string; options?: string[]; multiple?: boolean; freeText?: boolean }
+  | { type: "question"; id: string; text: string; options?: string[]; multiple?: boolean; freeText?: boolean; whole?: boolean }
   | { type: "card"; id: string; schema: string; title: string; data: unknown }
   | { type: "status"; text: string }
   | { type: "changes"; runId: string; count: number; items?: { key: string; label: string; op: "created" | "updated" | "deleted" }[] }
@@ -174,7 +174,8 @@ export interface PendingView {
   /** `switch`: Tomrade asks whether another engine takes over from one stopped by a limit; no engine waits for the answer. */
   kind: "ask" | "workflow" | "permission" | "switch";
   workflow: string | null;
-  question: { id: string; text: string; options?: string[]; multiple?: boolean; freeText?: boolean };
+  /** `whole`: a yes is to all of the text (see `Asking`). */
+  question: { id: string; text: string; options?: string[]; multiple?: boolean; freeText?: boolean; whole?: boolean };
   accepts: "options" | "text";
 }
 

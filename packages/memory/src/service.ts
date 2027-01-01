@@ -1,31 +1,47 @@
-import { hasSecret, type Author, type UndoRecord, type UndoRunResult } from "@tomradex/domain";
+import { randomBytes } from "node:crypto";
+import type { Author } from "@tomradex/domain";
 import type { Db } from "@tomradex/db";
+import type {} from "@tomradex/digest";
 import type {} from "@tomradex/hub";
 import type {} from "@tomradex/ipc";
-import type { RunChange, UndoProvider } from "@tomradex/oplog";
+import type {} from "@tomradex/oplog";
 import type {} from "@tomradex/projects";
+import type { SettingsSection } from "@tomradex/settings";
 import type { ContestedRow } from "@tomradex/storage";
-import type { CallIdentity } from "@tomradex/tools";
 import { Context, Service } from "cordis";
 import { z } from "zod";
-import { decisionOf, supersededBy, type Decision, type DecisionInput, type DecisionStatus } from "./decisions.js";
+import type { Asking, CallIdentity } from "@tomradex/tools";
+import { decisionOf, type Decision, type DecisionInput, type DecisionStatus } from "./decisions.js";
+import { isConfirmed } from "./entry.js";
 import { Folder, NOWHERE } from "./folder.js";
 import { Keeper, PERSON, RULES_MAX_CHARS } from "./keeper.js";
-import { Ledger, type Origin, type WaitReason, type Written } from "./ledger.js";
+import { LEDGER_TABLES, Ledger, type Origin } from "./ledger.js";
+import { LESSONS_PER_SESSION, UNCHECKED_MAX, lessonEntry, lessonLine, lessonWords, lessonsToTell, sameLesson, whenOf, type LessonInput } from "./lessons.js";
+import { copyPrivate, openPrivate } from "./private.js";
 import { RULES_FILE } from "./rules.js";
-import { hashOf } from "./split.js";
-import { ENTRIES, MIGRATIONS, NAMESPACE, TABLES, TableStore, entryOf } from "./tables.js";
+import { Shelves } from "./shelves.js";
+import { ENTRIES, MIGRATIONS, NAMESPACE, OWN_TABLE, TABLES, entryOf, ownStore, projectStore } from "./tables.js";
 import { clip, oneLine, quoted, shown, visible } from "./text.js";
+import { lessonFacts } from "./news.js";
+import { Screens } from "./screens.js";
+import { registerTools } from "./tools.js";
+import { undoing } from "./undo.js";
 import type { Kind, Layer, Stored } from "./types.js";
+import { MEMORY_WORDS } from "./words.js";
 
 /** Who is told. A project's own entries are for whoever works in it. */
 export interface Reader {
   projectId: string;
+  /** What they are at, in words: where there is more than is told, what is nearest to it goes first. */
+  about?: string;
 }
 
-/** Where it is told, which decides what of it: before every turn, to an agent that connects from outside, or at the start of a ticket. */
-export type Outlet = "turn" | "connect" | "ticket";
-const TOLD: Record<Outlet, readonly Kind[]> = { turn: ["rule"], connect: ["rule"], ticket: ["rule", "decision"] };
+/**
+ * Where it is told, which decides what of it: before every turn, to an agent that connects from outside, at the start of
+ * a ticket, or to a session the person drives, as it opens or takes a ticket up.
+ */
+export type Outlet = "turn" | "connect" | "ticket" | "session";
+const TOLD: Record<Outlet, readonly Kind[]> = { turn: ["rule", "lesson"], connect: ["rule"], ticket: ["rule", "decision", "lesson"], session: ["decision", "lesson"] };
 
 /** What is told of one kind, ready to be put into words around it. */
 export interface Section {
@@ -50,7 +66,7 @@ export interface Query {
 }
 
 /** What a caller wants kept. */
-export type Draft = { kind: "rule"; projectId: string; text: string } | { kind: "decision"; projectId: string; input: DecisionInput };
+export type Draft = { kind: "rule"; projectId: string; text: string } | { kind: "decision"; projectId: string; input: DecisionInput } | { kind: "lesson"; projectId: string; input: LessonInput };
 
 /** One call as it came in. What it claims of the person counts only as far as a `Witness` bears it out. */
 export interface Caller {
@@ -59,17 +75,19 @@ export interface Caller {
   via: string;
   run?: { id: string; projectId: string; threadId: string };
   connection?: string;
-  /** What the call itself says of the conversation it is from. */
+  /** The conversation the call says it is of. */
   identity?: CallIdentity;
   /** Puts a question to the person behind the call; null when they did not answer. */
-  ask?(text: string, options: string[]): Promise<string | null>;
+  ask?(text: string, options: string[], how?: Asking): Promise<string | null>;
   /** The person's own words agreeing to it, as the agent passes them on. */
   said?: string;
+  /** What the tool was given: an agent's hooks announce the same, which tells whose call it is. */
+  args?: unknown;
 }
 
 /** A tool call as the memory judges it: who is behind it and over what it came. */
-export const callerFrom = (inv: Pick<Caller, "by" | "run" | "connection" | "identity">, via: string): Caller => ({
-  by: inv.by, via, ...(inv.run ? { run: { id: inv.run.id, projectId: inv.run.projectId, threadId: inv.run.threadId } } : {}), ...(inv.connection ? { connection: inv.connection } : {}), ...(inv.identity ? { identity: inv.identity } : {})
+export const callerFrom = (inv: Pick<Caller, "by" | "run" | "connection" | "identity">, via: string, args?: unknown): Caller => ({
+  by: inv.by, via, ...(inv.run ? { run: { id: inv.run.id, projectId: inv.run.projectId, threadId: inv.run.threadId } } : {}), ...(inv.connection ? { connection: inv.connection } : {}), ...(inv.identity ? { identity: inv.identity } : {}), ...(args === undefined ? {} : { args })
 });
 
 /** What is known of a call beside what it says itself. */
@@ -84,57 +102,20 @@ export interface Standing {
   spoke?: boolean;
   /** The conversation it belongs to. */
   session?: string;
+  /** Every session the same conversation has had, one for each ticket. */
+  sessions?: readonly string[];
+  /** The key of the ticket that conversation works on. */
+  ticket?: string;
 }
 export type Witness = (projectId: string, caller: Caller) => Standing | null;
 
 /**
- * `kept`: in force for every agent; `proposed`: a decision told as not agreed on yet. `there`: it was already. `declined`: the person said
+ * `kept`: in force for every agent, a lesson as what nobody has checked; `proposed`: a decision told as not agreed on yet.
+ * `there`: it was already, with `like` where the caller may know which, or `withdrawn` where the person took it out of use. `declined`: the person said
  * no. `waits`: for the person, and told to nobody before. `held`: the same, as it came by someone or something not to be
  * taken at its word. `ask`: nothing was done, as the person's word is needed and the caller has to get it.
  */
-export type Result = { state: "kept" | "proposed"; entry: Stored } | { state: "there" | "declined" | "waits" | "held" | "ask" };
-
-export interface RulesView {
-  body: string;
-  file: string | null;
-  max: number;
-  /** The file is there and cannot be read. */
-  unread: boolean;
-  /** How many rules and decisions are kept that do not read, and which, to name them by. */
-  broken: number;
-  brokenSeen: string;
-  /** Rules that look as if they held a key. */
-  secrets: string[];
-}
-
-/** Something the person is to look at. `why` beside the reasons to wait: `proposed`, a decision told as not agreed on; `changed`, a rule whose words changed without them. */
-export interface WaitingView {
-  id: string;
-  /** Another whenever anything shown here is: the answer names what it was given to. */
-  rev: string;
-  why: WaitReason | "proposed" | "changed";
-  kind: Kind;
-  title: string;
-  areas: string[];
-  /** The decision that a yes to this one replaces. */
-  supersedes: { id: string; title: string | null } | null;
-  /** What it would say; null for something taken away. */
-  text: string | null;
-  /** What is told now. */
-  now: string | null;
-  file: string | null;
-  by: string | null;
-  said: string | null;
-  at: number;
-}
-
-/** What one conversation had written, on the word it passed on. */
-export interface RecordedView {
-  session: string;
-  by: string;
-  at: number;
-  entries: { label: string; said: string | null }[];
-}
+export type Result = { state: "kept" | "proposed"; entry: Stored } | { state: "there"; like?: Stored; withdrawn?: true } | { state: "declined" | "waits" | "held" | "ask" };
 
 declare module "cordis" {
   interface Context {
@@ -146,32 +127,28 @@ declare module "cordis" {
   }
 }
 
-declare module "@tomradex/ipc" {
-  interface Channels {
-    "memory.rules": (projectId: string) => RulesView;
-    /** `seen`: the text the editor began from; other rules by now are not written over. */
-    "memory.setRules": (projectId: string, body: string, seen: string) => RulesView;
-    /** Removes the rules and decisions that do not read. */
-    /** `seen`: `brokenSeen` as the person had it; others by now are not removed. */
-    "memory.dropBroken": (projectId: string, seen: string) => void;
-    "memory.waiting": (projectId: string) => WaitingView[];
-    /** `rev`: of the view the person answered. */
-    "memory.settle": (projectId: string, id: string, yes: boolean, rev: string) => void;
-    "memory.recorded": (projectId: string) => RecordedView[];
-    "memory.takeBack": (projectId: string, session: string) => UndoRunResult;
-  }
-  interface Broadcasts {
-    "memory.changed": (projectId: string) => void;
-  }
-}
-
 export const MemoryConfig = z.preprocess((value) => value ?? {}, z.object({
   /** Where what stays on this computer is kept: the account's own folder, not the cache. ":memory:" keeps it in RAM. */
   dir: z.string().default(":memory:")
 }));
 export type MemoryConfig = z.infer<typeof MemoryConfig>;
 
-const RECORDED = 100;
+const COPY_EVERY_MS = 6 * 3_600_000;
+interface Prefs {
+  lessons: boolean;
+}
+const [en, zh] = [MEMORY_WORDS("en"), MEMORY_WORDS("zh")];
+const SECTION: SettingsSection<Prefs> = {
+  id: "memory",
+  title: en("settingsTitle"),
+  description: en("settingsDescription"),
+  schema: z.object({ lessons: z.boolean().default(true).meta({ title: en("lessonsTitle") }).describe(en("lessonsDescription")) }),
+  defaults: { lessons: true },
+  order: 18,
+  scope: "machine",
+  agent: "read",
+  words: { zh: { title: zh("settingsTitle"), description: zh("settingsDescription"), fields: { lessons: { title: zh("lessonsTitle"), description: zh("lessonsDescription") } } } }
+};
 /** Told at the start of every ticket: what nobody agreed to yet takes no more room than this. */
 const PROPOSALS_TOLD = 20;
 const desks = new WeakMap<Context, Keeper>();
@@ -216,8 +193,9 @@ export class Memory extends Service {
   [Service.init](): () => void {
     const ctx = this.home;
     const db = (projectId: string) => (ctx.db as Db).for(projectId);
-    const ledger = new Ledger(this.config.dir);
-    const store = new TableStore(db);
+    const own = openPrivate(this.config.dir, LEDGER_TABLES + OWN_TABLE);
+    const ledger = new Ledger(own);
+    const store = projectStore(db);
     const changed = (projectId: string) => this.changed(projectId);
     const folder = new Folder({
       db, store, ledger, changed,
@@ -225,13 +203,24 @@ export class Memory extends Service {
       dir: (projectId) => ctx.get("storage")?.artifactDirFor(projectId) ?? null,
       wrote: (projectId) => void ctx.get("storage")?.wrote?.(projectId).catch((error: unknown) => ctx.logger.warn(error))
     });
-    const keeper = (this.keeper = new Keeper(ctx, store, folder, ledger, changed));
+    const keeper = (this.keeper = new Keeper(ctx, new Shelves({ project: store, here: ownStore(own) }), folder, ledger, changed));
     desks.set(ctx.root, keeper);
     (ctx.db as Db).migrate(NAMESPACE, MIGRATIONS, { tables: TABLES });
-    ctx.oplog.provide(this.undoing());
-    ctx.on("projects/removed", (projectId) => {
+    const copy = () => {
+      try {
+        copyPrivate(own, this.config.dir);
+      } catch (error) {
+        ctx.logger.warn(error);
+      }
+    };
+    copy();
+    const copying = setInterval(copy, COPY_EVERY_MS);
+    copying.unref();
+    const inTurn = <T>(projectId: string, run: () => Promise<T>) => this.inTurn(projectId, run);
+    ctx.oplog.provide(undoing(ctx, keeper, inTurn));
+    ctx.on("projects/removed", (projectId, { forGood }) => {
       this.turns.delete(projectId);
-      ledger.forget(projectId);
+      ledger.forget(projectId, forGood);
     });
     ctx.inject(["storage"], (inner) => {
       inner.storage.writesCopies?.(folder);
@@ -243,18 +232,39 @@ export class Memory extends Service {
       inner.on("storage/imported", heard);
       inner.on("storage/contested", (projectId, rows) => this.contested(projectId, rows));
     });
-    ctx.inject(["ipc"], (inner) => this.screens(inner));
+    ctx.inject(["ipc"], (inner) => new Screens(ctx, keeper, { lessonsOn: () => this.lessonsOn(), inTurn }).serve(inner));
+    ctx.inject(["settings"], (inner) => void inner.settings.register(SECTION));
+    ctx.inject(["digest"], (inner) => void inner.digest.source({ id: "lessons", facts: (projectId) => (this.lessonsOn() && (ctx.db as Db).has(projectId) ? lessonFacts(keeper, projectId) : []) }));
+    ctx.inject(["tools"], (inner) => registerTools(inner, this, {
+      lessonsOn: () => this.lessonsOn(),
+      opened: (projectId, ids) => ledger.opened(projectId, ids),
+      review: (projectId, id, verdict, caller) => this.review(projectId, id, verdict, caller)
+    }));
     return () => {
+      clearInterval(copying);
       desks.delete(ctx.root);
-      ledger.close();
+      own.close();
     };
   }
 
   // ── for everyone ───────────────────────────────────────────────────────────
 
   /** What an agent is told, at once: whoever asks cannot wait, and it comes from what is at hand. */
-  deliver({ projectId }: Reader, outlet: Outlet): Section[] {
-    return TOLD[outlet].map((kind) => (kind === "rule" ? this.rulesTold(projectId) : this.decisionsTold(projectId)));
+  deliver(reader: Reader, outlet: Outlet): Section[] {
+    return TOLD[outlet].flatMap((kind) => {
+      if (kind === "lesson") return this.lessonsOn() ? [this.lessonsTold(reader)] : [];
+      return [kind === "rule" ? this.rulesTold(reader.projectId) : this.decisionsTold(reader.projectId)];
+    });
+  }
+
+  private lessonsOn(): boolean {
+    return (this.home.get("settings")?.get().memory as Partial<Prefs> | undefined)?.lessons ?? SECTION.defaults.lessons;
+  }
+
+  private lessonsTold({ projectId, about }: Reader): Section {
+    const inUse = this.keeper.told(projectId).filter((entry) => entry.kind === "lesson" && entry.status === "active");
+    const lines = lessonsToTell(inUse, about).map(lessonLine);
+    return { kind: "lesson", layer: "project", text: lines.join("\n"), stable: true, omitted: inUse.length - lines.length };
   }
 
   private rulesTold(projectId: string): Section {
@@ -277,18 +287,22 @@ export class Memory extends Service {
     };
   }
 
-  /** Entries by their words or their id. What waits for the person is not among them. */
+  /** Entries by their words or their id, as agents are given them. What waits for the person is not among them, nor a lesson they withdrew. */
   async recall({ projectId }: Reader, query: Query = {}): Promise<Stored[]> {
     const words = (query.text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
     const has = (text: string) => words.every((word) => text.toLowerCase().includes(word));
-    const found = this.keeper.now(projectId).entries.filter((entry) => (!query.kind || entry.kind === query.kind) && (!query.id || entry.id === query.id) && has(`${entry.title}\n${entry.areas.join(" ")}\n${entry.body}`));
+    const on = this.lessonsOn();
+    const given = this.keeper.told(projectId).filter((entry) => (entry.kind === "decision" ? entry.status !== "held" && entry.status !== "withdrawn" : entry.status === "active" && (on || entry.kind !== "lesson")));
+    const found = given.filter((entry) => (!query.kind || entry.kind === query.kind) && (!query.id || entry.id === query.id) && has(`${entry.title}\n${entry.areas.join(" ")}\n${entry.body}`));
     // One that says it in its title comes first; else as they are kept.
     return words.length ? [...found.filter((entry) => has(entry.title)), ...found.filter((entry) => !has(entry.title))] : found;
   }
 
   /** The only way for an agent or a plugin to write. It cannot confirm anything: that is the person's, asked here or in the app. */
   remember(draft: Draft, caller: Caller): Promise<Result> {
-    return draft.kind === "rule" ? this.rememberRule(draft, caller) : this.inTurn(draft.projectId, () => this.rememberDecision(draft, caller));
+    if (draft.kind === "rule") return this.rememberRule(draft, caller);
+    if (draft.kind === "lesson") return this.rememberLesson(draft, caller);
+    return this.inTurn(draft.projectId, () => this.rememberDecision(draft, caller));
   }
 
   onChange(listener: (projectId: string) => void): () => void {
@@ -318,22 +332,27 @@ export class Memory extends Service {
         return { stranger: true };
       }
     });
+    const session = all.find((said) => said.session)?.session ?? caller.run?.threadId;
+    const ticket = all.find((said) => said.ticket)?.ticket;
+    const sessions = [...new Set([...(session ? [session] : []), ...all.flatMap((said) => said.sessions ?? [])])];
     return {
       stranger: all.some((said) => said.stranger),
       outside: all.some((said) => said.outside),
       unattended: all.some((said) => said.unattended),
       spoke: all.some((said) => said.spoke),
-      session: all.find((said) => said.session)?.session ?? caller.run?.threadId ?? caller.connection
+      ...(session ? { session } : {}),
+      sessions,
+      ...(ticket ? { ticket } : {})
     };
   }
 
   /** Whether the person's word, as the agent passes it on, counts: in a run of Tomrade's only where they spoke, and never where nobody is, or nothing tells which conversation it is from. */
   private spokenFor(caller: Caller, standing: Standing): boolean {
-    return !!caller.said && !!standing.session && !standing.stranger && !standing.outside && !standing.unattended && (!caller.run || !!standing.spoke);
+    return !!caller.said && !!(standing.session ?? caller.connection) && !standing.stranger && !standing.outside && !standing.unattended && (!caller.run || !!standing.spoke);
   }
 
   private originOf(caller: Caller, standing: Standing, said: string | null = null): Origin {
-    return { by: caller.by, via: caller.via, runId: caller.run?.id ?? null, session: standing.session ?? null, said };
+    return { by: caller.by, via: caller.via, runId: caller.run?.id ?? null, session: standing.session ?? caller.connection ?? null, said };
   }
 
   private async rememberRule({ projectId, text }: Extract<Draft, { kind: "rule" }>, caller: Caller): Promise<Result> {
@@ -352,7 +371,7 @@ export class Memory extends Service {
     if (caller.ask) {
       const w = this.keeper.words();
       const [add, skip] = [w("addRule"), w("skipRule")];
-      if ((await caller.ask(w("proposeRule", { rule: line }), [add, skip])) !== add) return { state: "declined" };
+      if ((await caller.ask(w("proposeRule", { rule: line }), [add, skip], { whole: true })) !== add) return { state: "declined" };
       // Someone else in the chat may have pressed it.
       const after = this.standing(projectId, caller);
       if (after.stranger) return wait("held", after);
@@ -374,7 +393,60 @@ export class Memory extends Service {
     return { state: entry.status === "proposed" ? "proposed" : "kept", entry };
   }
 
-  // ── the person's side ──────────────────────────────────────────────────────
+  private async rememberLesson({ projectId, input }: Extract<Draft, { kind: "lesson" }>, caller: Caller): Promise<Result> {
+    if (!this.lessonsOn()) throw new Error("The user turned lessons off in Settings, so nothing was kept. Go on without it.");
+    const said = lessonWords(input);
+    // Asked before anything waits: what tells who calls is of this moment.
+    const standing = this.standing(projectId, caller);
+    // A conversation nobody can name may have read anything.
+    const doubted = !!standing.stranger || !!standing.outside || !standing.session;
+    const origin = this.originOf(caller, standing);
+    const keeper = this.keeper;
+    return this.inTurn(projectId, async (): Promise<Result> => {
+      const at = input.replaces?.trim();
+      // As agents are given them: other words the person has not agreed to are answered to nobody, and keep nobody's lesson out; one withdrawn does, by whomever.
+      const there = keeper.told(projectId).filter((entry) => entry.kind === "lesson");
+      const old = at ? there.find((lesson) => lesson.id === at) : undefined;
+      if (at && !old) throw new Error(`There is no lesson ${at}`);
+      const mayReplace = !!old && !doubted && old.status === "active" && !isConfirmed(old);
+      const like = old && !mayReplace ? old : sameLesson(there.filter((lesson) => lesson !== old), said);
+      if (like) return { state: "there", ...(doubted ? {} : like.status === "active" ? { like } : { withdrawn: true as const }) };
+      const theirs = keeper.lessonsOf(projectId, standing.sessions?.length ? standing.sessions : origin.session ? [origin.session] : []);
+      if (theirs.size >= LESSONS_PER_SESSION && !(old && theirs.has(old.id))) {
+        throw new Error(`This conversation has already left ${LESSONS_PER_SESSION} lessons, which is all one may. Take the place of one of them with replaces, or tell the user.`);
+      }
+      if (!old && !doubted && there.filter((lesson) => lesson.status === "active" && !isConfirmed(lesson)).length >= UNCHECKED_MAX) {
+        throw new Error(`${UNCHECKED_MAX} lessons nobody has checked are in use, and no more are kept until the user has looked at some in Project settings → Lessons. Tell them so.`);
+      }
+      const entry = lessonEntry(old?.id ?? randomBytes(5).toString("hex"), said, { from: input.from, ticket: standing.ticket ?? null }, Date.now());
+      if (doubted) {
+        keeper.waitWithLesson(projectId, entry, origin);
+        return { state: "held" };
+      }
+      return { state: "kept", entry: await keeper.putLesson(projectId, entry, old ?? null, origin) };
+    });
+  }
+
+  /** The person is shown the lesson whole, and only their answer counts. */
+  private async review(projectId: string, id: string, verdict: "confirm" | "withdraw", caller: Caller): Promise<boolean> {
+    const lesson = this.keeper.lessons(projectId).find((entry) => entry.id === id);
+    if (!lesson) throw new Error(`review_memory: there is no lesson ${id}; one that waits for the user is theirs to answer in Project settings → Lessons.`);
+    const refuse = () => {
+      if (this.standing(projectId, caller).stranger) throw new Error("review_memory: only the user confirms or withdraws lessons, in Project settings → Lessons.");
+    };
+    refuse();
+    const w = this.keeper.words();
+    const [leave, yes] = [w("leave"), w(verdict)];
+    const when = whenOf(lesson);
+    const answer = await caller.ask!(w(verdict === "confirm" ? "confirmAsk" : "withdrawAsk", { title: shown(lesson.title), when: when ? `${w("when", { when: shown(when) })}\n\n` : "", body: shown(lesson.body) }), [leave, yes], { whole: true });
+    if (answer !== yes) return false;
+    // Someone else in the chat may have pressed it.
+    refuse();
+    await this.inTurn(projectId, () => this.keeper.judge(projectId, id, lesson.rev, verdict, { ...PERSON, via: caller.via }));
+    return true;
+  }
+
+  // ── one after another ──────────────────────────────────────────────────────
 
   private inTurn<T>(projectId: string, run: () => Promise<T>): Promise<T> {
     const turn = (this.turns.get(projectId) ?? Promise.resolve()).then(run);
@@ -396,121 +468,9 @@ export class Memory extends Service {
       for (const side of [row.ours, row.theirs]) {
         const entry = side && entryOf(side);
         const stands = entry && now.get(entry.id);
-        if (entry && (!stands || stands.body !== entry.body)) this.keeper.lost(projectId, entry);
+        if (entry && (entry.kind === "rule" || entry.kind === "decision") && (!stands || stands.body !== entry.body)) this.keeper.lost(projectId, entry);
       }
     }
-  }
-
-  private rulesView(projectId: string): RulesView {
-    const dir = this.home.get("storage")?.artifactDirFor(projectId);
-    const { entries, unread } = this.keeper.now(projectId);
-    return {
-      body: this.keeper.rulesAsWritten(projectId),
-      file: dir ? `${dir}/${RULES_FILE}` : null,
-      max: RULES_MAX_CHARS,
-      unread: unread.includes(RULES_FILE),
-      broken: this.keeper.broken(projectId).length,
-      brokenSeen: this.keeper.brokenSeen(projectId),
-      secrets: entries.filter((entry) => entry.kind === "rule" && hasSecret(entry.body)).map((entry) => entry.title)
-    };
-  }
-
-  private waitingViews(projectId: string): WaitingView[] {
-    const { entries } = this.keeper.now(projectId);
-    const rules = this.keeper.rulesAsWritten(projectId);
-    const replaced = (number: string | null) => number === null ? null : { id: number, title: entries.find((entry) => entry.kind === "decision" && entry.meta.number === number)?.title ?? null };
-    const view = (item: Omit<WaitingView, "rev">): WaitingView => {
-      const said = {
-        ...item, title: shown(item.title), areas: item.areas.map(shown), text: item.text === null ? null : shown(item.text), now: item.now === null ? null : shown(item.now),
-        said: item.said === null ? null : shown(item.said), supersedes: item.supersedes && { id: shown(item.supersedes.id), title: item.supersedes.title && shown(item.supersedes.title) }
-      };
-      return { ...said, rev: hashOf(JSON.stringify([said.why, said.title, said.areas, said.supersedes, said.text, said.now])) };
-    };
-    const waiting = this.keeper.ledger.waiting(projectId).map((item): WaitingView => {
-      const kind: Kind = item.entry?.kind ?? (item.about === RULES_FILE ? "rule" : "decision");
-      const file = item.why === "outside" ? item.about : null;
-      const old = file ? this.keeper.changedBy(projectId, item) : item.why === "contested" ? entries.find((entry) => entry.id === item.entry?.id) : undefined;
-      const isRules = file === RULES_FILE;
-      return view({
-        id: item.id, why: item.why, kind, title: item.entry?.title ?? old?.title ?? item.about, areas: item.entry?.areas ?? [], supersedes: replaced(item.supersedes),
-        text: isRules && item.text !== null ? this.keeper.rulesWith(projectId, item) : item.text, now: isRules ? rules : (old?.body ?? null), file,
-        by: item.origin?.by ?? null, said: item.origin?.said ?? null, at: item.at
-      });
-    });
-    const agreed = this.keeper.ledger.agreed(projectId);
-    const unconfirmed = this.keeper.unconfirmed(projectId).map((entry) => view({
-      id: entry.id, why: entry.kind === "rule" ? "changed" : "proposed", kind: entry.kind, title: entry.title, areas: entry.areas,
-      supersedes: entry.kind === "decision" ? replaced(supersededBy(entry.body)) : null, text: entry.body,
-      now: agreed.get(entry.id)?.body ?? null, file: null, by: null, said: null, at: entry.updatedAt
-    }));
-    return [...waiting, ...unconfirmed].sort((a, b) => a.at - b.at);
-  }
-
-  /** The person's answer to what they were shown, and to nothing it became since. */
-  private async answer(projectId: string, id: string, yes: boolean, rev: string): Promise<void> {
-    const view = this.waitingViews(projectId).find((item) => item.id === id);
-    if (view && view.rev !== rev) throw new Error(this.keeper.words()("reviewMoved"));
-    await this.keeper.settle(projectId, id, yes);
-  }
-
-  private recorded(projectId: string): RecordedView[] {
-    const views = new Map<string, RecordedView>();
-    for (const row of this.keeper.ledger.history(projectId, RECORDED)) {
-      const { session, by, said } = row.origin;
-      if (row.undoneAt !== null || !session) continue;
-      const view = views.get(session) ?? { session, by, at: row.at, entries: [] };
-      view.entries.push({ label: shown(row.label), said: said === null ? null : shown(said) });
-      views.set(session, view);
-    }
-    return [...views.values()];
-  }
-
-  private screens(ctx: Context): void {
-    const keeper = this.keeper;
-    ctx.ipc.handle("memory.rules", (projectId) => this.rulesView(projectId));
-    ctx.ipc.handle("memory.setRules", (projectId, body, seen) => this.inTurn(projectId, async () => {
-      await keeper.editRules(projectId, body, PERSON, seen);
-      return this.rulesView(projectId);
-    }));
-    ctx.ipc.handle("memory.dropBroken", (projectId, seen) => this.inTurn(projectId, () => keeper.dropBroken(projectId, seen)));
-    ctx.ipc.handle("memory.waiting", (projectId) => this.waitingViews(projectId));
-    ctx.ipc.handle("memory.settle", (projectId, id, yes, rev) => this.inTurn(projectId, () => this.answer(projectId, id, yes, rev)));
-    ctx.ipc.handle("memory.recorded", (projectId) => this.recorded(projectId));
-    ctx.ipc.handle("memory.takeBack", (projectId, session) => this.inTurn(projectId, () => keeper.takeBack(projectId, { session })));
-  }
-
-  // ── history and undo ───────────────────────────────────────────────────────
-
-  private undoing(): UndoProvider {
-    const keeper = this.keeper;
-    const { ledger } = keeper;
-    const opened = (projectId: string) => (this.home.db as Db).has(projectId);
-    const rowOf = (projectId: string, id: string): Written => {
-      const row = ledger.one(projectId, Number(id));
-      if (!row) throw new Error(keeper.words()("undoGone"));
-      return row;
-    };
-    const opOf = ({ changes }: Written): RunChange["op"] => (changes.every((c) => !c.before) ? "created" : changes.every((c) => !c.after) ? "deleted" : "updated");
-    return {
-      id: NAMESPACE,
-      timeline: (projectId, limit) => (opened(projectId) ? ledger.history(projectId, limit).map((row): UndoRecord => ({
-        ref: `${NAMESPACE}:${row.seq}`, provider: NAMESPACE, id: String(row.seq), entity: "memory", entityId: String(row.seq), op: opOf(row), label: row.label, target: null,
-        by: row.origin.by as Author, at: row.at, runId: row.origin.runId, device: this.home.hub.deviceId, undoneAt: row.undoneAt, undoable: true
-      })) : []),
-      undo: async (projectId, id) => {
-        const row = rowOf(projectId, id);
-        await this.inTurn(projectId, () => keeper.revert(row));
-        return keeper.words()("undid", { label: row.label });
-      },
-      redo: async (projectId, id) => {
-        const row = rowOf(projectId, id);
-        await this.inTurn(projectId, () => keeper.revert(row, true));
-        return keeper.words()("redid", { label: row.label });
-      },
-      forget: (projectId) => ledger.forgetUndone(projectId),
-      runChanges: (projectId, runId) => (opened(projectId) ? ledger.of(projectId, { runId }).reverse().map((row) => ({ key: row.label, label: "", op: opOf(row) })) : []),
-      undoRun: async (projectId, runId) => (opened(projectId) ? this.inTurn(projectId, () => keeper.takeBack(projectId, { runId })) : { reverted: 0, kept: [] })
-    };
   }
 }
 

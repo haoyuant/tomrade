@@ -1,6 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
-import { ProjectDb } from "@tomradex/db";
+import type { ProjectDb } from "@tomradex/db";
 import type { Entry } from "./types.js";
 
 /** Who had something written, as told by the program and not by the agent. */
@@ -15,15 +13,21 @@ export interface Origin {
   said: string | null;
 }
 
-/** One write, whatever it changed: `before` null for what was new, `after` null for what went. */
+/** `before` null for what was new, `after` null for what went. */
+export interface Changed {
+  before: Entry | null;
+  after: Entry | null;
+  /** What the person had agreed to before, where that was other words than `before` has. */
+  agreed?: Entry;
+}
+
 export interface Written {
   seq: number;
   projectId: string;
   at: number;
   label: string;
   origin: Origin;
-  /** `agreed`: what the person had agreed to before, where that was other words than `before` has. */
-  changes: { before: Entry | null; after: Entry | null; agreed?: Entry }[];
+  changes: Changed[];
   undoneAt: number | null;
 }
 
@@ -57,7 +61,7 @@ export interface Waiting {
 export const LANDING = ["landing", "undoing", "missing"] as const;
 export type Side = "file" | "merge" | (typeof LANDING)[number];
 
-const TABLES = `
+export const LEDGER_TABLES = `
 CREATE TABLE IF NOT EXISTS waiting (
   id          TEXT PRIMARY KEY,
   project_id  TEXT NOT NULL,
@@ -101,8 +105,13 @@ CREATE TABLE IF NOT EXISTS written (
   undone_at    INTEGER
 );
 CREATE INDEX IF NOT EXISTS written_project ON written (project_id, seq);
+CREATE TABLE IF NOT EXISTS read (
+  project_id TEXT NOT NULL,
+  entry_id   TEXT NOT NULL,
+  at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS read_entry ON read (project_id, entry_id);
 `;
-const VERSION = 1;
 
 interface WaitingRow { id: string; project_id: string; why: WaitReason; about: string; text: string | null; was: string | null; of_entry: string | null; entry_json: string | null; supersedes: string | null; origin_json: string | null; again: number; at: number }
 interface WrittenRow { seq: number; project_id: string; at: number; label: string; origin_json: string; changes_json: string; undone_at: number | null }
@@ -117,27 +126,10 @@ const toWritten = (r: WrittenRow): Written => ({
 
 /**
  * What stays on this computer whatever store the entries are in: what waits for the person, who had what written, and
- * what they last agreed to. Not in a project's cache, which may be thrown away and made anew from its folder.
+ * what they last agreed to.
  */
 export class Ledger {
-  private readonly db: ProjectDb;
-
-  /** `dir` is the account's own; ":memory:" keeps it in RAM. */
-  constructor(dir: string) {
-    if (dir !== ":memory:") fs.mkdirSync(dir, { recursive: true });
-    this.db = new ProjectDb("memory", dir === ":memory:" ? dir : path.join(dir, "memory.db"));
-    const version = Number(this.db.pragma("user_version"));
-    if (version > VERSION) {
-      this.db.close();
-      throw new Error(`${path.join(dir, "memory.db")} was written by a newer Tomrade`);
-    }
-    this.db.exec(TABLES);
-    this.db.pragma(`user_version = ${VERSION}`);
-  }
-
-  close(): void {
-    this.db.close();
-  }
+  constructor(private readonly db: ProjectDb) {}
 
   transaction<T>(run: () => T): T {
     return this.db.transaction(run);
@@ -175,21 +167,34 @@ export class Ledger {
     return this.db.prepare(`DELETE FROM waiting WHERE project_id = ? AND ${column} = ?`).run(projectId, value).changes;
   }
 
-  /** How many wait that came by one conversation, or, for null, by none that is known. */
-  waitingOf(projectId: string, session: string | null): number {
-    return (this.db.prepare("SELECT COUNT(*) AS n FROM waiting WHERE project_id = ? AND why IN ('ask', 'held') AND session IS ?").get(projectId, session) as { n: number }).n;
+  /**
+   * How many wait that somebody proposed: of a project's lessons, or of its rules and decisions, as neither may keep the
+   * other out. `theirs`: that came by this conversation, or, for null, by none that is known.
+   */
+  proposals(projectId: string, lessons: boolean, theirs?: { session: string | null }): number {
+    const of = `project_id = ? AND why IN ('ask', 'held') AND (about = 'lesson') = ?`;
+    const count = `SELECT COUNT(*) AS n FROM waiting WHERE ${of}`;
+    const row = theirs ? this.db.prepare(`${count} AND session IS ?`).get(projectId, Number(lessons), theirs.session) : this.db.prepare(count).get(projectId, Number(lessons));
+    return (row as { n: number }).n;
   }
 
-  /** How many wait in a project that somebody proposed. */
-  proposals(projectId: string): number {
-    return (this.db.prepare("SELECT COUNT(*) AS n FROM waiting WHERE project_id = ? AND why IN ('ask', 'held')").get(projectId) as { n: number }).n;
-  }
-
-  /** The project is no longer on this computer. */
-  forget(projectId: string): void {
+  /** The project is no longer on this computer. Its lessons are nowhere else, and go only when its folder goes too: with that it can be opened again. */
+  forget(projectId: string, forGood: boolean): void {
     this.transaction(() => {
-      for (const table of ["waiting", "placed", "agreed", "written"]) this.db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
+      for (const table of ["waiting", "placed", "agreed", "written", "read", ...(forGood ? ["entries"] : [])]) this.db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
     });
+  }
+
+  // ── which entries agents opened ────────────────────────────────────────────
+
+  opened(projectId: string, ids: readonly string[]): void {
+    const insert = this.db.prepare("INSERT INTO read (project_id, entry_id, at) VALUES (?, ?, ?)");
+    for (const id of ids) insert.run(projectId, id, Date.now());
+  }
+
+  /** How often each was. */
+  opens(projectId: string): Map<string, number> {
+    return new Map((this.db.prepare("SELECT entry_id, COUNT(*) AS n FROM read WHERE project_id = ? GROUP BY entry_id").all(projectId) as { entry_id: string; n: number }[]).map((r) => [r.entry_id, r.n]));
   }
 
   // ── the files of a project as last found to be Tomrade's ───────────────────
