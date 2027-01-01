@@ -13,8 +13,8 @@ export interface StateDb extends Queryable {
 
 export const ARTIFACT_DIR = ".tomrade";
 export const MANIFEST = "project.json";
-const STATE_DIR = "state";
-const PLUGINS_DIR = "plugins";
+export const STATE_DIR = "state";
+export const PLUGINS_DIR = "plugins";
 export const LOG_DIR = "log";
 export const DOCS_DIR = "docs";
 const GITIGNORE = ".gitignore";
