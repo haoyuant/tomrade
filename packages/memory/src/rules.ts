@@ -39,7 +39,8 @@ export const rulesText = (entries: readonly Entry[]): string => join(entries.map
 
 /**
  * What changes when a person saves `text` over the rules `there`: an entry whose words still stand keeps all it is, one
- * that reads much like a new one is that one changed, and any other is taken away. `rulesText` is then `text`.
+ * that reads much like a new one is that one changed, and any other is taken away. `rulesText` is then `text`. One that
+ * only moved is not agreed to by that: its words may have been changed without the person.
  */
 export function rulesEdited(there: readonly Stored[], text: string, newId: () => string, now: number): Change[] {
   const pieces = splitWhole(tidy(text));
@@ -62,7 +63,7 @@ export function rulesEdited(there: readonly Stored[], text: string, newId: () =>
     if (old.body === piece.body && old.order === order && (!i || leadOf(old, pieces[i - 1]!.body) === lead)) return;
     const { rev, ...entry } = old;
     const changed: Entry = { ...entry, ...said(piece), order, meta: { ...entry.meta, lead }, updatedAt: now };
-    changes.push({ op: "put", entry: { ...changed, confirmed: contentHash(changed) }, expected: rev });
+    changes.push({ op: "put", entry: { ...changed, confirmed: old.body === piece.body ? old.confirmed : contentHash(changed) }, expected: rev });
   });
   return changes;
 }
@@ -80,7 +81,9 @@ export function rulesMerged(was: string, text: string, now: string): string {
   const from = pair(bodies(old!), bodies(next!));
   const gone = new Set(old!.flatMap((_, i) => (from.includes(i) || !heldAt.has(i) ? [] : [heldAt.get(i)!])));
   const out = held!.map((piece, at) => ({ ...piece, at }));
-  const has = (body: string) => out.findIndex((piece) => piece.body === body);
+  // One that is another line of the old text says nothing of this one.
+  const paired = new Set(heldAt.values());
+  const has = (body: string) => out.findIndex((piece) => piece.body === body && !paired.has(piece.at));
   let after = -1;
   next!.forEach((piece, j) => {
     const i = from[j] ?? null;

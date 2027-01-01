@@ -25,7 +25,18 @@ const COMPARED_MAX = 1_000_000;
 export function RulesChange({ text, now }: { text: string; now: string }) {
   const { t } = useI18n();
   const [next, held] = [text.trim().split("\n"), now.trim().split("\n")];
-  if (next.length * held.length > COMPARED_MAX) return <pre className="memory-text">{text}</pre>;
+  if (next.length * held.length > COMPARED_MAX) {
+    return (
+      <>
+        <p className="meta-txt dense">{t("memory.notCompared")}</p>
+        <pre className="memory-text">{text}</pre>
+        <details open>
+          <summary className="meta-txt">{t("memory.now")}</summary>
+          <pre className="memory-text">{now}</pre>
+        </details>
+      </>
+    );
+  }
   const lines: ReactNode[] = [];
   let at = 0;
   const gone = (to: number) => {

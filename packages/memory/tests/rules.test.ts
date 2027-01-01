@@ -92,6 +92,11 @@ describe("a changed text taken over", () => {
     expect(rulesMerged(twins, "## Front\n\n- Run tests\n\n## Back\n\n- Lint", `${twins}\n- Later`)).toBe("## Front\n\n- Run tests\n\n## Back\n\n- Lint\n- Later");
   });
 
+  it("adds a line under its heading, though another has the same", () => {
+    const was = "## Front\n\n- Run tests\n\n## Back\n\n- Lint";
+    expect(rulesMerged(was, `${was}\n- Run tests\n- New one`, `${was}\n- Later`)).toMatch(/## Back\n\n- Lint\n- Run tests\n- New one\n- Later$/);
+  });
+
   it("keeps paragraphs apart that had nothing before them", () => {
     expect(rulesMerged("Be nice.", "- Use tabs\n\nBe nice.", "Be nice.\n- Later")).toBe("- Use tabs\n\nBe nice.\n- Later");
   });

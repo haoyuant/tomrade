@@ -84,7 +84,8 @@ export function RulesBlock({ projectId }: { projectId: string }) {
             data-testid="drop-broken"
             disabled={drop.isPending}
             onClick={async () => {
-              if (await confirm({ body: t("memory.dropBrokenConfirm"), yes: t("common.remove") })) drop.mutate(undefined, { onError: (err) => toast(errorSpec(err)) });
+              const seen = rules.data!.brokenSeen;
+              if (await confirm({ body: t("memory.dropBrokenConfirm"), yes: t("common.remove") })) drop.mutate(seen, { onError: (err) => toast(errorSpec(err)) });
             }}
           >
             {t("common.remove")}

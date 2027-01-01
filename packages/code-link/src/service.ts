@@ -18,7 +18,7 @@ import type {} from "@tomradex/mcp";
 import type {} from "@tomradex/repos";
 import { normalizeRemote } from "@tomradex/repos";
 import type {} from "@tomradex/settings";
-import type { ToolCall } from "@tomradex/tools";
+import type { CallIdentity, ToolCall } from "@tomradex/tools";
 import type {} from "@tomradex/write";
 import { repoSubfolder, type Item } from "@tomradex/domain";
 import { GitFolder, gitRunner, type Git } from "@tomradex/git";
@@ -453,6 +453,8 @@ export interface Caller {
 export interface Origin {
   run?: { id: string; projectId: string; threadId: string };
   connection?: string;
+  /** What the call itself says of the conversation it is from. */
+  identity?: CallIdentity;
 }
 
 /** A session a restart lost still counts as live in the store, and is nobody at work; one speaking from aside is not at its own. */
@@ -2067,13 +2069,13 @@ export class CodeLink extends Service implements CodeLinkReader {
     return { working: open(rows.flatMap((s) => s.itemIds)), started: [...known, ...rows].some((s) => s.threadId !== null), asked: !!announced, outside: this.readOutside(projectId, call, announced ? [announced] : []) };
   }
 
-  /** The conversation behind a call, its rows and threads over or not. `named`: Tomrade or its agent's hooks know it, and not only its own claim. */
-  conversationOf(projectId: string, call: Origin): { sessions: string[]; threads: string[]; named: boolean } {
-    if (call.run) return { sessions: [], threads: [call.run.threadId], named: true };
+  /** The threads of Tomrade's a call may come from, in any open project and over or not: by its run, its token, all its connection ever claimed for, and what it says itself. */
+  threadsBehind(call: Origin): { projectId: string; threadId: string }[] {
+    if (call.run) return [{ projectId: call.run.projectId, threadId: call.run.threadId }];
     const bound = this.boundSession();
-    const known = [...(bound ? [bound] : []), ...(call.connection ? this.connections.connectedSessions(projectId, call.connection) : [])];
-    const rows = [...known, ...known.flatMap((s) => this.connections.conversationOf(s))];
-    return { sessions: [...new Set(rows.map((s) => s.id))], threads: [...new Set(rows.flatMap((s) => this.threadsOf(s).map((t) => t.threadId)))], named: rows.some((s) => s.threadId !== null || s.externalId !== null) };
+    const known = [...(bound ? [bound] : []), ...(call.connection ? this.connections.everClaimed(call.connection) : [])];
+    const said = this.sessions.conversationOf(call.identity) ?? this.sessions.shellOf(call.identity);
+    return [...known, ...known.flatMap((s) => this.connections.conversationOf(s)), ...(said ? this.connections.rowsOf(said) : [])].flatMap((s) => this.threadsOf(s)).concat(said ? this.connections.threadsOf(said) : []);
   }
 
   /** The session whose own token a call came in on, over or not. */

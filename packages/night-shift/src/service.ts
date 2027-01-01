@@ -827,21 +827,19 @@ export class NightShifts extends Service {
   }
 
   /**
-   * Whether a call comes from work an auto run set going, where nobody need be there to have said what it says they did.
-   * Told by the conversation and not by the ticket it holds now, which its agent can close or change, and also after
-   * the run: a pane it opened goes on.
+   * Whether nobody need be there to have said what a call says they did. While a run goes anywhere, that is every call
+   * from outside Tomrade: an agent can make itself look like the person's own terminal, so nothing tells the two apart.
+   * After it, a pane the run opened goes on, and is known by its conversation and not by the ticket it holds now.
    */
   private unattended(projectId: string, call: Origin): boolean {
     if (call.run && this.home.agent.store.personSpokeIn(call.run.projectId, call.run.id)) return false;
-    const { sessions, threads, named } = this.home.codeLink.conversationOf(projectId, call);
-    if (threads.length) {
-      const started = this.home.db.for(projectId).prepare("SELECT 1 FROM plugin_nightshift_agents WHERE project_id = ? AND thread_id = ?");
-      if (threads.some((id) => started.get(projectId, id))) return true;
-    }
-    if (!this.going.has(projectId)) return false;
+    if (!call.run && this.going.size) return true;
+    const started = (of: string, threadId: string) => this.home.db.has(of) && !!this.home.db.for(of).prepare("SELECT 1 FROM plugin_nightshift_agents WHERE project_id = ? AND thread_id = ?").get(of, threadId);
+    if (this.home.codeLink.threadsBehind(call).some((thread) => started(thread.projectId, thread.threadId))) return true;
+    const at = call.run?.projectId;
+    if (!at || !this.going.has(at)) return false;
     const working = this.home.codeLink.callerOf(projectId, call, null)?.working ?? [];
-    // Nothing but its own word tells who calls: it may be one of the run's own, over another connection.
-    return !named || !!this.running(projectId)?.tickets.some((ticket) => working.includes(ticket.itemId) || (!!ticket.sessionId && sessions.includes(ticket.sessionId)));
+    return !!this.running(at)?.tickets.some((ticket) => working.includes(ticket.itemId));
   }
 
   /** Whether a shift going anywhere wants the computer kept awake. */

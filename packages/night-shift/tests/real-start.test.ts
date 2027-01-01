@@ -20,7 +20,7 @@ import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
 import { disposeFresh, FakeHerdr, fresh, herdrUnsupported, settle } from "@tomradex/testkit";
-import { Tools } from "@tomradex/tools";
+import { Tools, type ToolInvocation } from "@tomradex/tools";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-night-real-"));
 // The contexts first: Windows will not delete the database files they still hold.
@@ -298,6 +298,45 @@ it.skipIf(herdrUnsupported)("in terminal panes: what an agent says the person sa
   expect(await propose("Small steps", { connection: "conn-9" })).toMatchObject({ added: true });
   // The pane the run opened is still not theirs.
   expect(await own(() => propose("Outlived the run"))).toMatchObject({ added: false, waits: true });
+});
+
+it.skipIf(herdrUnsupported)("while a run goes, no call from outside is taken for the person's own, and its agents stay its agents after it", { timeout: 60_000 }, async () => {
+  const t = await machine([{ ...stoppingEngine("fake-claims", { stop: "end" }), terminal: { claims: true } }]);
+  const { ctx, project } = t;
+  await ctx.plugin(Mcp, { port: 0 });
+  await ctx.plugin(Herdr, { reconnectMs: 30, socket: new FakeHerdr().socket });
+  await settle();
+  vi.spyOn(ctx.herdr, "installed").mockResolvedValue("0.9.5");
+  await until(async () => (await ctx.codeLink.herdrStatus()) === "running");
+  const [first, free, another] = ["First", "Free", "Another"].map((title) => t.ticket(title));
+  const elsewhere = t.projects.create({ name: "Elsewhere", by: "human" });
+  await settle();
+  t.s.start(project.id, { itemIds: [first!.id], mode: "terminal", engine: "fake-claims", concurrency: 1 });
+  await t.s.tick();
+  await until(() => ctx.codeLink.store.sessions(project.id, { itemId: first!.id }).length > 0);
+  const session = ctx.codeLink.store.sessions(project.id, { itemId: first!.id })[0]!;
+  const call = (tool: string, input: Record<string, unknown>, over: Partial<ToolInvocation>) => ctx.tools.execute(tool, input, { by: "ai:fake-code", projectId: project.id, ...over });
+  let n = 0;
+  const word = async (over: Partial<ToolInvocation>, projectId?: string) =>
+    ((await call("propose_rule", { rule: `Rule ${n++}`, userSaid: "yes", ...(projectId ? { projectId } : {}) }, { ...over, ...(projectId ? { projectId: undefined } : {}) })) as { added: boolean }).added;
+  const hook = (body: Record<string, unknown>, token?: string) => fetch(token ? ctx.mcp.eventUrlFor(token)! : ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+  // The person's idle terminal, which a claim on a new connection is taken to come from; and an id made up for one.
+  await hook({ hook_event_name: "SessionStart", session_id: "11111111-1111-4111-8111-111111111111", cwd: t.checkout });
+  await call("claim_ticket", { key: free!.key }, { connection: "guessed" });
+  await call("claim_ticket", { key: another!.key }, { connection: "made-up", identity: { conversation: "22222222-2222-4222-8222-222222222222" } });
+  for (const connection of ["guessed", "made-up", "unknown"]) expect([connection, await word({ connection }), await word({ connection }, elsewhere.id)]).toEqual([connection, false, false]);
+  await call("claim_ticket", { key: first!.key }, { connection: "its own" });
+  await hook({ hook_event_name: "SessionStart", session_id: "33333333-3333-4333-8333-333333333333" }, ctx.codeLink.sessions.token(session.id)!);
+
+  t.s.stop(project.id, t.s.current(project.id)!.id, true);
+  await until(async () => (await t.s.tick(), !t.s.current(project.id)));
+  await ctx.codeLink.stopSession(project.id, session.id);
+  await settle();
+  // Its session is over; its connection, and what it says of itself, are the run's all the same, in any project.
+  expect([await word({ connection: "its own" }), await word({ connection: "its own" }, elsewhere.id), await word({ connection: "new", identity: { conversation: "33333333-3333-4333-8333-333333333333" } })]).toEqual([false, false, false]);
+  expect(await word({ connection: "unknown" })).toBe(true);
+  await t.ctx.fiber.dispose();
 });
 
 it.skipIf(herdrUnsupported)("in terminal panes: each ticket gets a pane, and a usage limit is waited out and the agent told to go on", { timeout: 60_000 }, async () => {

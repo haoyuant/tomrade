@@ -5,6 +5,7 @@ import type {} from "@tomradex/ipc";
 import type { RunChange, UndoProvider } from "@tomradex/oplog";
 import type {} from "@tomradex/projects";
 import type { ContestedRow } from "@tomradex/storage";
+import type { CallIdentity } from "@tomradex/tools";
 import { Context, Service } from "cordis";
 import { z } from "zod";
 import { decisionOf, supersededBy, type Decision, type DecisionInput, type DecisionStatus } from "./decisions.js";
@@ -14,7 +15,7 @@ import { Ledger, type Origin, type WaitReason, type Written } from "./ledger.js"
 import { RULES_FILE } from "./rules.js";
 import { hashOf } from "./split.js";
 import { ENTRIES, MIGRATIONS, NAMESPACE, TABLES, TableStore, entryOf } from "./tables.js";
-import { clip, oneLine, shown, visible } from "./text.js";
+import { clip, oneLine, quoted, shown, visible } from "./text.js";
 import type { Kind, Layer, Stored } from "./types.js";
 
 /** Who is told. A project's own entries are for whoever works in it. */
@@ -58,6 +59,8 @@ export interface Caller {
   via: string;
   run?: { id: string; projectId: string; threadId: string };
   connection?: string;
+  /** What the call itself says of the conversation it is from. */
+  identity?: CallIdentity;
   /** Puts a question to the person behind the call; null when they did not answer. */
   ask?(text: string, options: string[]): Promise<string | null>;
   /** The person's own words agreeing to it, as the agent passes them on. */
@@ -65,8 +68,8 @@ export interface Caller {
 }
 
 /** A tool call as the memory judges it: who is behind it and over what it came. */
-export const callerFrom = (inv: Pick<Caller, "by" | "run" | "connection">, via: string): Caller => ({
-  by: inv.by, via, ...(inv.run ? { run: { id: inv.run.id, projectId: inv.run.projectId, threadId: inv.run.threadId } } : {}), ...(inv.connection ? { connection: inv.connection } : {})
+export const callerFrom = (inv: Pick<Caller, "by" | "run" | "connection" | "identity">, via: string): Caller => ({
+  by: inv.by, via, ...(inv.run ? { run: { id: inv.run.id, projectId: inv.run.projectId, threadId: inv.run.threadId } } : {}), ...(inv.connection ? { connection: inv.connection } : {}), ...(inv.identity ? { identity: inv.identity } : {})
 });
 
 /** What is known of a call beside what it says itself. */
@@ -97,8 +100,9 @@ export interface RulesView {
   max: number;
   /** The file is there and cannot be read. */
   unread: boolean;
-  /** How many rules and decisions are kept that do not read. */
+  /** How many rules and decisions are kept that do not read, and which, to name them by. */
   broken: number;
+  brokenSeen: string;
   /** Rules that look as if they held a key. */
   secrets: string[];
 }
@@ -148,7 +152,8 @@ declare module "@tomradex/ipc" {
     /** `seen`: the text the editor began from; other rules by now are not written over. */
     "memory.setRules": (projectId: string, body: string, seen: string) => RulesView;
     /** Removes the rules and decisions that do not read. */
-    "memory.dropBroken": (projectId: string) => void;
+    /** `seen`: `brokenSeen` as the person had it; others by now are not removed. */
+    "memory.dropBroken": (projectId: string, seen: string) => void;
     "memory.waiting": (projectId: string) => WaitingView[];
     /** `rev`: of the view the person answered. */
     "memory.settle": (projectId: string, id: string, yes: boolean, rev: string) => void;
@@ -174,8 +179,8 @@ const desks = new WeakMap<Context, Keeper>();
 /** One decision in a line of its own: a title or an area is anybody's to write, and stands among Tomrade's own words. */
 const AREAS_TOLD = 8;
 const told = (d: Decision): string => `${d.id} ${clip(oneLine(d.title), 120)}${d.areas.length ? ` [${d.areas.slice(0, AREAS_TOLD).map((area) => clip(oneLine(area), 40)).join(", ")}]` : ""}`;
-/** One nobody agreed to is quoted: its title must not read as Tomrade's own words. */
-const proposal = (d: Decision): string => told({ ...d, title: `“${clip(oneLine(d.title), 118)}”` });
+/** One nobody agreed to is quoted whole: none of it may read as Tomrade's own words. */
+const proposal = (d: Decision): string => `${d.id} ${quoted(d.title, 120)}${d.areas.length ? ` [${d.areas.slice(0, AREAS_TOLD).map((area) => quoted(area.replace(/[[\]]/g, ""), 40)).join(", ")}]` : ""}`;
 
 /** What only the person may do with a project's memory: for the app's own screens, and for tests that stand in for them. */
 export function deskOf(ctx: Context): Keeper {
@@ -405,6 +410,7 @@ export class Memory extends Service {
       max: RULES_MAX_CHARS,
       unread: unread.includes(RULES_FILE),
       broken: this.keeper.broken(projectId).length,
+      brokenSeen: this.keeper.brokenSeen(projectId),
       secrets: entries.filter((entry) => entry.kind === "rule" && hasSecret(entry.body)).map((entry) => entry.title)
     };
   }
@@ -466,7 +472,7 @@ export class Memory extends Service {
       await keeper.editRules(projectId, body, PERSON, seen);
       return this.rulesView(projectId);
     }));
-    ctx.ipc.handle("memory.dropBroken", (projectId) => this.inTurn(projectId, () => keeper.dropBroken(projectId)));
+    ctx.ipc.handle("memory.dropBroken", (projectId, seen) => this.inTurn(projectId, () => keeper.dropBroken(projectId, seen)));
     ctx.ipc.handle("memory.waiting", (projectId) => this.waitingViews(projectId));
     ctx.ipc.handle("memory.settle", (projectId, id, yes, rev) => this.inTurn(projectId, () => this.answer(projectId, id, yes, rev)));
     ctx.ipc.handle("memory.recorded", (projectId) => this.recorded(projectId));

@@ -213,7 +213,8 @@ export class Keeper {
     const touched = new Set(changes.map((change) => (change.op === "put" ? change.entry.id : change.id)));
     // Saved as it stands, it is agreed to as it stands.
     const agreed = !whole ? [] : there.filter((rule) => !touched.has(rule.id) && !isConfirmed(rule)).map((rule) => this.agreedTo(rule));
-    await this.commit(projectId, [...changes, ...agreed], this.words()("rules"), origin);
+    const saved = !whole ? changes : changes.map((change) => (change.op === "put" ? { ...change, entry: { ...change.entry, confirmed: contentHash(change.entry) } } : change));
+    await this.commit(projectId, [...saved, ...agreed], this.words()("rules"), origin);
   }
 
   private agreedTo({ rev, ...entry }: Stored): Extract<Change, { op: "put" }> {
@@ -232,7 +233,8 @@ export class Keeper {
 
   /** Proposals are told, marked as that: one conversation does not crowd out the others'. */
   private roomForProposal(projectId: string, session: string | null): void {
-    const open = new Set(this.unconfirmed(projectId).map((entry) => entry.id));
+    const open = new Set(this.unconfirmed(projectId).filter((entry) => entry.kind === "decision").map((entry) => entry.id));
+    if (open.size >= PROPOSALS_MAX) throw new Error("Too many proposed decisions are still open. Have the user look at those in Project settings → Rules before you record another.");
     const theirs = this.ledger.history(projectId, HISTORY).filter((row) => row.undoneAt === null && row.origin.session === session && row.changes.some(({ before, after }) => !before && after && open.has(after.id)));
     if (theirs.length >= WAITING_MAX) throw new Error(`${WAITING_MAX} decisions this conversation proposed are still open. Have the user look at those in Project settings → Rules before you record another.`);
   }
@@ -300,7 +302,7 @@ export class Keeper {
     const item = this.ledger.oneWaiting(projectId, id);
     if (!item) return this.confirm(projectId, id, yes);
     if (yes) await (item.why === "outside" ? this.takeFile(projectId, item) : this.takeUp(projectId, item));
-    if (item.why === "outside") this.folder.settled(projectId, { path: item.about, text: item.text });
+    if (item.why === "outside") this.folder.settled(projectId, { path: item.about, text: item.text, was: item.was }, yes);
     this.ledger.settle(projectId, id);
     this.changed(projectId);
     this.goOut(projectId);
@@ -327,7 +329,7 @@ export class Keeper {
   /** The rules as they will be once a changed file is taken over: its own difference, on what holds by now. */
   rulesWith(projectId: string, { text, was }: Pick<Waiting, "text" | "was">): string {
     // Too long to be taken over at all, it is shown as it is.
-    return (text ?? "").length > RULES_MAX_CHARS ? text! : rulesMerged(was ?? "", text ?? "", this.rulesAsWritten(projectId));
+    return tidy(text ?? "").length > RULES_MAX_CHARS ? text! : rulesMerged(was ?? "", text ?? "", this.rulesAsWritten(projectId));
   }
 
   /** The decision a changed file was, if there is one. */
@@ -390,9 +392,15 @@ export class Keeper {
   }
 
   /** Rules and decisions that do not read are gone for good: there is nothing of them history could bring back. */
-  async dropBroken(projectId: string): Promise<void> {
+  async dropBroken(projectId: string, seen: string): Promise<void> {
+    if (seen !== this.brokenSeen(projectId)) throw new Error(this.words()("reviewMoved"));
     const drop = this.broken(projectId).flatMap(({ at, rev }): Change[] => (rev ? [{ op: "remove", id: at, expected: rev }] : []));
     await this.commit(projectId, drop, "", null);
+  }
+
+  /** Names what does not read, as the person has it before them. */
+  brokenSeen(projectId: string): string {
+    return hashOf(JSON.stringify(this.broken(projectId).map(({ at, rev }) => [at, rev]).sort()));
   }
 
   broken(projectId: string): Problem[] {

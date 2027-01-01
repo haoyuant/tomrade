@@ -25,7 +25,7 @@ export const useSettleMemory = (projectId: string) => {
 
 export const useDropBroken = (projectId: string) => {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: () => invoke("memory.dropBroken", projectId), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
+  return useMutation({ mutationFn: (seen: string) => invoke("memory.dropBroken", projectId, seen), onSettled: () => void qc.invalidateQueries({ queryKey: keys.memory.project(projectId) }) });
 };
 
 /** What agents recorded lately, by the conversation it came from. */

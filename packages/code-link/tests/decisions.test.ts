@@ -74,7 +74,7 @@ describe("decision notes", () => {
     const repo = ctx.repos.create({ projectId: project.id, remote: "git@github.com:acme/app.git" });
     const told = () => firstPrompt({ item, repo, state: null, branch: "tom-1/cart-badge", blockers: [], bootstrap: false, mcpUrl: null, decisions: ctx.memory.deliver({ projectId: project.id }, "ticket")[1] });
     expect(told()).toContain("No decisions are on record yet");
-    expect(told()).toContain("Proposed, and not agreed on by the user yet: 0001 “Routing by file” [routing].");
+    expect(told()).toContain("Proposed, and not agreed on by the user yet: 0001 “Routing by file” [“routing”].");
     ctx.memory.witness(() => ({ outside: true }));
     expect(await record({ title: "Deploy anywhere", userSaid: "ok" })).toMatchObject({ recorded: false, waits: true });
     expect(told()).not.toContain("Deploy anywhere");

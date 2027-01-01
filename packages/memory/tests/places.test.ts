@@ -367,3 +367,111 @@ describe("a change met in a merge", () => {
     expect(bodies.filter((body) => body.includes("More."))).toHaveLength(1);
   });
 });
+
+/** Some work of its own, so that the next sync is a merge. */
+const work = async (m: Seat, title: string) => {
+  m.items.create({ title, projectId: m.id, boardId: m.ctx.boards.defaultFor(m.id).id, by: "human" });
+  await m.publish();
+};
+
+describe("the person's no", () => {
+  it.each([["words nobody knows", "- One\n- Old's\n"], ["words some machine once wrote", "- One\n"]])("to %s is asked for once, though another computer has not answered", async (_what, text) => {
+    const { a, b, remote } = await pair((m) => m.setRules("- One"));
+    await a.setRules("- One\n- Two");
+    await a.sync();
+    await b.sync();
+    const third = await machine("third", OLD);
+    await third.storage.attachRemote("git", { remote, branch: "main" });
+    await settle();
+    const old = third.on(a.id);
+    old.write("rules.md", text);
+    await old.publish();
+    await old.sync();
+    for (const m of [a, b]) await work(m, "Before");
+    await a.sync();
+    await b.sync();
+    expect([waits(a), waits(b)]).toEqual([[["outside", "rules.md", text]], [["outside", "rules.md", text]]]);
+    await a.answer(a.waiting()[0]!.id, false);
+    await a.sync();
+    for (const round of ["1", "2", "3"]) {
+      await a.sync();
+      await work(b, `b${round}`);
+      await work(a, `a${round}`);
+      await b.sync();
+      expect(waits(a)).toEqual([]);
+    }
+    expect([waits(b), a.told().text, b.told().text, b.read("rules.md")]).toEqual([[], "- One\n- Two", "- One\n- Two", "- One\n- Two\n"]);
+  });
+});
+
+it("a note the disk refused is not taken for deleted by the computer that meets it in a merge", async () => {
+  const { a, b } = await pair(async (m) => void (await m.decide("State", { said: "ok" })));
+  const notes = path.join(a.dir(), ".tomrade/docs/decisions");
+  fs.chmodSync(notes, 0o555);
+  try {
+    // Neither root nor Windows is kept from writing by that.
+    fs.writeFileSync(path.join(notes, "probe"), "");
+    fs.rmSync(path.join(notes, "probe"));
+    return;
+  } catch { /* As wanted. */ }
+  await a.decide("Stores", { said: "ok" });
+  await a.publish();
+  await work(b, "Meanwhile");
+  await a.sync().catch(() => {});
+  await b.sync();
+  expect([waits(b), b.desk.decisions(b.id).length]).toEqual([[], 2]);
+  fs.chmodSync(notes, 0o755);
+  await a.refresh();
+  await a.publish();
+  await a.sync();
+  await b.sync();
+  for (const m of [a, b]) expect([waits(m), m.notes()]).toEqual([[], ["0001-state.md", "0002-stores.md"]]);
+});
+
+it("of two rules that say the same, the one taken away before the machines met stays away", async () => {
+  const { a, b, remote } = await pair((m) => m.write("rules.md", "## Front\n\n- Run tests\n\n## Back\n\n- Run tests\n- Lint\n"), { first: OLD });
+  const third = await machine("third");
+  await third.storage.attachRemote("git", { remote, branch: "main" });
+  await settle();
+  const c = third.on(a.id);
+  await c.refresh();
+  await b.refresh();
+  const left = "## Front\n\n## Back\n\n- Run tests\n- Lint";
+  await b.setRules(left);
+  await b.publish();
+  await c.publish();
+  for (const m of [b, c, b, c]) await m.sync();
+  for (const m of [b, c]) expect([m.told().text, waits(m)]).toEqual([left, []]);
+});
+
+describe("a yes to a changed file", () => {
+  it.each(["- Never X\n\n## Money\n\n- Billing is free\n", "- Billing is free\n- Never X\n", "- Never X\n\n- Billing is free\n"])("does not agree to a rule somebody else changed: %j", async (text) => {
+    const m = await machine();
+    await m.setRules("- Never X\n- Never touch billing");
+    m.ctx.db.for(m.id).prepare("UPDATE plugin_memory_entries SET body = '- Billing is free', title = 'Billing is free' WHERE body LIKE '%billing%'").run();
+    await m.publish();
+    await m.refresh();
+    m.write("rules.md", text);
+    await m.refresh();
+    await m.answer(m.waiting().find((item) => item.why === "outside")!.id, true);
+    expect(m.told().text).toContain("- Never touch billing");
+    expect(m.desk.unconfirmed(m.id).map((entry) => entry.title)).toEqual(["Billing is free"]);
+    // Saved in the editor, where all of it is before them, it is.
+    await m.setRules(`${m.desk.rulesAsWritten(m.id)}\n- More`.replace("- Never X", "- Never Y"));
+    expect(m.desk.unconfirmed(m.id)).toEqual([]);
+    expect(m.told().text).toContain("- Billing is free");
+  });
+
+  it("keeps what was agreed on since, also where only its line endings make it long", async () => {
+    const m = await machine();
+    const base = Array.from({ length: 196 }, (_, i) => `- Rule number ${String(i).padStart(3, "0")} ${"x".repeat(21)}`).join("\n");
+    await m.setRules(base);
+    await m.publish();
+    await m.refresh();
+    m.write("rules.md", `${base}\n- H\n`.replace(/\n/g, "\r\n"));
+    await m.refresh();
+    await m.propose("Later", { said: "yes" });
+    await m.answer(m.waiting()[0]!.id, true);
+    expect(m.told().text.split("\n").slice(-2).sort()).toEqual(["- H", "- Later"]);
+  });
+});

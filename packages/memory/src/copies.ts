@@ -19,6 +19,9 @@ export const textHash = (text: string): string => hashOf(text.replace(/\r\n/g, "
 export const copyId = (path: string, text: string): string => hashOf(JSON.stringify([path, textHash(text)]));
 
 const same = (a: string | undefined, b: string | undefined): boolean => a !== undefined && b !== undefined && textHash(a) === textHash(b);
+/** The person's no to an edit: known on every machine, the same is asked by none again. */
+export const declinedId = ({ path, text, was }: OutsideEdit): string => hashOf(JSON.stringify(["declined", path, was === null ? null : textHash(was), text === null ? null : textHash(text)]));
+
 /** There, and not to be read just now: nothing is known of it. */
 export const hidden = (place: FoundCopies, path: string): boolean => place.unread.some((at) => path === at || path.startsWith(`${at}/`));
 const pathsOf = (...copies: Iterable<string>[]): string[] => [...new Set(copies.flatMap((paths) => [...paths]))].sort();
@@ -58,7 +61,8 @@ export function editsOfMerge(sides: readonly { place: FoundCopies; own: Copies |
     for (const path of pathsOf(place.files.keys(), (own ?? base.files).keys())) {
       if (hidden(place, path)) continue;
       const [text, should, before] = [place.files.get(path), (own ?? base.files).get(path), base.files.get(path)];
-      if (text === undefined ? should === undefined : same(text, should) || same(text, before)) continue;
+      // A file that was never there may be one the disk refused.
+      if (text === undefined ? should === undefined || before === undefined : same(text, should) || same(text, before)) continue;
       const undone = text !== undefined && known.has(copyId(path, text));
       // Its own rows still say what both had: the file was changed there, and by no Tomrade.
       if (undone && !(own && same(should, before))) continue;
