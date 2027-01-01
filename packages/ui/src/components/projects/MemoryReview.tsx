@@ -88,6 +88,7 @@ export function MemoryWaiting({ projectId, of }: { projectId: string; of: "rules
             ) : (
               <pre className="memory-text">{readable(item, item.text)}</pre>
             )}
+            {item.until && <p className="meta-txt dense">{t("lessons.until", { key: item.until })}</p>}
             {item.said && <p className="meta-txt dense">{t("memory.said", { said: item.said })}</p>}
             {item.now && item.now !== item.text && (item.kind !== "rule" || item.text === null) && (
               <details>

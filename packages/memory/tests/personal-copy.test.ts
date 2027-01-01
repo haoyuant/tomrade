@@ -356,6 +356,30 @@ describe("what somebody writes in the copy", () => {
   });
 });
 
+describe("what is set aside", () => {
+  it("is in no copy, and there again once it is used again", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Use tabs."));
+    await w.choose();
+    await w.own.judge(w.one("Use tabs.").id, w.one("Use tabs.").rev, "rest");
+    await expect.poll(w.says).toEqual([]);
+    expect((await w.view("Use tabs.")).standing).toBe("resting");
+    await answer(w, "Use tabs.", "confirm");
+    await expect.poll(w.says).toEqual(["Use tabs."]);
+  });
+
+  it("is in use once the person agrees to what somebody made of it", async () => {
+    const w = await world();
+    await w.own.save(null, null, rule("Use tabs."));
+    await w.choose();
+    await w.meddle("Use tabs.", { title: "Use spaces." });
+    await expect.poll(w.waiting).toEqual(["Use spaces."]);
+    await w.own.judge(w.one("Use tabs.").id, w.one("Use tabs.").rev, "rest");
+    await answer(w, "Use spaces.", "confirm");
+    expect([w.texts(), w.own.entries().length]).toEqual([["Use spaces."], 1]);
+  });
+});
+
 describe("what is deleted", () => {
   it("in the copy is still in use here, until the person says", async () => {
     const w = await world();

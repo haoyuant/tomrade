@@ -34,7 +34,7 @@ export function PersonalMemory() {
   });
   const having = (...standings: PersonalView["standing"][]) => view.entries.filter((entry) => standings.includes(entry.standing));
   const row = (entry: PersonalView) => <Row key={`${entry.id}:${entry.rev}`} entry={entry} page={view} busy={change.isPending} apply={apply} />;
-  const [waiting, declined] = [having("waits"), having("declined")];
+  const [waiting, resting, declined] = [having("waits"), having("resting"), having("declined")];
   return (
     <>
       <SectionHead title={t("personal.title")}>{t("personal.lede")}</SectionHead>
@@ -49,7 +49,7 @@ export function PersonalMemory() {
         )}
         {view.entries.length === 0 && <p className="meta-txt">{t("personal.empty")}</p>}
         {KINDS.map((kind) => {
-          const entries = having("inUse", "changed").filter((entry) => entry.kind === kind);
+          const entries = having("inUse", "changed").filter((entry) => entry.kind === kind).sort((a, b) => Number(!!b.due) - Number(!!a.due));
           return (
             <section key={kind} className="stack-3" data-testid={`personal-${kind}s`}>
               <div className="row">
@@ -63,6 +63,12 @@ export function PersonalMemory() {
           );
         })}
         <p className="meta-txt dense">{t("personal.neverPermits")}</p>
+        {resting.length > 0 && (
+          <details data-testid="personal-resting">
+            <summary className="meta-txt">{t("personal.resting", { n: resting.length })}</summary>
+            <div className="stack-3">{resting.map(row)}</div>
+          </details>
+        )}
         {declined.length > 0 && (
           <details>
             <summary className="meta-txt">{t("personal.declined", { n: declined.length })}</summary>
@@ -102,8 +108,15 @@ function Row({ entry, page, busy, apply }: { entry: PersonalView; page: Personal
       <div className="row">
         <span>{entry.text}</span>
         <Spacer />
-        {(standing === "waits" || standing === "declined") && <Tag tone="faint">{t(`personal.kind_${entry.kind}`)}</Tag>}
+        {(standing === "waits" || standing === "declined" || standing === "resting") && <Tag tone="faint">{t(`personal.kind_${entry.kind}`)}</Tag>}
       </div>
+      {entry.due && (
+        <div className="row memory-actions" data-testid="personal-due">
+          <span className="meta-txt">{t("personal.due_old")}</span>
+          <Spacer />
+          <button type="button" className="btn btn-ghost" data-testid="personal-keep" disabled={busy} onClick={() => apply({ do: "judge", id, rev, verdict: "keep" })}>{t("personal.keep")}</button>
+        </div>
+      )}
       {standing === "changed" && <p className="meta-txt dense" role="alert">{t("personal.changed")}</p>}
       {standing === "waits" && offered?.doubted && <p className="meta-txt dense" role="alert">{offered.place ? t("personal.fromPlace", { place: offered.place }) : t("personal.doubted")}</p>}
       {standing === "waits" && offered?.said && <p className="meta-txt dense">{t("personal.said", { said: offered.said.replace(/[“”]/g, "'") })}</p>}
@@ -120,8 +133,9 @@ function Row({ entry, page, busy, apply }: { entry: PersonalView; page: Personal
         <Spacer />
         {standing === "waits" && <button type="button" className="btn btn-ghost" data-testid="personal-decline" disabled={busy} onClick={() => apply({ do: "judge", id, rev, verdict: "decline" })}>{t("personal.decline")}</button>}
         {standing !== "waits" && <button type="button" className="btn btn-ghost" data-testid="personal-remove" disabled={busy} onClick={() => void remove()}>{t("personal.remove")}</button>}
+        {standing === "inUse" && <button type="button" className="btn btn-ghost" data-testid="personal-rest" disabled={busy} onClick={() => apply({ do: "judge", id, rev, verdict: "rest" })}>{t("personal.rest")}</button>}
         {standing !== "declined" && <button type="button" className="btn btn-ghost" data-testid="personal-edit" disabled={busy} onClick={() => setEditing(true)}>{t("personal.edit")}</button>}
-        {standing !== "inUse" && <button type="button" className={`btn ${standing === "declined" ? "btn-ghost" : "btn-primary"}`} data-testid="personal-confirm" disabled={busy} onClick={() => apply({ do: "judge", id, rev, verdict: "confirm" })}>{t(standing === "declined" ? "personal.restore" : "personal.confirm")}</button>}
+        {standing !== "inUse" && <button type="button" className={`btn ${standing === "declined" || standing === "resting" ? "btn-ghost" : "btn-primary"}`} data-testid="personal-confirm" disabled={busy} onClick={() => apply({ do: "judge", id, rev, verdict: "confirm" })}>{t(standing === "declined" ? "personal.restore" : standing === "resting" ? "personal.useAgain" : "personal.confirm")}</button>}
       </div>
     </div>
   );

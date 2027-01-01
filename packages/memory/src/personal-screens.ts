@@ -3,8 +3,10 @@ import { overlap } from "@tomradex/domain";
 import type { Context } from "cordis";
 import type { Elsewhere, Found } from "./elsewhere.js";
 import { pointsIn } from "./elsewhere.js";
+import { dueOf, type Due } from "./due.js";
+import type { Ledger } from "./ledger.js";
 import type { Choice, PersonalCopy, PlaceState } from "./personal-copy.js";
-import { Full, Moved, Unfit, PERSONAL_MAX, PERSONAL_TEXT_MAX, changeOf, offeredBy, personalStanding, projectsOf, type Personal, type PersonalInput, type PersonalKind, type PersonalStanding, type PersonalVerdict } from "./personal.js";
+import { OWN, Full, Moved, Unfit, PERSONAL_MAX, PERSONAL_TEXT_MAX, changeOf, offeredBy, personalStanding, projectsOf, type Personal, type PersonalInput, type PersonalKind, type PersonalStanding, type PersonalVerdict } from "./personal.js";
 import { shown } from "./text.js";
 import type { Stored } from "./types.js";
 import type { MEMORY_WORDS } from "./words.js";
@@ -22,6 +24,8 @@ export interface PersonalView {
   offered: { by: string; projectId: string | null; said: string | null; doubted: boolean; /** The place somebody wrote it in. */ place: string | null } | null;
   /** What it was made from, and takes the place of once the person agrees. */
   replaces: { text: string; kind: PersonalKind; projects: string[] | null } | null;
+  /** Why the person is to look at it again. */
+  due: Due | null;
   /** Something in use that says about the same. */
   like: string | null;
   /** Its copy was deleted where copies are kept. */
@@ -74,6 +78,7 @@ export interface PersonalHost {
   rulesOf(projectId: string): Pick<Stored, "id" | "title">[];
   elsewhere(): Promise<Elsewhere[]>;
   left(): number;
+  ledger: Ledger;
   copy: PersonalCopy;
   forgetLessons(projectId: string | null): Promise<void>;
   words(): ReturnType<typeof MEMORY_WORDS>;
@@ -83,17 +88,19 @@ export interface PersonalHost {
 export function servePersonal(ctx: Context, own: Personal, host: PersonalHost): void {
   const page = (): PersonalPage => {
     const all = own.entries();
+    const traceOf = host.ledger.traces(OWN);
     const inUse = all.filter((entry) => personalStanding(entry) === "inUse");
     const missing = host.copy.missing();
     const entries = all.map((entry): PersonalView => {
       const offered = offeredBy(entry);
       const standing = personalStanding(entry);
-      const replaces = standing === "waits" || standing === "declined" ? inUse.find(({ id }) => id === changeOf(entry)) : undefined;
+      const replaces = standing === "waits" || standing === "declined" ? all.find((one) => one.id === changeOf(entry) && ["inUse", "resting"].includes(personalStanding(one))) : undefined;
       const near = standing === "waits" ? [...inUse, ...(offered?.projectId ? host.rulesOf(offered.projectId) : [])].find((one) => one.id !== entry.id && one.id !== replaces?.id && overlap(one.title, entry.title) >= ALIKE) : undefined;
       return {
         id: entry.id, rev: entry.rev, kind: entry.kind as PersonalKind, text: shown(entry.title), standing, projects: projectsOf(entry)?.slice() ?? null,
         offered: offered && { by: offered.by, projectId: offered.projectId, said: offered.said === null ? null : shown(offered.said), doubted: offered.doubted, place: offered.by === "place" ? offered.via : null },
-        replaces: replaces ? { text: shown(replaces.title), kind: replaces.kind as PersonalKind, projects: projectsOf(replaces)?.slice() ?? null } : null, like: near ? shown(near.title) : null, missing: standing === "inUse" && missing.has(entry.id), at: entry.updatedAt
+        replaces: replaces ? { text: shown(replaces.title), kind: replaces.kind as PersonalKind, projects: projectsOf(replaces)?.slice() ?? null } : null, like: near ? shown(near.title) : null, missing: standing === "inUse" && missing.has(entry.id),
+        due: dueOf(entry, traceOf(entry.id), () => false, Date.now()), at: entry.updatedAt
       };
     });
     return { on: host.on(), entries, max: PERSONAL_MAX, textMax: PERSONAL_TEXT_MAX, broken: own.broken(), left: host.left(), place: host.copy.state(), places: host.copy.offered() };
@@ -112,7 +119,11 @@ export function servePersonal(ctx: Context, own: Personal, host: PersonalHost): 
   });
   ctx.ipc.handle("memory.personal", page);
   ctx.ipc.handle("memory.savePersonal", (id, rev, input) => then(() => own.save(id, rev, input)));
-  ctx.ipc.handle("memory.judgePersonal", (id, rev, verdict) => then(() => own.judge(id, rev, verdict)));
+  ctx.ipc.handle("memory.judgePersonal", (id, rev, verdict) => then(async () => {
+    await own.judge(id, rev, verdict);
+    // An offer the person agreed to may have gone into the entry it was made from.
+    if (own.entries().some((entry) => entry.id === id)) host.ledger.look(OWN, id, null);
+  }));
   ctx.ipc.handle("memory.removePersonal", (id, rev) => then(() => own.remove(id, rev)));
   ctx.ipc.handle("memory.choosePlace", async (id, folder, agreed) => {
     try {

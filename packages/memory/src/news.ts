@@ -15,12 +15,12 @@ export function lessonFacts(keeper: Keeper, projectId: string): DigestFact[] {
   const fact = (id: string, kind: string, text: string, more: Record<string, unknown> = {}): DigestFact => ({ id: `lessons:${id}`, section: "lessons", data: { kind, text, ...more } });
   const many = (kind: "held" | "more", ids: string[]) => (ids.length ? [fact(`${kind}:${hashOf(ids.sort().join(","))}`, kind, ids.length === 1 ? w(`${kind}One`) : w(kind, { n: ids.length }), { count: ids.length })] : []);
   const held = keeper.ledger.waiting(projectId).filter((item) => item.entry?.kind === "lesson");
-  const used = keeper.lessons(projectId).filter((entry) => entry.status === "active");
-  const news = used.filter((entry) => !isConfirmed(entry) && Date.now() - entry.updatedAt < NEWS_MS).sort((a, b) => b.updatedAt - a.updatedAt);
+  const used = keeper.lessonsInUse(projectId);
+  const news = used.filter((entry) => !isConfirmed(entry) && Date.now() - entry.order < NEWS_MS).sort((a, b) => b.order - a.order);
   return [
     ...many("held", held.map((item) => item.id)),
     ...(used.length > LESSONS_TOLD_MAX ? [fact(`full:${used.length}`, "full", w("full", { n: used.length, max: LESSONS_TOLD_MAX }), { count: used.length })] : []),
-    ...many("more", news.slice(NEWS_MAX).map((entry) => entry.rev)),
-    ...news.slice(0, NEWS_MAX).map((entry) => fact(`${entry.id}:${entry.rev}`, "recorded", w("recorded", { title: quoted(shown(entry.title), LESSON_MAX.title) }), { lesson: entry.id }))
+    ...many("more", news.slice(NEWS_MAX).map((entry) => `${entry.id}:${entry.order}`)),
+    ...news.slice(0, NEWS_MAX).map((entry) => fact(`${entry.id}:${entry.order}`, "recorded", w("recorded", { title: quoted(shown(entry.title), LESSON_MAX.title) }), { lesson: entry.id }))
   ];
 }

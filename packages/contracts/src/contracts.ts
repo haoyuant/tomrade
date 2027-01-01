@@ -1,4 +1,4 @@
-import type { Author, Board, Dictionaries, Item, LanguageTag, ListItemsFilter, Patch, Project } from "@tomradex/domain";
+import type { Author, Board, CreateItemInput, Dictionaries, Item, LanguageTag, ListItemsFilter, Patch, Project } from "@tomradex/domain";
 import type { TerminalProvider } from "./terminals.js";
 
 /*
@@ -15,6 +15,7 @@ export interface ItemsReader {
 }
 
 export interface ItemsWriter {
+  create(input: CreateItemInput): Item;
   update(projectId: string, id: string, patch: Patch, by: Author, opts?: { baseVersion?: number }): Item;
 }
 
@@ -81,6 +82,8 @@ export interface ProjectsReader {
 
 export interface BoardsReader {
   get(projectId: string, id: string): Board | null;
+  /** Where a ticket goes that names no workstream. */
+  defaultFor(projectId: string): Board;
 }
 
 /** A folder git no longer works in: a worktree, whose history is elsewhere, or a checkout, which may hold the only copy of its own. */

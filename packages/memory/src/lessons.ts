@@ -24,6 +24,8 @@ export interface LessonInput {
   from: LessonFrom;
   /** The id of the lesson this one takes the place of. */
   replaces?: string;
+  /** The ticket that ends the need for it. */
+  until?: string;
 }
 
 /** What an agent said, as it would be kept. Throws, in words for the agent, where it is no lesson. */
@@ -40,10 +42,17 @@ export function lessonWords(input: LessonInput): Required<Pick<LessonInput, "tit
 }
 
 /** `when` is one of its areas: what a person agrees to is where it applies as well. */
-export const lessonEntry = (id: string, said: ReturnType<typeof lessonWords>, known: { from: LessonFrom; ticket: string | null }, now: number): Entry => ({
+export const lessonEntry = (id: string, said: ReturnType<typeof lessonWords>, known: { from: LessonFrom; ticket: string | null; until: Record<string, unknown> }, now: number): Entry => ({
   id, kind: "lesson", order: now, title: said.title, body: said.body, status: "active", areas: said.when ? [said.when] : [], confirmed: null,
-  meta: { from: known.from, ticket: isTicket(known.ticket) ? known.ticket : null }, updatedAt: now
+  meta: { from: known.from, ticket: isTicket(known.ticket) ? known.ticket : null, ...known.until }, updatedAt: now
 });
+
+/** The rule a lesson becomes: with where it applies, or it would say more than the person read. */
+export const ruleLineOf = (entry: Pick<Entry, "title" | "areas">): string => {
+  const title = oneLine(entry.title).replace(/^(?:[-*+]|\d{1,9}[.)])\s+/, "");
+  const when = oneLine(whenOf(entry));
+  return when ? `${title} (${when})` : title;
+};
 
 export const whenOf = (entry: Pick<Entry, "areas">): string => entry.areas.join("; ");
 

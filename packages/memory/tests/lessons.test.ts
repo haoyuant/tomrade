@@ -335,7 +335,7 @@ describe("the tools", () => {
     const { m, call } = await seat();
     const { id } = await call("remember", { title: "The rounding is half to even", when: "Fees off by a cent", body: "Finance asked for it.", from: "person" });
     expect(await call("recall", { text: "cent" })).toMatchObject({ found: 1, entries: [{ id, kind: "lesson", status: "unconfirmed", when: "Fees off by a cent", text: "Finance asked for it.", ticket: "T-1" }] });
-    expect(m.desk.ledger.opens(m.id).get(id as string)).toBe(1);
+    expect(m.desk.ledger.traces(m.id)(id as string).reads).toBe(1);
     await expect(call("recall", {})).rejects.toThrow(/say an id, or words/);
     expect(await call("recall", { id: "nothing" })).toMatchObject({ found: 0 });
     expect(await call("remember", { title: "The rounding is half to even", when: "", body: "Finance asked for it.", from: "found" })).toMatchObject({ saved: false, existing: { id }, note: expect.stringContaining(`replaces: "${id as string}"`) });

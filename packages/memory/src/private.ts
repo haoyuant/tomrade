@@ -41,10 +41,10 @@ export const REMOVED_TABLE = "CREATE TABLE IF NOT EXISTS removed (project_id TEX
 export const noteRemoved = (db: ProjectDb, projectId: string): void => void db.prepare("INSERT OR IGNORE INTO removed (project_id) VALUES (?)").run(projectId);
 export const noteBack = (db: ProjectDb, projectId: string): void => void db.prepare("DELETE FROM removed WHERE project_id = ?").run(projectId);
 /** The projects the person removed that have entries here still. One may have come back since. */
-export const removedFrom = (db: ProjectDb): string[] => db.prepare("SELECT project_id FROM removed WHERE project_id IN (SELECT project_id FROM entries)").pluck().all() as string[];
+export const removedFrom = (db: ProjectDb): string[] => db.prepare(`SELECT project_id FROM removed WHERE project_id IN (${OF_A_PROJECT.map((table) => `SELECT project_id FROM ${table}`).join(" UNION ")})`).pluck().all() as string[];
 
 /** Every table a project's words may be in, `Ledger`'s among them. */
-const OF_A_PROJECT = ["entries", "waiting", "agreed", "written"] as const;
+const OF_A_PROJECT = ["entries", "waiting", "agreed", "written", "doubt"] as const;
 
 /** Deletes a project's entries here, from the copies too. */
 export function forgetProject(db: ProjectDb, dir: string, projectId: string): void {
@@ -52,11 +52,16 @@ export function forgetProject(db: ProjectDb, dir: string, projectId: string): vo
   cleanCopies(db, dir, OF_A_PROJECT, "project_id = ?", projectId);
 }
 
+/** Takes what is only about a removed project out of the copies, as it is here: its entries stay until the person deletes them. */
+export function forgetAsides(db: ProjectDb, dir: string, projectId: string): void {
+  cleanCopies(db, dir, OF_A_PROJECT.filter((table) => table !== "entries"), "project_id = ?", projectId, true);
+}
+
 /** Takes a deleted entry of the person's own out of the copies as well: gone is gone. */
 export const forgetInCopies = (db: ProjectDb, dir: string, id: string): void => cleanCopies(db, dir, ["entries"], "project_id = '' AND id = ?", id);
 
-/** One that cannot be cleaned is thrown away. */
-function cleanCopies(db: ProjectDb, dir: string, tables: readonly string[], where: string, value: string): void {
+/** One that cannot be cleaned is thrown away; `spare`: not one that is merely in use, which goes with the days. */
+function cleanCopies(db: ProjectDb, dir: string, tables: readonly string[], where: string, value: string, spare = false): void {
   if (dir === ":memory:") return;
   db.pragma("wal_checkpoint(TRUNCATE)");
   const copies = path.join(dir, COPIES);
@@ -74,7 +79,8 @@ function cleanCopies(db: ProjectDb, dir: string, tables: readonly string[], wher
       } finally {
         copy.close();
       }
-    } catch {
+    } catch (error) {
+      if (spare && (error as { code?: string }).code?.startsWith("SQLITE_BUSY")) continue;
       fs.rmSync(file, { force: true });
     }
   }
