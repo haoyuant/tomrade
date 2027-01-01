@@ -279,7 +279,7 @@ const pickNewer = (o: Row, t: Row): Row => t;
  * published — nobody has seen them — so they move; theirs may already be in a
  * PR title. Renumbering continues after the highest key either side knows.
  */
-function renumberKeys(items: Row[], oursCreated: Set<string>): Renumbered[] {
+function renumberKeys(items: Row[], oursCreated: Set<string>, was: Map<string, number>): Renumbered[] {
   const taken = new Map<number, string>();
   let max = 0;
   for (const row of items) {
@@ -295,12 +295,14 @@ function renumberKeys(items: Row[], oursCreated: Set<string>): Renumbered[] {
       taken.set(n, String(row.id));
       continue;
     }
-    // Only a row we created and never published may move.
-    const mover = oursCreated.has(String(row.id)) ? row : items.find((r) => String(r.id) === holder && oursCreated.has(String(r.id)));
-    if (!mover) continue;
+    const other = items.find((r) => String(r.id) === holder)!;
+    // A row we created and never published moves; where both are known, one that has moved before.
+    const movedTo = (r: Row) => was.has(String(r.id)) && was.get(String(r.id)) !== n;
+    const mover = oursCreated.has(String(row.id)) ? row : oursCreated.has(holder) || (movedTo(other) && !movedTo(row)) ? other : row;
     max += 1;
     renumbered.push({ itemId: String(mover.id), from: n, to: max });
-    mover.key_num = max;
+    // The row is still one of the side it came from.
+    items[items.indexOf(mover)] = { ...mover, key_num: max };
     taken.set(max, String(mover.id));
     if (mover !== row) taken.set(n, String(row.id));
   }
@@ -335,7 +337,7 @@ export function mergeStates(given: MergeInput): MergeResult {
 
   const baseItems = new Set((input.base?.tables.items ?? []).map((r) => String(r.id)));
   const oursCreated = new Set((input.ours.tables.items ?? []).map((r) => String(r.id)).filter((id) => !baseItems.has(id)));
-  const renumbered = tables.items ? renumberKeys(tables.items, oursCreated) : [];
+  const renumbered = tables.items ? renumberKeys(tables.items, oursCreated, new Map((input.base?.tables.items ?? []).map((r) => [String(r.id), Number(r.key_num ?? 0)]))) : [];
 
   // The project row: the same field rules, with no log to consult, so theirs wins a tie.
   const projectRule: TableRule = { key: ["id"], mode: "rows", derived: ["updated_at"] };

@@ -27,9 +27,11 @@ export const STORAGE_WORDS = defineWords("storage", {
     unreadableName:
       "{{at}} in {{where}} has a name this computer cannot read, so Tomrade cannot tell whether it would take the place of a file here, and takes nothing from the remote for now. Ask whoever pushed it to rename it there, then choose Sync now.",
     underWay:
-      "A git {{what}} in this folder is not finished, so Tomrade takes nothing from the remote for now. Undo it with git {{what}} --abort, then choose Sync now: Tomrade merges what others changed by itself.",
+      "A git {{what}} in this folder is not finished, so Tomrade leaves the folder alone and keeps what changes here on this computer. Finish it, or undo it with git {{what}} --abort: Tomrade then goes on and merges what others changed by itself.",
+    movedMeanwhile:
+      "Something else committed in this folder just now, so Tomrade looks through it again before it commits. It does that by itself.",
     unresolved:
-      "A file in this folder has a git conflict that is not settled, so Tomrade takes nothing from the remote for now. Settle it and git add the file, then choose Sync now.",
+      "A file in this folder has a git conflict that is not settled, so Tomrade leaves the folder alone and keeps what changes here on this computer. Settle it and git add the file: Tomrade then goes on by itself.",
     gitTooOld:
       "Taking in what others changed needs git 2.38 or newer, and this computer has an older one. Your own changes are kept here. Update git, then choose Sync now.",
     heldBack:
@@ -81,9 +83,11 @@ export const STORAGE_WORDS = defineWords("storage", {
     unreadableName:
       "{{where}} 里的 {{at}} 文件名无法在这台电脑上读取，Tomrade 不能确定它会不会覆盖这里的文件，所以暂时不会读取远端的任何内容。请让推送它的人在远端改名，然后点“立即同步”。",
     underWay:
-      "这个文件夹里有一次 git {{what}} 还没完成，所以 Tomrade 暂时不会读取远端的任何内容。请用 git {{what}} --abort 撤销它，然后点“立即同步”：其他人的改动 Tomrade 会自己合并。",
+      "这个文件夹里有一次 git {{what}} 还没完成，所以 Tomrade 暂时不碰这个文件夹，这里的改动先保存在这台电脑上。请完成它，或用 git {{what}} --abort 撤销它：之后 Tomrade 会自己继续，并合并其他人的改动。",
+    movedMeanwhile:
+      "刚才有别的程序在这个文件夹里提交了内容，所以 Tomrade 会先重新读一遍再提交，不需要你操作。",
     unresolved:
-      "这个文件夹里有文件的 git 冲突还没解决，所以 Tomrade 暂时不会读取远端的任何内容。请解决冲突并对该文件执行 git add，然后点“立即同步”。",
+      "这个文件夹里有文件的 git 冲突还没解决，所以 Tomrade 暂时不碰这个文件夹，这里的改动先保存在这台电脑上。请解决冲突并对该文件执行 git add，之后 Tomrade 会自己继续。",
     gitTooOld:
       "合并其他人的改动需要 git 2.38 或更新的版本，而这台电脑上的版本较旧。你自己的改动仍保存在这里。请更新 git，然后点“立即同步”。",
     heldBack:
