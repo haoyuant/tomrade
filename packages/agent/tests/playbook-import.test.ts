@@ -217,7 +217,7 @@ describe("import_playbook", () => {
     const secret = path.join(outside, "good", "SKILL.md");
     fs.symlinkSync(secret, path.join(artifact, "rules.md"));
     expect(rulesNow(ctx, id)).toBe("");
-    await expect(setRules(ctx, id, "- Mine")).rejects.toThrow(/rules\.md is there but cannot be read: it is a link/);
+    await expect(setRules(ctx, id, "- Mine")).rejects.toThrow(/rules\.md cannot be read just now: .*a link that leads out of the project/);
     fs.mkdirSync(path.join(project, "skills", "leak"));
     fs.symlinkSync(secret, path.join(project, "skills", "leak", "SKILL.md"));
     await agent.refreshProjectPlaybooks(id);
