@@ -25,6 +25,8 @@ export const git = (args: string[], cwd: string): string => execFileSync("git", 
 export const bare = (): string => {
   const dir = tmp("remote");
   git(["init", "--bare", "-b", "main", "."], dir);
+  // Git packs in the background after a push, and a clone by path may copy a file as it goes.
+  git(["config", "receive.autogc", "false"], dir);
   return dir;
 };
 
