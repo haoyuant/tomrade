@@ -1195,13 +1195,20 @@ export class Im extends Service {
       .flatMap(o => JSON.parse(o.message_ids_json) as string[]);
   }
 
+  /** Whether a message has to wait: for the conversation's own turn, or for another at work in the same folder. */
+  private isBusy(b: Binding): boolean {
+    const { agent } = this.home;
+    const thread = agent.store.thread(b.project_id, b.thread_id);
+    return agent.activeRuns().some(r => r.thread.id === b.thread_id) || (!!thread && agent.busyBeside(b.project_id, thread));
+  }
+
   private async process(b: Binding) {
     this.processing.add(b.thread_id);
     let handling: Inbox | undefined;
     try {
       const rows = this.store.all<Inbox>("SELECT * FROM plugin_im_inbox WHERE binding_id = ? AND state = 'queued' ORDER BY seq", b.id);
       const detail = this.home.agent.thread(b.project_id, b.thread_id);
-      const busy = this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id);
+      const busy = this.isBusy(b);
       const running = this.home.agent.activeRuns().find(r => r.thread.id === b.thread_id);
       const progress = running ? this.progressMessages(b, running.run.id) : [];
       // Replying to what the running turn shows is a steer, like /steer.
@@ -1339,7 +1346,7 @@ export class Im extends Service {
         }
       }
       // A desktop turn may have started while attachment bytes were being downloaded.
-      if (input.kind === "text" && this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id)) return;
+      if (input.kind === "text" && this.isBusy(b)) return;
       // An engine that cannot start would hold this turn, and every message after it, with nothing said.
       const unready = this.home.agent.activeRuns().some(r => r.thread.id === b.thread_id) ? null : await this.unready(b);
       if (unready) {

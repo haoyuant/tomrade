@@ -216,24 +216,35 @@ export class Starter {
     });
   }
 
-  /** The conversation a start on this ticket goes on with, or null when it would open one. */
+  /** The conversation a start on this ticket goes on with, or the one a new one stands in for; null when there is none. */
   ticketThread(projectId: string, itemId: string, by: Asker = {}, asked?: string): ThreadSummary | null {
+    const { on, left } = this.chosen(projectId, itemId, by, asked);
+    return on ?? left;
+  }
+
+  private chosen(projectId: string, itemId: string, by: Asker, asked?: string): { on: ThreadSummary | null; left: ThreadSummary | null } {
     const { ctx, store } = this.host;
     const agent = ctx.get("agent");
     const item = ctx.items.get(projectId, itemId);
     const delivery = store.activeDelivery(projectId, itemId);
-    if (!agent || !item || !delivery) return null;
+    if (!agent || !item || !delivery) return { on: null, left: null };
     const repoId = item.workType === "general" ? null : ctx.boards.get(projectId, item.boardId)?.repoId;
     const there = item.workType === "general" ? agent.store.threadsForItem(projectId, itemId).filter((t) => !t.archived && t.execution?.deliveryId === delivery.id)
       : repoId ? this.linkedThreads(agent, projectId, itemId, repoId, delivery.sequence) : [];
-    const { on, left } = agent.heard.choose(projectId, there, by, asked);
-    return on ?? left;
+    return this.choose(agent, projectId, there, by, asked);
   }
 
-  /** The conversation the ticket's branch was worked in last, and those that share its worktree. */
+  /** As `heard.choose`, once what the conversations' terminals have since gone over to is known: a session told what is the person's own. */
+  private choose(agent: Agent, projectId: string, there: readonly ThreadSummary[], by: Asker, asked?: string): { on: ThreadSummary | null; left: ThreadSummary | null } {
+    for (const { id } of there) if (this.host.store.sessions(projectId, { threadId: id }).some((s) => agent.heard.toldSession(projectId, s))) agent.store.setTold(projectId, id);
+    return agent.heard.choose(projectId, there, by, asked);
+  }
+
+  /** The conversation the ticket's branch was worked in last, or with that one deleted another on the branch, and those that share its worktree. */
   private linkedThreads(agent: Agent, projectId: string, itemId: string, repoId: string, sequence: number): ThreadSummary[] {
     const links = this.host.store.links(projectId, itemId).filter((l) => l.repoId === repoId && l.delivery === sequence && l.branch);
-    const last = links.map((l) => (l.threadId ? agent.store.thread(projectId, l.threadId) : null)).find((t) => !!t);
+    const tops = agent.store.threadsForItem(projectId, itemId).filter((t) => !t.parentId);
+    const last = links.map((l) => (l.threadId && agent.store.thread(projectId, l.threadId)) || tops.find((t) => t.branch === l.branch)).find((t) => !!t);
     return last ? [last, ...agent.besides(projectId, last).filter((t) => !t.parentId)] : [];
   }
 
@@ -446,27 +457,28 @@ export class Starter {
     const named = !linked.length && !opts.apart && opts.threadId ? agent.store.thread(projectId, opts.threadId) : null;
     const earlier = named?.itemId === item.id ? named : null;
     // One that knows what is the person's own is left as it is: work for others goes on in its worktree in another.
-    const { on, left } = agent.heard.choose(projectId, earlier ? [earlier] : linked, opts, opts.threadId);
+    const { on, left } = this.choose(agent, projectId, earlier ? [earlier] : linked, opts, opts.threadId);
     const carried = earlier && on;
     const previous = on;
     const shares = left && !earlier ? left : null;
     let continued = false;
     let fresh: string | null = null;
-    let thread = previous;
-    let branch = carried ? plannedBranch : (previous ?? shares)?.branch ?? links[0]?.branch ?? "";
-    const carriedFrom = carried?.branch ?? null;
-    if (carried) agent.store.touchThread(projectId, carried.id, { branch });
-    const uncarry = () => { if (carried) agent.store.touchThread(projectId, carried.id, { branch: carriedFrom }); };
+    // A worktree is on one branch: a delivery's new one is that of all who work there, and whoever goes on there takes up its.
+    let branch = carried ? plannedBranch : linked[0]?.branch ?? (previous ?? shares)?.branch ?? links[0]?.branch ?? "";
+    const moving = (carried ? agent.inFolder(projectId, carried) : previous && linked[0]?.branch ? [previous] : []).filter((one) => one.branch !== branch);
+    for (const one of moving) agent.store.touchThread(projectId, one.id, { branch });
+    const uncarry = () => { for (const one of moving) agent.store.touchThread(projectId, one.id, { branch: one.branch }); };
+    let thread = previous && agent.store.thread(projectId, previous.id);
     // The conversation goes on in a terminal right now: a run here would be a second process on its session.
     // Nor does anything start beside another conversation in the same folder, before that one is done there.
     const like = thread ?? left;
-    const beside = [...(shares ? [shares] : []), ...(like ? agent.besides(projectId, like) : [])];
+    const beside = agent.besideStart(projectId, { on: thread, left: shares });
     const inTerminal = [...(thread && opts.mode === "run" ? [thread] : []), ...beside].map((one) => this.liveTerminalSession(projectId, one.id)).find((s) => !!s);
     if (inTerminal) {
       uncarry();
       return this.terminalGate(item.key, inTerminal);
     }
-    if (like && (agent.busyBeside(projectId, like) || (shares && agent.activeRuns().some((a) => a.thread.id === shares.id)))) {
+    if (beside.some((one) => agent.holdsFolder(one.id))) {
       uncarry();
       return { ok: false, gate: "busy", message: `Another conversation on ${item.key} is at work in the same folder: start it again once that is done` };
     }
@@ -967,7 +979,10 @@ export class Starter {
     const blockers = this.openBlockers(projectId, item);
     if (blockers.length && !opts.allowBlocked) return blockedGate(item, blockers);
     // The ticket's conversation goes on in a terminal right now: a run here would be a second process on its session.
-    const inTerminal = opts.mode === "run" ? agent.store.threadsForItem(projectId, item.id).map((t) => this.liveTerminalSession(projectId, t.id)).find((s) => !!s) ?? null : null;
+    // Nor does a second terminal open in its folder, for a conversation that stands in for it.
+    const choice = this.chosen(projectId, item.id, opts, opts.threadId);
+    const beside = opts.mode === "run" ? agent.store.threadsForItem(projectId, item.id) : agent.besideStart(projectId, choice);
+    const inTerminal = beside.map((t) => this.liveTerminalSession(projectId, t.id)).find((s) => !!s) ?? null;
     if (inTerminal) return this.terminalGate(item.key, inTerminal);
     const prepared = await agent.prepareGeneral(projectId, item.id, {
       ...(other ? {} : { engine: opts.engine }),

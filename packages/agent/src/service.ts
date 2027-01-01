@@ -1474,6 +1474,7 @@ export class Agent extends Service implements AgentReader {
     const there = active ? this.store.threadsForItem(projectId, itemId).filter(t => !t.archived && t.execution?.deliveryId === active.id) : [];
     if (there.some((one) => this.activeByThread.has(one.id))) throw new Error("An agent is already working on this ticket");
     const { on, left } = this.heard.choose(projectId, there, opts, opts.threadId);
+    if (this.besideStart(projectId, { on, left }).some(({ id }) => this.holdsFolder(id))) throw new Error(this.words()("folderBusy"));
     let thread = on;
     // A new conversation beside one it may not go on in starts as that one is.
     const like = on ?? left;
@@ -1743,7 +1744,7 @@ export class Agent extends Service implements AgentReader {
   }
 
   /** The conversation at the top of the chain a thread was opened under. */
-  private topOf(projectId: string, thread: ThreadSummary): ThreadSummary {
+  topOf(projectId: string, thread: ThreadSummary): ThreadSummary {
     let top = thread;
     const seen = new Set<string>([thread.id]);
     while (top.parentId && !seen.has(top.parentId)) {
@@ -1755,20 +1756,33 @@ export class Agent extends Service implements AgentReader {
     return top;
   }
 
-  /**
-   * The conversations on the same ticket that work in the same folder as this one, newest first, without those it was
-   * opened with: they know nothing of each other, so only one of them is at work at a time.
-   */
-  besides(projectId: string, thread: ThreadSummary): ThreadSummary[] {
-    if (!thread.itemId) return [];
+  /** The conversations on a ticket that work in the same folder as this one, itself among them, newest first. */
+  inFolder(projectId: string, thread: ThreadSummary): ThreadSummary[] {
+    if (!thread.itemId) return [thread];
     const folder = (one: ThreadSummary) => (one.execution ? `delivery:${one.execution.deliveryId}` : this.rootOf(projectId, one));
-    const [here, top] = [folder(thread), this.topOf(projectId, thread).id];
-    return this.store.threadsForItem(projectId, thread.itemId).filter((one) => folder(one) === here && this.topOf(projectId, one).id !== top);
+    const here = folder(thread);
+    return this.store.threadsForItem(projectId, thread.itemId).filter((one) => folder(one) === here);
   }
 
-  /** Whether another conversation is at work in this one's folder, with a turn or with agents it left going. */
+  /** Those of them it was not opened with: they know nothing of each other, so only one is at work at a time. */
+  besides(projectId: string, thread: ThreadSummary): ThreadSummary[] {
+    const top = this.topOf(projectId, thread).id;
+    return this.inFolder(projectId, thread).filter((one) => this.topOf(projectId, one).id !== top);
+  }
+
+  /** What a start would work beside: in the conversation it goes on in, or in a new one that stands in for `left`. */
+  besideStart(projectId: string, { on, left }: { on: ThreadSummary | null; left: ThreadSummary | null }): ThreadSummary[] {
+    return on ? this.besides(projectId, on) : left ? this.inFolder(projectId, left) : [];
+  }
+
+  /** Whether a conversation may change its folder now: with a turn, or with agents it left going. */
+  holdsFolder(threadId: string): boolean {
+    return this.activeByThread.has(threadId) || !!this.taskCounts(threadId)?.agents;
+  }
+
+  /** Whether another conversation is at work in this one's folder. */
   busyBeside(projectId: string, thread: ThreadSummary): boolean {
-    return this.besides(projectId, thread).some(({ id }) => this.activeByThread.has(id) || !!this.taskCounts(id)?.agents);
+    return this.besides(projectId, thread).some(({ id }) => this.holdsFolder(id));
   }
 
   /**
@@ -2084,13 +2098,22 @@ export class Agent extends Service implements AgentReader {
   private async goOn(projectId: string, threadId: string, engine: Engine, about: { what: string | null; still(): boolean }): Promise<boolean> {
     // The turn before is still being settled, or the person's next one is on its way to the engine.
     // Another conversation at work in this one's folder may take long, so that is looked at less often.
+    const here = () => (this.ctx.db.has(projectId) ? this.store.thread(projectId, threadId) : null);
+    let waited = false;
     const beside = () => {
-      const thread = this.ctx.db.has(projectId) ? this.store.thread(projectId, threadId) : null;
+      const thread = here();
       return !!thread && this.busyBeside(projectId, thread);
     };
-    for (let wait; about.still() && (wait = this.activeByThread.has(threadId) ? 25 : beside() ? 250 : 0);) await new Promise((resolve) => setTimeout(resolve, wait));
-    if (!about.still()) return true;
-    const thread = this.ctx.db.has(projectId) ? this.store.thread(projectId, threadId) : null;
+    for (let wait; about.still() && (wait = this.activeByThread.has(threadId) ? 25 : beside() ? 250 : 0);) {
+      waited ||= wait === 250;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+    if (!about.still()) {
+      // An agent is not held for as long as another may work: what it had begun is lost, and that is said.
+      if (waited && !this.activeByThread.has(threadId) && here()?.archived === false) this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("wentOnTooLate", { title: engine.title }) }, null);
+      return true;
+    }
+    const thread = here();
     if (!thread || !this.mayGoOn(thread, engine)) return false;
     if (this.store.onwardInARow(projectId, threadId) >= MAX_ONWARD) {
       this.appendAndBroadcast(projectId, threadId, "system", { type: "note", text: this.words()("wentOnEnough", { title: engine.title, n: MAX_ONWARD }) }, null);
@@ -2967,12 +2990,18 @@ export class Agent extends Service implements AgentReader {
     if (!this.ctx.db.openIds().includes(projectId)) return;
     const park = this.store.parked(projectId, threadId);
     if (!park) return;
+    const thread = this.store.thread(projectId, threadId);
+    const resumes = park.resume && this.settingsOf().resumeAfterLimit !== false;
+    // One that shares its folder may have waited for the same limit: it takes its turn after that one.
+    if (thread && resumes && this.busyBeside(projectId, thread)) {
+      this.parkTimers.set(threadId, setTimeout(() => this.liftPark(projectId, threadId), LIMIT_SLACK_MS));
+      return;
+    }
     this.store.unpark(projectId, threadId);
     // With the limit gone there is nothing left to move away from.
     this.dropSwitchOffer(projectId, threadId);
-    const thread = this.store.thread(projectId, threadId);
     if (!thread || this.activeByThread.has(threadId)) return;
-    if (park.resume && this.settingsOf().resumeAfterLimit !== false) {
+    if (resumes) {
       this.resuming.set(threadId, park.attempt);
       try {
         this.send(projectId, threadId, { kind: "text", text: this.words()("continueAfterLimit") }, { requestId: `limit:${randomUUID()}`, source: { kind: "limit" } });

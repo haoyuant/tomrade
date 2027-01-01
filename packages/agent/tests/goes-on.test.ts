@@ -116,6 +116,25 @@ it("waits for the turn before to settle, and opens nothing once another turn lis
   } finally { await t.done(); }
 });
 
+it("waits for another conversation at work in the same folder, and says so when its agent did not wait that long", async () => {
+  const t = await setup();
+  try {
+    await t.send();
+    await t.idle();
+    const beside = vi.spyOn(t.ctx.agent, "busyBeside").mockReturnValue(true);
+    let still = true;
+    const [waits, late] = [t.goesOn("the tests passed"), t.goesOn(null, () => still)];
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    still = false;
+    expect(await late).toBe(true);
+    expect([t.turns.length, t.said().at(-1)]).toEqual([1, ["system", expect.stringMatching(/^Coder wanted to go on after a background task, but another conversation/)]]);
+    beside.mockReturnValue(false);
+    expect(await waits).toBe(true);
+    await t.idle();
+    expect([t.turns.length, t.said().at(-1)]).toEqual([2, ["agent", "Uploaded."]]);
+  } finally { await t.done(); }
+});
+
 it("refuses where the person stopped the work, a plugin holds the conversation, it is archived or on another engine", async () => {
   const t = await setup();
   try {

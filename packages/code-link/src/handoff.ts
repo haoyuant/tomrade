@@ -88,7 +88,7 @@ export class Handoff {
     const engine = this.engineOf(agent, thread);
     if (!engine || engine.terminal?.mode === "none") return "builtin";
     if (!this.externalOf(agent, thread, engine)) return "noSession";
-    if (agent.busyBeside(thread.projectId, thread)) return "running";
+    if (agent.besides(thread.projectId, thread).some((one) => agent.holdsFolder(one.id) || this.host.starter.liveTerminalSession(thread.projectId, one.id))) return "running";
     if (agent.store.pending(thread.projectId, thread.id)) return "waiting";
     if (!this.host.ctx.get("mcp")?.url) return "noMcp";
     return null;

@@ -315,6 +315,22 @@ it("an outage met while starting is waited out: the ticket is tried again, as a 
   }
 });
 
+it("a ticket another conversation is at work on waits for that one", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    t.s.start(t.project.id, { itemIds: [a.id] });
+    t.code.refuse = { gate: "busy", message: "Another conversation on it is at work" };
+    for (let i = 0; i < 4; i++) await t.s.tick();
+    expect(t.s.current(t.project.id)).toMatchObject({ failStreak: 0, tickets: [{ state: "queued", why: null }] });
+    t.code.refuse = null;
+    await t.s.tick();
+    expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ state: "running" });
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
 it("a limit that has just lifted still holds its ticket until the conversation goes on", async () => {
   const t = await boot();
   try {

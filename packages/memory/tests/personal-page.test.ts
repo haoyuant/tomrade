@@ -148,7 +148,12 @@ it.each([
   ["a table of it", "| password | hunter2hunter2 |\n- small steps", [["small steps", null]], 0],
   ["what is quoted above", "> The password for prod is hunter2hunter2\n\n- small steps", [], 1],
   ["a few words on", "- password of staging: hunter2hunter2\n- small steps", [["small steps", null]], 1],
-  ["its heading", "## Passwords\n- hunter2hunter2\n- db: hunter2hunter3", [], 2]
+  ["its heading", "## Passwords\n- hunter2hunter2\n- db: hunter2hunter3", [], 2],
+  ["a heading below another", "## Password\n### hunter2hunter2\n- small steps", [], 1],
+  ["a quote on two lines", "> The password for prod:\n> hunter2hunter2\n\n- small steps", [], 1],
+  ["a table of one column", "| Password |\n|---|\n| hunter2hunter2 |\n\n- small steps", [], 1],
+  ["a name and its value in two paragraphs", "The password is\n\nhunter2hunter2\n\n- small steps", [["The password is", null]], 2],
+  ["the end of a long paragraph", `Use small steps.\n${"and so on ".repeat(60)}\nThe database password is\nhunter2hunter2`, [], 1]
 ])("never shows a secret, by %s", (_what, text, found, skipped) => {
   const all = points(text);
   expect([all.found.map((one) => [one.text, one.under]), all.skipped]).toEqual([found, skipped]);

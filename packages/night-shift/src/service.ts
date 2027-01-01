@@ -1869,7 +1869,8 @@ export class NightShifts extends Service {
       const result = await this.home.codeLink.start(shift.projectId, ticket.itemId, { ...opts, ...(ticket.switches?.length ? { remember: false as const } : {}), ...(shift.overheard ? { overheard: true as const } : {}), late: (late) => this.cameLate(shift, ticket, late) });
       if (result.ok) return patch({ threadId: result.threadId ?? ticket.threadId, sessionId: result.threadId ? undefined : result.sessionId, branch: result.branch || ticket.branch, ...fields });
       // Something filed a dependency since the look: it waits like any other blocked ticket.
-      if (result.gate === "blocked") return patch({ state: "queued", startedAt: null, nudgedAt: null });
+      // So does one another conversation is at work on, until that is done.
+      if (result.gate === "blocked" || result.gate === "busy") return patch({ state: "queued", startedAt: null, nudgedAt: null });
       return refused(result.message);
     } catch (err) {
       return refused(errorMessage(err));

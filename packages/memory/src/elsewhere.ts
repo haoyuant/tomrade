@@ -115,7 +115,7 @@ function pointsOf(text: string): Point[] {
       else [lead, near, last] = [said, null, null];
       return;
     }
-    if (item || said.length <= PERSONAL_TEXT_MAX) points.push(at(said));
+    if (item || said.length <= PERSONAL_TEXT_MAX || hasSecret(said)) points.push(at(said));
     else {
       // Too long to be kept whole: its lines, each with the first and the last beside it, one of which may turn what it says around.
       const parts = lines.map(plain).filter(Boolean);
@@ -126,7 +126,7 @@ function pointsOf(text: string): Point[] {
       }
     }
     if (item) last = null;
-    else near = said.slice(0, LEAD_MAX);
+    else near = withName(said, near ?? lead).slice(0, LEAD_MAX);
   };
   for (const line of linesOf(text)) {
     const [, marks, title] = HEADING.exec(line) ?? [];
@@ -164,7 +164,7 @@ function pointsOf(text: string): Point[] {
       }
       const said = plain(line.replace(/^[\s>|@]+/, "").replace(/\s*\|\s*$/, "")).slice(0, LEAD_MAX);
       if (LEADS.test(said)) [lead, near] = [said, null];
-      else near = said || null;
+      else near = withName(said, near ?? lead) || null;
       continue;
     }
     const [, before, words] = ITEM.exec(line) ?? [];
@@ -189,11 +189,16 @@ function pointsOf(text: string): Point[] {
   return points;
 }
 
-/** A word alone may be the value of what stands before it, or above. */
-const isValueOf = (point: string, before: string | null): boolean => {
+/** A word alone may be the value of what stands before it, or above: both in one, where together they are a secret. */
+const secretOf = (point: string, before: string | null): string | null => {
   const value = /^(?:.{1,60}[:：=]\s*)?([!-~]+)$/.exec(point)?.[1];
-  return !!before && !!value && !hasSecret(before) && hasSecret(`${before.replace(/\s*[:：]?$/, "")}: ${value}`);
+  if (!before || !value || hasSecret(before)) return null;
+  const both = `${before.replace(/\s*[:：]?$/, "")}: ${value}`;
+  return hasSecret(both) ? both : null;
 };
+
+/** A value goes on with its name, so that what comes under it is seen to stand under a secret. */
+const withName = (said: string, before: string | null): string => secretOf(said, before) ?? said;
 
 /** What of it could be kept, each once; `skipped` are those too long to be, or with a secret in or about them. */
 export function pointsIn(texts: readonly Elsewhere[], known: readonly string[]): { found: Found[]; skipped: number } {
@@ -205,7 +210,8 @@ export function pointsIn(texts: readonly Elsewhere[], known: readonly string[]):
     let before: string | null = null;
     for (const { text: point, under } of pointsOf(text)) {
       // With one in what it stands under, it cannot be shown with that, nor without.
-      const secret = hasSecret(point) || (!!under && hasSecret(under)) || isValueOf(point, before) || isValueOf(point, under);
+      const above = under?.split(" › ") ?? [];
+      const secret = hasSecret(point) || (!!under && hasSecret(under)) || !!secretOf(point, before) || !!secretOf(point, under) || above.some((one, i) => !!secretOf(one, above[i - 1] ?? null));
       before = point;
       if (secret || point.length > PERSONAL_TEXT_MAX) {
         skipped += 1;
