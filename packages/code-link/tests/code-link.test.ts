@@ -903,6 +903,49 @@ describe("code link", () => {
       expect(w.asks()).toEqual([["done", `merged, but not the commits on tom-${w.item.keyNum}/more`]]);
     });
 
+    it("asks about a branch built on the pull request however that landed, and whoever took in the default branch since", async () => {
+      type World = Awaited<ReturnType<typeof machine>>;
+      const cases: Record<string, (w: World, work: string, more: string, key: string) => void> = {
+        "merge commit": ({ checkout }, work) => void git(["merge", "-q", "--no-ff", "-m", `Merge ${work}`, work], checkout),
+        "fast-forward": ({ checkout }, work) => void git(["merge", "-q", "--ff-only", work], checkout),
+        "fast-forward past where it was cut": ({ checkout }, work, _more, key) => {
+          commitOn(checkout, work, "fix.ts", `${key}: what the review found`);
+          git(["checkout", "-q", "main"], checkout);
+          git(["merge", "-q", "--ff-only", work], checkout);
+        },
+        "both merged main": ({ checkout }, work, more, key) => {
+          commitOn(checkout, "main", "else.ts", "something else");
+          for (const branch of [work, more]) {
+            git(["checkout", "-q", branch], checkout);
+            git(["merge", "-q", "--no-edit", "main"], checkout);
+          }
+          git(["checkout", "-q", "main"], checkout);
+          git(["merge", "-q", "--squash", work], checkout);
+          git(["commit", "-q", "-m", `${key}: the work (#7)`], checkout);
+        }
+      };
+      for (const [name, land] of Object.entries(cases)) {
+        const w = await machine(codeRepo());
+        const { codeLink, project, repo, checkout } = w;
+        const item = w.ticket(name, "verifying");
+        const key = `TOM-${item.keyNum}`;
+        const [work, more] = [`tom-${item.keyNum}/work`, `tom-${item.keyNum}/more`];
+        commitOn(checkout, work, "work.ts", `${key}: the work`);
+        git(["checkout", "-q", "-b", more], checkout);
+        commitOn(checkout, more, "more.ts", `${key}: more`);
+        git(["checkout", "-q", "main"], checkout);
+        land(w, work, more, key);
+        const squash = git(["rev-parse", "main"], checkout);
+        git(["push", "-q", "origin", "main", work], checkout);
+        codeLink.store.ensureActiveDelivery(project.id, item.id);
+        codeLink.store.upsertLink(project.id, { itemId: item.id, repoId: repo.id, branch: work }, { headSha: git(["rev-parse", work], checkout), ahead: 1, prNumber: 7, prUrl: "https://github.com/example/app/pull/7", prState: "open", source: "mcp" });
+        codeLink.pulls = async () => ({ merged: true, state: "closed", mergeSha: squash, base: "main" });
+        await codeLink.scan(project.id);
+        expect(w.items.get(project.id, item.id)!.status, name).toBe("verifying");
+        expect(codeLink.proposals(project.id, item.id).map((p) => p.reason), name).toEqual([`merged, but not the commits on ${more}`]);
+      }
+    });
+
     it("counts from a merge commit itself, not from what the default branch held when the scan ran", async () => {
       const w = await machine(codeRepo());
       const { codeLink, project, repo, checkout, items } = w;

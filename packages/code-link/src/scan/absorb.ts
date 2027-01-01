@@ -626,20 +626,29 @@ export class GitScan {
       const times = inside === 0 ? (await ask(["log", "--ancestry-path", "--format=%ct", `${head}..${mergedSha}`])) || (await ask(["show", "-s", "--format=%ct", head])) : await ask(["show", "-s", "--format=%ct", mergedSha]);
       return times ? Math.min(...times.split("\n").map(Number)) * 1000 : 0;
     };
+    const delivers = (item: Item, commit = ""): boolean => {
+      const [subject, body] = commit.split("\x1f");
+      return deliveredKeys(subject ?? "", body ?? "", prefix).includes(item.keyNum);
+    };
     /** Whether the branch took up the pull request's commits, at any point of them, and has more of this ticket past them; true when git cannot tell. */
     const goesOn = async (item: Item, link: CodeLinkView, head: string): Promise<boolean> => {
-      const fork = await ask(["merge-base", head, link.headSha!]);
-      if (!fork) return true;
-      const landed = await this.isAncestor(cwd, fork, base!);
-      if (landed !== 1) return landed !== 0;
+      const forks = await ask(["merge-base", "--all", head, link.headSha!]);
+      const mainline = await this.memo.newest([cwd, "first-parent"].join("\u0000"), base!, async () => {
+        const line = await this.git(["rev-list", "--first-parent", base!], { cwd, ok: true });
+        return line.code === 0 ? new Set(line.stdout.split("\n")) : undefined;
+      });
+      if (!forks || !mainline) return true;
+      let took = false;
+      for (const fork of forks.split("\n")) {
+        // After a fast-forward the pull request's commits are on the default branch's own line: there the key tells.
+        took ||= fork === head || !mainline.has(fork) || delivers(item, await ask(["show", "-s", "--format=%s%x1f%b", fork]));
+      }
+      if (!took) return false;
       const past = await ask(["log", "--format=%s%x1f%b%x1e", link.headSha!, `^${head}`, `^${base}`]);
       if (past === undefined) return true;
       const commits = past.split("\x1e").map((c) => c.trim()).filter(Boolean);
       if (parseBranch(link.branch, prefix) === item.keyNum) return commits.length > 0;
-      return commits.some((c) => {
-        const [subject, body] = c.split("\x1f");
-        return deliveredKeys(subject ?? "", body ?? "", prefix).includes(item.keyNum);
-      });
+      return commits.some((c) => delivers(item, c));
     };
     const leftover = async (item: Item, link: CodeLinkView, landed: CodeLinkView[]): Promise<boolean> => {
       if (link.source !== "scan" || link.threadId || !link.headSha || !link.headAt || !base) return false;
