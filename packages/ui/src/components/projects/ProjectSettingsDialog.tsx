@@ -11,6 +11,9 @@ import { useAllItems, useBoards, useLabels, useRemoveProject, useSaveSettings, u
 import { AutosaveInput } from "~/components/ui/AutosaveInput";
 import { PlacesBlock, PlacesSummary } from "./PlacesBlock";
 import { SetupFace } from "./SetupFace";
+import { useForgetLessons, useLessons, useMemoryWaiting } from "~/lib/memory";
+import { LessonsBlock } from "./LessonsBlock";
+import { waitsFor } from "./MemoryReview";
 import { RulesBlock } from "./RulesBlock";
 import { RolesBlock } from "./RolesBlock";
 import { PickupBlock } from "./PickupBlock";
@@ -186,7 +189,7 @@ export function ProjectSettingsDialog({
   );
 }
 
-type ProjectSettingsPane = "overview" | "storage" | "brief" | "rules" | "roles" | "pickup" | "review" | "closed" | "lifecycle";
+type ProjectSettingsPane = "overview" | "storage" | "brief" | "rules" | "lessons" | "roles" | "pickup" | "review" | "closed" | "lifecycle";
 export type ProjectSettingsSection = "repositories" | "files";
 
 /** What the closed-days switch turns on with. */
@@ -217,6 +220,7 @@ function SettingsFace({ project, active, onActive, place, choosing, onPlace, onC
   const toast = useToast();
   const facts = useFacts(project.id);
   const needs = countNeeds(usePlaces(project.id));
+  const waiting = useMemoryWaiting(project.id).data ?? [];
   const settings = useSettings();
   const saveSettings = useSaveSettings({ reportErrors: false });
   const closed = closedWindowOf(settings.data, project.id);
@@ -318,7 +322,15 @@ function SettingsFace({ project, active, onActive, place, choosing, onPlace, onC
           id: "rules",
           label: t("projectRules.label"),
           icon: "i-pen",
+          badge: waiting.filter(waitsFor("rules")).length,
           render: () => <><SectionHead title={t("projectRules.label")}>{t("projectRules.lede")}</SectionHead><RulesBlock projectId={project.id} /></>
+        },
+        {
+          id: "lessons",
+          label: t("lessons.label"),
+          icon: "i-file",
+          badge: waiting.filter(waitsFor("lessons")).length,
+          render: () => <><SectionHead title={t("lessons.label")}>{t("lessons.lede")}</SectionHead><LessonsBlock projectId={project.id} /></>
         },
         {
           id: "roles",
@@ -511,6 +523,10 @@ function DeleteFace({
   const [typed, setTyped] = useState("");
   /** Off by default: forgetting a project on this machine is reversible; deleting its folder is not. */
   const [folderTicked, setFolderTicked] = useState(false);
+  /** Off by default as well: they stay on this computer and come back with the project. */
+  const [lessonsTicked, setLessonsTicked] = useState(false);
+  const lessons = useLessons(project.id).data?.lessons.length ?? 0;
+  const forget = useForgetLessons();
   const matches = confirmationMatches(typed, project.name);
   const info = useStorageInfo(project.id);
   const published = !!info.data?.remote;
@@ -523,6 +539,7 @@ function DeleteFace({
       // No `onUndo` here, ever. A toast that offers an undo the write path
       // cannot honour is worse than no toast at all.
       onSuccess: () => {
+        if (lessonsTicked) void forget.mutateAsync(project.id).catch((err) => toast(errorSpec(err)));
         onDeleted();
         toast({ body: <>{tx("projectSettingsDialog.deletedToast", { name: <span className="num">{project.name}</span> })}</> });
       },
@@ -563,6 +580,13 @@ function DeleteFace({
             <span className="meta-txt num" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 260 }} title={info.data.dir}>
               {info.data.dir}
             </span>
+          </label>
+        )}
+
+        {lessons > 0 && (
+          <label className="cfg-row" style={{ cursor: "pointer" }}>
+            <input type="checkbox" data-testid="also-lessons" checked={lessonsTicked} onChange={(e) => setLessonsTicked(e.target.checked)} />
+            <span className="cfg-name">{t("personal.alsoLessons", { n: lessons })}</span>
           </label>
         )}
 

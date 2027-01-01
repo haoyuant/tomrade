@@ -5,16 +5,17 @@ export { AgentMediaStore, MAX_MEDIA_BYTES, type MediaRef, type MediaUpload, type
 export { Agent, AgentConfig, AGENT_SECTION, type AgentActivity, type AgentSettings, type GeneralPreparation, type GeneralStartOptions, type NewThreadOptions, type PlaybookDraft, type PlaybookDraftSave, type PlaybookImportInput, type PlaybookImportResult, type PlaybookRecommendation, type ThreadDetail, type ThreadOrigins, type WorkdirStatus } from "./service.js";
 export { aggregateUsage, dayKeyOf, dayStartOf, ticketSpend, usageSummary, windowStart, MICRO_USD, type DeliverySpan, type DeliveryUsage, type EngineUsage, type TicketSpend, type TicketUsage, type ModelUsage, type UsageDay, type UsageDuration, type UsageReport, type UsageRun, type UsageSummary, type UsageTotals } from "./usage.js";
 export { Agent as default } from "./service.js";
+export { Heard, forOthers, type AtWork, type Hearer } from "./heard.js";
 export { AgentStore, askerMarks, type Asker } from "./store.js";
-export { frontmatter, loadPlaybookDir, resolvePlaybook, missingPlaybookCapabilities, readOrigin, ORIGIN_FILE, VERSIONS_DIR, type PlaybookVariants } from "./playbooks.js";
+export { loadPlaybookDir, resolvePlaybook, missingPlaybookCapabilities, readOrigin, ORIGIN_FILE, VERSIONS_DIR, type PlaybookVariants } from "./playbooks.js";
 export { composeSkill, DRAFT_SYSTEM, renameSkill } from "./playbook-draft.js";
 export { installPlaybook, keptVersions, parseSource, readSkills, uninstallLatest, validateSkill, PlaybookImportError, type SkillFiles, type SkillPreview } from "./playbook-import.js";
 export { looksLikeOutage, looksOutOfBalance, looksRateLimited, resetTime, untilLabel } from "./limits.js";
-export { describeFailure, readableError, redactSecrets, DETAILS_MAX_CHARS } from "./failure.js";
+export { describeFailure, readableError, DETAILS_MAX_CHARS } from "./failure.js";
 export { conversationRecap, firstSentence, handoffRecap, withRecap } from "./recap.js";
 export { resultLine, stepHint, stepSummary } from "./steps.js";
 export { parseBrief, renderBrief, withSection, briefTooLong, type BriefSection } from "./brief.js";
-export { BACKGROUND_OPENER, BRIEF_MAX_CHARS, HOUSE_RULES, RULES_INSTRUCTIONS_MAX, RULES_MAX_CHARS, rulesInstructions, rulesSection, OUTSIDE_TEXT, attachmentsLine, ticketName, ticketText, backgroundOpener, focusSuffix, generalBrief, generalOpener, generalPrompt, playbookSection, promptParts, promptSections, waitsOnLine } from "./prompt.js";
+export { BACKGROUND_OPENER, BRIEF_MAX_CHARS, HOUSE_RULES, RULES_INSTRUCTIONS_MAX, RULES_UNREAD, rulesInstructions, rulesSection, rulesTold, OUTSIDE_TEXT, attachmentsLine, ticketName, ticketText, backgroundOpener, focusSuffix, generalBrief, generalOpener, generalPrompt, playbookSection, promptParts, promptSections, waitsOnLine } from "./prompt.js";
 export { evaluateTurn, summarizeEvaluation, type TurnMetrics, type EvaluationObservation } from "./evaluation.js";
 export { NO_TOKENS, addTokens, runTokens, type TokenBreakdown } from "./tokens.js";
 export { carriedKits, deferredTools, kitLines } from "./kits.js";
@@ -100,7 +101,8 @@ export {
   type RecordSession,
   type RecordRead,
   type RecordUsage,
-  type RecordUsageCount
+  type RecordUsageCount,
+  type StandingText
 } from "./engine.js";
 export {
   type AgentPolicy,

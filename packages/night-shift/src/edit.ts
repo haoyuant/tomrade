@@ -12,6 +12,8 @@ export interface ShiftEdit {
   retry?: string[];
   /** What the run is for from now on; null ends its goal, absent leaves it. */
   goal?: string | null;
+  /** It was asked for where others hear: from now on its agents are not told what is the person's own. */
+  overheard?: true;
 }
 
 const AT_WORK = new Set<TicketState>(["running", "limited", "needs-you"]);
@@ -89,5 +91,5 @@ export function applyEdit(shift: NightShift, edit: ShiftEdit, now: number): { sh
   }
   const { goal: before, ...run } = shift;
   const goal = edit.goal === undefined || edit.goal === before?.text ? before : edit.goal === null ? undefined : newGoal(edit.goal);
-  return { shift: { ...run, ...(goal ? { goal } : {}), tickets, ...(removed.length ? { removed: [...new Set([...(shift.removed ?? []), ...removed])] } : {}) }, steps, stopping };
+  return { shift: { ...run, ...(edit.overheard ? { overheard: true as const } : {}), ...(goal ? { goal } : {}), tickets, ...(removed.length ? { removed: [...new Set([...(shift.removed ?? []), ...removed])] } : {}) }, steps, stopping };
 }

@@ -441,12 +441,12 @@ export class Schedules extends Service {
           });
           run.itemIds.push(item.id);
           if (!spec.start) continue;
-          if (spec.workType === "general" && !((opts.guest || opts.unpaired) && this.home.get("codeLink"))) {
+          if (spec.workType === "general" && !((opts.guest || opts.unpaired || opts.overheard) && this.home.get("codeLink"))) {
             run.threadId = (await this.home.agent.startGeneral(projectId, item.id, {})).threadId;
           } else {
             const codeLink = this.home.get("codeLink");
             if (!codeLink) throw new Error(`Made "${item.title}", but starting coding work needs the Code link plugin`);
-            const started = await codeLink.start(projectId, item.id, { mode: "run", ...(opts.guest ? { guest: true } : {}), ...(opts.unpaired ? { unpaired: true, remember: false } : {}) });
+            const started = await codeLink.start(projectId, item.id, { mode: "run", ...(opts.guest ? { guest: true } : {}), ...(opts.unpaired ? { unpaired: true, remember: false } : {}), ...(opts.overheard ? { overheard: true } : {}) });
             if (!started.ok) throw new Error(`Made "${item.title}", but it could not start: ${started.message}`);
             run.threadId = started.threadId;
           }
@@ -454,7 +454,7 @@ export class Schedules extends Service {
       } else {
         const thread = this.home.agent.newThread(projectId, action.engine ?? undefined, null, { title: template.name, ...(action.options ? { options: action.options } : {}) });
         run.threadId = thread.id;
-        this.home.agent.send(projectId, thread.id, { kind: "text", text: fillTemplate(action.prompt, now, locale) }, opts.guest || opts.unpaired ? { requestId: `template:${run.id}`, source: askerMarks(opts) } : undefined);
+        this.home.agent.send(projectId, thread.id, { kind: "text", text: fillTemplate(action.prompt, now, locale) }, opts.guest || opts.unpaired || opts.overheard ? { requestId: `template:${run.id}`, source: askerMarks(opts) } : undefined);
       }
     } catch (err) {
       run.ok = false;
@@ -571,7 +571,11 @@ export class Schedules extends Service {
         title: "Run a template",
         description: "Run one of the project's templates now, by id: it makes its tickets or sends its prompt, as if the user pressed Run.",
         input: z.object({ id: z.string() }),
-        execute: async ({ id }, inv) => this.runTemplate(requireProjectId("run_template", undefined, inv), id, inv.run ? this.home.agent.store.asker(inv.run.projectId, inv.run.id) : {})
+        execute: async ({ id }, inv) => {
+          const projectId = requireProjectId("run_template", undefined, inv);
+          const by = inv.run ? this.home.agent.store.asker(inv.run.projectId, inv.run.id) : this.home.get("codeLink")?.heardByOthers(projectId, { ...inv, via: "run_template" }) ? { overheard: true } : {};
+          return this.runTemplate(projectId, id, by);
+        }
       })
     );
     ctx.tools.register(

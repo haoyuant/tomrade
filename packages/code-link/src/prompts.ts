@@ -1,6 +1,6 @@
 import { attachmentsLine, ticketName, ticketText, waitsOnLine } from "@tomradex/agent";
 import { languageName, type Item, type LanguageTag, type Repo } from "@tomradex/domain";
-import type { Decision } from "./decisions.js";
+import type { Section } from "@tomradex/memory";
 import type { CodeLinkView, RepoStateView, SessionView } from "./store.js";
 
 export const BOOTSTRAP_LABEL = "bootstrap";
@@ -14,7 +14,7 @@ export interface FirstPromptInput {
   bootstrap: boolean;
   mcpUrl: string | null;
   /** What the project has already settled, so the agent neither re-decides it nor decides around it. */
-  decisions?: Decision[];
+  decisions?: Pick<Section, "text" | "unconfirmed" | "unread">;
   /** The workstream's folder inside the repository, '' for the root. */
   subdir?: string;
   completionPolicy?: "merge" | "human";
@@ -94,7 +94,7 @@ const conventions = (key: string, defaultBranch: string, completionPolicy: "merg
 export function firstPrompt(input: FirstPromptInput): string {
   const { item, repo, state, branch, blockers, bootstrap, mcpUrl } = input;
   const playbook = bootstrap ? "code.bootstrap" : "code.implement";
-  const accepted = (input.decisions ?? []).filter((d) => d.status === "accepted");
+  const { text: accepted = "", unconfirmed, unread } = input.decisions ?? {};
   const parts = [
     `${bootstrap ? "Bootstrap" : "Implement"} ${ticketName({ ...item, outside: input.outside }, `${item.key} — "${item.title}"`)}.`,
     languageLine(input.locale),
@@ -114,9 +114,11 @@ export function firstPrompt(input: FirstPromptInput): string {
           }`
         : "The repository has no project in it yet.",
     waitsOnLine(blockers.map((b) => ({ key: b.key, title: b.title, status: b.status }))),
-    accepted.length
-      ? `Decisions on record (list_decisions has the details): ${accepted.map((d) => `${d.id} ${d.title}${d.areas.length ? ` [${d.areas.join(", ")}]` : ""}`).join("; ")}. Anything cross-cutting outside these: ask, then record_decision.`
+    accepted
+      ? `Decisions on record (list_decisions has the details): ${accepted}. Anything cross-cutting outside these: ask, then record_decision.`
       : "No decisions are on record yet: a cross-cutting choice (state management, routing, persistence, deployment shape) is asked about, then recorded with record_decision, never made silently.",
+    unconfirmed ? `Proposed, and not agreed on by the user yet: ${unconfirmed}. These settle nothing; ask before you build on one.` : "",
+    unread ? "Some decision notes of this project cannot be read just now, so what they settle is not known: tell the user so before you make a cross-cutting choice." : "",
     mcpUrl && bootstrap ? `Tomrade's MCP endpoint for this project, for the repository's .mcp.json and .codex/config.toml: ${mcpUrl}` : "",
     "",
     conventions(item.key, repo.defaultBranch, input.completionPolicy ?? (state?.autoDone ? "merge" : "human"), input.local, input.merge ?? state?.agentMerge ?? false, item.body, input.outside)

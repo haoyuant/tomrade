@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Logger } from "cordis";
-import { redactSecrets } from "@tomradex/agent";
+import { redactSecrets } from "@tomradex/domain";
 
 const KEEP_DAYS = 7;
 const PREFIX = "tomrade-";

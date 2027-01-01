@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
-import { askerMarks, type Agent, type Asker } from "@tomradex/agent";
+import { askerMarks, forOthers, type Agent, type Asker } from "@tomradex/agent";
 import { errorMessage } from "@tomradex/contracts";
 import type { Item } from "@tomradex/domain";
 import type {} from "@tomradex/hub";
@@ -33,6 +33,7 @@ const Message = z.object({
   /** A guest of a group chat asked for it, as an input's source says. */
   guest: z.boolean().optional(),
   unpaired: z.boolean().optional(),
+  overheard: z.boolean().optional(),
   /** The run whose turn it was handed to. */
   steered: z.string().optional(),
   /** The session whose input box it was pasted into; from then on it is never pasted again. */
@@ -148,7 +149,7 @@ export class Relay {
       const session = this.sessionFor(projectId, item.id);
       if (typeof session === "string") return { state: "refused", why: w(session, { key: item.key }) };
       if (this.pending(projectId, item.id).length >= WAITING_MAX) return { state: "refused", why: w("relayFull", { key: item.key, n: WAITING_MAX }) };
-      const message: RelayMessage = { id: `relay:${randomUUID()}`, itemId: item.id, key: item.key, text: said, from: from?.threadId ?? null, title: from?.title ?? null, at: Date.now(), ...(from?.guest ? { guest: true } : {}), ...(from?.unpaired ? { unpaired: true } : {}) };
+      const message: RelayMessage = { id: `relay:${randomUUID()}`, itemId: item.id, key: item.key, text: said, from: from?.threadId ?? null, title: from?.title ?? null, at: Date.now(), ...(from?.guest ? { guest: true } : {}), ...(from?.overheard ? { overheard: true } : {}), ...(from?.unpaired ? { unpaired: true } : {}) };
       this.keep(projectId, [...this.waiting(projectId), message]);
       this.asked = message.id;
       try {
@@ -220,7 +221,7 @@ export class Relay {
         this.settle(projectId, typed, result.state === "delivered" ? "relayDelivered" : "relayUnsure");
       }
 
-      const messages = this.pending(projectId, itemId);
+      let messages = this.pending(projectId, itemId);
       if (!messages.length) return { state: "delivered" };
       const session = this.sessionFor(projectId, itemId);
       // A turn that took one may read it yet, whatever became of the ticket or its session since.
@@ -229,6 +230,12 @@ export class Relay {
         if ((session === "relayNoSession" || session === "relayDeaf") && this.graced(itemId)) return stays("unclear");
         this.settle(projectId, messages, "relayLost");
         return { state: "refused", why: this.deps.words()(session, { key: messages[0]!.key }) };
+      }
+      const closed = this.knowsThePerson(projectId, session) ? messages.filter((m) => m.guest || m.unpaired) : [];
+      if (closed.length) {
+        this.settle(projectId, closed, "relayLost");
+        messages = messages.filter((m) => !closed.includes(m));
+        if (!messages.length || closed.some((m) => m.id === this.asked)) return { state: "refused", why: this.deps.words()("relayKnows", { key: closed[0]!.key }) };
       }
       const result = session.mode === "terminal" ? await this.toTerminal(projectId, session, messages) : await this.toConversation(projectId, session, messages);
       if (!this.open(projectId)) return result;
@@ -248,6 +255,11 @@ export class Relay {
       this.settle(projectId, graced ? messages.filter((m) => m.id === this.asked) : messages, "relayLost");
       return this.asked ? { state: "refused", why } : stays("unclear");
     }
+  }
+
+  /** Whether it was told what is the person's own: then nobody else goes on with it. */
+  private knowsThePerson(projectId: string, session: SessionView): boolean {
+    return !!this.deps.ctx.get("agent")?.heard.toldSession(projectId, session);
   }
 
   private inTurn(messages: RelayMessage[]): boolean {
@@ -334,6 +346,8 @@ export class Relay {
       }
       return { state: "waiting", on: "step" };
     }
+    const thread = agent.store.thread(projectId, threadId);
+    if (thread && agent.busyBeside(projectId, thread)) return { state: "waiting", on: "turn" };
     // An open question takes any message as its answer.
     if (agent.store.pending(projectId, threadId)) return { state: "waiting", on: "answer" };
     if (agent.parked(projectId, threadId)) return { state: "waiting", on: "limit" };
@@ -348,7 +362,7 @@ export class Relay {
       messages = change < 0 ? others : others.slice(0, change);
     }
     const from = messages.at(-1)!.from;
-    agent.send(projectId, threadId, { kind: "text", text: promptOf(messages) }, { requestId: messages.map((m) => m.id).join("+"), source: { kind: "relay", ...(from ? { from } : {}), ...askerMarks({ guest: messages.some((m) => m.guest), unpaired: messages.some((m) => m.unpaired) }) } });
+    agent.send(projectId, threadId, { kind: "text", text: promptOf(messages) }, { requestId: messages.map((m) => m.id).join("+"), source: { kind: "relay", ...(from ? { from } : {}), ...askerMarks({ guest: messages.some((m) => m.guest), unpaired: messages.some((m) => m.unpaired), overheard: messages.some((m) => m.overheard) }) } });
     if (messages.length < all.length) {
       this.settle(projectId, messages, "relayDelivered");
       return { state: "waiting", on: "turn" };
@@ -369,6 +383,8 @@ export class Relay {
     if (!this.open(projectId) || box === null) return { state: "waiting", on: "unclear" };
     if (this.asks(projectId, session.id, at)) return { state: "waiting", on: "answer" };
     if (box !== "") return { state: "waiting", on: "draft" };
+    // From here on it is told nothing more of the person's own, not even beside these words.
+    if (messages.some(forOthers)) for (const one of [session, this.paned(projectId, session)]) this.deps.ctx.get("agent")?.heard.joinSession(projectId, one);
     // Noted before it goes: from here on a lost answer must not have it typed twice.
     for (const m of messages) m.typed = at;
     this.keep(projectId, this.waiting(projectId));
@@ -404,6 +420,8 @@ export class Relay {
     if (this.asks(projectId, at, ...(typeof session === "string" ? [] : [session.id]))) return { state: "waiting", on: "answer" };
     if (box === null) return { state: "waiting", on: "typed" };
     if (typeof session === "string" || this.paned(projectId, session).id !== at) return { state: "unsure" };
+    // Told what is the person's own since it was typed: it is left there, for the person to send or not.
+    if (this.knowsThePerson(projectId, session) && messages.some((m) => m.guest || m.unpaired)) return { state: "unsure" };
     // Never seen right after the paste, and not plainly it now: it may be a long one's placeholder, or the person's own.
     if (bare(box) !== own) return messages[0]!.shown || this.graced(messages[0]!.itemId) ? { state: "waiting", on: "typed" } : { state: "unsure" };
     await panel.enter(projectId, at);

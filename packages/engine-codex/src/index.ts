@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
 import type { Engine } from "@tomradex/agent";
-import { pooledEngine } from "@tomradex/engine-kit";
+import { pooledEngine, readSmall } from "@tomradex/engine-kit";
 import type {} from "@tomradex/llm";
 import { codexHome } from "./account.js";
 import { codexEngineInfo, migrateLegacyModel } from "./engine.js";
@@ -37,6 +37,11 @@ export function createCodexEngine(ctx: Context): Engine {
         }
       },
       record: codexRecord,
+      standing: () => {
+        const file = path.join(codexHome(), "AGENTS.md");
+        const text = readSmall(file);
+        return text ? [{ from: file, text }] : [];
+      },
       quota: { page: "https://chatgpt.com/settings/usage", read: () => codexQuota(ctx) },
       // its approval is a pick that opens on "Yes, proceed" (Enter takes it); Esc leaves it as "No, and tell Codex what to do differently"
       approval: { allow: ["enter"], deny: ["esc"] }

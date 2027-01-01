@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fresh, sdk } from "@tomradex/testkit";
 import { Agent, type Engine } from "@tomradex/agent";
 import { Tools } from "@tomradex/tools";
@@ -98,6 +98,18 @@ describe("IM while a turn runs", () => {
     // The receipt of the message that ran says so in place.
     await expect.poll(() => w.delivered.some(d => d.content.text === "Running now" && d.replaceMessageId)).toBe(true);
     await expect.poll(() => w.said("done:third")).toBe(true);
+  });
+
+  it("queues what comes while another conversation is at work in the same folder", async () => {
+    const w = await boot();
+    await w.receive(message("a", "first"));
+    await expect.poll(() => w.said("done:first")).toBe(true);
+    const beside = vi.spyOn(w.ctx.agent, "busyBeside").mockReturnValue(true);
+    await w.receive(message("b", "second"));
+    await expect.poll(() => w.latest("queued:")).toMatch(/^Queued \(1 in line\)/);
+    expect(w.userTexts()).toEqual(["first"]);
+    beside.mockReturnValue(false);
+    await expect.poll(() => w.said("done:second")).toBe(true);
   });
 
   it("says a receipt once where the platform can't edit", async () => {

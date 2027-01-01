@@ -9,7 +9,7 @@ import { Settings } from "@tomradex/settings";
 
 it("commits input and run with the receipt, rejects changed requests and replays after reopening Agent", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "tomrade-input-"));
-  const { ctx, project } = await fresh({ cacheDir: path.join(dir, 'cache'), plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }]] });
+  const { ctx, project } = await fresh({ memory: true, cacheDir: path.join(dir, 'cache'), plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }]] });
   let agent = ctx.plugin(Agent);
   await settle();
   try {
@@ -35,7 +35,7 @@ it("commits input and run with the receipt, rejects changed requests and replays
 
 it("rolls back the input and run if persisting the receipt fails, before calling the engine", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "tomrade-input-"));
-  const { ctx, project } = await fresh({ plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }], Agent] });
+  const { ctx, project } = await fresh({ memory: true, plugins: [Tools, [Settings, { path: path.join(dir, "settings.json") }], Agent] });
   try {
     const turn = vi.fn(async () => ({ stop: "end" as const }));
     ctx.agent.engine({ id: "test", title: "Test", author: "ai:test", available: async () => ({ ok: true }), turn });

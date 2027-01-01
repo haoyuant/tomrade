@@ -293,7 +293,7 @@ describe("the loop engine on the platform", () => {
     const ledger = agent.store.messages(project.id, thread.id).filter((m) => m.block.type === "trace").map((m) => (m.block.type === "trace" ? `${m.block.tool}:${m.block.ok}` : ""));
     expect(ledger).toEqual(["create_item:false", "find_similar:true", "create_item:true"]);
     // the run-scoped undo reaches it
-    const undone = agent.revert(project.id, runId);
+    const undone = await agent.revert(project.id, runId);
     expect(undone.reverted).toBe(1);
     expect(items.list({ projectId: project.id }).filter((i) => i.title === title)).toHaveLength(0);
   });
@@ -351,7 +351,7 @@ describe("the loop engine on the platform", () => {
     expect(root?.kind).toBe("epic");
     expect(all.filter((i) => i.parentId === root?.id)).toHaveLength(2);
 
-    const undone = agent.revert(project.id, runId);
+    const undone = await agent.revert(project.id, runId);
     expect(undone.reverted).toBe(6);
     expect(items.list({ projectId: project.id }).find((i) => i.title === "Water reminder")).toBeUndefined();
   });
@@ -390,7 +390,7 @@ describe("the loop engine on the platform", () => {
     const foot = agent.store.messages(project.id, thread.id).map((m) => m.block).find((b) => b.type === "changes");
     expect(foot).toMatchObject({ count: 2, items: [{ key: "Appearance", label: "sunrise → dark", op: "updated" }, { key: "Language", label: "system → zh", op: "updated" }] });
 
-    expect(agent.revert(project.id, runId).reverted).toBe(2);
+    expect((await agent.revert(project.id, runId)).reverted).toBe(2);
     expect(ctx.settings.get()).toMatchObject({ theme: "sunrise", language: "system" });
   });
 });
@@ -520,7 +520,7 @@ describe("dependencies after ticket changes", () => {
     expect(applied).toMatchObject({ status: "done", changes: 1 });
     expect(reviews).toHaveLength(1);
     expect(agent.thread(project.id, thread.id).pending).toBeNull();
-    agent.revert(project.id, second.runId);
+    await agent.revert(project.id, second.runId);
     expect(byTitle("Define the record model").blocks).toEqual([]);
   });
 

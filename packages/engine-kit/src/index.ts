@@ -18,3 +18,4 @@ export {
   agentLine, blocksText, claudeRecord, claudeSessions, claudeTranscriptTitle, clipDetail, clipLine, countJsonlUsage, findClaudeTranscript, isMachinery, promptTitle, readAt, readJsonlRecord, sessionIdShape, toolLine, wholeLine,
   type ClaudeFolders, type JsonlReader, type RecordCallLine, type UsageEntry
 } from "./record.js";
+export { readSmall } from "./read-small.js";

@@ -1462,8 +1462,8 @@ one has changed since. The renderer reaches all of this through `oplog.undo`,
 A provider that knows which run made each record can also implement
 `runChanges(projectId, runId)` — what the run changed there, for the count and
 list under the run in the assistant panel — and `undoRun(projectId, runId)`,
-synchronous like the backlog's, which reverts them newest first and returns
-what it had to keep, with the reason. `@tomradex/settings` does both for the
+which reverts them newest first and returns what it had to keep, with the
+reason, or a promise of it. `ctx.oplog.undoRun` waits for them all. `@tomradex/settings` does both for the
 settings an agent changes (below); a provider without them stays out of the
 run's count and its Undo.
 

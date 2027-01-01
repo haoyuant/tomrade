@@ -1,0 +1,16 @@
+export { copyId, editsInFolder, editsOfMerge, textHash, type Copies, type OutsideEdit } from "./copies.js";
+export { DECISIONS_DIR, covered, decisionOf, fileOf, isNote, newNote, noteEntry, takeDecisions, withStatus, type Decision, type DecisionInput, type DecisionStatus } from "./decisions.js";
+export { contentHash, flawOf, inOrder, isConfirmed, revOf, stored } from "./entry.js";
+export { PERSON, RULES_MAX_CHARS, type BrokenOf, type Keeper, type Verdict } from "./keeper.js";
+export { RULES_FILE, rulesEdited, rulesFile, rulesMerged, rulesText, takeRules, tidy } from "./rules.js";
+export { LESSON_MAX } from "./entry.js";
+export { LESSONS_ASK, LESSONS_NOTE, LESSONS_PER_SESSION, LESSONS_TOLD_MAX, lessonWords, lessonsText, lessonsTold, lessonsToTell, sameLesson, type LessonFrom, type LessonInput } from "./lessons.js";
+export type { LessonStanding, LessonView, LessonsView, RecordedView, RulesView, WaitingView } from "./screens.js";
+export { Memory, MemoryConfig, callerFrom, deskOf, personalOf, type Audience, type Caller, type Draft, type Outlet, type Query, type Reader, type Recalled, type Result, type Section, type Standing, type Witness } from "./service.js";
+export { PERSONAL_KINDS, PERSONAL_MAX, PERSONAL_TEXT_MAX, personalTold, type PersonalInput, type PersonalKind, type PersonalStanding, type PersonalVerdict } from "./personal.js";
+export type { Elsewhere, Elsewheres, Found } from "./elsewhere.js";
+export type { PersonalPage, PersonalView } from "./personal-screens.js";
+export { hashOf, idsFor, join, split, splitWhole, type Piece } from "./split.js";
+export { MIGRATIONS, NAMESPACE, TABLES, TableStore, entriesOf, projectStore } from "./tables.js";
+export type { Change, CommitResult, Entry, Kind, Layer, Loaded, MemoryStore, Problem, ReadyStore, Scope, Status, Stored } from "./types.js";
+export { Memory as default } from "./service.js";

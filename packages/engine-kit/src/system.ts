@@ -12,13 +12,13 @@ export function staticSystem(agentName: string): string {
 
 /**
  * What an external agent is told once, when its session opens: its identity,
- * the house rules, whose web search comes first when it has its own, and the
- * index of the project's files. The index belongs here and not in the per-turn
- * prompt — this text is cached by the provider, while everything in a user
+ * the house rules, whose web search comes first when it has its own, the lessons
+ * earlier sessions left, and the index of the project's files. The last two belong
+ * here and not in the per-turn prompt — this text is cached by the provider, while everything in a user
  * message is paid for again on every turn.
  */
 export function sessionSystem(input: TurnInput, agent: Pick<Engine, "title" | "nativeWebSearch">): string {
-  return [staticSystem(agent.title), ...(agent.nativeWebSearch ? [OWN_WEB_SEARCH] : []), ...(input.filesIndex ? [input.filesIndex.markdown] : [])].join("\n\n");
+  return [staticSystem(agent.title), ...(agent.nativeWebSearch ? [OWN_WEB_SEARCH] : []), ...(input.lessons ? [input.lessons] : []), ...(input.filesIndex ? [input.filesIndex.markdown] : [])].join("\n\n");
 }
 
 /**

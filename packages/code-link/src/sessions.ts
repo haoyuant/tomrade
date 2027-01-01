@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +17,7 @@ import { BRIDGED_BY_DSH, cliHookCall, cliHookEvent, hookReply, mergeAnswers, typ
 import { hookCommand } from "./connect.js";
 import { GEMINI_AGENT, geminiHookPayload, geminiHooks } from "./gemini-hooks.js";
 import { classifyRemoteFailure, remoteFailureDetail } from "./remote.js";
-import { EXITED_FILE } from "./terminal.js";
+import { EXITED_FILE, RUN_SCRIPT } from "./terminal.js";
 import { CODE_WORDS } from "./words.js";
 import type { CodeLinkStore, SessionAsk, SessionBlock, SessionState, SessionView } from "./store.js";
 import { permissionAsk, questionAsk, sameAsk } from "./ask.js";
@@ -24,6 +25,8 @@ import { contract, errorMessage } from "@tomradex/contracts";
 
 /** How long a session may be silent before it counts as idle, and how long idle before it is over. */
 export const IDLE_AFTER_MS = 10 * 60 * 1000;
+/** A terminal that opens runs its script within this. */
+const START_WITHIN_MS = 5 * 60 * 1000;
 export const END_AFTER_MS = 60 * 60 * 1000;
 /** How often a pane herdr closed, still named by some process's hooks, is asked about again. */
 const PANE_RECHECK_MS = 60_000;
@@ -57,6 +60,7 @@ const keep = <T>(ids: Map<string, T>, id: string, value: T): void => {
 const TICKET_TOOL = /(?:^|[_.:/])(?:get_item|update_item|change_status|claim_ticket|submit_delivery|review_delivery|add_delivery_resource)$/;
 const SHOW_COMMAND = /(?:^|[\s;&|(`/\\])tomrade(?:\.cmd)?["']?\s+(?:show|claim)\s+(?:-\S+\s+)*["']?([A-Za-z][A-Za-z0-9]*-\d+)\b/g;
 const PLAN_TOOL = /(?:^|[_.:/])edit_night_shift$/;
+const MEMORY_TOOL = /(?:^|[_.:/])(?:remember|propose_rule|record_decision|review_memory)$/;
 /** The tools that change files, under every agent's names; the shell tools; and the shell commands that write git history. */
 const WRITE_TOOL = /^(?:Edit|Write|MultiEdit|NotebookEdit|StrReplace|Delete|apply_patch|edit_file|write_file|create_file|str_replace_editor|str_replace_based_edit_tool)$/i;
 const SHELL_TOOL = /^(?:Bash|Shell|exec|exec_command|run_command|run_terminal_cmd|terminal)$/i;
@@ -165,6 +169,10 @@ export interface SessionsOptions {
   onWaiting?(session: SessionView, ask: SessionAsk): void;
   /** Its agent is about to read a ticket, by id or key, in the session's project unless another is named. */
   onRead?: (session: Speaker, id: string, projectId?: string) => void;
+  /** The same of a conversation no session or thread is known for yet, by its agent's own id. */
+  onReadAside?: (externalId: string, id: string, projectId?: string) => void;
+  /** What a session the person drives is told as it begins, beside how to go about tickets. */
+  opening?(session: SessionView): string[];
   /** What plugins want the agent of a session the person drives to know as they speak to it. */
   promptNotes?(session: SessionView): PromptNote[];
   /** The person spoke to the session for the first time, and said this. */
@@ -312,7 +320,15 @@ export function namesTicket(payload: unknown): boolean {
   return (!!p.tool_name && (FILE_TOOL.test(p.tool_name) || TICKET_TOOL.test(p.tool_name))) || !shellCommand(p).matchAll(SHOW_COMMAND).next().done;
 }
 
+/** Whether a hook announces something its conversation is about to have kept for later ones. */
+export function writesMemory(payload: unknown): boolean {
+  const p = payload as HookPayload;
+  return p.hook_event_name === "PreToolUse" && !!p.tool_name && MEMORY_TOOL.test(p.tool_name);
+}
+
 const within = (file: string, root: string): boolean => file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+const writtenAt = (file: string): number | null => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? null;
 
 /** The branch a checkout (or a worktree) is on, read from .git without running git; null when it cannot be told. */
 export function branchAt(dir: string): string | null {
@@ -415,6 +431,8 @@ export class Sessions {
   private filing: (Announcer & { title: string; at: number; spent?: true })[] = [];
   /** Each update_item of a title or description the sessions' hooks announced: agents make several at once. */
   private editing: (Announcer & { id: string; words: string; at: number })[] = [];
+  /** Each write to the project's memory the sessions' hooks announced, by all it says. */
+  private recording: (Announcer & { input: string; at: number })[] = [];
   /** An edit_night_shift each session's hooks announced, by all it asks for. */
   private readonly planning = new Map<string, { sessionId: string; projectId: string; input: string; at: number }>();
   /** The notes each session has heard with a prompt, by key, so each is said once. */
@@ -601,15 +619,24 @@ export class Sessions {
       const title = p.tool_input.title.trim();
       this.filing = [...this.filing.filter((f) => Date.now() - f.at <= EDIT_HEARD_MS && (f.sessionId !== from.sessionId || f.title !== title)), { ...from, title, at: Date.now() }];
     }
+    if (writesMemory(p)) this.recording = [...this.recording.filter((l) => Date.now() - l.at <= EDIT_HEARD_MS), { ...from, input: canonical(p.tool_input ?? {}), at: Date.now() }];
     this.hearEdit(from.projectId, from.sessionId, p, from.aside);
     if (from.aside) this.hearClaims(from, p);
     const speaker = this.options.onRead && namesTicket(p) ? this.speaker(from) : null;
-    if (!speaker) return;
+    if (speaker) this.readsOf(p, (id, projectId) => this.options.onRead?.(speaker, id, projectId));
+  }
+
+  /** A read announced by a conversation nobody knows yet: its session may begin later, elsewhere. */
+  hearReadAside(externalId: string, payload: unknown): void {
+    if (namesTicket(payload)) this.readsOf(payload as HookPayload, (id, projectId) => this.options.onReadAside?.(externalId, id, projectId));
+  }
+
+  private readsOf(p: HookPayload, read: (id: string, projectId?: string) => void): void {
     if (p.tool_name && TICKET_TOOL.test(p.tool_name)) {
       const named = p.tool_input?.id ?? p.tool_input?.key;
-      if (typeof named === "string") this.options.onRead?.(speaker, named, typeof p.tool_input?.projectId === "string" ? p.tool_input.projectId : undefined);
+      if (typeof named === "string") read(named, typeof p.tool_input?.projectId === "string" ? p.tool_input.projectId : undefined);
     }
-    for (const [, key] of shellCommand(p).matchAll(SHOW_COMMAND)) this.options.onRead?.(speaker, key!);
+    for (const [, key] of shellCommand(p).matchAll(SHOW_COMMAND)) read(key!);
   }
 
   /** Keeps a hook's word of the tickets its conversation is about to claim. One of a conversation nobody knows is from aside, of no project. */
@@ -679,6 +706,14 @@ export class Sessions {
     this.editing = heard.filter((e) => !used.includes(e));
     const sessions = used.flatMap((e) => this.speaker(e) ?? []);
     return { sessions, sure: same.length > 0 };
+  }
+
+  /** The conversations whose hooks announced having this very thing kept, in whichever project, the latest first; that one's announcement is used up. */
+  recorders(input: unknown): Speaker[] {
+    const wanted = canonical(input);
+    const heard = this.recording.filter((l) => Date.now() - l.at <= EDIT_HEARD_MS && l.input === wanted).reverse();
+    this.recording = this.recording.filter((l) => l !== heard[0]);
+    return heard.flatMap((l) => this.speaker(l) ?? []);
   }
 
   /** A run of Tomrade's makes the change its own hooks announced: that announcement is nobody else's to be judged by. */
@@ -917,8 +952,9 @@ export class Sessions {
         Object.assign(patch, { state: "running", activity: null });
         // the person went on by hand: a limit it waited for is no longer anyone's to announce
         if (session.threadId) this.ctx.get("agent")?.unpark(projectId, session.threadId);
-        if (p.hook_event_name === "SessionStart" && session.threadId === null && session.repoId && !session.itemIds.length && !session.withoutTicket) {
-          context = openingText(this.standing(session, p));
+        if (p.hook_event_name === "SessionStart" && session.threadId === null) {
+          const free = session.repoId && !session.itemIds.length && !session.withoutTicket;
+          context = [...(free ? [openingText(this.standing(session, p))] : []), ...(this.options.opening?.(session) ?? [])].join("\n\n") || null;
         }
         if (p.hook_event_name === "UserPromptSubmit" && session.threadId === null && !p.herdr) context = this.promptNotes(session);
         break;
@@ -1142,6 +1178,33 @@ export class Sessions {
       return true;
     } catch (err) {
       return (err as NodeJS.ErrnoException).code === "EPERM" ? true : false;
+    }
+  }
+
+  /**
+   * Whether the agent of a terminal session may be there still, whatever its row says: a row ends with its ticket, or at
+   * a word of the agent's own, and the process goes on. One somebody else started is known by its row alone.
+   */
+  isThere(s: SessionView, now = Date.now()): boolean {
+    if (s.mode !== "terminal") return false;
+    const alive = this.processAlive(s.id);
+    if (alive !== null) return alive && !this.isReused(s.id);
+    if (s.state === "ended" || s.state === "lost") return false;
+    const written = writtenAt(path.join(this.options.dirOf(s.id), RUN_SCRIPT));
+    // Long after its script was written and never begun: its terminal did not open.
+    return written === null || now - written < START_WITHIN_MS;
+  }
+
+  /** Whether the pid a session left is another process's by now, as after a power cut: that one began after it was written. */
+  private isReused(sessionId: string): boolean {
+    const file = path.join(this.options.dirOf(sessionId), "pid");
+    const written = writtenAt(file);
+    if (written === null || process.platform === "win32") return false;
+    try {
+      const began = Date.parse(execFileSync("ps", ["-o", "lstart=", "-p", fs.readFileSync(file, "utf8").trim()], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).trim());
+      return began > written + 2_000;
+    } catch {
+      return false;
     }
   }
 

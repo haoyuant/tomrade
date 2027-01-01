@@ -1,3 +1,4 @@
+import type { Memory } from "@tomradex/memory";
 import { linkedFileIds } from "@tomradex/domain";
 import type { FocusRef, ThreadMessage, UserInput } from "./thread.js";
 import type { OpenDependency, TurnInput, TurnIO } from "./turn.js";
@@ -96,9 +97,6 @@ export function generalBrief(ticket: { key: string; title: string; body?: string
 }
 
 /** The one line that starts (or resumes) a General delivery. */
-/** Past this a rules file is cut, so a long one cannot crowd out the work. */
-export const RULES_MAX_CHARS = 8000;
-
 /** The project brief rides in every run's prompt: this keeps it to roughly 1,500 tokens. */
 export const BRIEF_MAX_CHARS = 6000;
 
@@ -116,7 +114,18 @@ export function rulesInstructions(rules: string): string {
 /** The person's rules for every agent in the project, worded the same for every engine. */
 export const rulesSection = (rules: string): string =>
   "Project rules — the person set these for every agent working in this project; follow them throughout. A repository's CLAUDE.md or AGENTS.md still decides how code is written there; these decide everything else:\n" +
-  rules.trim().slice(0, RULES_MAX_CHARS);
+  rules.trim();
+
+/** What an agent is told where the project's rules cannot be read: having none is not the same as not knowing them. */
+export const RULES_UNREAD = "(This project has rules, and Tomrade cannot read them just now. Tell the user so before you change anything.)";
+const RULES_PARTLY_UNREAD = "(There are more rules, and Tomrade cannot read them just now. Tell the user so before you change anything.)";
+
+/** A project's rules as every outlet passes them on; null when there are none. */
+export function rulesTold(memory: Pick<Memory, "deliver">, projectId: string): string | null {
+  const rules = memory.deliver({ projectId }, "turn").find((section) => section.kind === "rule");
+  if (!rules?.unread) return rules?.text || null;
+  return rules.text ? `${rules.text}\n\n${RULES_PARTLY_UNREAD}` : RULES_UNREAD;
+}
 
 export const generalOpener = (ticket: { key: string; title: string; outside?: boolean }, continued: boolean): string =>
   `${continued ? "Continue" : "Work on"} ${ticket.key}: ${ticket.outside ? "a ticket from outside the project" : ticket.title}. Follow the selected delivery playbook and submit results for review.`;
@@ -145,7 +154,7 @@ export const playbookSection = (playbook: GeneralExecution["playbook"]): string 
  * system prompt from Tomrade, only this file and the MCP tools, so the ticket,
  * the protocol and the playbook all travel in it.
  */
-export function generalPrompt(input: { ticket: { key: string; title: string; body?: string | null; outside?: boolean; waitsOn?: OpenDependency[] }; cwd: string; playbook: GeneralExecution["playbook"]; continued: boolean; filesIndex?: string; rules?: string }): string {
+export function generalPrompt(input: { ticket: { key: string; title: string; body?: string | null; outside?: boolean; waitsOn?: OpenDependency[] }; cwd: string; playbook: GeneralExecution["playbook"]; continued: boolean; filesIndex?: string; lessons?: string; rules?: string; personal?: string }): string {
   return [
     generalOpener(input.ticket, input.continued),
     "",
@@ -154,6 +163,8 @@ export function generalPrompt(input: { ticket: { key: string; title: string; bod
     playbookSection(input.playbook),
     "",
     ...(input.rules ? [rulesSection(input.rules), ""] : []),
+    ...(input.personal ? [input.personal, ""] : []),
+    ...(input.lessons ? [input.lessons, ""] : []),
     ...(input.filesIndex ? [input.filesIndex, ""] : []),
     "Tomrade's tools reach you over MCP (server `tomrade`); the tools named above are there."
   ].join("\n");
@@ -218,6 +229,7 @@ function promptSectionsOf(input: TurnInput, io: TurnIO, opts: { playbooks?: bool
     );
   }
   if (input.rules) stable(rulesSection(input.rules));
+  if (input.personal) stable(input.personal);
   const media = input.messages.filter(m => m.block.type === "media").slice(-8);
   if (media.length) volatile("Conversation media (use read_media_source for an editable diagram source):\n" + media.map(m => {
     if (m.block.type !== "media") return "";
@@ -252,7 +264,8 @@ function promptSectionsOf(input: TurnInput, io: TurnIO, opts: { playbooks?: bool
   }
   if (input.brief) stable("Project brief:\n" + input.brief);
   else if (input.purpose === "backlog") stable("No project brief is recorded yet: nothing is known about what the code already does until you read it.");
-  // An engine that carries the index in its session prompt asks for it to be left out here, so it is not paid for twice.
+  // An engine that carries the lessons and the index in its session prompt asks for them to be left out here, so they are not paid for twice.
+  if (input.lessons && opts.filesIndex !== false) volatile(input.lessons);
   if (input.filesIndex && opts.filesIndex !== false) volatile(input.filesIndex.markdown);
   for (const card of input.cards) volatile(`Card "${card.title}" (${card.id}):\n` + clip(JSON.stringify(card.data), 3000));
   if (input.pending) {

@@ -1600,7 +1600,7 @@ it("lists the assistant's conversations from a cache read when they change, neve
     { id: "t-asks", title: "整理 Q4 backlog", engine: "loop", itemId: null, createdAt: 1, updatedAt: 5 },
     { id: "t-busy", title: "", engine: "claude-code", itemId: null, createdAt: 2, updatedAt: 6 }
   ];
-  let pending: { threadId: string; kind: string; text: string; options?: string[] }[] = [{ threadId: "t-asks", kind: "ask", text: "要我取消 3 张重复工单吗？" }];
+  let pending: { threadId: string; kind: string; text: string; options?: string[]; whole?: boolean }[] = [{ threadId: "t-asks", kind: "ask", text: "要我取消 3 张重复工单吗？" }];
   const sent: unknown[][] = [];
   const glanced: string[][] = [];
   class FakeSurfaces extends Service {
@@ -1658,7 +1658,7 @@ it("lists the assistant's conversations from a cache read when they change, neve
   const w = await fresh({ plugins: [[Settings, { path: path.join(dir, "settings-threads.json") }], Contributions, FakeSurfaces, FakeHerdr, FakeCodeLink, FakeAgent, [CodeSessions, { document: "file:///ui/code-sessions.html", stateFile: path.join(dir, "state-threads.json") }]] });
   const projectId = w.project.id;
   // The fake agent answers for every project with the same list; the cache is keyed by the window's project.
-  (w.ctx.get("agent") as unknown as FakeAgent).activities = () => pending.map((p) => ({ projectId, threadId: p.threadId, run: null, pending: { threadId: p.threadId, kind: p.kind, workflow: null, question: { id: "q", text: p.text, ...(p.options ? { options: p.options } : {}) }, accepts: p.options ? "options" : "text" } }));
+  (w.ctx.get("agent") as unknown as FakeAgent).activities = () => pending.map((p) => ({ projectId, threadId: p.threadId, run: null, pending: { threadId: p.threadId, kind: p.kind, workflow: null, question: { id: "q", text: p.text, ...(p.options ? { options: p.options } : {}), ...(p.whole ? { whole: true } : {}) }, accepts: p.options ? "options" : "text" } }));
   w.ctx.on("desktop/open", (target) => void events.push(["desktop/open", target]));
   await w.ctx.contributions.run("code-sessions.open", { projectId });
   const win = opened[0]!;
@@ -1742,6 +1742,12 @@ it("lists the assistant's conversations from a cache read when they change, neve
   w.ctx.emit("agent/event", "t-asks", { type: "pending", pending: null });
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(win.states.at(-1)!.threads.find((t) => t.id === "t-asks")!.wait).toMatchObject({ questionId: "q", options: ["确认", "再看看"] });
+  // Where a yes is to all of a text, a card that cuts it short offers none.
+  const [cut] = pending;
+  pending = [{ ...cut!, whole: true }];
+  w.ctx.emit("agent/event", "t-asks", { type: "pending", pending: null });
+  await expect.poll(() => win.states.at(-1)!.threads.find((t) => t.id === "t-asks")!.wait).toMatchObject({ questionId: "q", options: null });
+  pending = [cut!];
   // An assistant question answered from its card by one of its choices: the agent hears it, the window stays.
   await say({ type: "answerThread", threadId: "t-asks", questionId: "q", value: "确认" });
   expect(sent).toEqual([[projectId, "t-asks", { kind: "answer", questionId: "q", value: "确认" }]]);
@@ -1787,7 +1793,7 @@ it("lists the assistant's conversations from a cache read when they change, neve
   // Closed, the window's conversations are let go; opened again, they are read afresh.
   win.spec.onClose();
   await w.ctx.contributions.run("code-sessions.open", { projectId });
-  expect(threadReads).toHaveLength(6);
+  expect(threadReads).toHaveLength(7);
 });
 
 it("records what a cell shows, asks it for a snapshot when a session begins on its pane, plays a session's part back, and keeps a closed terminal's recording for History", async () => {

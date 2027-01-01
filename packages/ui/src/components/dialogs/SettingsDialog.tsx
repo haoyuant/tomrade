@@ -16,6 +16,8 @@ import { ImPane } from "./ImPane";
 import { PluginsPanel } from "./PluginsPanel";
 import { AgentAccessSection } from "./settings/AgentAccessSection";
 import { AssistantPane } from "./settings/AssistantPane";
+import { usePersonal } from "~/lib/memory";
+import { PersonalMemory } from "./settings/PersonalMemory";
 import { PlaybooksPane } from "./settings/PlaybooksPane";
 import { DevicesPane } from "./settings/DevicesPane";
 import { PANE_EXTRAS, PluginPane } from "./settings/PluginPane";
@@ -45,6 +47,8 @@ interface Pane {
   label: string;
   icon: IconId;
   group: "general" | "agents" | "code" | "data" | "plugins" | "about";
+  /** What waits for the person there. */
+  badge?: number;
   parts: Part[];
 }
 
@@ -80,6 +84,7 @@ export function SettingsDialog({
   engine?: string;
 }) {
   const { t, locale } = useI18n();
+  const personal = usePersonal();
   const qc = useQueryClient();
   const settings = useSettings();
   const hub = useHubInfo();
@@ -219,6 +224,14 @@ export function SettingsDialog({
       parts: [{ id: "playbooks", render: () => (settings.data ? <PlaybooksPane scope={scopeOf("agent")} settings={settings.data} onSave={(next) => save.mutate(next, { onError: reportError })} /> : null) }]
     },
     {
+      id: "memory",
+      label: t("personal.pane"),
+      icon: "i-user",
+      badge: personal.data?.entries.filter((entry) => entry.standing === "waits").length,
+      group: "agents",
+      parts: when(section("memory"), { id: "personal", render: () => <PersonalMemory /> }).concat(sectionParts("memory"))
+    },
+    {
       // What agents can reach beyond the backlog: the web, a shell, MCP servers — and how agents elsewhere reach Tomrade.
       id: "tools",
       label: t("settingsDialog.toolsLabel"),
@@ -343,6 +356,7 @@ export function SettingsDialog({
                   <button key={p.id} type="button" className="side-row" data-pane={p.id} aria-current={p.id === current.id} onClick={() => go(p.id)}>
                     <Icon className="ico" name={p.icon} size={14} />
                     <span className="side-name">{p.label}</span>
+                    {!!p.badge && <span className="side-badge num" aria-label={t("places.needs", { n: p.badge })}>{p.badge}</span>}
                   </button>
                 ))}
               </div>

@@ -1,7 +1,6 @@
 import type { Context } from "cordis";
 import { z } from "zod";
-import { languageName, languageTag, type Item, type LanguageTag, type Priority } from "@tomradex/domain";
-import { overlap } from "@tomradex/agent-backlog";
+import { languageName, languageTag, overlap, type Item, type LanguageTag, type Priority } from "@tomradex/domain";
 import type { InboxEntry, InboxKind, TriageSuggestion } from "@tomradex/inbox";
 import type {} from "@tomradex/items";
 import type { LLMProvider, LlmService } from "@tomradex/llm";

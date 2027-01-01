@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
+import type { ThreadSummary } from "@tomradex/agent";
 import type { Author } from "@tomradex/domain";
 import type { Git } from "@tomradex/git";
 import { sameRepository } from "@tomradex/repos";
 import { cursorHookReader, cursorHookReply } from "./cursor-hooks.js";
-import { namesTicket, type Sessions, type Speaker } from "./sessions.js";
+import { namesTicket, writesMemory, type Sessions, type Speaker } from "./sessions.js";
 import type { CodeLinkStore, SessionView } from "./store.js";
 import { errorMessage } from "@tomradex/contracts";
 
@@ -76,6 +77,8 @@ export class Connections {
   private readonly supposed = new Set<string>();
   /** Conversations begun or resumed aside: one that ends there without having is a terminal's that went there. */
   private readonly begunAside = new Set<string>();
+  /** Conversations, by their agents' own ids, that said they began with nothing of another in them. */
+  private readonly cleared = new Set<string>();
 
   constructor(deps: ConnectionsDeps) {
     this.ctx = deps.ctx;
@@ -292,6 +295,24 @@ export class Connections {
   }
 
   /**
+   * Of the conversations that share a session's folder, the session of the one an agent's own id is known for, else of
+   * the one at work there. With none at work it is nobody's: what one of them may hear, another may not.
+   */
+  private atWorkWhere(session: SessionView, externalId: string): SessionView | null {
+    const agent = this.ctx.get("agent");
+    const { projectId } = session;
+    const thread = session.threadId ? agent?.store.thread(projectId, session.threadId) : null;
+    const beside = thread ? agent!.besides(projectId, thread) : [];
+    if (!agent || !thread || !beside.length) return session;
+    const live = this.store.sessions(projectId, { live: true });
+    const rowOf = (one: ThreadSummary) => live.find((s) => s.threadId === one.id) ?? live.find((s) => s.threadId === agent.topOf(projectId, one).id) ?? null;
+    const known = new Set([...this.rowsOf(externalId), ...this.threadsOf(externalId)].map((s) => s.threadId));
+    const there = agent.inFolder(projectId, thread);
+    const one = there.find((t) => known.has(t.id)) ?? there.find((t) => agent.holdsFolder(t.id)) ?? there.find((t) => live.some((s) => s.threadId === t.id && s.mode === "terminal" && s.state !== "lost"));
+    return one ? rowOf(one) : null;
+  }
+
+  /**
    * Whether a session was only supposed to be the conversation's whose id it has, and is another client's: one works in
    * it over a connection of its own, or this call says whose it is (`known`), as the claim it was made for did not.
    */
@@ -374,6 +395,15 @@ export class Connections {
     return false;
   }
 
+  /** Whether a conversation began as its agent's context was cleared. One that only says it starts may be another's fork, over the same connection. */
+  wasCleared(externalId: string | null): boolean {
+    return externalId !== null && this.cleared.has(externalId);
+  }
+
+  private isKnown(externalId: string): boolean {
+    return this.cleared.has(externalId) || this.begunAside.has(externalId) || this.rowsOf(externalId).length > 0 || this.threadsOf(externalId).length > 0;
+  }
+
   disconnected(connection: string): void {
     this.claimedFor.delete(connection);
     const bound = this.connections.get(connection);
@@ -406,6 +436,15 @@ export class Connections {
     const agent = p.tomrade_agent === "codex" || p.tomrade_agent === "workbuddy" || p.tomrade_agent === "pi" || p.tomrade_agent === "hermes" || p.tomrade_agent === "opencode" || p.tomrade_agent === "cursor" ? p.tomrade_agent : "claude-code";
     // Where the transcript lives tells which of the person's Claude Code accounts ran it.
     if (agent === "claude-code" && typeof p.transcript_path === "string") this.ctx.get("agent")?.engineOf("claude-code")?.local?.mcpLink?.sawTranscript?.(p.transcript_path);
+    if (p.hook_event_name === "SessionStart") {
+      if (p.source === "clear") {
+        this.cleared.add(p.session_id);
+        if (this.cleared.size > 1_000) this.cleared.delete(this.cleared.values().next().value!);
+      } else if (p.source && p.source !== "startup" && !this.isKnown(p.session_id)) {
+        // It goes on from another, under an id of its own: which one, and what that had read, nothing tells.
+        for (const projectId of this.ctx.db.openIds()) this.store.mayHaveReadOutside(projectId, [p.session_id]);
+      }
+    }
     const cwd = path.resolve(p.cwd);
     const within = (root: string) => cwd === root || cwd.startsWith(root + path.sep);
     // Resumed, by hand or by herdr after its server restarted, or still going after another process of it ended
@@ -416,9 +455,12 @@ export class Connections {
     // From a folder of no session or project, or of another's session: a worktree nobody named, or one Tomrade made,
     // where its own runs speak too. Only what it is about to do with tickets is taken in, and no session is made.
     const announce = () => {
-      const speaker = namesTicket(payload) ? this.speakerOf(p.session_id!) : null;
+      const speaker = namesTicket(payload) || writesMemory(payload) ? this.speakerOf(p.session_id!) : null;
       if (speaker) this.sessions.hearTickets({ ...speaker, aside: p.session_id! }, payload);
-      else this.sessions.hearClaims({ projectId: "", sessionId: p.session_id!, aside: p.session_id! }, payload);
+      else {
+        this.sessions.hearClaims({ projectId: "", sessionId: p.session_id!, aside: p.session_id! }, payload);
+        this.sessions.hearReadAside(p.session_id!, payload);
+      }
     };
     const endAside = async () => {
       if (p.hook_event_name === "SessionStart") {
@@ -435,9 +477,11 @@ export class Connections {
       if (!within(path.resolve(dir))) continue;
       made = true;
       for (const projectId of this.ctx.db.openIds()) {
-        const session = this.store.sessions(projectId, { live: true }).find((s) => s.threadId === threadId);
-        if (!session) continue;
-        this.heardHook(projectId, session.repoId, agent);
+        const started = this.store.sessions(projectId, { live: true }).find((s) => s.threadId === threadId);
+        if (!started) continue;
+        this.heardHook(projectId, started.repoId, agent);
+        const session = this.atWorkWhere(started, p.session_id);
+        if (!session || others.some((s) => s.id === session.id)) continue;
         if (!this.isAnothers(p.session_id, session)) return this.heard(projectId, session.id, payload);
         others.push(session);
       }

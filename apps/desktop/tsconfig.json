@@ -33,6 +33,9 @@
       "path": "../../packages/dispatch"
     },
     {
+      "path": "../../packages/memory"
+    },
+    {
       "path": "../../packages/roles"
     },
     {

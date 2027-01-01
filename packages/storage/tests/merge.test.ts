@@ -292,3 +292,29 @@ describe("three-way merge", () => {
     expect(conflicts[0]).toMatchObject({ table: "item_values", entityId: "a", took: "ours" });
   });
 });
+
+describe("a table whose rows tell their own time", () => {
+  const rules = { ...CORE_RULES, "x/t": { key: ["id"], mode: "rows" as const, clock: "updated_at", derived: ["updated_at"], together: ["body", "by"] } };
+  const row = (patch: Record<string, unknown> = {}) => ({ id: "1", body: "b", by: "x", place: 1, updated_at: 1, ...patch });
+  const both = (ours: Record<string, unknown>, theirs: Record<string, unknown>, base: Record<string, unknown> | null = row()) => {
+    const of = (r: Record<string, unknown> | null) => state([], { "x/t": r ? [r] : [] });
+    const run = (o: Record<string, unknown>, t: Record<string, unknown>) => mergeStates({ base: base && of(base), ours: of(o), theirs: of(t), logs: { ours: [], theirs: [] }, rules });
+    const [here, there] = [run(ours, theirs), run(theirs, ours)];
+    // Whichever machine merges, it is the same.
+    expect(here.merged.tables["x/t"]).toEqual(there.merged.tables["x/t"]);
+    return { row: here.merged.tables["x/t"]![0], conflicts: here.conflicts };
+  };
+
+  it("has the later one's words and whose they are, and what only the other changed beside", () => {
+    const { row: merged, conflicts } = both(row({ body: "mine", updated_at: 5 }), row({ by: "y", place: 2, updated_at: 4 }));
+    expect(merged).toEqual({ id: "1", body: "mine", by: "x", place: 2, updated_at: 5 });
+    expect(conflicts).toMatchObject([{ took: "ours", reason: "later", rows: { ours: { body: "mine" }, theirs: { by: "y" } } }]);
+  });
+
+  it("takes a change of one side whatever its clock reads, and settles the same moment the same way everywhere", () => {
+    expect(both(row({ body: "new", updated_at: 0 }), row({ place: 3, updated_at: 9 })).row).toMatchObject({ body: "new", place: 3 });
+    expect(both(row({ body: "new", updated_at: 0 }), row({ place: 3, updated_at: 9 })).conflicts).toEqual([]);
+    both(row({ body: "one", updated_at: 5 }), row({ body: "two", updated_at: 5 }));
+    expect(both(row({ body: "late", updated_at: 7 }), row({ body: "early", updated_at: 6 }), null).row).toMatchObject({ body: "late" });
+  });
+});

@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Context } from "cordis";
-import type { Agent, Engine, EngineAvailability, EngineCapability, ThreadSummary } from "@tomradex/agent";
+import type { Agent, Asker, Engine, EngineAvailability, EngineCapability, ThreadSummary } from "@tomradex/agent";
+import { lessonsTold } from "@tomradex/memory";
 import { isKnown, levelOf, modeWithin, rankOf } from "@tomradex/roles/permission";
 import type { StartDefaultsView } from "./defaults.js";
-import { askerMarks, rulesSection } from "@tomradex/agent";
+import { askerMarks, forOthers, rulesSection, rulesTold } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/hub";
 import type {} from "@tomradex/items";
@@ -15,7 +16,6 @@ import type {} from "@tomradex/settings";
 import { normalizeRepoPath, repoSubfolder, type Author, type Board, type Item, type Repo } from "@tomradex/domain";
 import { GitFolder, type Git } from "@tomradex/git";
 import { fitsCommandLine, promptAsArgument } from "./command-line.js";
-import { listDecisions } from "./decisions.js";
 import { holdsBranch } from "./held.js";
 import { branchFor, titleSlug } from "./keys.js";
 import { BOOTSTRAP_LABEL, bootstrapBody, continuePrompt, firstPrompt, languageLine, loosePrompt } from "./prompts.js";
@@ -29,7 +29,7 @@ import { githubHttps } from "@tomradex/github";
 import { contract, errorMessage } from "@tomradex/contracts";
 
 export type StartMode = "run" | "terminal";
-export type StartGate = "locked" | "workstream" | "checkout" | "remote" | "readiness" | "blocked" | "engine" | "mcp" | "workdir" | "pane" | "prompt" | "mode";
+export type StartGate = "locked" | "workstream" | "checkout" | "remote" | "readiness" | "blocked" | "engine" | "mcp" | "workdir" | "pane" | "prompt" | "mode" | "busy";
 /** Why the workdir gate found no folder, when that is known. */
 export type WorkdirCause = "no-board" | "no-board-repo" | "unknown-repo" | "no-hub" | "branch-in-use" | "folder-outside";
 
@@ -86,6 +86,8 @@ export interface StartOptions {
   guest?: boolean;
   /** Headless runs only: asked for by someone not paired with this machine, in a direct chat too. Only marked, see `Asker`. */
   unpaired?: boolean;
+  /** Others hear what it says, see `Asker`. */
+  overheard?: boolean;
 }
 
 /** What a guest's start runs with. `ready`: that agent can run here now. */
@@ -214,21 +216,36 @@ export class Starter {
     });
   }
 
-  /** The conversation a start on this ticket goes on with, or null when it would open one. */
-  ticketThread(projectId: string, itemId: string): ThreadSummary | null {
+  /** The conversation a start on this ticket goes on with, or the one a new one stands in for; null when there is none. */
+  ticketThread(projectId: string, itemId: string, by: Asker = {}, asked?: string): ThreadSummary | null {
+    const { on, left } = this.chosen(projectId, itemId, by, asked);
+    return on ?? left;
+  }
+
+  private chosen(projectId: string, itemId: string, by: Asker, asked?: string): { on: ThreadSummary | null; left: ThreadSummary | null } {
     const { ctx, store } = this.host;
     const agent = ctx.get("agent");
     const item = ctx.items.get(projectId, itemId);
     const delivery = store.activeDelivery(projectId, itemId);
-    if (!agent || !item || !delivery) return null;
-    if (item.workType === "general") return agent.store.threadsForItem(projectId, itemId).find((t) => !t.archived && t.execution?.deliveryId === delivery.id) ?? null;
-    const repoId = ctx.boards.get(projectId, item.boardId)?.repoId;
-    return repoId ? this.linkedThread(agent, projectId, itemId, repoId, delivery.sequence) : null;
+    if (!agent || !item || !delivery) return { on: null, left: null };
+    const repoId = item.workType === "general" ? null : ctx.boards.get(projectId, item.boardId)?.repoId;
+    const there = item.workType === "general" ? agent.store.threadsForItem(projectId, itemId).filter((t) => !t.archived && t.execution?.deliveryId === delivery.id)
+      : repoId ? this.linkedThreads(agent, projectId, itemId, repoId, delivery.sequence) : [];
+    return this.choose(agent, projectId, there, by, asked);
   }
 
-  private linkedThread(agent: Agent, projectId: string, itemId: string, repoId: string, sequence: number): ThreadSummary | null {
+  /** As `heard.choose`, once what the conversations' terminals have since gone over to is known: a session told what is the person's own. */
+  private choose(agent: Agent, projectId: string, there: readonly ThreadSummary[], by: Asker, asked?: string): { on: ThreadSummary | null; left: ThreadSummary | null } {
+    for (const { id } of there) if (this.host.store.sessions(projectId, { threadId: id }).some((s) => agent.heard.toldSession(projectId, s))) agent.store.setTold(projectId, id);
+    return agent.heard.choose(projectId, there, by, asked);
+  }
+
+  /** The conversation the ticket's branch was worked in last, or with that one deleted another on the branch, and those that share its worktree. */
+  private linkedThreads(agent: Agent, projectId: string, itemId: string, repoId: string, sequence: number): ThreadSummary[] {
     const links = this.host.store.links(projectId, itemId).filter((l) => l.repoId === repoId && l.delivery === sequence && l.branch);
-    return links.map((l) => (l.threadId ? agent.store.thread(projectId, l.threadId) : null)).find((t) => !!t) ?? null;
+    const tops = agent.store.threadsForItem(projectId, itemId).filter((t) => !t.parentId);
+    const last = links.map((l) => (l.threadId && agent.store.thread(projectId, l.threadId)) || tops.find((t) => t.branch === l.branch)).find((t) => !!t);
+    return last ? [last, ...agent.besides(projectId, last).filter((t) => !t.parentId)] : [];
   }
 
   private remembered(agent: Agent): (StartDefaultsView & { engine: string }) | null {
@@ -244,7 +261,7 @@ export class Starter {
     const agent = this.host.ctx.get("agent");
     if (!agent) return { ready: false };
     const general = this.host.ctx.items.get(projectId, itemId)?.workType === "general";
-    const thread = this.ticketThread(projectId, itemId);
+    const thread = this.ticketThread(projectId, itemId, { guest: true, unpaired: true });
     const memory = this.remembered(agent);
     const able = (await agent.engineViews()).filter((view) => view.ok && !view.terminalOnly && view.capabilities.includes(general ? "general" : "code"));
     const engine = thread?.engine ?? memory?.engine ?? able[0]?.id;
@@ -279,6 +296,13 @@ export class Starter {
     return fresh || (known ? rankOf(levelOf(mode)) < rankOf(preset) : preset === "full") ? mode : null;
   }
 
+  /** The mode of an agent's that does no more than `mode`, which another conversation has; undefined when it has none. */
+  private modeAs(agent: Agent, engineId: string, mode: string, same: boolean): string | undefined {
+    const offered = (agent.engineOf(engineId)?.permissionModes?.choices ?? []).map((choice) => choice.value);
+    if (same && offered.includes(mode)) return mode;
+    return (placed(mode) && modeWithin(levelOf(mode), offered.filter(placed))) || undefined;
+  }
+
   /** Before a guest's words begin a turn in a ticket's conversation: one nobody gave a mode gets what `guestMode` says, else why not. */
   holdForGuest(thread: ThreadSummary): string | undefined {
     const agent = this.host.ctx.get("agent");
@@ -298,7 +322,7 @@ export class Starter {
     let item: Item = found;
     const choice = request.guest ? await this.guestChoice(projectId, itemId) : null;
     const keep = !!request.guest || !!request.keep;
-    const kept = keep ? this.ticketThread(projectId, itemId) : null;
+    const kept = keep ? this.ticketThread(projectId, itemId, request, request.threadId) : null;
     const engine = choice ? choice.engine : kept?.engine ?? request.engine;
     const opts: StartOptions = { ...request, engine, ...(choice ? { permissionMode: undefined, options: undefined } : {}) };
     /** The settings to write: a guest's changes over the conversation's own, or over what a new one starts with. */
@@ -323,7 +347,7 @@ export class Starter {
     const onRepo = { ...onBoard, repo: { id: repo.id, name: repo.name }, remote: repo.remote };
     const placement = ctx.repos.checkout(repo.remote);
     if (opts.mode === "terminal") {
-      const claimed = await this.continueClaimed(projectId, item, repo, placement.checkout);
+      const claimed = await this.continueClaimed(projectId, item, repo, placement.checkout, opts);
       if (claimed) return claimed;
     }
     if (!placement.checkout) {
@@ -428,35 +452,49 @@ export class Starter {
 
     // An open thread on this ticket is continued, not duplicated.
     const links = store.links(projectId, item.id).filter((l) => l.repoId === repo.id && l.delivery === delivery.sequence && l.branch);
-    const linked = opts.apart ? null : this.linkedThread(agent, projectId, item.id, repo.id, delivery.sequence);
+    const linked = opts.apart ? [] : this.linkedThreads(agent, projectId, item.id, repo.id, delivery.sequence);
     // A conversation from an earlier delivery comes along on this delivery's own branch: the old one is delivered.
-    const named = !linked && !opts.apart && opts.threadId ? agent.store.thread(projectId, opts.threadId) : null;
-    const carried = named?.itemId === item.id ? named : null;
-    const previous = linked ?? carried;
+    const named = !linked.length && !opts.apart && opts.threadId ? agent.store.thread(projectId, opts.threadId) : null;
+    const earlier = named?.itemId === item.id ? named : null;
+    // One that knows what is the person's own is left as it is: work for others goes on in its worktree in another.
+    const { on, left } = this.choose(agent, projectId, earlier ? [earlier] : linked, opts, opts.threadId);
+    const carried = earlier && on;
+    const previous = on;
+    const shares = left && !earlier ? left : null;
     let continued = false;
     let fresh: string | null = null;
-    let thread = previous;
-    let branch = carried ? plannedBranch : previous?.branch ?? links[0]?.branch ?? "";
-    const carriedFrom = carried?.branch ?? null;
-    if (carried) agent.store.touchThread(projectId, carried.id, { branch });
-    const uncarry = () => { if (carried) agent.store.touchThread(projectId, carried.id, { branch: carriedFrom }); };
+    // A worktree is on one branch: a delivery's new one is that of all who work there, and whoever goes on there takes up its.
+    let branch = carried ? plannedBranch : linked[0]?.branch ?? (previous ?? shares)?.branch ?? links[0]?.branch ?? "";
+    const moving = (carried ? agent.inFolder(projectId, carried) : previous && linked[0]?.branch ? [previous] : []).filter((one) => one.branch !== branch);
+    for (const one of moving) agent.store.touchThread(projectId, one.id, { branch });
+    const uncarry = () => { for (const one of moving) agent.store.touchThread(projectId, one.id, { branch: one.branch }); };
+    let thread = previous && agent.store.thread(projectId, previous.id);
     // The conversation goes on in a terminal right now: a run here would be a second process on its session.
-    const inTerminal = thread && opts.mode === "run" ? this.liveTerminalSession(projectId, thread.id) : null;
+    // Nor does anything start beside another conversation in the same folder, before that one is done there.
+    const like = thread ?? left;
+    const beside = agent.besideStart(projectId, { on: thread, left: shares });
+    const inTerminal = [...(thread && opts.mode === "run" ? [thread] : []), ...beside].map((one) => this.liveTerminalSession(projectId, one.id)).find((s) => !!s);
     if (inTerminal) {
       uncarry();
       return this.terminalGate(item.key, inTerminal);
+    }
+    if (beside.some((one) => agent.holdsFolder(one.id))) {
+      uncarry();
+      return { ok: false, gate: "busy", message: `Another conversation on ${item.key} is at work in the same folder: start it again once that is done` };
     }
     // An open question takes any message as its answer, and switching engines would drop it: the thread
     // is left as it is and the question handed back, for the person to answer in the conversation.
     const asked = thread && opts.mode === "run" && !agent.activeRuns().some((a) => a.thread.id === thread!.id) ? agent.store.pending(projectId, thread.id)?.question : undefined;
     // Read now, with nothing awaited until it is written: whoever may choose may have done so since the start was asked for.
-    if (keep && thread) engineId = thread.engine;
-    let held = choice && !thread?.permissionMode ? this.guestMode(agent, engineId, !thread) : null;
+    if (keep && like) engineId = like.engine;
+    let held = choice && !like?.permissionMode ? this.guestMode(agent, engineId, !like) : null;
+    // A conversation that stands in for another works as freely as that one did.
+    if (left?.permissionMode && engineId !== "other" && (keep || !opts.permissionMode)) held = this.modeAs(agent, engineId, left.permissionMode, agent.answering(left.engine) === engineId);
     if (held === undefined) {
       return { ok: false, gate: "mode", message: noModeAsStrict(agent, engineId), engine: engineId };
     }
     // The role's limit holds beside it: the stricter of the two, or than the default of a conversation there already.
-    const without = held ?? (choice && thread && !thread.permissionMode ? agent.engineOf(engineId)?.permissionModes?.default : undefined);
+    const without = held ?? (choice && like && !like.permissionMode ? agent.engineOf(engineId)?.permissionModes?.default : undefined);
     if (without && roleMode && rankOf(levelOf(roleMode)) < rankOf(without === "local" ? "full" : levelOf(without))) held = roleMode;
     if (thread) {
       continued = true;
@@ -472,10 +510,11 @@ export class Starter {
       }
       if (!asked && engineId !== "other" && thread.engine !== engineId && !agent.activeRuns().some((a) => a.thread.id === thread!.id)) agent.setEngine(projectId, thread.id, engineId);
     } else {
-      branch = opts.apart ? apartBranch(plannedBranch, [...store.links(projectId, item.id).map((l) => l.branch), ...agent.store.threads(projectId, null).flatMap((t) => (t.itemId === item.id && t.branch ? [t.branch] : []))]) : plannedBranch;
-      thread = agent.newThread(projectId, engineId === "other" ? undefined : engineId, board.id, { itemId: item.id, branch, title: `${item.key} ${item.title}`, surface });
+      if (!shares) branch = opts.apart ? apartBranch(plannedBranch, [...store.links(projectId, item.id).map((l) => l.branch), ...agent.store.threads(projectId, null).flatMap((t) => (t.itemId === item.id && t.branch ? [t.branch] : []))]) : plannedBranch;
+      thread = agent.newThread(projectId, engineId === "other" ? undefined : engineId, board.id, { itemId: item.id, branch, title: `${item.key} ${item.title}`, surface, ...(shares ? { worksIn: agent.rootOf(projectId, shares) } : {}), ...(left?.engine === engineId ? { options: left.options } : {}) });
       fresh = thread.id;
     }
+    if (forOthers(opts)) agent.store.setOverheard(projectId, thread.id);
     // A thread made for this Start and then refused has no link to find it by: it goes, so a retry does not leave it behind.
     const discard = () => { if (fresh) agent.deleteThread(projectId, fresh); };
     let where: Awaited<ReturnType<typeof agent.workdir>> & { releasable?: boolean };
@@ -483,11 +522,11 @@ export class Starter {
       // What is under way keeps its mode; the turn this start begins, now or after it, has the new one.
       if (held) thread = agent.changePermissionMode(projectId, thread.id, held, { later: true }).thread;
       if (!asked && engineId !== "other" && !agent.activeRuns().some((a) => a.thread.id === thread!.id)) {
-        const options = settings(continued ? thread : null);
+        const options = settings(like ? thread : null);
         if (options !== undefined) thread = agent.setOptions(projectId, thread.id, options);
-        if (opts.permissionMode && opts.mode === "run" && !(keep && continued)) agent.setPermissionMode(projectId, thread.id, opts.permissionMode);
+        if (opts.permissionMode && opts.mode === "run" && !(keep && like)) agent.setPermissionMode(projectId, thread.id, opts.permissionMode);
         // A conversation the person has since given another mode keeps theirs.
-        else if (roleMode && !held && (!continued || (!choice && !thread.permissionMode))) agent.setPermissionMode(projectId, thread.id, roleMode);
+        else if (roleMode && !held && (!like || (!choice && !thread.permissionMode))) agent.setPermissionMode(projectId, thread.id, roleMode);
       }
       // Start is the person asking for the work, so a finished ticket's worktree may come back here.
       where = await agent.workdir(projectId, thread.id, { create: true, revive: true });
@@ -543,8 +582,7 @@ export class Starter {
     if (continued && (session.blocked || session.state === "error")) store.patchSession(projectId, session.id, { blocked: null, state: "idle", activity: null });
     // A continued session answers to whoever asked last, and merges by itself only if asked to this time.
     if (live && ((opts.requestedBy && live.requestedBy !== opts.requestedBy) || live.autoMerge !== !!opts.autoMerge)) store.patchSession(projectId, session.id, { ...(opts.requestedBy ? { requestedBy: opts.requestedBy } : {}), autoMerge: !!opts.autoMerge });
-    const artifactDir = ctx.get("storage")?.artifactDirFor(projectId) ?? null;
-    const decisions = artifactDir ? listDecisions(artifactDir) : [];
+    const decisions = ctx.memory.deliver({ projectId }, "ticket").find((section) => section.kind === "decision");
     const completionPolicy = ctx.codeLink.completionPolicy(projectId, item);
     // Only the ticket started first on a repository without CLAUDE.md writes it; the others would conflict with its pull request.
     const claudeMdBy =
@@ -558,9 +596,11 @@ export class Starter {
     const withWarnings = warnings.length ? `${basePrompt}\n\n${warnings.join("\n")}` : basePrompt;
     const briefed = role?.instructions ? `${withWarnings}\n\n${roleSection(role)}` : withWarnings;
     const prompt = opts.message?.trim() ? `${briefed}\n\n${opts.message.trim()}` : briefed;
-    // An in-app run hears the rules with every turn; a terminal agent only ever reads this file.
-    const rules = agent.rules(projectId);
-    const terminalPrompt = rules ? `${prompt}\n\n${rulesSection(rules)}` : prompt;
+    // An in-app run hears the rules and the lessons from its own prompt; a terminal agent only ever reads this file.
+    const rules = rulesTold(ctx.memory, projectId);
+    const lessons = lessonsTold(ctx.memory, { projectId, about: item.title }, "ticket");
+    const personal = opts.mode === "run" ? null : agent.heard.pointer(projectId, thread.id);
+    const terminalPrompt = [prompt, ...(rules ? [rulesSection(rules)] : []), ...(personal ? [personal] : []), ...(lessons ? [lessons] : [])].join("\n\n");
 
     if (opts.mode === "run") {
       if (asked) {
@@ -764,11 +804,14 @@ export class Starter {
    * often working other tickets there too: Continue is a prompt in that pane, never a second agent on the ticket. Null
    * when no such pane is alive, and Start goes on as usual.
    */
-  private async continueClaimed(projectId: string, item: Item, repo: Repo, checkout: string | null): Promise<StartResult | null> {
+  private async continueClaimed(projectId: string, item: Item, repo: Repo, checkout: string | null, by: Asker): Promise<StartResult | null> {
     const { ctx, store } = this.host;
     const delivery = store.currentDelivery(projectId, item.id)?.sequence;
     const session = store.sessions(projectId, { itemId: item.id, live: true }).find((s) => s.mode === "terminal" && !s.threadId && s.herdrPane && s.state !== "lost" && (delivery === undefined || s.delivery === delivery));
     if (!session?.herdrPane || (await this.host.herdr.paneAlive(session.herdrPane)) !== true) return null;
+    const heard = forOthers(by) ? ctx.get("agent")?.heard : undefined;
+    if (heard?.toldSession(projectId, session)) return this.terminalGate(item.key, session);
+    heard?.joinSession(projectId, session);
     const link = store.links(projectId, item.id).find((l) => l.repoId === repo.id && l.branch === session.branch) ?? null;
     const local = !!checkout && !(await new GitFolder(this.host.git, checkout).remoteUrl());
     const prompt = continuePrompt(item, repo, session, link, ctx.codeLink.completionPolicy(projectId, item), local, ctx.settings.locale?.() ?? "en", store.repoState(projectId, repo.id)?.agentMerge ?? false, contract(ctx, "inbox")?.fromOutside(item) ?? false);
@@ -797,7 +840,12 @@ export class Starter {
     const real = (dir: string) => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } };
     const at = real(heldAt);
     const sessions = this.host.store.sessions(projectId);
-    const there = (s: (typeof sessions)[number]) => (s.worktree ? real(s.worktree) === at : false) || (!!s.threadId && path.basename(at) === s.threadId);
+    const agent = this.host.ctx.get("agent");
+    const folderOf = (threadId: string) => {
+      const thread = agent?.store.thread(projectId, threadId);
+      return thread ? agent!.rootOf(projectId, thread) : threadId;
+    };
+    const there = (s: (typeof sessions)[number]) => (s.worktree ? real(s.worktree) === at : false) || (!!s.threadId && path.basename(at) === folderOf(s.threadId));
     const ours = sessions.some((s) => s.itemIds.includes(itemId) && there(s));
     if (sessions.some((s) => s.state === "running" && there(s))) return { releasable: false, ours };
     // Deleted by hand, without its `.git`, or another repository's by now: git keeps the branch there until it prunes the worktree, and run there would let go of another's.
@@ -931,7 +979,10 @@ export class Starter {
     const blockers = this.openBlockers(projectId, item);
     if (blockers.length && !opts.allowBlocked) return blockedGate(item, blockers);
     // The ticket's conversation goes on in a terminal right now: a run here would be a second process on its session.
-    const inTerminal = opts.mode === "run" ? agent.store.threadsForItem(projectId, item.id).map((t) => this.liveTerminalSession(projectId, t.id)).find((s) => !!s) ?? null : null;
+    // Nor does a second terminal open in its folder, for a conversation that stands in for it.
+    const choice = this.chosen(projectId, item.id, opts, opts.threadId);
+    const beside = opts.mode === "run" ? agent.store.threadsForItem(projectId, item.id) : agent.besideStart(projectId, choice);
+    const inTerminal = beside.map((t) => this.liveTerminalSession(projectId, t.id)).find((s) => !!s) ?? null;
     if (inTerminal) return this.terminalGate(item.key, inTerminal);
     const prepared = await agent.prepareGeneral(projectId, item.id, {
       ...(other ? {} : { engine: opts.engine }),
@@ -940,7 +991,11 @@ export class Starter {
       keep: opts.keep,
       surface: opts.mode === "terminal" ? "code" : "assistant",
       external: other,
-      allowBlocked: opts.allowBlocked
+      allowBlocked: opts.allowBlocked,
+      threadId: opts.threadId,
+      ...(opts.overheard ? { overheard: true } : {}),
+      ...(opts.unpaired ? { unpaired: true } : {}),
+      ...(opts.guest ? { guest: true } : {})
     });
     const thread = agent.store.thread(projectId, prepared.threadId)!;
     const engineId = other ? "other" : prepared.engine;

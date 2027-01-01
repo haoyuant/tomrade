@@ -32,6 +32,8 @@ export function useGateWords() {
         return { lead: t("codeLink.gateMcp") };
       case "locked":
         return { lead: t("codeLink.gateLocked", { key: itemKey }) };
+      case "busy":
+        return { lead: t("codeLink.gateBusy", { key: itemKey }) };
       case "workdir": {
         const cause = f.cause;
         if (cause?.code === "no-board") return { lead: t("codeLink.gateWorkdirNoBoard") };

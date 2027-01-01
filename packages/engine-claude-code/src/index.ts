@@ -8,6 +8,7 @@ import { claudeLentModel } from "./lend.js";
 import { claudeCommands } from "./permissions.js";
 import { claudeQuota } from "./quota.js";
 import { ClaudeRuntime } from "./sdk.js";
+import { claudeStanding } from "./standing.js";
 
 export function createClaudeCodeEngine(ctx: Context): Engine {
   const info = claudeCodeEngineInfo(ctx);
@@ -19,6 +20,7 @@ export function createClaudeCodeEngine(ctx: Context): Engine {
     liveModes: true,
     local: {
       ...info.local, commands: claudeCommands, quota: { page: "https://claude.ai/settings/usage", read: () => claudeQuota(ctx) }, record: claudeRecord({ variable: "CLAUDE_CONFIG_DIR", dir: ".claude" }),
+      standing: () => claudeStanding(),
       // its prompt is a numbered pick that opens on "Yes": Enter takes it, and the "No" row itself says "(esc)"
       approval: { allow: ["enter"], deny: ["esc"] }
     },
@@ -47,6 +49,7 @@ export default {
 };
 
 export { ClaudeCodeOptions, claudeCodeEngineInfo, retryReason } from "./engine.js";
+export { claudeStanding } from "./standing.js";
 export { claudeSignedIn } from "./cli.js";
 export { claudeLentModel, LENT_IDLE_MS } from "./lend.js";
 export { claudeConfigDirOf, claudeConfigDirs, claudeMcpLink, claudeProfileEnv, claudeProjectServerApproval, claudeUserFile } from "./mcp-link.js";

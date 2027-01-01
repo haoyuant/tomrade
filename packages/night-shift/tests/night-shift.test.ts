@@ -37,6 +37,9 @@ class FakeCodeLink extends Service {
   }
   /** Who edit_night_shift takes the call to come from; null when nothing tells. */
   caller: { working: string[]; started: boolean; asked: boolean; outside: boolean } | null = { working: [], started: false, asked: true, outside: false };
+  heardByOthers(_projectId: string, call: { run?: { projectId: string; threadId: string } }) {
+    return !!call.run && !!this.ctx.get("agent")?.heard.overheard(call.run.projectId, call.run.threadId);
+  }
   callerOf() {
     return this.caller;
   }
@@ -307,6 +310,22 @@ it("an outage met while starting is waited out: the ticket is tried again, as a 
     await t.s.tick(Date.now() + 3 * 60_000);
     expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ state: "running", threadId: `th-${a.id}` });
     expect(t.code.starts[1]!.opts.message).toContain("report_finding");
+  } finally {
+    await t.ctx.fiber.dispose();
+  }
+});
+
+it("a ticket another conversation is at work on waits for that one", async () => {
+  const t = await boot();
+  try {
+    const a = t.make("A");
+    t.s.start(t.project.id, { itemIds: [a.id] });
+    t.code.refuse = { gate: "busy", message: "Another conversation on it is at work" };
+    for (let i = 0; i < 4; i++) await t.s.tick();
+    expect(t.s.current(t.project.id)).toMatchObject({ failStreak: 0, tickets: [{ state: "queued", why: null }] });
+    t.code.refuse = null;
+    await t.s.tick();
+    expect(t.s.current(t.project.id)?.tickets[0]).toMatchObject({ state: "running" });
   } finally {
     await t.ctx.fiber.dispose();
   }
@@ -3446,6 +3465,26 @@ describe("a run with a goal", () => {
       t.code.told.add(t.a.id);
       const { key } = await t.s.report(t.projectId, t.a.key, { title: "Something it was told", body: "x" });
       expect(outside.has(t.f.items.getByKey(t.projectId, key)!.id)).toBe(true);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it("is overheard from the change on that someone asked for where others hear", async () => {
+    const t = await scene([met]);
+    try {
+      const { agent } = t.f.ctx;
+      const thread = agent.newThread(t.projectId);
+      const run = { id: "r", projectId: t.projectId, threadId: thread.id };
+      const edit = (goal: string) => t.f.ctx.tools.execute("edit_night_shift", { goal }, { by: "ai:test" as const, projectId: t.projectId, run } as never);
+      const overheard = () => !!t.s.current(t.projectId)?.overheard;
+      expect(await edit("People can export")).toMatchObject({ changed: true });
+      await t.s.tick();
+      expect(overheard()).toBe(false);
+      agent.store.setOverheard(t.projectId, thread.id);
+      expect(await edit("People can import")).toMatchObject({ changed: true });
+      await t.s.tick();
+      expect(overheard()).toBe(true);
     } finally {
       await t.dispose();
     }

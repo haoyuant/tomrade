@@ -283,6 +283,23 @@ describe("ticket topics in an IM group", () => {
     expect(w.ctx.agent.store.thread(w.project.id, topic.thread_id)?.itemId).toBe(w.item.id);
   });
 
+  it("asks before a ticket's topic goes on with a session that knows the person's own memory", async () => {
+    const w = await boot();
+    const start = w.code.start.bind(w.code);
+    w.code.start = async (...args) => {
+      const started = await start(...args);
+      w.ctx.agent.store.setTold(w.project.id, started.threadId);
+      return started;
+    };
+    await w.receive(say("go", `/start ${w.item.key}`));
+    const card = await w.said(new RegExp(`^Start ${w.item.key}`), null);
+    await w.receive(act("start", card.content.actions!.find(a => a.label === "Start")!.token));
+    const started = await w.said(/^Started .* with Test\./, null);
+    expect(started.content.actions?.length).toBeGreaterThan(0);
+    const thread = w.ctx.agent.store.threadsForItem(w.project.id, w.item.id)[0]!;
+    expect(w.ctx.im.store.bindings().map(b => b.thread_id)).not.toContain(thread.id);
+  });
+
   it("sends the ticket's news to the group as before when the topic cannot be opened", async () => {
     const w = await boot({ open: async () => { throw new ImDeliveryError("no", "permanent"); } });
     w.move("doing");

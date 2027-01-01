@@ -1,5 +1,5 @@
 import type { LlmService } from "@tomradex/llm";
-import type { RunHandle, ToolDescriptor } from "@tomradex/tools";
+import type { Asking, RunHandle, ToolDescriptor } from "@tomradex/tools";
 import type { Block, CardView, FocusRef, PendingView, ThreadMessage, UserInput } from "./thread.js";
 import type { GeneralExecution, PlaybookIndexEntry, WorkflowInfo } from "./workflow.js";
 
@@ -44,6 +44,10 @@ export interface TurnInput {
    * says nothing about what may be read — every path reads either way.
    */
   filesIndex?: { markdown: string; digest: string };
+  /** What earlier sessions left for the next one, with how to take it. */
+  lessons?: string;
+  /** What the person has every agent of theirs know, with how to take it; never where others hear the conversation. */
+  personal?: string;
   /** The project's rules, as the person wrote them: every engine follows them. */
   rules?: string;
   /** Ephemeral subprocess credentials supplied by plugins; never persist or include in prompts. */
@@ -92,7 +96,7 @@ export interface TurnIO {
    */
   modeTo?(apply: (mode: string) => Promise<boolean>): void;
   /** Pause this live run for a human response. Null means cancelled, never approval. */
-  requestPermission?(text: string, options: string[], signal?: AbortSignal): Promise<string | null>;
+  requestPermission?(text: string, options: string[], signal?: AbortSignal, how?: Asking): Promise<string | null>;
   /** Persist + broadcast one finished block. Text streams through delta() first. */
   emit(block: Block): void;
   delta(text: string): void;
