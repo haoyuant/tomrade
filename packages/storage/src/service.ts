@@ -2664,11 +2664,17 @@ export class Storage extends Service implements StorageReader {
   }
 
   /**
-   * Notes that news told without `passed` lacks what came with `unread`, the last of them. Not where one was `read` before,
-   * being this machine's own: whoever can mend a part goes on, or two with a part each would wait for one another.
+   * Notes that news told without `passed` lacks what came with `unread`, the last of them. Not where this machine has one
+   * of them: it was `read` before, or claims to be what was last written here. Whoever can mend a part goes on, or two with
+   * a part each would wait for one another.
    */
   private async notePassed(projectId: string, g: GitFolder, passed: Set<string>, read: string | null, unread = [...passed][0]): Promise<void> {
-    for (const commit of passed) if (read && (await g.follows(commit, read))) return;
+    const { lastPublishedDigest } = this.mustEntry(projectId);
+    for (const commit of passed) {
+      if (read && (await g.follows(commit, read))) return;
+      const claims = /"digest":\s*"([^"]+)"/.exec((await g.show(commit, `${ARTIFACT_DIR}/${MANIFEST}`)) ?? "")?.[1];
+      if (claims && claims === lastPublishedDigest) return;
+    }
     if (passed.size && unread) this.note(projectId, "passed", unread);
   }
 
