@@ -106,7 +106,7 @@ export interface LandingDeps {
   words: () => CodeWords;
   notify: (projectId: string) => void;
   reevaluate: (projectId: string, itemId: string, repoId: string) => void;
-  scan: (projectId: string) => Promise<ScanSummary>;
+  rescan: (projectId: string) => Promise<ScanSummary>;
   worktreeOf: (projectId: string, itemId: string) => string | null;
   /** How long after a commit is first seen its list of checks counts as whole. */
   listedMs: number;
@@ -121,7 +121,7 @@ export class Landing {
   private readonly words: LandingDeps["words"];
   private readonly notify: LandingDeps["notify"];
   private readonly reevaluate: LandingDeps["reevaluate"];
-  private readonly scan: LandingDeps["scan"];
+  private readonly rescan: LandingDeps["rescan"];
   private readonly worktreeOf: LandingDeps["worktreeOf"];
   private readonly listedMs: number;
   /** Since when each pull request is seen at its commit, by code link. */
@@ -135,7 +135,7 @@ export class Landing {
     this.words = deps.words;
     this.notify = deps.notify;
     this.reevaluate = deps.reevaluate;
-    this.scan = deps.scan;
+    this.rescan = deps.rescan;
     this.worktreeOf = deps.worktreeOf;
     this.listedMs = deps.listedMs;
   }
@@ -415,7 +415,7 @@ export class Landing {
     this.reevaluate(projectId, itemId, repo.id);
     this.notify(projectId);
     // The merge commit and the default branch's new head are read from git, not guessed.
-    void bestEffort(this.scan(projectId), this.ctx.logger, `code scan of ${projectId} after merging ${item.key}`);
+    void bestEffort(this.rescan(projectId), this.ctx.logger, `code scan of ${projectId} after merging ${item.key}`);
     return { merged: true, sha: null, message: w("mergePrDone", { pr: link.prUrl, base: repo.defaultBranch }) };
   }
 
@@ -448,7 +448,7 @@ export class Landing {
       const created = await this.git(["push", "-q", "origin", `HEAD:refs/heads/${repo.defaultBranch}`], { cwd, ok: true });
       if (created.code === 0) {
         this.store.patchLink(projectId, link.id, { lastSeenAt: Date.now() });
-        void bestEffort(this.scan(projectId), this.ctx.logger, `code scan of ${projectId} after the push`);
+        void bestEffort(this.rescan(projectId), this.ctx.logger, `code scan of ${projectId} after the push`);
         return { pushed: true, url: null, created: false, message: `${repo.name} had no ${repo.defaultBranch} yet — ${link.branch} became it, so this ticket counts as merged` };
       }
     }

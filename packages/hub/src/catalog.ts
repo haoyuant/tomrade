@@ -28,6 +28,8 @@ export const CatalogProject = z.object({
   /** Who can read that remote, as its provider said at `visibilityAt`; null until asked. */
   visibility: z.enum(["public", "private", "unknown"]).nullable().default(null),
   visibilityAt: z.number().nullable().default(null),
+  /** Addresses a host said anyone can read: connected in a way that cannot tell, the same repository is still public. */
+  publicRemotes: z.array(z.string()).default([]),
   /** Plugin namespaces whose tables travel in this project's folder. */
   exports: z.array(z.string()).default([]),
   /** What travelled before the project moved into a person's checkout, where nothing does by itself: back once it leaves, or the repository is the project's after all. */

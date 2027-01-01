@@ -99,5 +99,6 @@ it("keeps the tip of a branch the clone was not made for", async () => {
   put("a.jsonl", "2\n", "t: on trunk");
   expect(await folder.fetch("trunk")).toBe(true);
   expect(await folder.tip("trunk")).toBe(git("rev-parse", "trunk"));
-  expect(await folder.fetch("trunk", from)).toBe(true);
+  expect([await folder.fetchFrom(from, "trunk"), await folder.fetchFrom(from, "nowhere")]).toEqual([git("rev-parse", "trunk"), null]);
+  expect(execFileSync("git", ["for-each-ref", "refs/tomrade"], { cwd: dir, encoding: "utf8" })).toBe("");
 });

@@ -13,7 +13,7 @@ import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
 import { Takeover, buildEntries, issueNumbers, organize, ticketBody, type BranchFact, type Facts, type SessionFact, type TakeoverEntry } from "@tomradex/takeover";
-import { fresh, settle } from "@tomradex/testkit";
+import { REMEMBERED, fresh, settle } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 import { TAKEOVER_WORDS } from "../src/words.js";
 
@@ -116,6 +116,41 @@ describe("taking over a repository", () => {
     expect(tickets[0]!.body).toContain("`fix/c`");
     expect(ctx.codeLink.links(project.id, tickets[0]!.id)).toMatchObject([{ branch: "fix/c" }]);
     expect(() => takeover.apply(project.id, draft.id, [ticked.id])).toThrow("out of date");
+  });
+
+  it("sees what is there now, and what it wrote, though a scan was already under way", async () => {
+    const { ctx, takeover, project, checkout } = await machine();
+    await ctx.codeLink.rescan(project.id);
+    const scans = (ctx.codeLink as unknown as { scans: { inFlight: Map<string, Promise<unknown>>; doScan(projectId: string): Promise<unknown> } }).scans;
+    /** A scan that has read everything, over once somebody asked for one. */
+    const underway = async () => {
+      const doScan = scans.doScan.bind(scans);
+      const [hasRead, ended] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      scans.doScan = async (projectId) => {
+        scans.doScan = doScan;
+        const summary = await doScan(projectId);
+        hasRead.resolve();
+        await ended.promise;
+        return summary;
+      };
+      void ctx.codeLink.scan(project.id);
+      await hasRead.promise;
+      setTimeout(ended.resolve, 50);
+    };
+    await underway();
+    branches(checkout, ["fix/c"]);
+    const draft = await takeover.scan(project.id, { sessions: false, model: null });
+    expect.soft(draft.entries.map((e) => e.branch)).toEqual(["fix/c"]);
+
+    await ctx.codeLink.rescan(project.id);
+    const again = await takeover.scan(project.id, { sessions: false, model: null });
+    await underway();
+    takeover.apply(project.id, again.id, again.entries.map((e) => e.id));
+    while (scans.inFlight.size) {
+      await Promise.allSettled(scans.inFlight.values());
+      await settle();
+    }
+    expect.soft(ctx.codeLink.links(project.id)).toMatchObject([{ branch: "fix/c", ahead: 1 }]);
   });
 
   it("leaves out a branch a ticket already holds", async () => {
@@ -227,6 +262,26 @@ describe("taking over a repository", () => {
     expect(swapped.notes.join()).toContain("Model B");
     expect((await takeover.scan(project.id, { sessions: false, model: "Model A" })).model).toBe("Model A");
     expect(respond).toHaveBeenCalled();
+  });
+
+  it("tells the model the project's brief first as it looks for what the backlog already covers", async () => {
+    const { ctx, takeover, project, checkout } = await machine();
+    branches(checkout, ["feature/a"]);
+    ctx.items.create({ projectId: project.id, boardId: ctx.boards.list(project.id)[0]!.id, title: "Sell bread", by: "human" });
+    ctx.agent.setRules(project.id, REMEMBERED.rules);
+    ctx.agent.setBrief(project.id, REMEMBERED.brief);
+    const told: string[] = [];
+    const llm = new FakeLlm((_system, user) => {
+      told.push(user);
+      return { entries: [], missing: [], duplicates: [], related: [] };
+    });
+    ctx.provide("llm", Object.assign(llm, { worker: async () => ({ ok: true, title: "Model A" }) }));
+    await settle();
+    await takeover.scan(project.id, { sessions: false, model: "Model A" });
+    const covered = told.filter((user) => user.includes("REQUIREMENT:"));
+    expect(covered).toHaveLength(1);
+    expect(covered[0]!.slice(0, covered[0]!.indexOf("REQUIREMENT:"))).toBe(`PROJECT (what the code already is and does):\n${REMEMBERED.brief}\n\n`);
+    for (const user of told) expect(user).not.toContain("Never touch billing");
   });
 
   it("still lists the facts when the model fails", async () => {

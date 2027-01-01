@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { LinkedPathError, refuseLinks, refuseLinksOut, writeFileAtomic } from "@tomradex/contracts";
+import { LinkedPathError, inside, refuseLinks, refuseLinksOut, writeFileAtomic } from "@tomradex/contracts";
 
 // Not the real path: on macOS the temporary folder itself lies behind a link, and that is nobody's fault.
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-links-"));
@@ -50,6 +50,48 @@ describe("a link on the way", () => {
     expect(() => refuseLinks(dir, path.join(dir, "real", "deep", "not-there-yet"))).not.toThrow();
     expect(() => refuseLinks(front, path.join(front, "real", "deep"))).not.toThrow();
     expect(() => refuseLinks(dir, path.join(dir, "link", "deep"))).toThrow(LinkedPathError);
+  });
+
+  it("is not followed, wherever it leads, for what is read and written in a repository", () => {
+    const dir = tmp("p");
+    const outside = tmp("outside");
+    fs.writeFileSync(path.join(outside, "secret"), "s");
+    fs.mkdirSync(path.join(dir, "docs"));
+    linkDir(outside, path.join(dir, "out"));
+    linkDir(path.join(dir, "docs"), path.join(dir, "in"));
+    linkDir(path.join(root, "nowhere"), path.join(dir, "gone"));
+    fs.mkdirSync(path.join(dir, "theirs/.git"), { recursive: true });
+    const refuse = (at: string, why: string) => {
+      expect(() => inside.read(dir, at), at).toThrow(expect.objectContaining({ why }));
+      expect(() => inside.write(dir, at, "x"), at).toThrow(expect.objectContaining({ why }));
+    };
+    for (const at of ["out/secret", "gone/x", "in/a.md", "in", "theirs/a.md", ".git/hooks/post-commit", ".GIT/config"]) refuse(at, "elsewhere");
+    fs.writeFileSync(path.join(dir, "file"), "f");
+    fs.writeFileSync(path.join(dir, "vast"), Buffer.alloc(1024 * 1024 + 1));
+    // GBK, and UTF-16 with and without its mark: written back as UTF-8, their bytes would be lost.
+    fs.writeFileSync(path.join(dir, "gbk"), Buffer.from("2320cfeec4bf", "hex"));
+    fs.writeFileSync(path.join(dir, "utf16"), Buffer.from("\ufeff# Rules", "utf16le"));
+    fs.writeFileSync(path.join(dir, "utf16-bare"), Buffer.from("# Rules", "utf16le"));
+    for (const at of ["docs", "file/under", "vast"]) refuse(at, "odd");
+    for (const at of ["gbk", "utf16", "utf16-bare"]) expect(() => inside.read(dir, at), at).toThrow(expect.objectContaining({ why: "odd" }));
+    fs.writeFileSync(path.join(dir, "marked"), "\ufeff# 项目");
+    expect(inside.read(dir, "marked")).toBe("\ufeff# 项目");
+    expect(() => inside.write(dir, "../beside", "x")).toThrow("not inside");
+    expect(fs.readFileSync(path.join(outside, "secret"), "utf8")).toBe("s");
+    expect(fs.existsSync(path.join(root, "nowhere"))).toBe(false);
+    inside.write(dir, "docs/deep/a.md", "a");
+    expect(inside.read(dir, "docs/deep/a.md")).toBe("a");
+    expect([inside.read(dir, "docs/none.md"), inside.read(dir, "none/none.md")]).toEqual([null, null]);
+    expect([inside.spelled(dir, "docs/deep/a.md"), inside.spelled(dir, "docs/none/b.md"), inside.spelled(dir, "in/a.md"), inside.spelled(dir, "in")]).toEqual(["docs/deep/a.md", "docs/none/b.md", null, null]);
+    expect([inside.link(dir, "docs"), inside.link(dir, "none"), inside.link(dir, "out")]).toEqual([null, null, fs.readlinkSync(path.join(dir, "out"))]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("is named as asked for where a folder cannot be entered", () => {
+    const dir = tmp("p");
+    fs.mkdirSync(path.join(dir, "shut"), { mode: 0o000 });
+    expect(inside.spelled(dir, "shut/a.md")).toBe("shut/a.md");
+    expect(() => inside.read(dir, "shut/a.md")).toThrow();
+    fs.chmodSync(path.join(dir, "shut"), 0o700);
   });
 
   it("is let through by the softer check only while it stays in the folder", () => {

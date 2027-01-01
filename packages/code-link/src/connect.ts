@@ -1,6 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { NotInsideError, inside } from "@tomradex/contracts";
 import { inspectConnectFiles, type AgentConnectionView } from "./connection.js";
 import { CURSOR_HOOK_POWERSHELL, CURSOR_HOOK_SCRIPT, LEGACY_CURSOR_HOOK_SCRIPT, cursorHookPowerShell, cursorHookScript, withCursorHooks } from "./cursor-hooks.js";
 import { opencodePlugin, withMcpEntry } from "./opencode-files.js";
@@ -15,10 +14,10 @@ export type ConnectAgent = string;
  * Why Connect left an agent out: its file has comments or trailing commas a
  * rewrite would lose, cannot be read at all, (Codex) holds hooks Tomrade
  * cannot add to without rewriting the whole file, is tracked by git while
- * the connection is for this machine only, or (Pi) is written by an engine
- * that is turned off.
+ * the connection is for this machine only or would show up there, is a link or lies in another repository, or
+ * (Pi) is written by an engine that is turned off.
  */
-export type SkipReason = "comments" | "invalid" | "codex-hooks" | "tracked" | "no-connector";
+export type SkipReason = "comments" | "invalid" | "codex-hooks" | "tracked" | "shown" | "linked" | "no-connector";
 export interface SkippedAgent {
   agent: ConnectAgent;
   file: string;
@@ -193,7 +192,8 @@ function withCodexHooks(existing: string, eventUrl: string): string | null {
   const block = [start, ...CODEX_HOOK_EVENTS.flatMap((event) => [
     `[[hooks.${event}]]`, `[[hooks.${event}.hooks]]`, 'type = "command"', `command = ${JSON.stringify(command)}`, "timeout = 3", ""
   ]), end].join("\n");
-  const clean = existing.replace(/# BEGIN TOMRADE HOOKS[\s\S]*?# END TOMRADE HOOKS\n?/, "").trimEnd();
+  const ours = between(existing, start, end);
+  const clean = (ours ? existing.slice(0, ours[0]) + existing.slice(ours[1]).replace(/^\n/, "") : existing).trimEnd();
   try {
     if (clean.includes("X-Tomrade-Agent: codex")) return hasHooks(parseToml(clean), CODEX_HOOK_EVENTS, hookCommands(eventUrl, "codex")) ? existing : null;
     const candidate = `${clean}\n\n${block}\n`;
@@ -304,6 +304,30 @@ export function hasTomradeSection(text: string | undefined): boolean {
   return !!text && (MARKED_SECTION.test(text) || LEGACY_HEADING.test(text));
 }
 
+const INSTRUCTIONS = ["CLAUDE.md", "AGENTS.md"];
+
+/** The file an agent's instructions are in: many a repository has one of the two as a link to the other. Any other link is left alone. */
+export function instructionsAt(name: string, linkOf: (name: string) => string | null): string {
+  const to = linkOf(name)?.trim().replace(/^\.\//, "");
+  return to && to !== name && INSTRUCTIONS.includes(to) && linkOf(to) === null ? to : name;
+}
+
+/** Where a link leads, also one that a checkout without links holds as a file with that text; `elsewhere` is what git has as one. */
+export const linkIn = (root: string, elsewhere: readonly string[]) => (name: string): string | null => {
+  try {
+    return inside.link(root, name) ?? (elsewhere.includes(name) ? inside.read(root, name) : null);
+  } catch {
+    return null;
+  }
+};
+
+/** Where the first `start` and the `end` after it lie, both included. */
+function between(text: string, start: string, end: string): [number, number] | null {
+  const from = text.indexOf(start);
+  const to = from < 0 ? -1 : text.indexOf(end, from + start.length);
+  return to < 0 ? null : [from, to + end.length];
+}
+
 /** Tomrade owns only what lies between its markers; everything around them is the person's. */
 function withTomradeSection(existing: string, projectName: string, section: string): string {
   const marked = MARKED_SECTION.exec(existing);
@@ -315,7 +339,7 @@ function withTomradeSection(existing: string, projectName: string, section: stri
     const next = /^ {0,3}#{1,2}(?:[ \t]|\r?$)/m.exec(existing.slice(body));
     return existing.slice(0, legacy.index) + section + (next ? `\n${existing.slice(body + next.index)}` : "");
   }
-  return existing ? `${existing.replace(/\s*$/, "")}\n\n${section}` : `# ${projectName}\n\n${section}`;
+  return existing ? `${existing.trimEnd()}\n\n${section}` : `# ${projectName}\n\n${section}`;
 }
 
 /**
@@ -332,23 +356,41 @@ export const paneHeaders = (spelling: "${VAR}" | "${env:VAR}" = "${VAR}"): Recor
 /** Preserve unrelated Codex config while owning one clearly marked MCP table; `env_http_headers` names the pane from the variable. */
 function withCodexMcp(existing: string, url: string): string {
   const block = `${CODEX_START}\n[mcp_servers.tomrade]\nurl = ${JSON.stringify(url)}\nenv_http_headers = { ${JSON.stringify(PANE_HEADER)} = ${JSON.stringify(PANE_VARIABLE)} }\n${CODEX_END}`;
-  const marked = new RegExp(`${CODEX_START.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*?${CODEX_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
-  if (marked.test(existing)) return existing.replace(marked, block);
+  const marked = between(existing, CODEX_START, CODEX_END);
+  if (marked) return existing.slice(0, marked[0]) + block + existing.slice(marked[1]);
 
   // Adopt an unmarked table written by an older/manual setup, up to the next table.
-  const table = /^\s*\[mcp_servers(?:\.tomrade|\."tomrade")\]\s*(?:#.*)?$/m.exec(existing);
+  const table = /^[ \t]*\[mcp_servers(?:\.tomrade|\."tomrade")\][ \t]*(?:#.*)?$/m.exec(existing);
   if (table?.index !== undefined) {
     const rest = existing.slice(table.index + table[0].length);
-    const next = /^\s*\[[^\n]+\]\s*(?:#.*)?$/m.exec(rest);
+    const next = /^[ \t]*\[[^\n]+\][ \t]*(?:#.*)?$/m.exec(rest);
     const end = next?.index === undefined ? existing.length : table.index + table[0].length + next.index;
     return `${existing.slice(0, table.index)}${block}\n${existing.slice(end).replace(/^\s*/, "")}`;
   }
-  return existing ? `${existing.replace(/\s*$/, "")}\n\n${block}\n` : `${block}\n`;
+  return existing ? `${existing.trimEnd()}\n\n${block}\n` : `${block}\n`;
 }
 
 class Unwritable extends Error {
   constructor(readonly file: string, readonly reason: SkipReason) {
     super(`Cannot update ${file}: ${reason}`);
+  }
+}
+
+/** The checkout's file, or null. */
+function readFileOf(root: string, name: string): string | null {
+  try {
+    return inside.read(root, name);
+  } catch (error) {
+    throw new Unwritable(name, error instanceof NotInsideError && error.why === "elsewhere" ? "linked" : "invalid");
+  }
+}
+
+/** Whatever else goes wrong over what a file holds is that file's doing, and only costs the agent it is for. */
+function orInvalid<T>(name: string, run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    throw error instanceof Unwritable ? error : new Unwritable(name, "invalid");
   }
 }
 
@@ -370,9 +412,8 @@ const sameJson = (a: string, b: string) => JSON.stringify(JSON.parse(a)) === JSO
  * says when such a file is close enough to leave alone, short of the exact
  * text the change would write.
  */
-function nextJson(root: string, name: string, change: (json: string) => string, satisfied?: (json: string) => boolean): string | null {
-  const file = path.join(root, name);
-  const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+function nextJson(name: string, found: string | null, change: (json: string) => string, satisfied?: (json: string) => boolean): string | null {
+  const text = found ?? "";
   if (!text.trim()) return change("");
   if (isJsonObject(text)) {
     const next = change(text);
@@ -403,8 +444,8 @@ const withSessionHooks = (command: string) => (json: string) => {
     const entries = Array.isArray(hooks[event]) ? [...(hooks[event] as unknown[])] : [];
     const kept = entries.flatMap((entry) => {
       if (!entry || typeof entry !== "object" || !Array.isArray((entry as { hooks?: unknown }).hooks)) return [entry];
-      const row = entry as { hooks: { command?: string }[] };
-      const unrelated = row.hooks.filter((hook) => !hook.command?.includes("/sessions/event"));
+      const row = entry as { hooks: unknown[] };
+      const unrelated = row.hooks.filter((hook) => !String(object(hook).command ?? "").includes("/sessions/event"));
       return unrelated.length ? [{ ...row, hooks: unrelated }] : [];
     });
     kept.push({ hooks: [{ type: "command", command }] });
@@ -429,6 +470,10 @@ const withApprovedServer = (json: string) => {
  */
 export interface LocalConnect {
   tracked: ReadonlySet<string>;
+  /** What the repository's own ignore rules take back in: no exclude of ours would keep it out of git. */
+  shown?: ReadonlySet<string>;
+  /** Told each file as it is written, so that one stopped halfway is known to be there. */
+  wrote?: (name: string) => void;
 }
 
 /**
@@ -448,19 +493,34 @@ export interface LocalConnect {
  * itself: Claude Code's hooks and its approval of the `.mcp.json` server in
  * `.claude/settings.local.json`, the instruction section in CLAUDE.md and
  * AGENTS.md only where git does not track them, and no change to a file git
- * tracks — that agent is skipped and says so.
+ * tracks — that agent is skipped and says so. `elsewhere` are the links and
+ * submodules git has, which a checkout may hold as ordinary files and folders.
  */
-export function writeConnectFiles(root: string, input: ConnectInput, agents: readonly ConnectAgent[] = CONNECT_AGENTS, local?: LocalConnect, connectors: Connectors = NO_CONNECTORS): { files: string[]; skipped: SkippedAgent[] } {
+export function writeConnectFiles(root: string, input: ConnectInput, agents: readonly ConnectAgent[] = CONNECT_AGENTS, local?: LocalConnect, connectors: Connectors = NO_CONNECTORS, elsewhere: readonly string[] = []): { files: string[]; skipped: SkippedAgent[] } {
   interface Write { name: string; text: string | null; mode?: number; section?: boolean }
   const read = (name: string) => {
-    const file = path.join(root, name);
-    return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    if (elsewhere.some((at) => name === at || name.startsWith(`${at}/`))) throw new Unwritable(name, "linked");
+    return readFileOf(root, name);
   };
+  const kept = (name: string) => (local?.tracked.has(name) ? "tracked" : local?.shown?.has(name) ? "shown" : null);
   const exact = (name: string, text: string, mode?: number): Write => ({ name, text: read(name) === text ? null : text, ...(mode ? { mode } : {}) });
-  const json = (name: string, change: (json: string) => string, satisfied?: (json: string) => boolean): Write => ({ name, text: nextJson(root, name, change, satisfied) });
+  const json = (name: string, change: (json: string) => string, satisfied?: (json: string) => boolean): Write => ({ name, text: orInvalid(name, () => nextJson(name, read(name), change, satisfied)) });
   // This machine only: a file git does not track is ours to write, so the agent reads the rules; one the team
   // tracks stays the team's, and the MCP server's instructions speak instead. Its text waits for the other files.
-  const section = (name: "CLAUDE.md" | "AGENTS.md"): Write[] => (local?.tracked.has(name) ? [] : [{ name, text: null, section: true }]);
+  const fetchRules = new Set<string>();
+  const section = (agent: ConnectAgent, asked: "CLAUDE.md" | "AGENTS.md"): Write[] => {
+    const name = instructionsAt(asked, linkIn(root, elsewhere));
+    try {
+      read(name);
+      if (asked === "AGENTS.md") fetchRules.add(name);
+      return kept(name) ? [] : [{ name, text: null, section: true }];
+    } catch (error) {
+      if (!(error instanceof Unwritable)) throw error;
+      // The MCP server speaks for the instructions here too.
+      skipped.push({ agent, file: name, reason: error.reason });
+      return [];
+    }
+  };
   const skipped: SkippedAgent[] = [];
   const codex = (): Write => {
     const name = ".codex/config.toml";
@@ -484,16 +544,16 @@ export function writeConnectFiles(root: string, input: ConnectInput, agents: rea
   // Without its engine's writer (the engine is off), Pi gets the instructions alone, and is told why.
   const pi = connectors("pi");
   const plans: Record<string, () => Write[]> = {
-    "claude-code": () => [mcp(), local ? json(CLAUDE_LOCAL_SETTINGS, (text) => withApprovedServer(claudeHooks(text))) : json(".claude/settings.json", claudeHooks), ...section("CLAUDE.md")],
-    codex: () => [codex(), ...section("AGENTS.md"), exact(CODEX_SYNC_SKILL, codexSyncSkill(input))],
+    "claude-code": () => [mcp(), local ? json(CLAUDE_LOCAL_SETTINGS, (text) => withApprovedServer(claudeHooks(text))) : json(".claude/settings.json", claudeHooks), ...section("claude-code", "CLAUDE.md")],
+    codex: () => [codex(), ...section("codex", "AGENTS.md"), exact(CODEX_SYNC_SKILL, codexSyncSkill(input))],
     // WorkBuddy's CLI takes Claude Code's hook format in its own settings file.
-    workbuddy: () => [mcp(), json(".codebuddy/settings.json", withSessionHooks(hookCommand(input.eventUrl, "workbuddy", { reply: true }))), ...section("AGENTS.md")],
+    workbuddy: () => [mcp(), json(".codebuddy/settings.json", withSessionHooks(hookCommand(input.eventUrl, "workbuddy", { reply: true }))), ...section("workbuddy", "AGENTS.md")],
     pi: () => {
       if (!pi) skipped.push({ agent: "pi", file: PI_EXTENSION, reason: "no-connector" });
-      return [...(pi ? [exact(PI_EXTENSION, pi.write(input.mcpUrl, input.eventUrl))] : []), ...section("AGENTS.md")];
+      return [...(pi ? [exact(PI_EXTENSION, pi.write(input.mcpUrl, input.eventUrl))] : []), ...section("pi", "AGENTS.md")];
     },
-    opencode: () => [json("opencode.json", (text) => withMcpEntry(text, input.mcpUrl)), exact(OPENCODE_PLUGIN, opencodePlugin(input.eventUrl)), ...section("AGENTS.md")],
-    cursor: () => [json(".cursor/mcp.json", withServer({ url: input.mcpUrl, headers: paneHeaders("${env:VAR}") }), namesServer(input.mcpUrl)), json(".cursor/hooks.json", withCursorHooks), exact(CURSOR_HOOK_SCRIPT, cursorHookScript(posixHookCommand(input.eventUrl, "cursor", { reply: true })), 0o755), exact(CURSOR_HOOK_POWERSHELL, cursorHookPowerShell(powershellHook(input.eventUrl, "cursor", { reply: true }))), ...section("AGENTS.md")],
+    opencode: () => [json("opencode.json", (text) => withMcpEntry(text, input.mcpUrl)), exact(OPENCODE_PLUGIN, opencodePlugin(input.eventUrl)), ...section("opencode", "AGENTS.md")],
+    cursor: () => [json(".cursor/mcp.json", withServer({ url: input.mcpUrl, headers: paneHeaders("${env:VAR}") }), namesServer(input.mcpUrl)), json(".cursor/hooks.json", withCursorHooks), exact(CURSOR_HOOK_SCRIPT, cursorHookScript(posixHookCommand(input.eventUrl, "cursor", { reply: true })), 0o755), exact(CURSOR_HOOK_POWERSHELL, cursorHookPowerShell(powershellHook(input.eventUrl, "cursor", { reply: true }))), ...section("cursor", "AGENTS.md")],
     gemini: () => [json(".gemini/settings.json", withServer({ httpUrl: input.mcpUrl, headers: paneHeaders() }), namesServer(input.mcpUrl))]
   };
   // A plugin agent's own file: its engine registered the writer, so Connect needs no knowledge of its format.
@@ -505,17 +565,19 @@ export function writeConnectFiles(root: string, input: ConnectInput, agents: rea
       skipped.push({ agent, file: agent, reason: "no-connector" });
       return [];
     }
-    return [exact(writer.file, writer.write(input.mcpUrl, input.eventUrl)), ...section("AGENTS.md")];
+    return [exact(writer.file, writer.write(input.mcpUrl, input.eventUrl)), ...section(agent, "AGENTS.md")];
   };
 
   // Every file an agent needs is worked out before anything is written, so one it cannot have leaves that agent out whole.
   const writes = new Map<string, Write>();
   for (const agent of agents) {
     try {
-      for (const write of planFor(agent)) {
-        if (write.text !== null && local?.tracked.has(write.name)) throw new Unwritable(write.name, "tracked");
-        writes.set(write.name, write);
+      const planned = planFor(agent);
+      for (const write of planned) {
+        const why = write.text === null ? null : kept(write.name);
+        if (why) throw new Unwritable(write.name, why);
       }
+      for (const write of planned) writes.set(write.name, write);
     } catch (error) {
       if (!(error instanceof Unwritable)) throw error;
       skipped.push({ agent, file: error.file, reason: error.reason });
@@ -523,19 +585,18 @@ export function writeConnectFiles(root: string, input: ConnectInput, agents: rea
   }
   const files: string[] = [];
   const put = (name: string, text: string, mode?: number) => {
-    const file = path.join(root, name);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, text, mode ? { mode } : undefined);
+    inside.write(root, name, text, mode ? { mode } : {});
     files.push(name);
+    local?.wrote?.(name);
   };
   for (const { name, text, mode } of writes.values()) if (text !== null) put(name, text, mode);
   // The instructions name what the folder now holds, written now or before, never an agent that was left out.
   const sections = [...writes.values()].filter((write) => write.section);
   if (sections.length) {
-    const found = inspectConnectFiles(root, input.mcpUrl, input.eventUrl, [], connectors).agents;
+    const found = inspectConnectFiles(root, input.mcpUrl, input.eventUrl, [], connectors, elsewhere).agents;
     for (const { name } of sections) {
       const existing = read(name) ?? "";
-      const body = withTomradeSection(existing, input.projectName, tomradeSection(input, found, { fetchRules: name === "AGENTS.md" }));
+      const body = withTomradeSection(existing, input.projectName, tomradeSection(input, found, { fetchRules: fetchRules.has(name) }));
       if (body !== existing) put(name, body);
     }
   }

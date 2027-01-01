@@ -73,6 +73,86 @@ export function refuseLinksOut(root: string, target: string): void {
   }
 }
 
+/** What lies at a path of a repository is not its own to read or write there: `elsewhere` is behind a link or in another repository, `odd` no file one would write. */
+export class NotInsideError extends Error {
+  constructor(
+    public readonly at: string,
+    public readonly why: "elsewhere" | "odd"
+  ) {
+    super(why === "elsewhere" ? `${at} is a link, or another repository` : `${at} is in the way, or no ordinary text file`);
+    this.name = "NotInsideError";
+  }
+}
+
+/** Far more than anybody writes in a file of settings or instructions. */
+export const LARGEST_TEXT = 1024 * 1024;
+
+/** Text whose bytes come back the same when it is written again; anything else would be spoilt by that. */
+function textOf(at: string): string {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(at));
+    if (!text.includes("\0")) return text;
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  throw new NotInsideError(at, "odd");
+}
+
+/** The file's place, once nothing on the way there leads away from the repository or is anything but a folder. */
+function placeInside(root: string, rel: string): string {
+  let at = root;
+  const parts = below(root, path.join(root, rel));
+  for (const [i, part] of parts.entries()) {
+    at = path.join(at, part);
+    const stat = part.toLowerCase() === ".git" ? null : fs.lstatSync(at, { throwIfNoEntry: false });
+    if (stat === undefined) break;
+    if (!stat || stat.isSymbolicLink()) throw new NotInsideError(at, "elsewhere");
+    if (i === parts.length - 1 ? !stat.isFile() || stat.size > LARGEST_TEXT : !stat.isDirectory()) throw new NotInsideError(at, "odd");
+    if (stat.isDirectory() && fs.existsSync(path.join(at, ".git"))) throw new NotInsideError(at, "elsewhere");
+  }
+  return path.join(root, rel);
+}
+
+/**
+ * The files of a repository somebody else can write to: read and written here, no link is followed, wherever it leads,
+ * so a file is just where its name says. `rel` is a path from the root, a name of ours and never one the repository
+ * gave. What is sent on to others is read from a commit instead: the folder also has what git ignores.
+ */
+export const inside = {
+  /** Null when there is no such file. */
+  read(root: string, rel: string): string | null {
+    const file = placeInside(root, rel);
+    return fs.existsSync(file) ? textOf(file) : null;
+  },
+  write(root: string, rel: string, text: string, opts: { mode?: number } = {}): void {
+    const file = placeInside(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text, opts);
+  },
+  /** The path as the disk has it spelled, as far as it is there, which need not be how it was asked for; null where a link is on the way. */
+  spelled(root: string, rel: string): string | null {
+    const parts = rel.split("/");
+    try {
+      for (const [i, part] of parts.entries()) {
+        const at = path.join(root, ...parts.slice(0, i), part);
+        const stat = fs.lstatSync(at, { throwIfNoEntry: false });
+        if (!stat) break;
+        if (stat.isSymbolicLink()) return null;
+        parts[i] = path.basename(fs.realpathSync.native(at));
+        if (!stat.isDirectory()) break;
+      }
+    } catch {
+      // A folder that cannot be entered: the rest stays as asked for, and reading or writing there says why.
+    }
+    return parts.join("/");
+  },
+  /** What a link at the root says it leads to, as written; null for anything else. */
+  link(root: string, name: string): string | null {
+    const at = path.join(root, name);
+    return isLink(at) ? fs.readlinkSync(at) : null;
+  }
+};
+
 /** Made anew: one already there may be a link, and writing to it would write where that leads. */
 function writeNew(file: string, data: string | Uint8Array, mode?: number): void {
   for (let left = 3; ; left--) {

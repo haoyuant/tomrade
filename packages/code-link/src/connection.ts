@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
-import type { Git } from "@tomradex/git";
+import { GitFolder, type Git } from "@tomradex/git";
 import type { McpProjectApproval } from "@tomradex/agent";
 import type { PortClash } from "@tomradex/mcp";
+import { inside, LARGEST_TEXT } from "@tomradex/contracts";
 import { cursorHookScripts } from "./cursor-hooks.js";
 import { configuredMcpUrl } from "./opencode-files.js";
-import { anyHost, CLAUDE_LOCAL_SETTINGS, CODEX_HOOK_EVENTS, connectFiles, hasHooks, hasTomradeSection, hookCommands, namesEndpoint, OPENCODE_PLUGIN, NO_CONNECTORS, PI_EXTENSION, type ConnectAgent, type Connectors } from "./connect.js";
+import { anyHost, CLAUDE_LOCAL_SETTINGS, CODEX_HOOK_EVENTS, connectFiles, hasHooks, hasTomradeSection, hookCommands, instructionsAt, linkIn, namesEndpoint, OPENCODE_PLUGIN, NO_CONNECTORS, PI_EXTENSION, type ConnectAgent, type Connectors } from "./connect.js";
 import { HOOK_EVENTS, stripJsonComments } from "./sessions.js";
 
 export interface AgentConnectionView {
@@ -120,32 +121,39 @@ function inspect(files: Record<string, string>, mcpUrl: string, eventUrl: string
   return { agents: views, configuredUrl, sameProject: sameProject(configuredUrl, mcpUrl), connected: counted.length > 0 && counted.every((agent) => agent.tools) && counted.filter((agent) => hooked.has(agent.id)).every((agent) => agent.tracking === "hooks") };
 }
 
-export function inspectConnectFiles(root: string, mcpUrl: string, eventUrl: string, chosen: readonly ConnectAgent[], connectors: Connectors = NO_CONNECTORS) {
+export function inspectConnectFiles(root: string, mcpUrl: string, eventUrl: string, chosen: readonly ConnectAgent[], connectors: Connectors = NO_CONNECTORS, elsewhere: readonly string[] = []) {
   const files = Object.fromEntries(connectFiles(connectors).map((file) => {
-    try { return [file, fs.readFileSync(path.join(root, file), "utf8")]; } catch { return [file, ""]; }
+    try { return [file, inside.read(root, instructionsAt(file, linkIn(root, elsewhere))) ?? ""]; } catch { return [file, ""]; }
   }));
   return inspect(files, mcpUrl, eventUrl, chosen, connectors);
 }
 
-/** Every connection file `ref` holds, read by one `git cat-file --batch`; one it lacks is absent from the map. */
-async function committedFiles(git: Git, cwd: string, ref: string, list: readonly string[]): Promise<Map<string, string>> {
-  const result = await git(["cat-file", "--batch"], { cwd, ok: true, stdin: list.map((file) => `${ref}:${file}\n`).join("") });
-  const files = new Map<string, string>();
-  if (result.code !== 0) return files;
-  // Each answer is "<sha> <type> <size>\n<content>\n", or "<input> missing\n"; sizes count bytes.
-  const out = Buffer.from(result.stdout, "utf8");
-  let at = 0;
-  for (const file of list) {
-    const end = out.indexOf(10, at);
-    if (end === -1) break;
-    const header = out.subarray(at, end).toString("utf8").split(" ");
-    at = end + 1;
-    if (header.length !== 3 || !/^\d+$/.test(header[2]!)) continue;
-    const size = Number(header[2]);
-    if (header[1] === "blob") files.set(file, out.subarray(at, at + size).toString("utf8"));
-    at += size + 1;
-  }
-  return files;
+/** The files of `list` git tracks, however the disk has them spelled, and what of them, or on the way to them, git has as a link or a submodule. */
+export async function trackedFiles(git: Git, cwd: string, list: readonly string[]): Promise<{ tracked: Set<string>; elsewhere: string[] }> {
+  const folders = list.flatMap((file) => file.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/")));
+  const spelled = new Map([...new Set([...list, ...folders])].map((name) => [name, [...new Set([name, inside.spelled(cwd, name) ?? name])]] as const));
+  // Asked of the disk, not of git's settings, which a copied clone brings from another one.
+  const ignoresCase = fs.existsSync(path.join(cwd, ".GIT"));
+  const listed = await git(["ls-files", "-s", "-z", "--", ...[...spelled.values()].flat().map((name) => `:(${ignoresCase ? "icase" : "literal"})${name}`)], { cwd, ok: true });
+  if (listed.code !== 0) return { tracked: new Set(list), elsewhere: [] };
+  const folded = (name: string) => (ignoresCase ? name.toLowerCase() : name);
+  const modes = new Map(listed.stdout.split("\0").filter(Boolean).map((entry) => [folded(entry.slice(entry.indexOf("\t") + 1)), entry.slice(0, 6)]));
+  const modeOf = (name: string) => spelled.get(name)!.map((each) => modes.get(folded(each))).find(Boolean);
+  return { tracked: new Set(list.filter(modeOf)), elsewhere: [...spelled.keys()].filter((name) => ["120000", "160000"].includes(modeOf(name) ?? "")) };
+}
+
+/** The files of `list` that a .gitignore takes back in: it goes before this clone's own exclude file. */
+export async function shownAnyway(git: Git, cwd: string, list: readonly string[]): Promise<Set<string>> {
+  // Four fields a file: where the deciding rule is, its line, the rule, the file.
+  const spelled = new Map(list.map((file) => [file, inside.spelled(cwd, file) ?? file]));
+  const asked = await git(["check-ignore", "--no-index", "-v", "-z", "--stdin"], { cwd, ok: true, stdin: [...spelled.values()].map((file) => `${file}\0`).join("") });
+  // One behind a link or in a submodule ends git's answer for all; it is not written to anyway.
+  if (asked.code > 1) return list.length > 1 ? new Set((await Promise.all(list.map((file) => shownAnyway(git, cwd, [file])))).flatMap((each) => [...each])) : new Set();
+  const fields = asked.stdout.split("\0");
+  return new Set(list.filter((file) => {
+    const at = fields.findIndex((field, i) => i % 4 === 3 && field === spelled.get(file)) - 3;
+    return at >= 0 && fields[at + 2]!.startsWith("!") && !path.isAbsolute(fields[at]!) && path.basename(fields[at]!) === ".gitignore";
+  }));
 }
 
 /**
@@ -155,15 +163,18 @@ async function committedFiles(git: Git, cwd: string, ref: string, list: readonly
  */
 export async function inspectConnection(git: Git, cwd: string, ref: string, mcpUrl: string, eventUrl: string, chosen: readonly ConnectAgent[], connectors: Connectors = NO_CONNECTORS) {
   const list = connectFiles(connectors);
-  const listed = await git(["ls-files", "-z", "--", ...list], { cwd, ok: true });
-  const tracked = new Set(listed.code === 0 ? listed.stdout.split("\0").filter(Boolean) : list);
-  const found = await committedFiles(git, cwd, ref, list);
+  const [{ tracked }, found] = await Promise.all([trackedFiles(git, cwd, list), new GitFolder(git, cwd).showMany(ref, list)]);
+  // A link's text is where it leads.
+  const linkOf = (name: string) => { const text = found.get(name); return text && text.length < 32 ? text : null; };
+  const held = (name: string) => { const text = found.get(name) ?? ""; return text.length > LARGEST_TEXT ? "" : text; };
   const committed: Record<string, string> = {};
   const untracked: Record<string, string> = {};
   for (const file of list) {
-    committed[file] = found.get(file) ?? "";
-    if (found.has(file) || tracked.has(file)) continue;
-    try { untracked[file] = fs.readFileSync(path.join(cwd, file), "utf8"); } catch { /* Not there: nothing local for it. */ }
+    committed[file] = held(instructionsAt(file, linkOf));
+    if (typeof found.get(file) === "string" || tracked.has(file)) continue;
+    const at = instructionsAt(file, linkIn(cwd, []));
+    if (tracked.has(at)) untracked[file] = held(at);
+    else try { untracked[file] = inside.read(cwd, at) ?? ""; } catch { /* Not to be read: nothing local for it. */ }
   }
   const whole = inspect({ ...committed, ...untracked }, mcpUrl, eventUrl, chosen, connectors);
   const local = whole.connected && !inspect(committed, mcpUrl, eventUrl, chosen, connectors).connected;

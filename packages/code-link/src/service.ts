@@ -601,7 +601,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       sessions: this.sessions,
       herdr: this.herdr,
       git: this.git,
-      scan: (projectId) => this.scan(projectId),
+      rescan: (projectId) => this.rescan(projectId),
       notify: (projectId) => this.notify(projectId),
       sessionDir: (id) => this.sessionDir(id),
       startDefaults: () => this.startDefaults(),
@@ -647,7 +647,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       archiveCompletedSessions: (projectId) => this.archiveCompletedSessions(projectId),
       superseded: (projectId, session) => this.connections.superseded(projectId, session)
     });
-    this.orientation = new Orientation({ ctx: this.ctx, store: this.store, starter: this.starter, words: () => this.words() });
+    this.orientation = new Orientation({ ctx: this.ctx, store: this.store, git: this.git, starter: this.starter, words: () => this.words() });
     this.landing = new Landing({
       ctx: this.ctx,
       store: this.store,
@@ -656,7 +656,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       words: () => this.words(),
       notify: (projectId) => this.notify(projectId),
       reevaluate: (projectId, itemId, repoId) => this.reevaluate(projectId, itemId, repoId),
-      scan: (projectId) => this.scan(projectId),
+      rescan: (projectId) => this.rescan(projectId),
       worktreeOf: (projectId, itemId) => this.worktreeOf(projectId, itemId),
       listedMs: this.config.mergeLookMs
     });
@@ -943,7 +943,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     this.home.inject(["ipc"], (ctx) => {
       ctx.ipc.handle("codeLink.links", (projectId, itemId) => ctx.codeLink.links(projectId, itemId));
       ctx.ipc.handle("codeLink.deliveries", (projectId, itemId) => ctx.codeLink.deliveries(projectId, itemId));
-      ctx.ipc.handle("codeLink.rescan", (projectId) => ctx.codeLink.scan(projectId));
+      ctx.ipc.handle("codeLink.rescan", (projectId) => ctx.codeLink.rescan(projectId));
       ctx.ipc.handle("codeLink.proposals", (projectId, itemId) => ctx.codeLink.proposals(projectId, itemId));
       ctx.ipc.handle("codeLink.resolve", (projectId, proposalId, accept) => ctx.codeLink.resolve(projectId, proposalId, accept));
       ctx.ipc.handle("codeLink.unlinked", (projectId) => ctx.codeLink.unlinked(projectId));
@@ -1585,7 +1585,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (!name) throw new Error("a branch name is required");
     const link = this.store.upsertLink(projectId, { itemId, repoId, branch: name }, { source: "manual", lastSeenAt: Date.now() });
     this.notify(projectId);
-    void this.scan(projectId).catch((err) => this.ctx.logger.warn(`rescan after linking ${name} failed: ${errorMessage(err)}`));
+    void this.rescan(projectId).catch((err) => this.ctx.logger.warn(`rescan after linking ${name} failed: ${errorMessage(err)}`));
     return link;
   }
 
@@ -2181,7 +2181,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       this.unmerged(projectId).filter((u) => !(u.repoId === repoId && u.branch === name))
     );
     this.notify(projectId);
-    if (opts.rescan !== false) void this.scan(projectId).catch((err) => this.ctx.logger.warn(`rescan after adopting ${name} failed: ${errorMessage(err)}`));
+    if (opts.rescan !== false) void this.rescan(projectId).catch((err) => this.ctx.logger.warn(`rescan after adopting ${name} failed: ${errorMessage(err)}`));
     return item;
   }
 
@@ -2682,12 +2682,13 @@ export class CodeLink extends Service implements CodeLinkReader {
 
   // ── the scan ───────────────────────────────────────────────────────────────
 
-  /** One scan per project at a time; a second caller gets the running one. */
+  /** One scan per project at a time; a second caller gets the running one, which may have read git before what the caller has just done: `rescan` then. */
   scan(projectId: string): Promise<ScanSummary> {
     return this.scans.scan(projectId).then((summary) => this.oriented(projectId, summary));
   }
 
-  private rescan(projectId: string): Promise<ScanSummary> {
+  /** A scan that sees what was done just now. */
+  rescan(projectId: string): Promise<ScanSummary> {
     return this.scans.rescan(projectId).then((summary) => this.oriented(projectId, summary));
   }
 

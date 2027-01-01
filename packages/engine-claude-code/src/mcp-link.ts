@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Context } from "cordis";
 import type { EngineMcpLink } from "@tomradex/agent";
-import { readJsonOr } from "@tomradex/contracts";
+import { inside, readJsonOr } from "@tomradex/contracts";
 import { MCP_NAME, userMcpLink, type CliLocator } from "@tomradex/engine-kit";
 
 const defaultConfigDir = (home = os.homedir()) => path.join(home, ".claude");
@@ -102,9 +102,13 @@ export function claudeMcpLink(ctx: Context, cli: CliLocator): EngineMcpLink {
  */
 export function claudeProjectServerApproval(dir: string, name = MCP_NAME, env: NodeJS.ProcessEnv = process.env): "approved" | "rejected" | "pending" {
   const settingsDir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  const settings = [path.join(settingsDir, "settings.json"), path.join(dir, ".claude", "settings.json"), path.join(dir, ".claude", "settings.local.json")].map((file) => {
-    try { return readJson(file); } catch { return {}; }
-  });
+  const orNone = (read: () => Record<string, unknown>) => {
+    try { return read(); } catch { return {}; }
+  };
+  const settings = [
+    orNone(() => readJson(path.join(settingsDir, "settings.json"))),
+    ...[".claude/settings.json", ".claude/settings.local.json"].map((file) => orNone(() => (JSON.parse(inside.read(dir, file) ?? "{}") as Record<string, unknown> | null) ?? {}))
+  ];
   let project: Record<string, unknown> = {};
   try {
     const projects = readJson(claudeUserFile(env)).projects as Record<string, Record<string, unknown>> | undefined;
