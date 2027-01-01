@@ -284,6 +284,65 @@ describe("IM sessions and options", () => {
     expect(w.bound("room")).toBe(desk.id);
   });
 
+  it("offers a group a new conversation first where the other knows the person's own memory", async () => {
+    const w = await boot();
+    const desk = w.ctx.agent.newThread(w.project.id, "test", null, { title: "Private notes" });
+    w.ctx.agent.store.setTold(w.project.id, desk.id);
+    await w.receive(say("g1", "hello", { group: true }));
+    await w.said(/^re:hello$/);
+    const was = w.bound("room");
+    const ask = async (id: string) => {
+      const listed = w.delivered.length;
+      await w.receive(say(`s${id}`, "/sessions", { group: true }));
+      await expect.poll(() => w.delivered.length).toBeGreaterThan(listed);
+      const n = w.last().content.text.split("\n").findIndex(l => l.includes("Private notes")) + 1;
+      const seen = w.delivered.length;
+      await w.receive(say(`w${id}`, `/switch ${n}`, { group: true }));
+      await expect.poll(() => w.delivered.length).toBeGreaterThan(seen);
+      expect(w.last().content.text).toMatch(/given your personal memory/);
+      return w.last().content.actions!;
+    };
+    const [fresh] = await ask("1");
+    expect(fresh).toMatchObject({ label: "Start a new one", style: "primary" });
+    await w.receive(act("c1", fresh!.token, undefined, "owner", true));
+    await w.said(/a new conversation now/);
+    expect([was, desk.id]).not.toContain(w.bound("room"));
+    const [, on] = await ask("2");
+    await w.receive(act("c2", on!.token, undefined, "owner", true));
+    await w.said(/Continuing “Private notes” here/);
+    expect([w.bound("room"), w.ctx.agent.heard.overheard(w.project.id, desk.id)]).toEqual([desk.id, true]);
+  });
+
+  it("keeps a conversation that knows the person's own memory from anyone else in a direct chat", async () => {
+    const w = await boot();
+    const desk = w.ctx.agent.newThread(w.project.id, "test", null, { title: "Private notes" });
+    w.ctx.agent.store.setTold(w.project.id, desk.id);
+    await w.receive(say("a", "hi", { actor: "mate" }));
+    await w.said(/^re:hi$/);
+    await w.receive(say("s", "/sessions", { actor: "mate" }));
+    await w.said(/Private notes/);
+    const n = w.last().content.text.split("\n").findIndex(l => l.includes("Private notes")) + 1;
+    await w.receive(say("sw", `/switch ${n}`, { actor: "mate" }));
+    await w.said(/given the personal memory of the person this computer belongs to/);
+    expect(w.bound()).not.toBe(desk.id);
+  });
+
+  it("says how to start a new conversation where there are no buttons and the other knows the person's own memory", async () => {
+    const w = await boot({ edit: false, buttons: false, inboundFiles: false, outboundFiles: false, maxTextLength: 4000, maxFileBytes: 0 });
+    const desk = w.ctx.agent.newThread(w.project.id, "test", null, { title: "Private notes" });
+    w.ctx.agent.store.setTold(w.project.id, desk.id);
+    await w.receive(say("g1", "hello", { group: true }));
+    await w.said(/^re:hello$/);
+    await w.receive(say("s", "/sessions", { group: true }));
+    await w.said(/Private notes/);
+    const n = w.last().content.text.split("\n").findIndex(l => l.includes("Private notes")) + 1;
+    await w.receive(say("sw", `/switch ${n}`, { group: true }));
+    await w.said(new RegExp(`given your personal memory.*Reply /new for a new one, or /switch ${n} confirm`, "s"));
+    await w.receive(say("ok", `/switch ${n} confirm`, { group: true }));
+    await w.said(/Continuing “Private notes” here/);
+    expect(w.ctx.agent.heard.overheard(w.project.id, desk.id)).toBe(true);
+  });
+
   it("confirms a group switch by text where the platform has no buttons", async () => {
     const w = await boot({ edit: false, buttons: false, inboundFiles: false, outboundFiles: false, maxTextLength: 4000, maxFileBytes: 0 });
     const desk = w.ctx.agent.newThread(w.project.id, "test", null, { title: "Roadmap" });

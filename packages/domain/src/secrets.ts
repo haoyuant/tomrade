@@ -18,5 +18,8 @@ const SECRETS: [RegExp, string][] = [
 /** Keys and tokens never reach a block the person may paste into a bug report. */
 export const redactSecrets = (text: string): string => SECRETS.reduce((out, [pattern, to]) => out.replace(pattern, to), text);
 
+/** Said in a sentence, with or without a sign between: letters and at least two digits in one word is no word. */
+const SPOKEN = /(?:pass(?:word|wd|phrase|code)|\bpwd|api[ _-]?key|token|secret|credentials?|密码|口令|密钥|令牌)["'”’`]?\s{0,5}(?:is|are|=|:|：|是|为)?\s{0,5}["'“‘`]?(?=[^\s，。]{0,200}[A-Za-z])(?=(?:[^\s，。\d]{0,200}\d){2})[^\s"'“”‘’`，。]{8,}/i;
+
 /** Whether a text holds what looks like a key or a token. */
-export const hasSecret = (text: string): boolean => redactSecrets(text) !== text;
+export const hasSecret = (text: string): boolean => redactSecrets(text) !== text || SPOKEN.test(text);

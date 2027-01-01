@@ -164,7 +164,14 @@ CREATE TABLE IF NOT EXISTS plugin_agent_briefs (
   // The engine the person chose to stay on when offered a move from it.
   { version: 20, up: "ALTER TABLE plugin_agent_threads ADD COLUMN switch_declined TEXT" },
   // The Tomrade a run was driven by; runs from before this stay without one.
-  { version: 21, up: "ALTER TABLE plugin_agent_runs ADD COLUMN app_version TEXT" }
+  { version: 21, up: "ALTER TABLE plugin_agent_runs ADD COLUMN app_version TEXT" },
+  // `overheard`: others hear what it says, or did once; who asked in it tells that for those there are. 2 is one from a chat, which may have been a group's: taken for heard until whoever keeps the chats says. `told_personal`: it knows what is the person's own.
+  { version: 22, up: `ALTER TABLE plugin_agent_threads ADD COLUMN overheard INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plugin_agent_threads ADD COLUMN told_personal INTEGER NOT NULL DEFAULT 0;
+UPDATE plugin_agent_threads SET overheard = 1 WHERE id IN (SELECT thread_id FROM plugin_agent_inputs
+  WHERE json_extract(source_json, '$.guest') = 'true' OR json_extract(source_json, '$.unpaired') = 'true' OR json_extract(source_json, '$.others') = 'true'
+    OR json_extract(source_json, '$.dispatch') IS NOT NULL);
+UPDATE plugin_agent_threads SET overheard = 2 WHERE overheard = 0 AND id IN (SELECT thread_id FROM plugin_agent_inputs WHERE json_extract(source_json, '$.connection') IS NOT NULL)` }
 ];
 
 interface ThreadRow {
@@ -298,6 +305,12 @@ export const TABLES = {
   plugin_agent_parked: { project: { via: "thread_id", table: "plugin_agent_threads" }, export: false }
 } as const;
 
+/** Of a conversation: `overheard`, others hear it or did once; `told`, it knows what is the person's own. */
+export type Mark = "overheard" | "told";
+const MARKS: Record<Mark, string> = { overheard: "overheard", told: "told_personal" };
+export const HEARD_MIGRATIONS = [{ version: 1, up: "CREATE TABLE plugin_heard_marks (conversation TEXT NOT NULL, mark TEXT NOT NULL, PRIMARY KEY (conversation, mark)) WITHOUT ROWID" }];
+export const HEARD_TABLES = { plugin_heard_marks: { export: false } } as const;
+
 /** The brief describes the project, not a conversation, so whether it travels is a choice of its own. */
 export const BRIEF_MIGRATIONS = [
   {
@@ -350,10 +363,13 @@ const NOT_WITHIN = `AND NOT EXISTS (SELECT 1 FROM plugin_agent_inputs i JOIN plu
 export interface Asker {
   guest?: boolean;
   unpaired?: boolean;
+  /** Others hear what comes of it, whoever asked: a group chat, or another account's work. What is the person's own stays out. */
+  overheard?: boolean;
 }
 
 /** An asker as an input's source carries it. */
-export const askerMarks = (by: Asker): Record<string, string> => ({ ...(by.guest ? { guest: "true" } : {}), ...(by.unpaired ? { unpaired: "true" } : {}) });
+export const askerMarks = (by: Asker): Record<string, string> => ({ ...(by.guest ? { guest: "true" } : {}), ...(by.unpaired ? { unpaired: "true" } : {}), ...(by.overheard ? { overheard: "true" } : {}) });
+const HEARD: readonly (keyof Asker)[] = ["guest", "unpaired", "overheard"];
 
 /** Threads live in their project's file, so every read and write names the project first. */
 export class AgentStore {
@@ -392,6 +408,71 @@ export class AgentStore {
   recordInput(projectId: string, requestId: string, threadId: string, fingerprint: string, runId: string, source?: Record<string, string>): void {
     this.db(projectId).prepare("INSERT INTO plugin_agent_inputs (request_id, thread_id, fingerprint, run_id, source_json, created_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run(requestId, threadId, fingerprint, runId, source ? JSON.stringify(source) : null, Date.now());
+    if (HEARD.some((mark) => source?.[mark] === "true")) this.setOverheard(projectId, threadId);
+  }
+
+  /** From now on, and for good: what it was told before others joined it still knows. */
+  setOverheard(projectId: string, threadId: string): void {
+    this.mark("overheard", projectId, [threadId]);
+  }
+
+  /** It was told what is the person's own, and those it reports to may hear of it. */
+  setTold(projectId: string, threadId: string): void {
+    this.mark("told", projectId, this.wholeOf(projectId, threadId));
+  }
+
+  /** A session of an agent's own, by its own id, whether or not a conversation of Tomrade's goes on with it yet. */
+  markSession(mark: Mark, externalId: string): void {
+    this.note(mark, `session:${externalId}`);
+  }
+
+  sessionMarked(mark: Mark, externalId: string): boolean {
+    return !!this.pool.hub.prepare("SELECT 1 FROM plugin_heard_marks WHERE conversation = ? AND mark = ?").get(`session:${externalId}`, mark);
+  }
+
+  /** A conversation, those it was opened under, and any other that goes on with the same session of its agent's. */
+  wholeOf(projectId: string, threadId: string): string[] {
+    const seen = new Set<string>();
+    const next = [threadId];
+    const parent = this.db(projectId).prepare("SELECT parent_id FROM plugin_agent_threads WHERE id = ?").pluck();
+    for (let id = next.pop(); id !== undefined; id = next.pop()) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const above = parent.get(id) as string | null | undefined;
+      if (above) next.push(above);
+      for (const session of Object.values(this.external(projectId, id))) next.push(...this.threadsOfExternal(projectId, session));
+    }
+    return [...seen];
+  }
+
+  /** The row travels with synced conversations, and an older Tomrade there writes it without the mark; what this computer noted stays. */
+  marked(mark: Mark, projectId: string, threadIds: readonly string[]): boolean {
+    const row = this.db(projectId).prepare(`SELECT ${MARKS[mark]} FROM plugin_agent_threads WHERE id = ?`).pluck();
+    const noted = this.pool.hub.prepare("SELECT 1 FROM plugin_heard_marks WHERE conversation = ? AND mark = ?");
+    return threadIds.some((id) => !!row.get(id) || !!noted.get(id, mark) || Object.values(this.external(projectId, id)).some((session) => !!noted.get(`session:${session}`, mark)));
+  }
+
+  private mark(mark: Mark, projectId: string, threadIds: readonly string[]): void {
+    const row = this.db(projectId).prepare(`UPDATE plugin_agent_threads SET ${MARKS[mark]} = 1 WHERE id = ? AND ${MARKS[mark]} <> 1`);
+    for (const id of threadIds) {
+      row.run(id);
+      this.note(mark, id);
+    }
+  }
+
+  /** The conversations from a chat of which nothing told yet whether others hear it, a row for each chat they were in. */
+  heardUnsettled(projectId: string): { threadId: string; connection: string; tenant: string; conversation: string }[] {
+    return this.db(projectId).prepare(`SELECT DISTINCT t.id AS threadId, json_extract(i.source_json, '$.connection') AS connection, json_extract(i.source_json, '$.tenant') AS tenant, json_extract(i.source_json, '$.conversation') AS conversation
+      FROM plugin_agent_threads t JOIN plugin_agent_inputs i ON i.thread_id = t.id WHERE t.overheard = 2 AND json_extract(i.source_json, '$.connection') IS NOT NULL`).all() as { threadId: string; connection: string; tenant: string; conversation: string }[];
+  }
+
+  settleHeard(projectId: string, threadId: string, heard: boolean): void {
+    if (heard) this.setOverheard(projectId, threadId);
+    else this.db(projectId).prepare("UPDATE plugin_agent_threads SET overheard = 0 WHERE id = ? AND overheard = 2").run(threadId);
+  }
+
+  private note(mark: Mark, conversation: string): void {
+    this.pool.hub.prepare("INSERT OR IGNORE INTO plugin_heard_marks (conversation, mark) VALUES (?, ?)").run(conversation, mark);
   }
 
   /** The work here was ended or taken elsewhere without a run that says so; the thread rests until its next run. */
@@ -464,7 +545,8 @@ export class AgentStore {
 
   /** Who asked for what this run does, for what it sets going to be marked the same. */
   asker(projectId: string, runId: string): Asker {
-    return { ...(this.guestAsked(projectId, runId) ? { guest: true } : {}), ...(this.unpairedAsked(projectId, runId) ? { unpaired: true } : {}) };
+    const threadId = this.db(projectId).prepare("SELECT thread_id FROM plugin_agent_runs WHERE id = ?").pluck().get(runId) as string | undefined;
+    return { ...(this.guestAsked(projectId, runId) ? { guest: true } : {}), ...(this.unpairedAsked(projectId, runId) ? { unpaired: true } : {}), ...(threadId && this.marked("overheard", projectId, this.wholeOf(projectId, threadId)) ? { overheard: true } : {}) };
   }
 
   private askedMarked(projectId: string, runId: string, marks: (keyof Asker)[], lookBack = false): boolean {

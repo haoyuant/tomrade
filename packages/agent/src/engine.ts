@@ -316,6 +316,12 @@ export interface EngineTerminal {
  */
 export type EngineSteering = "queue" | "forward";
 
+/** A file of the person's instructions to an agent, or a note it kept of them. */
+export interface StandingText {
+  from: string;
+  text: string;
+}
+
 export interface EngineLocal {
   /** Whether this file is a CLI it can use. */
   checkCli?(file: string): Promise<CliCheck>;
@@ -333,6 +339,8 @@ export interface EngineLocal {
   ask?(prompt: string, signal?: AbortSignal): Promise<string>;
   /** How Tomrade reads its CLI's own record of a session; absent, an ended session shows no conversation. */
   record?: EngineRecord;
+  /** What the person told it for all its work, outside Tomrade. Read only as they ask to bring some of it over. */
+  standing?(): StandingText[];
   /** What is left of the plan its CLI is signed in to. */
   quota?: QuotaSource;
   /** How its CLI's permission prompt is answered from the keyboard; absent, the panel only points at the terminal. */

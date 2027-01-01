@@ -240,7 +240,7 @@ it("marks a prompt run for someone not paired with this computer as theirs", asy
     const template = t.s.createTemplate(t.project.id, { name: "Tidy", action: { kind: "assistant", prompt: "Tidy up" } });
     const run = await t.s.runTemplate(t.project.id, template.id, { unpaired: true });
     const { store } = t.ctx.agent;
-    expect(store.asker(t.project.id, store.runs(t.project.id, run.threadId!).at(-1)!.id)).toEqual({ unpaired: true });
+    expect(store.asker(t.project.id, store.runs(t.project.id, run.threadId!).at(-1)!.id)).toEqual({ unpaired: true, overheard: true });
   } finally {
     await t.ctx.fiber.dispose();
   }

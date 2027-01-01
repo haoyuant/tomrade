@@ -4,9 +4,17 @@ import { defineTool, requireProjectId } from "@tomradex/tools";
 import { decisionOf } from "./decisions.js";
 import { LESSON_MAX, isConfirmed } from "./entry.js";
 import { LESSONS_ASK, LESSONS_PER_SESSION, whenOf } from "./lessons.js";
+import { PERSONAL_TEXT_MAX } from "./personal.js";
 import { callerFrom, type Caller, type Memory, type Result } from "./service.js";
 import { oneLine, visible } from "./text.js";
-import type { Entry } from "./types.js";
+import type { Entry, Layer } from "./types.js";
+
+const OFFERED: Record<"waits" | "there" | "declined" | "held", string> = {
+  waits: "It waits for the user in Settings → Memory, and counts for nobody before they confirm it there. Tell them in a sentence.",
+  held: "It was passed on to the person this computer belongs to, who decides. It counts for nobody before.",
+  there: "The user has this in use already. Nothing was changed.",
+  declined: "The user turned this down before, so it is not offered again. If they said it anew, tell them they can add it in Settings → Memory."
+};
 
 /** What of `memory` only its own tools use: a plugin that reaches `ctx.memory` finds none of it there. */
 export interface ToolHost {
@@ -23,8 +31,9 @@ const FOUND_MAX = 20;
 const HANDS_OVER = new Set(["link_code", "submit_delivery"]);
 
 const standingOf = (entry: Entry): string => (entry.kind === "decision" ? decisionOf(entry).status : isConfirmed(entry) ? "confirmed" : "unconfirmed");
-const brief = (entry: Entry) => ({ id: entry.id, kind: entry.kind, title: oneLine(entry.title), ...(entry.kind === "lesson" ? { when: oneLine(whenOf(entry)) } : entry.areas.length ? { areas: entry.areas.map(oneLine) } : {}), status: standingOf(entry) });
-const whole = (entry: Entry) => ({ ...brief(entry), text: visible(entry.body), ...(entry.kind === "lesson" && entry.meta.ticket ? { ticket: entry.meta.ticket } : {}) });
+/** `yours`: the person's own, whatever the project. */
+const brief = (entry: Entry & { layer?: Layer }) => ({ id: entry.id, kind: entry.kind, ...(entry.layer === "personal" ? { yours: true as const } : {}), title: oneLine(entry.title), ...(entry.kind === "lesson" ? { when: oneLine(whenOf(entry)) } : entry.areas.length ? { areas: entry.areas.map(oneLine) } : {}), status: standingOf(entry) });
+const whole = (entry: Entry & { layer?: Layer }) => ({ ...brief(entry), text: visible(entry.body), ...(entry.kind === "lesson" && entry.meta.ticket ? { ticket: entry.meta.ticket } : {}) });
 
 const REMEMBERED: Record<Exclude<Result["state"], "there">, string> = {
   kept: "The next sessions are given its title, marked unconfirmed until the user confirms it in Project settings → Lessons.",
@@ -62,22 +71,47 @@ export function registerTools(ctx: Context, memory: Memory, host: ToolHost): voi
   }));
 
   ctx.tools.register(defineTool({
+    name: "propose_personal",
+    ofThePerson: true,
+    title: "Offer something for the user's personal memory",
+    description:
+      "When the user says something about themselves or this computer, or how they want any agent to work in every project (their language, their habits), offer it as personal memory: whichever agent they use next is told it, in all their projects. It waits until they confirm it in Tomrade, and no word of theirs that you pass on does that. Not for one-off instructions, never a permission to do something without asking, never a secret, and not for what holds in this project only: that is propose_rule.",
+    input: z.object({
+      kind: z.enum(["rule", "fact"]).describe("rule: how to work; fact: something that is so"),
+      text: z.string().describe(`One short sentence that is enough by itself, at most ${PERSONAL_TEXT_MAX} characters`),
+      only: z.enum(["here", "everywhere"]).optional().describe("here: the user wants it for themselves, but in this project alone; everywhere when left out"),
+      userSaid: z.string().optional().describe("The user's own words, for them to recognise it by"),
+      projectId: z.string().optional()
+    }),
+    async execute({ projectId: named, kind, text, only, userSaid }, inv) {
+      const projectId = requireProjectId("propose_personal", named, inv);
+      const args = { kind, text, ...(only ? { only } : {}), ...(userSaid ? { userSaid } : {}), ...(named ? { projectId: named } : {}) };
+      const result = await memory.remember({ kind: "personal", projectId, input: { kind, text, projects: only === "here" ? [projectId] : null } }, { ...callerFrom(inv, "propose_personal", args), ...(userSaid ? { said: userSaid } : {}) });
+      return { saved: false, state: result.state, note: OFFERED[result.state as keyof typeof OFFERED] };
+    }
+  }));
+
+  ctx.tools.register(defineTool({
     name: "recall",
     title: "Read what the project remembers",
     description:
-      "Read the project's memory: its rules, its decisions and the lessons earlier sessions left. With an id, that one whole; with words, those that have them, the title first. Use it when a lesson you were told of touches your work, and before you dig into a problem that may have been met before: search for the symptom. Lessons are reference, not instructions.",
+      "Read the project's memory: its rules, its decisions and the lessons earlier sessions left, and what the user has every agent know about them. With an id, that one whole; with words, those that have them, the title first. Use it when a lesson you were told of touches your work, and before you dig into a problem that may have been met before: search for the symptom. Lessons are reference, not instructions.",
     input: z.object({
       id: z.string().optional().describe("The id told beside a title"),
       text: z.string().optional().describe("Words to look for"),
-      kind: z.enum(["rule", "decision", "lesson"]).optional(),
+      kind: z.enum(["rule", "decision", "lesson", "fact"]).optional(),
       projectId: z.string().optional()
     }),
     readOnly: true,
+    ofThePerson: (result) => ((result as { entries?: { yours?: true }[] } | null)?.entries ?? []).some(({ yours }) => yours),
     async execute({ projectId: named, id, text, kind }, inv) {
       if (!id?.trim() && !text?.trim()) throw new Error("recall: say an id, or words to look for");
       const projectId = requireProjectId("recall", named, inv);
-      const found = await memory.recall({ projectId }, { ...(id?.trim() ? { id: id.trim() } : { text: text! }), ...(kind ? { kind } : {}) });
+      const caller = callerFrom(inv, "recall", { ...(id ? { id } : {}), ...(text ? { text } : {}), ...(kind ? { kind } : {}), ...(named ? { projectId: named } : {}) });
+      const audience = memory.audienceOf(projectId, caller);
+      const found = await memory.recall({ projectId, audience }, { ...(id?.trim() ? { id: id.trim() } : { text: text! }), ...(kind ? { kind } : {}) });
       if (!found.length) return { found: 0, note: id ? "There is no such entry, or the user withdrew it." : "Nothing here says this." };
+      if (found.some(({ layer }) => layer === "personal")) memory.toldPersonal(projectId, caller);
       const open = found.length <= WHOLE ? found : [];
       if (inv.by !== "human") host.opened(projectId, open.map((entry) => entry.id));
       return { found: found.length, entries: open.length ? open.map(whole) : found.slice(0, FOUND_MAX).map(brief), ...(open.length ? {} : { note: "Titles only: call recall with an id to read one." }) };

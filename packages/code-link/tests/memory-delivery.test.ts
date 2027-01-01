@@ -17,6 +17,7 @@ import { Contributions } from "@tomradex/contributions";
 import GitHubAccount from "@tomradex/github";
 import { Herdr } from "@tomradex/herdr";
 import { Mcp } from "@tomradex/mcp";
+import { personalOf } from "@tomradex/memory";
 import { Repos } from "@tomradex/repos";
 import { Settings } from "@tomradex/settings";
 import { Storage } from "@tomradex/storage";
@@ -58,7 +59,7 @@ async function machine() {
     available: async () => ({ ok: true }),
     async turn(input) {
       turns.push(input);
-      return { stop: "end", resume: "session-1" };
+      return { stop: "end", resume: `session-of-${input.threadId}` };
     }
   };
   const bag = await fresh({
@@ -255,12 +256,14 @@ it("tells a ticket another person sent here the same as one of this person's own
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
   // As the dispatch queue starts one: always in the app, and told by its source whose it is.
-  const sent = { remember: false, engine: "fake-code", source: { dispatch: "d1", device: "laptop", from: "someone@example.test" } };
+  await personalOf(t.ctx).save(null, null, { kind: "rule", text: "Always answer in Chinese.", projects: null });
+  const sent = { remember: false, overheard: true, engine: "fake-code", source: { dispatch: "d1", device: "laptop", from: "someone@example.test" } };
   for (const opts of [{}, sent]) await t.start(t.ticket("Add a cart").id, { mode: "run", ...opts });
   await expect.poll(() => t.turns.length).toBe(2);
   const [own, theirs] = t.turns.map((turn) => ({ rules: turn.rules, brief: turn.brief, said: memoryOutline((turn.input as { text: string }).text) }));
   expect(own).toMatchObject({ rules, brief });
   expect(theirs).toEqual(own);
+  expect(t.turns.map((turn) => !!turn.personal?.includes("Always answer in Chinese."))).toEqual([true, false]);
 }, LIMIT);
 
 it.skipIf(herdrUnsupported)("tells a conversation taken to a terminal nothing of the memory: its session was resumed", async () => {
@@ -320,6 +323,25 @@ it("hands a connection that names no project, and one of a session Tomrade start
   expect((await t.connect(url, headers)).getInstructions()).toBeUndefined();
 }, LIMIT);
 
+it("tells the person's own rules to whoever connects by itself, project or none, and a terminal it starts only where they are", async () => {
+  const t = await machine();
+  const says = "Always answer in Chinese.";
+  await personalOf(t.ctx).save(null, null, { kind: "rule", text: says, projects: null });
+  for (const url of [t.ctx.mcp.urlFor(t.projectId)!, t.ctx.mcp.url!]) expect((await t.connect(url)).getInstructions()).toContain(says);
+  const mine = await t.start(t.ticket("Add a cart").id, { mode: "terminal" });
+  const pointer = "The user has rules of their own";
+  expect(t.promptOf(mine.sessionId)).toContain(pointer);
+  // What it is started with is there for others who use this computer to read.
+  expect(t.promptOf(mine.sessionId)).not.toContain(says);
+  const theirs = await t.start(t.ticket("Add a till").id, { mode: "terminal", overheard: true });
+  expect(t.promptOf(theirs.sessionId)).not.toContain(pointer);
+  const general = (title: string) => t.ctx.items.create({ projectId: t.projectId, boardId: t.board.id, title, workType: "general", status: "todo", by: "human" });
+  for (const [overheard, told] of [[false, true], [true, false]] as const) {
+    const started = await t.start(general(`Write a menu ${overheard}`).id, { mode: "terminal", overheard });
+    expect(t.promptOf(started.sessionId).includes(pointer)).toBe(told);
+  }
+}, LIMIT);
+
 it("tells a session of the person's own the decisions and the lessons in its opening hook, and only what is new as it claims a ticket", async () => {
   const t = await machine();
   await t.remember({ rules, brief: true, decisions: true });
@@ -368,6 +390,86 @@ it("tells a session that Tomrade opened on the person's own words what its agent
     const claimed = JSON.stringify(await sessionContext.run({ projectId: t.projectId, sessionId }, () => t.tool("claim_ticket", { key: t.ticket("Add a cart").key })));
     expect([agent, t.promptOf(sessionId), opened, claimed].map((text) => text.includes("Start redis first"))).toEqual([false, false, opens, !opens]);
   }
+}, LIMIT);
+
+it("tells the person's own in an opening hook only where nobody else hears the conversation, and notes that it did", async () => {
+  const t = await machine();
+  const says = "Lives in Lisbon.";
+  await personalOf(t.ctx).save(null, null, { kind: "rule", text: "Always answer in Chinese.", projects: null });
+  const connected = async () => (await t.connect(t.ctx.mcp.urlFor(t.projectId)!)).getInstructions()!.includes("Always answer in Chinese.");
+  const hook = async (session: string, event: string) => {
+    const answer = await fetch(t.ctx.mcp.eventUrl!, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hook_event_name: event, session_id: session, cwd: t.checkout, ...(event === "UserPromptSubmit" ? { prompt: "go on" } : {}) }) });
+    return JSON.stringify(await answer.json());
+  };
+  const opens = async (session: string) => (await hook(session, "SessionStart")).includes(says);
+  const threadOf = (session: string) => {
+    const thread = t.agent.newThread(t.projectId, "fake-code");
+    t.agent.store.setExternal(t.projectId, thread.id, "fake-code", session);
+    return thread.id;
+  };
+  // Its rules came with its connection.
+  expect([await opens("cli-ruled"), await connected()]).toEqual([false, true]);
+  expect(t.agent.heard.told(t.projectId, threadOf("cli-ruled"))).toBe(true);
+  await personalOf(t.ctx).save(null, null, { kind: "fact", text: says, projects: null });
+  expect(await opens("cli-own")).toBe(true);
+  // A conversation in Tomrade that goes on with it later knows what it was told.
+  expect(t.agent.heard.told(t.projectId, threadOf("cli-own"))).toBe(true);
+  t.agent.store.setOverheard(t.projectId, threadOf("cli-group"));
+  expect(await opens("cli-group")).toBe(false);
+  // While one others hear is at work here, a session nothing names yet may be that one's.
+  const group = t.agent.newThread(t.projectId, "fake-code");
+  t.agent.store.setOverheard(t.projectId, group.id);
+  const active = t.agent.activeRuns.bind(t.agent);
+  t.agent.activeRuns = () => [{ run: { id: "r" }, thread: t.agent.store.thread(t.projectId, group.id)! }] as never;
+  const during = [await opens("cli-new"), await connected()];
+  t.agent.activeRuns = active;
+  expect(during).toEqual([false, false]);
+  // The agent of the one others hear still works in its terminal.
+  expect(await opens("cli-beside")).toBe(false);
+  expect(await hook("cli-beside", "UserPromptSubmit")).not.toContain(says);
+  await hook("cli-group", "Stop");
+  expect(await opens("cli-after")).toBe(true);
+  // What was held back comes with the next prompt, once.
+  const later = await hook("cli-beside", "UserPromptSubmit");
+  for (const own of [says, "Always answer in Chinese."]) expect(later).toContain(own);
+  expect(t.agent.heard.told(t.projectId, threadOf("cli-beside"))).toBe(true);
+  expect(await hook("cli-beside", "UserPromptSubmit")).not.toContain(says);
+}, LIMIT);
+
+it("starts work for others in a conversation of its own where the ticket's knows the person's own, on the same branch", async () => {
+  const t = await machine();
+  await t.remember({});
+  await personalOf(t.ctx).save(null, null, { kind: "rule", text: "Always answer in Chinese.", projects: null });
+  const idle = () => expect.poll(() => t.agent.activeRuns()).toEqual([]);
+  const general = t.ctx.items.create({ projectId: t.projectId, boardId: t.board.id, title: "Write a menu", workType: "general", status: "todo", by: "human" });
+  for (const item of [t.ticket("Add a cart"), general]) {
+    const mine = await t.start(item.id, { mode: "run", engine: "fake-code" });
+    await idle();
+    expect(t.agent.heard.told(t.projectId, mine.threadId)).toBe(true);
+    const theirs = await t.start(item.id, { mode: "run", overheard: true, engine: "fake-code", message: "Do more" });
+    await idle();
+    expect([theirs.threadId === mine.threadId, theirs.continued, theirs.branch]).toEqual([false, false, mine.branch]);
+    // A guest's goes on there, as it knows nothing; and nothing of the person's own is told it.
+    const guest = await t.start(item.id, { mode: "run", unpaired: true, engine: "fake-code", message: "And more" });
+    await idle();
+    expect(guest.threadId).toBe(theirs.threadId);
+    expect(t.agent.heard.told(t.projectId, theirs.threadId)).toBe(false);
+  }
+}, LIMIT);
+
+it("says whether others hear a call, by its run, by its session, and by what is at work where nothing names it", async () => {
+  const t = await machine();
+  const inv = (more: Record<string, unknown>) => ({ by: "ai:x", via: "start_night_shift", ...more }) as never;
+  const [alone, group] = [t.agent.newThread(t.projectId, "fake-code"), t.agent.newThread(t.projectId, "fake-code")];
+  t.agent.store.setOverheard(t.projectId, group.id);
+  const runIn = (threadId: string) => inv({ run: { id: "r", projectId: t.projectId, threadId } });
+  expect([alone, group].map(({ id }) => t.codeLink.heardByOthers(t.projectId, runIn(id)))).toEqual([false, true]);
+  await personalOf(t.ctx).save(null, null, { kind: "rule", text: "Always answer in Chinese.", projects: null });
+  const reads = async () => JSON.stringify(await t.ctx.tools.execute("get_project_rules", {}, { by: "ai:x", projectId: t.projectId, connection: "nobody" } as never)).includes("Chinese");
+  expect([t.codeLink.heardByOthers(t.projectId, inv({ connection: "nobody" })), await reads()]).toEqual([false, true]);
+  const release = t.agent.heard.atWork(() => [{ projectId: t.projectId, id: group.id }]);
+  expect([t.codeLink.heardByOthers(t.projectId, inv({ connection: "nobody" })), await reads()]).toEqual([true, false]);
+  release();
 }, LIMIT);
 
 it("records decisions as numbered notes, and lists them with where each stands", async () => {

@@ -1,4 +1,4 @@
-/** A conversation from a chat hears the same of the project's memory whoever is in it: a direct one, a group, and a group's guest. */
+/** A conversation from a chat hears the same of the project's memory whoever is in it: a direct one, a group, and a group's guest. What is the person's own only their direct chat hears. */
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { Agent, promptParts } from "@tomradex/agent";
 import { Im, ImSettings } from "@tomradex/im";
 import { definePlugin, type ImAdapter, type ImInbound } from "@tomradex/plugin-sdk";
 import { Settings } from "@tomradex/settings";
+import { personalOf } from "@tomradex/memory";
 import { folderStorage, fresh, memoryOutline, mentions, REMEMBERED, sdk, setRules, writeDecisions } from "@tomradex/testkit";
 import { Tools } from "@tomradex/tools";
 
@@ -32,10 +33,12 @@ it("hands a direct chat, a group and a group's guest the rules and the brief ali
   });
   const heard: string[] = [];
   const told: string[][] = [];
+  const personal: (string | undefined)[] = [];
   ctx.agent.engine({ id: "test", title: "Test", author: "ai:test", available: async () => ({ ok: true }), async turn(input, io) {
     const { stable, volatile } = promptParts(input, io);
     told.push(mentions([...stable, ...volatile].join("\n")));
-    heard.push(memoryOutline(stable.join("\n\n")));
+    heard.push(memoryOutline(stable.filter((part) => part !== input.personal).join("\n\n")));
+    personal.push(input.personal);
     return { stop: "end" };
   } });
   ctx.plugin(sdk(definePlugin({ inject: ["im"], async apply(plugin) { await plugin.im.register(adapter); } }), { id: "test/im", namespace: "test", origin: "extension" }));
@@ -46,6 +49,7 @@ it("hands a direct chat, a group and a group's guest the rules and the brief ali
   await expect.poll(() => ios.has("bot")).toBe(true);
   await setRules(ctx, project.id, REMEMBERED.rules);
   ctx.agent.setBrief(project.id, REMEMBERED.brief);
+  await personalOf(ctx).save(null, null, { kind: "rule", text: "Always answer in Chinese.", projects: null });
   for (const [i, [conversation, actor]] of [["dm", "owner"], ["room", "owner"], ["room", "guest"]].entries()) {
     await ios.get("bot")!.receive(message(`m${i}`, conversation!, actor!));
     await expect.poll(() => heard.length, { timeout: 5000 }).toBe(i + 1);
@@ -81,4 +85,13 @@ it("hands a direct chat, a group and a group's guest the rules and the brief ali
   expect(told).toEqual([["rules", "brief"], ["rules", "brief"], ["rules", "brief"]]);
   expect(heard[1]).toBe(heard[0]);
   expect(heard[2]).toBe(heard[0]);
+  expect(personal.map((text) => !!text?.includes("Always answer in Chinese."))).toEqual([true, false, false]);
+  // Once a group has heard it, the same conversation gets nothing on the desktop either; nor does work it moves to the background.
+  const thread = ctx.agent.store.threads(project.id, null).find((th) => ctx.agent.heard.overheard(project.id, th.id))!;
+  ctx.agent.send(project.id, thread.id, { kind: "text", text: "from the desktop" });
+  await expect.poll(() => personal.length).toBe(4);
+  await expect.poll(() => ctx.agent.activeRuns()).toEqual([]);
+  await ctx.agent.toBackground(project.id, thread.id);
+  await expect.poll(() => personal.length).toBe(5);
+  expect(personal.slice(3)).toEqual([undefined, undefined]);
 });

@@ -628,7 +628,7 @@ export class ChangeReview extends Service {
     }
     // A person asking again has seen what waited on them.
     if (opts.askedBy !== "auto") this.release(projectId, itemId);
-    const thread = agent.newThread(projectId, engine.id, item.boardId, { title: w("reviewTitle", { key: item.key }) });
+    const thread = agent.newThread(projectId, engine.id, item.boardId, { title: w("reviewTitle", { key: item.key }), overheard: agent.store.threadsForItem(projectId, itemId).some((th) => agent.heard.overheard(projectId, th.id)) });
     agent.setPermissionMode(projectId, thread.id, mode);
     const review = this.store.addReview(projectId, {
       id: randomUUID(), itemId, delivery: links[0]!.delivery, engine: engine.id, role: role?.id ?? null, same: engine.id === choices.author,

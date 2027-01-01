@@ -33,6 +33,7 @@ const Message = z.object({
   /** A guest of a group chat asked for it, as an input's source says. */
   guest: z.boolean().optional(),
   unpaired: z.boolean().optional(),
+  overheard: z.boolean().optional(),
   /** The run whose turn it was handed to. */
   steered: z.string().optional(),
   /** The session whose input box it was pasted into; from then on it is never pasted again. */
@@ -148,7 +149,7 @@ export class Relay {
       const session = this.sessionFor(projectId, item.id);
       if (typeof session === "string") return { state: "refused", why: w(session, { key: item.key }) };
       if (this.pending(projectId, item.id).length >= WAITING_MAX) return { state: "refused", why: w("relayFull", { key: item.key, n: WAITING_MAX }) };
-      const message: RelayMessage = { id: `relay:${randomUUID()}`, itemId: item.id, key: item.key, text: said, from: from?.threadId ?? null, title: from?.title ?? null, at: Date.now(), ...(from?.guest ? { guest: true } : {}), ...(from?.unpaired ? { unpaired: true } : {}) };
+      const message: RelayMessage = { id: `relay:${randomUUID()}`, itemId: item.id, key: item.key, text: said, from: from?.threadId ?? null, title: from?.title ?? null, at: Date.now(), ...(from?.guest ? { guest: true } : {}), ...(from?.overheard ? { overheard: true } : {}), ...(from?.unpaired ? { unpaired: true } : {}) };
       this.keep(projectId, [...this.waiting(projectId), message]);
       this.asked = message.id;
       try {
@@ -220,7 +221,7 @@ export class Relay {
         this.settle(projectId, typed, result.state === "delivered" ? "relayDelivered" : "relayUnsure");
       }
 
-      const messages = this.pending(projectId, itemId);
+      let messages = this.pending(projectId, itemId);
       if (!messages.length) return { state: "delivered" };
       const session = this.sessionFor(projectId, itemId);
       // A turn that took one may read it yet, whatever became of the ticket or its session since.
@@ -229,6 +230,12 @@ export class Relay {
         if ((session === "relayNoSession" || session === "relayDeaf") && this.graced(itemId)) return stays("unclear");
         this.settle(projectId, messages, "relayLost");
         return { state: "refused", why: this.deps.words()(session, { key: messages[0]!.key }) };
+      }
+      const closed = this.knowsThePerson(projectId, session) ? messages.filter((m) => m.guest || m.unpaired) : [];
+      if (closed.length) {
+        this.settle(projectId, closed, "relayLost");
+        messages = messages.filter((m) => !closed.includes(m));
+        if (!messages.length || closed.some((m) => m.id === this.asked)) return { state: "refused", why: this.deps.words()("relayKnows", { key: closed[0]!.key }) };
       }
       const result = session.mode === "terminal" ? await this.toTerminal(projectId, session, messages) : await this.toConversation(projectId, session, messages);
       if (!this.open(projectId)) return result;
@@ -248,6 +255,12 @@ export class Relay {
       this.settle(projectId, graced ? messages.filter((m) => m.id === this.asked) : messages, "relayLost");
       return this.asked ? { state: "refused", why } : stays("unclear");
     }
+  }
+
+  /** Whether it was told what is the person's own: then nobody else goes on with it. */
+  private knowsThePerson(projectId: string, session: SessionView): boolean {
+    const heard = this.deps.ctx.get("agent")?.heard;
+    return !!heard && ((!!session.threadId && heard.told(projectId, session.threadId)) || (!!session.externalId && heard.toldSession(session.externalId)));
   }
 
   private inTurn(messages: RelayMessage[]): boolean {
@@ -348,7 +361,7 @@ export class Relay {
       messages = change < 0 ? others : others.slice(0, change);
     }
     const from = messages.at(-1)!.from;
-    agent.send(projectId, threadId, { kind: "text", text: promptOf(messages) }, { requestId: messages.map((m) => m.id).join("+"), source: { kind: "relay", ...(from ? { from } : {}), ...askerMarks({ guest: messages.some((m) => m.guest), unpaired: messages.some((m) => m.unpaired) }) } });
+    agent.send(projectId, threadId, { kind: "text", text: promptOf(messages) }, { requestId: messages.map((m) => m.id).join("+"), source: { kind: "relay", ...(from ? { from } : {}), ...askerMarks({ guest: messages.some((m) => m.guest), unpaired: messages.some((m) => m.unpaired), overheard: messages.some((m) => m.overheard) }) } });
     if (messages.length < all.length) {
       this.settle(projectId, messages, "relayDelivered");
       return { state: "waiting", on: "turn" };

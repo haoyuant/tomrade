@@ -656,13 +656,14 @@ it("does not take what began by itself after someone not paired spoke for the pe
     const { store } = t.ctx.agent;
     const ask = async (requestId: string, source: Record<string, string>) => { const { runId } = t.ctx.agent.send(t.project.id, t.thread.id, { kind: "text", text: requestId }, { requestId, source }); await t.idle(); return runId; };
     const by = (runId: string) => store.asker(t.project.id, runId);
-    expect(by(await ask("in an hour", { kind: "person", unpaired: "true" }))).toEqual({ unpaired: true });
+    expect(by(await ask("in an hour", { kind: "person", unpaired: "true" }))).toEqual({ unpaired: true, overheard: true });
     const woken = await ask("the hour is over", { kind: "wakeup" });
     store.recordSteer(t.project.id, t.thread.id, woken, "person", "keep it short");
-    expect(by(woken)).toEqual({ unpaired: true });
+    expect(by(woken)).toEqual({ unpaired: true, overheard: true });
     const own = await ask("mine", { kind: "person" });
     store.recordSteer(t.project.id, t.thread.id, own, "person", "keep it short");
-    expect(by(own)).toEqual({});
+    // Theirs again to write, but still heard by the other.
+    expect(by(own)).toEqual({ overheard: true });
   } finally { await t.done(); }
 });
 

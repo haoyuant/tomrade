@@ -57,9 +57,11 @@ export async function saveSnapshot(to: string, agent: string, record: EngineReco
     }
   }
   const head: SnapshotHead = { snapshot: 1, agent, at: now, cut };
-  await fs.promises.mkdir(path.dirname(to), { recursive: true });
+  // The person's own conversations, which others who use this computer have no business in.
+  await fs.promises.mkdir(path.dirname(to), { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(path.dirname(to), 0o700);
   const temp = `${to}.${process.pid}.tmp`;
-  await fs.promises.writeFile(temp, [JSON.stringify(head), ...stretches.flat()].join("\n") + "\n");
+  await fs.promises.writeFile(temp, [JSON.stringify(head), ...stretches.flat()].join("\n") + "\n", { mode: 0o600 });
   await fs.promises.rename(temp, to);
   return { cut };
 }

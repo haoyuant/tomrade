@@ -160,6 +160,7 @@ export interface StartBatchRequest {
   keep?: boolean;
   guest?: boolean;
   unpaired?: boolean;
+  overheard?: boolean;
   asked?: boolean;
   remember?: false;
   /** The card in that conversation that asked for the configuration; it shows the outcome once started. */
@@ -459,10 +460,10 @@ export interface Origin {
   identity?: CallIdentity;
 }
 
+/** A session a restart lost still counts as live in the store, and is nobody at work; one speaking from aside is not at its own. */
 /** How an outsider's words came to who read a ticket: as they wrote them, or through somebody who had read them. */
 type WordsIn = "outside" | "maybe";
 
-/** A session a restart lost still counts as live in the store, and is nobody at work; one speaking from aside is not at its own. */
 const atWork = (s: Speaker): boolean => !s.aside && s.endedAt === null && s.state !== "ended" && s.state !== "lost";
 
 /**
@@ -579,7 +580,17 @@ export class CodeLink extends Service implements CodeLinkReader {
   [Service.init]() {
     this.ctx.db.migrate("code_link", MIGRATIONS, { tables: TABLES });
     this.ctx.memory.witness((projectId, call) => this.vouch(projectId, call));
-    this.remembered = new Remembered(this.ctx.memory);
+    this.remembered = new Remembered(this.ctx.memory, (session) => (session && !this.overheard(session) ? "person" : "others"), (session) => session && this.noteTold(session));
+    this.promptNote((session) => {
+      const text = this.remembered.later(session);
+      return text ? { key: "personal", text } : null;
+    });
+    // One that goes on in a terminal is no run of its agent's there.
+    this.ctx.inject(["agent"], (inner) => void inner.effect(() => inner.agent.heard.atWork(() => this.ctx.db.openIds().flatMap((projectId) =>
+      this.store.sessions(projectId, { live: true }).filter((s) => s.mode === "terminal" && s.state === "running").flatMap((s) => this.threadsOf(s).map(({ projectId, threadId }) => ({ projectId, id: threadId }))))), "codeLink.atWork"));
+    this.ctx.on("memory/personal-told", (projectId, call) => {
+      if (!call.run) for (const speaker of this.behind(projectId, call).known) this.noteTold(speaker);
+    });
     this.store = new CodeLinkStore(this.ctx.db, (step) => contract(this.home, "analytics")?.activate("code.link", step));
     for (const projectId of this.ctx.db.openIds()) this.store.repairLegacyDeliveries(projectId);
     this.ctx.on("db/opened", (projectId) => this.store.repairLegacyDeliveries(projectId));
@@ -2167,6 +2178,50 @@ export class CodeLink extends Service implements CodeLinkReader {
   /** Whose call each is, by the call: an announcement tells it once, and the memory may ask again after a question. */
   private readonly announcers = new WeakMap<object, Speaker[]>();
 
+  /** Whether others hear what a session's conversation says, as in a group chat: its agent may ask over a connection of its own too. */
+  private overheard(speaker: Speaker): boolean {
+    const agent = this.home.get("agent");
+    if (!agent) return false;
+    const threads = this.connections.conversationOf(speaker).flatMap((s) => this.threadsOf(s));
+    // The hooks of a conversation in Tomrade open a row of their own, which nothing ties to it before its first turn is over.
+    if (!threads.length) return agent.heard.maybeOverheard();
+    // One whose project is closed cannot be looked up, so it is not taken for the person's alone.
+    return threads.some(({ projectId, threadId }) => !agent.store.isOpen(projectId) || agent.heard.overheard(projectId, threadId));
+  }
+
+  /** Whether others hear the conversation a call comes from. One that nothing names may be that of any at work. */
+  heardByOthers(projectId: string, call: MemoryCaller): boolean {
+    const agent = this.home.get("agent");
+    if (!agent) return false;
+    if (call.run) return agent.heard.overheard(call.run.projectId, call.run.threadId);
+    return this.othersHear(this.behind(projectId, call).known);
+  }
+
+  private othersHear(known: readonly Speaker[]): boolean {
+    return known.length ? known.some((s) => this.overheard(s)) : !!this.home.get("agent")?.heard.maybeOverheard();
+  }
+
+  /** A session was told what is the person's own; a conversation in Tomrade may go on with it later. */
+  private noteTold(speaker: Speaker): void {
+    const store = this.home.get("agent")?.store;
+    if (!store) return;
+    for (const { projectId, threadId } of this.threadsOf(speaker)) if (store.isOpen(projectId)) store.setTold(projectId, threadId);
+    if (speaker.externalId) store.markSession("told", speaker.externalId);
+  }
+
+  /** Whose call it is, as far as can be told: `speakers` by what it says or by an announcement, `known` by its connection too. */
+  private behind(projectId: string, call: MemoryCaller): { named: string | null; speakers: Speaker[]; known: Speaker[] } {
+    const own = this.boundSession();
+    const announced = own || call.args === undefined ? [] : (this.announcers.get(call) ?? this.sessions.recorders(call.args));
+    this.announcers.set(call, announced);
+    // Its own word of whose it is comes first; an announcement of the same words may be another's, or long ago.
+    const named = own ? null : this.namedBy(call);
+    const speakers = own ? [own] : [...(named ? this.speakersOf(projectId, named) : []), ...announced];
+    const connected = call.connection ? this.connections.connectedSessions(projectId, call.connection) : [];
+    const known = [...speakers, ...connected];
+    return { named, speakers, known };
+  }
+
   /** What the memory is told of a call that would write there: whether an outsider's words are in its conversation, which one that is, and its ticket. */
   private vouch(projectId: string, call: MemoryCaller): Standing {
     const keyOf = (itemIds: readonly string[]) => itemIds.map((id) => this.ctx.items.get(projectId, id)?.key).find((key) => key);
@@ -2176,21 +2231,14 @@ export class CodeLink extends Service implements CodeLinkReader {
       const doubt = this.lineOf(call.run.projectId, call.run.threadId).some((id) => this.store.inDoubt(call.run!.projectId, [id]));
       return { outside: doubt || this.readOutside(projectId, call, []) || this.tookOn(projectId, call, []), session: call.run.threadId, ...(ticket ? { ticket } : {}) };
     }
-    const own = this.boundSession();
-    const announced = own || call.args === undefined ? [] : (this.announcers.get(call) ?? this.sessions.recorders(call.args));
-    this.announcers.set(call, announced);
-    // Its own word of whose it is comes first; an announcement of the same words may be another's, or long ago.
-    const named = own ? null : this.namedBy(call);
-    const speakers = own ? [own] : [...(named ? this.speakersOf(projectId, named) : []), ...announced];
-    const connected = call.connection ? this.connections.connectedSessions(projectId, call.connection) : [];
-    const known = [...speakers, ...connected];
+    const { named, speakers, known } = this.behind(projectId, call);
     const folder = folderContext.getStore();
     // Several on one connection, and none that says it speaks: whose ticket it is of cannot be told.
     const tickets = new Set(speakers[0]?.itemIds.length ? speakers[0].itemIds : [...known.flatMap((s) => s.itemIds), ...(folder ? [folder.itemId] : [])]);
     const ticket = speakers[0]?.itemIds.length || tickets.size === 1 ? keyOf([...tickets]) : undefined;
     // An id no hook ever told of names nobody, but may have been heard to read.
     const outside = (!!named && this.ctx.db.openIds().some((p) => this.store.hasReadOutside(p, [named]) || this.store.inDoubt(p, [named]))) || known.some((s) => this.inDoubt(s)) || known.some((s) => this.hasHeard(s) || this.leftOff(projectId, s)) || this.passedOn(call, speakers) || (speakers.length ? speakers.some((s) => this.readOutside(projectId, call, [s], true)) : this.readOutside(projectId, call, [])) || this.tookOn(projectId, call, speakers);
-    return { outside, ...(known[0] ? { session: known[0].id, sessions: this.connections.conversationOf(known[0]).map((s) => s.id) } : {}), ...(ticket ? { ticket } : {}) };
+    return { outside, others: this.othersHear(known), ...(known[0] ? { session: known[0].id, sessions: this.connections.conversationOf(known[0]).map((s) => s.id) } : {}), ...(ticket ? { ticket } : {}) };
   }
 
   /** Whether a ticket a conversation took on has words that came by one that had read an outsider's. */
@@ -2478,7 +2526,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       this.reportMerge(projectId, item, "merged", result.message);
       return result;
     }
-    if (result.cause === "conflict" && (await this.resolveByItself(projectId, item, { guest: opts.guest, unpaired: opts.unpaired }))) return { ...result, resolving: true };
+    if (result.cause === "conflict" && (await this.resolveByItself(projectId, item, { guest: opts.guest, unpaired: opts.unpaired, overheard: opts.overheard }))) return { ...result, resolving: true };
     this.leaveMerge(projectId, item, result.message, result.cause);
     return result;
   }
@@ -2752,7 +2800,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     const talked = this.mergeThreadsOf(projectId, itemId);
     const resolving = talked && this.mergeCard(projectId, item, "resolving");
     if (talked && resolving) this.placeMergeCard(projectId, item, talked, resolving, true);
-    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(Object.keys(how).length ? { remember: false as const } : { keep: true }), ...(opts.guest ? { guest: true } : {}), ...(opts.unpaired ? { unpaired: true } : {}), ...(opts.asked ? { asked: true } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
+    const [entry] = await this.startTickets(projectId, { itemIds: [itemId], ...(requestedBy ? { requestedBy } : {}), task, ...(last?.agent && last.agent !== "other" ? { engine: last.agent } : {}), ...(Object.keys(how).length ? { remember: false as const } : { keep: true }), ...(opts.guest ? { guest: true } : {}), ...(opts.unpaired ? { unpaired: true } : {}), ...(opts.overheard ? { overheard: true } : {}), ...(opts.asked ? { asked: true } : {}), ...(wished || opts.autoMerge ? { autoMerge: true } : {}), ...how }, opts.late);
     if (!entry!.ok) {
       const refused = talked && this.mergeCard(projectId, item, "refused", entry!.message ?? `${item.key} could not be started`, "refused");
       if (talked && refused) this.placeMergeCard(projectId, item, talked, refused, true);
@@ -2813,6 +2861,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       ...(request.keep ? { keep: true } : {}),
       ...(request.guest ? { guest: true } : {}),
       ...(request.unpaired ? { unpaired: true } : {}),
+      ...(request.overheard ? { overheard: true } : {}),
       ...(request.asked ? { asked: true } : {}),
       ...(request.remember === false ? { remember: false } : {}),
       ...(late ? { late } : {})

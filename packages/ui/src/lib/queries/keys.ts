@@ -267,6 +267,8 @@ export const keys = {
   },
 
   memory: {
+    // No project has this id, so what is of one is never cleared with it.
+    personal: ["memory", "", "personal"] as const,
     project: (projectId: string) => ["memory", projectId] as const,
     rules: (projectId: string) => ["memory", projectId, "rules"] as const,
     waiting: (projectId: string) => ["memory", projectId, "waiting"] as const,

@@ -6,7 +6,7 @@ import type { Agent, Engine, EngineAvailability, EngineCapability, ThreadSummary
 import { lessonsTold } from "@tomradex/memory";
 import { isKnown, levelOf, modeWithin, rankOf } from "@tomradex/roles/permission";
 import type { StartDefaultsView } from "./defaults.js";
-import { askerMarks, rulesSection, rulesTold } from "@tomradex/agent";
+import { askerMarks, forOthers, rulesSection, rulesTold } from "@tomradex/agent";
 import type {} from "@tomradex/boards";
 import type {} from "@tomradex/hub";
 import type {} from "@tomradex/items";
@@ -86,6 +86,8 @@ export interface StartOptions {
   guest?: boolean;
   /** Headless runs only: asked for by someone not paired with this machine, in a direct chat too. Only marked, see `Asker`. */
   unpaired?: boolean;
+  /** Others hear what it says, see `Asker`. */
+  overheard?: boolean;
 }
 
 /** What a guest's start runs with. `ready`: that agent can run here now. */
@@ -431,8 +433,12 @@ export class Starter {
     const linked = opts.apart ? null : this.linkedThread(agent, projectId, item.id, repo.id, delivery.sequence);
     // A conversation from an earlier delivery comes along on this delivery's own branch: the old one is delivered.
     const named = !linked && !opts.apart && opts.threadId ? agent.store.thread(projectId, opts.threadId) : null;
-    const carried = named?.itemId === item.id ? named : null;
-    const previous = linked ?? carried;
+    const earlier = named?.itemId === item.id ? named : null;
+    // One that knows what is the person's own is left as it is: work for others goes on along its branch in another.
+    const left = [linked, earlier].find((one) => one && agent.heard.leavesOut(projectId, one.id, opts)) ?? null;
+    if (left && agent.activeRuns().some((a) => a.thread.id === left.id)) return { ok: false, gate: "locked", message: `An agent is at work on ${item.key} in a conversation that knows the personal memory of the person at this computer: start it again once that is done` };
+    const carried = left ? null : earlier;
+    const previous = left ? null : linked ?? carried;
     let continued = false;
     let fresh: string | null = null;
     let thread = previous;
@@ -441,7 +447,7 @@ export class Starter {
     if (carried) agent.store.touchThread(projectId, carried.id, { branch });
     const uncarry = () => { if (carried) agent.store.touchThread(projectId, carried.id, { branch: carriedFrom }); };
     // The conversation goes on in a terminal right now: a run here would be a second process on its session.
-    const inTerminal = thread && opts.mode === "run" ? this.liveTerminalSession(projectId, thread.id) : null;
+    const inTerminal = (thread ?? left) && opts.mode === "run" ? this.liveTerminalSession(projectId, (thread ?? left)!.id) : null;
     if (inTerminal) {
       uncarry();
       return this.terminalGate(item.key, inTerminal);
@@ -476,6 +482,7 @@ export class Starter {
       thread = agent.newThread(projectId, engineId === "other" ? undefined : engineId, board.id, { itemId: item.id, branch, title: `${item.key} ${item.title}`, surface });
       fresh = thread.id;
     }
+    if (forOthers(opts)) agent.store.setOverheard(projectId, thread.id);
     // A thread made for this Start and then refused has no link to find it by: it goes, so a retry does not leave it behind.
     const discard = () => { if (fresh) agent.deleteThread(projectId, fresh); };
     let where: Awaited<ReturnType<typeof agent.workdir>> & { releasable?: boolean };
@@ -560,7 +567,8 @@ export class Starter {
     // An in-app run hears the rules and the lessons from its own prompt; a terminal agent only ever reads this file.
     const rules = rulesTold(ctx.memory, projectId);
     const lessons = lessonsTold(ctx.memory, { projectId, about: item.title }, "ticket");
-    const terminalPrompt = [prompt, ...(rules ? [rulesSection(rules)] : []), ...(lessons ? [lessons] : [])].join("\n\n");
+    const personal = opts.mode === "run" ? null : agent.heard.pointer(projectId, thread.id);
+    const terminalPrompt = [prompt, ...(rules ? [rulesSection(rules)] : []), ...(personal ? [personal] : []), ...(lessons ? [lessons] : [])].join("\n\n");
 
     if (opts.mode === "run") {
       if (asked) {
@@ -940,7 +948,10 @@ export class Starter {
       keep: opts.keep,
       surface: opts.mode === "terminal" ? "code" : "assistant",
       external: other,
-      allowBlocked: opts.allowBlocked
+      allowBlocked: opts.allowBlocked,
+      ...(opts.overheard ? { overheard: true } : {}),
+      ...(opts.unpaired ? { unpaired: true } : {}),
+      ...(opts.guest ? { guest: true } : {})
     });
     const thread = agent.store.thread(projectId, prepared.threadId)!;
     const engineId = other ? "other" : prepared.engine;
