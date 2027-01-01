@@ -29,8 +29,6 @@ export const tmp = (name: string) => {
 export const bareRemote = () => {
   const dir = tmp("remote");
   git(["init", "--bare", "-b", "main", "."], dir);
-  // Git packs what was pushed in the background, and a clone by path that copies the loose files just then fails.
-  git(["config", "receive.autogc", "false"], dir);
   return dir;
 };
 /** A repository of somebody's own code. */
