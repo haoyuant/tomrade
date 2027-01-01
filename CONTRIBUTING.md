@@ -28,7 +28,7 @@ pnpm test:related   # only the tests that reach what you changed against origin/
 pnpm test           # vitest across every package
 ```
 
-Iterate with `pnpm test:related`, and run the full `pnpm test` once before you open the pull request. It ends with a **Failures by kind** block (`real`, `network`, `timeout-under-load`); [`docs/testing.md`](docs/testing.md) says what each means. A `real` failure blocks a merge.
+`pnpm test:related` is enough before you open the pull request: CI runs the whole suite on it. Run the full `pnpm test` yourself only when [`docs/testing.md`](docs/testing.md#while-working-on-a-ticket) asks for it. Both end with a **Failures by kind** block (`real`, `network`, `timeout-under-load`); the same page says what each means. A `real` failure blocks a merge.
 
 `pnpm lint:unused` lists unused files, exports and dependencies (knip); it reports without failing, so read it when you remove or move code.
 
@@ -50,7 +50,7 @@ Every pull request runs `pnpm typecheck` and `pnpm test` in CI, forks included.
 
 ## Commits and pull requests
 
-- Keep a pull request to one change, and say in its description what changed, why, and how you checked it. Paste the node and the **Failures by kind** block from your last full `pnpm test`.
+- Keep a pull request to one change, and say in its description what changed, why, and how you checked it. Paste the node and the **Failures by kind** block from your last test run, and say which tests it ran.
 - Write commit messages as a short sentence about the change. You may see `TOM-42: …` in the history: those are keys from the maintainer's own backlog. You don't need one.
 - Pull requests are squash-merged, so the title becomes the commit on `main`.
 - A user-facing change should show what it looks like: a screenshot or a short recording, in both languages if it adds strings.

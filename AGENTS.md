@@ -2,7 +2,7 @@
 
 ## Tests
 
-On a ticket, iterate with `pnpm test:related` (only the tests that reach the files changed against `origin/main`); run the full `pnpm test` once before opening the pull request, and put that run's node and **Failures by kind** block in the PR body. See `docs/testing.md`.
+On a ticket, run only the related tests (`pnpm test:related`: those that reach the files changed against `origin/main`), before the pull request too; CI runs the whole suite on it. Run the full `pnpm test` here only when it is needed (`docs/testing.md` says when). Put the node and **Failures by kind** block of your last run in the PR body, and say which tests it ran.
 
 ## Strings
 
