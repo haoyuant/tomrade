@@ -287,6 +287,11 @@ describe("a merge the person does by hand", () => {
     await b.setRules("- One\n- B's\n- Said meanwhile");
     await b.refresh();
     expect([b.read("rules.md"), b.waiting()]).toEqual([torn, []]);
+    // A note that lies there has its number all the same.
+    b.write("docs/decisions/0001-by-hand.md", "# By hand\n");
+    await b.decide("Said meanwhile");
+    expect(b.desk.decisions(b.id).map((entry) => entry.meta.number)).toEqual(["0002"]);
+    b.remove("docs/decisions/0001-by-hand.md");
     ours(b.dir());
     git(["commit", "-qm", "by hand"], b.dir());
     await both(b, a);
@@ -297,23 +302,60 @@ describe("a merge the person does by hand", () => {
     }
   });
 
-  it.each(["--ours", "--theirs"])("asks the one whose words of a rule gave way, whichever side they settled for: %s", async (side) => {
+  it.each([["--ours", "A"], ["--theirs", "A"], ["--ours", "B"], ["--theirs", "B"]])("asks once about the words of a rule that gave way, settled with %s, where %s wrote later", async (side, later) => {
     const { a, b, remote } = await pair((m) => m.setRules("- Tests first"));
-    await b.setRules("- Tests first, says B");
+    const first = async () => {
+      await a.setRules("- Tests first, says A");
+      await a.sync();
+      await wait();
+    };
+    if (later === "B") await first();
     // Committed, and not sent.
     fs.renameSync(remote, `${remote}-away`);
+    await b.setRules("- Tests first, says B");
     await b.publish().catch(() => {});
     fs.renameSync(`${remote}-away`, remote);
     await wait();
-    await a.setRules("- Tests first, says A");
-    await a.sync();
+    if (later === "A") await first();
     merge(b.dir());
     git(["checkout", side === "--ours" ? "HEAD" : "MERGE_HEAD", "--", ".tomrade"], b.dir());
     git(["add", "-A"], b.dir());
     git(["commit", "-qm", "by hand"], b.dir());
     await both(b, a);
-    expect([a.told().text, b.told().text]).toEqual(["- Tests first, says A", "- Tests first, says A"]);
-    expect([a.waiting(), b.waiting().map((w) => [w.why, w.entry?.body])]).toEqual([[], [["contested", "- Tests first, says B"]]]);
+    expect([a.told().text, b.told().text]).toEqual([`- Tests first, says ${later}`, `- Tests first, says ${later}`]);
+    const asked = (m: Seat) => m.waiting().map((w) => [w.why, w.entry?.body]);
+    expect([asked(a), asked(b)]).toEqual([[], [["contested", `- Tests first, says ${later === "A" ? "B" : "A"}`]]]);
+  });
+
+  it("is not asked about again at a later one on top of it", async () => {
+    const { a, b, remote } = await pair((m) => m.setRules("- Tests first"));
+    await a.setRules("- Tests first, says A");
+    await a.sync();
+    fs.renameSync(remote, `${remote}-away`);
+    await b.setRules("- Tests first, says B");
+    await b.publish().catch(() => {});
+    fs.renameSync(`${remote}-away`, remote);
+    git(["push", "-q", "origin", "HEAD:b"], b.dir());
+    const other = tmp("other");
+    git(["clone", "-q", remote, "."], other);
+    git(["config", "user.email", "dev@localhost"], other);
+    git(["config", "user.name", "Dev"], other);
+    const onto = (branch: string) => {
+      git(["merge", "-q", "--no-ff", "-s", "ours", branch, "-m", "by hand"], other);
+      git(["push", "-q", "origin", "HEAD:main"], other);
+    };
+    git(["branch", "side"], other);
+    onto("origin/b");
+    await a.refresh();
+    expect(a.waiting().map((w) => w.why)).toEqual(["contested"]);
+    await a.answer(a.waiting()[0]!.id, false);
+    git(["checkout", "-q", "side"], other);
+    fs.writeFileSync(path.join(other, "notes.txt"), "x\n");
+    commit(other, "notes");
+    git(["checkout", "-q", "main"], other);
+    onto("side");
+    await a.refresh();
+    expect(a.waiting()).toEqual([]);
   });
 
   it("is the person's folder too while git's index has a conflict, and their own rules are not taken in from it", async () => {
@@ -340,7 +382,7 @@ describe("a merge the person does by hand", () => {
     git(["checkout", "-q", "main"], b.dir());
     anew(b);
     git(["merge", "--no-commit", "--no-ff", "topic"], b.dir());
-    await expect(b.setRules("- Mine")).rejects.toThrow();
+    await expect(b.setRules("- Mine")).rejects.toThrow("a merge or rebase in the project's folder is not finished");
     git(["merge", "--abort"], b.dir());
     await b.refresh();
     expect([b.told().text, b.waiting()]).toEqual(["- One", []]);
