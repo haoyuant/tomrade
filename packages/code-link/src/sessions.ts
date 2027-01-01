@@ -1227,24 +1227,31 @@ export class Sessions {
 
 /** Plain JSON from JSON with comments and trailing commas, as Gemini CLI and OpenCode read their settings. */
 export function stripJsonComments(text: string): string {
-  let out = "";
+  const out: string[] = [];
+  // Where in `out` a comma stands that only blanks have followed so far.
+  let comma = -1;
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
     if (c === '"') {
       const start = i;
       for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++;
-      out += text.slice(start, i + 1);
+      out.push(text.slice(start, i + 1));
+      comma = -1;
     } else if (c === "/" && text[i + 1] === "/") {
       while (i < text.length && text[i] !== "\n") i++;
-      out += "\n";
+      out.push("\n");
     } else if (c === "/" && text[i + 1] === "*") {
       i = text.indexOf("*/", i + 2);
       if (i < 0) break;
       i++;
-    } else out += c;
+    } else {
+      if ((c === "}" || c === "]") && comma >= 0) out[comma] = "";
+      if (c === ",") comma = out.length;
+      else if (c.trim()) comma = -1;
+      out.push(c);
+    }
   }
-  // Strings are matched whole first, so only a comma outside them is dropped.
-  return out.replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (_, string: string | undefined, close: string) => string ?? close);
+  return out.join("");
 }
 
 /**

@@ -14,7 +14,7 @@ import type {} from "@tomradex/projects";
 import type {} from "@tomradex/write";
 import type {} from "./channels.js";
 import { GitFolder, GitMissingError, GitTooOldError, InTheWayError, SyncRecorder, UnderWayError, UnreadableNameError, clearStaleIndexLock, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type Held, type Landing, type PushResult, type SyncTrace } from "@tomradex/git";
-import { HUB_MANIFEST, emptyHub, hubProjectOf, mergeHubManifests, parseHubManifest, readHubManifest, sameHubProject, usableProjects, writeHubManifest, type HubManifest, type HubBackend } from "./hub.js";
+import { HUB_MANIFEST, HubManifestUnreadableError, emptyHub, hubProjectOf, mergeHubManifests, parseHubManifest, readHubManifest, sameHubProject, usableProjects, writeHubManifest, writeOwn, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
 import { CORE_RULES, commonState, evidenceAttention, mergeStates, mergeUnread, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeResult, type MergeState, type Renumbered, type TableRule } from "./merge.js";
 import { Restorer, fetchProject, type Adoption, type RestoreEntry, type RestoreSummary } from "./restore.js";
@@ -110,8 +110,11 @@ const given = (ticks: Ticks): Ticks => Object.fromEntries(Object.entries(ticks).
 const sameOddity = (a: Oddity, b: Oddity | null | undefined): boolean => a.kind === b?.kind && a.claims === b.claims && a.rest === b.rest;
 
 /** SQLite's word that the file itself is damaged, not that something is in its way. */
-const isBroken = (error: unknown): boolean => /^SQLITE_(NOTADB|CORRUPT)/.test(String((error as { code?: unknown }).code));
+const isBroken = (error: unknown): boolean => /^SQLITE_(NOTADB|CORRUPT)/.test(String((error as { code?: unknown } | null)?.code));
 
+const HUB_COMMIT = `${COMMIT_PREFIX}hub`;
+/** What Tomrade writes at the top of the Hub, each merged by a rule of its own. */
+const HUB_OWN = new Set([HUB_MANIFEST, "settings.json", ".gitignore"]);
 /** Of how many folders a project left the last state there is kept. */
 const LEFT_KEPT = 5;
 const LEFT_DIR = "left";
@@ -754,8 +757,9 @@ export class Storage extends Service implements StorageReader {
     const entry = this.mustEntry(projectId);
     const { dir } = entry;
     const beside = branch ? await this.besideData(projectId, branch) : null;
-    // In somebody's own repository nothing but Tomrade's subtree is committed, and pushing is theirs.
-    if (!dir || entry.git === "shared") return { others: [], heldPrivate: false, branch: beside, refused: null };
+    const claims = await this.claimable(entry);
+    // In somebody's own repository nothing but Tomrade's subtree is committed, and pushing is theirs; one that could be claimed would go whole.
+    if (!dir || (entry.git === "shared" && !claims)) return { others: [], heldPrivate: false, back: [], branch: beside, refused: null };
     const g = this.git(dir);
     const own = (await g.origin(true)) === "dedicated";
     const plugins = path.join(ARTIFACT_DIR, "plugins");
@@ -767,7 +771,8 @@ export class Storage extends Service implements StorageReader {
     // What travels by itself is only worth a word where a person took it back.
     const privates = this.exportable().filter((e) => e.private && (this.needsTick(e.namespace) || !entry.exports.includes(e.namespace))).map((e) => path.join(plugins, e.namespace));
     const heldPrivate = own && (await g.everHeld(privates));
-    return { others, heldPrivate, branch: beside, refused: this.refusedNow(projectId) };
+    const back = claims ? this.settledAt(entry, "dedicated", true).exports.filter((ns) => !entry.exports.includes(ns)) : [];
+    return { others, heldPrivate, back, branch: beside, refused: this.refusedNow(projectId) };
   }
 
   /** Why the project's data cannot get a remote now, said before a repository is made for it. */
@@ -2436,7 +2441,7 @@ export class Storage extends Service implements StorageReader {
     // Their snapshot whole, not what git makes of the two: the folder reads at any moment, and what it holds is told by its digest.
     const has = forward || (await g.listAt(tip, ARTIFACT_DIR)).includes(`${ARTIFACT_DIR}/${MANIFEST}`);
     // In another spelling it is no part of what was read there, though some disks would put it in the same folder.
-    const landing = await g.plan(tip, forward, (rel) => (isSnapshotPath(folded(rel)) ? (has && isSnapshotPath(rel) ? "theirs" : "ours") : null));
+    const landing = await g.plan(tip, forward, { side: (rel) => (isSnapshotPath(folded(rel)) ? (has && isSnapshotPath(rel) ? "theirs" : "ours") : null) });
     const own = landing.changes.find((c) => c.kind === "link" && isOwnPath(c.path));
     if (own) throw new Error(STORAGE_WORDS(localeOf(this.home))("linkedRemote", { at: own.path, where: `origin/${branch}` }));
     return { landing, base };
@@ -3085,8 +3090,8 @@ export class Storage extends Service implements StorageReader {
    * lost rows without an op for it is what the rebuild is for: nothing is
    * published then, and only the window's undo goes. What plugins write is in no
    * log: what they added or changed since is put back (`staying`), and written
-   * out after. One that cannot be opened
-   * has nothing to publish from either; it is kept, and said to be.
+   * out after. One that cannot be opened, or read where its edits or tickets
+   * are, has nothing to publish from either; it is kept, and said to be.
    */
   async rebuild(projectId: string): Promise<RebuildResult> {
     const entry = this.mustEntry(projectId);
@@ -3095,21 +3100,27 @@ export class Storage extends Service implements StorageReader {
     return this.inTurn(projectId, async () => {
       this.refuseMoved(projectId, dir);
       const pool = this.ctx.db as Db;
-      const readable = this.opens(projectId);
+      let readable = this.opens(projectId);
       this.refuseOffReadable(projectId);
       await this.settleFolder(dir);
       const folder = this.readFolder(dir);
       // Our rows past the snapshot's checkpoint for this device are what it does not reflect yet; nor does it what a merge left to be written.
-      if (readable && (this.keptCommon(projectId) !== undefined || this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0))) {
-        let why: string | null = null;
-        try {
-          if (!(await this.writeOut(projectId, "rebuild"))) why = folder.problem?.detail ?? "the folder could not be written";
-        } catch (error) {
-          // Git may have refused the commit after the snapshot was written; the digest below tells.
-          why = errorMessage(error);
+      try {
+        if (readable && (this.keptCommon(projectId) !== undefined || this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0))) {
+          let why: string | null = null;
+          try {
+            if (!(await this.writeOut(projectId, "rebuild"))) why = folder.problem?.detail ?? "the folder could not be written";
+          } catch (error) {
+            // Git may have refused the commit after the snapshot was written; the digest below tells.
+            why = errorMessage(error);
+          }
+          const current = this.mustEntry(projectId);
+          if (this.localDigest(projectId, current) !== current.lastPublishedDigest) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
         }
-        const current = this.mustEntry(projectId);
-        if (this.localDigest(projectId, current) !== current.lastPublishedDigest) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
+      } catch (error) {
+        if (!isBroken(error)) throw error;
+        this.warn(projectId, error);
+        readable = false;
       }
       const state = this.readHere(dir);
       if (!state) throw new Error("The project's folder holds no snapshot to rebuild from");
@@ -3161,7 +3172,11 @@ export class Storage extends Service implements StorageReader {
         this.savePublished(projectId, state);
         // What the folders it left last held in common with it, for when one is chosen again.
         const left = old.dir && path.join(old.dir, LEFT_DIR);
-        if (left && fs.existsSync(left)) fs.cpSync(left, path.join(path.dirname(this.publishedDir(projectId)!), LEFT_DIR), { recursive: true });
+        try {
+          if (left && fs.existsSync(left)) fs.cpSync(left, path.join(path.dirname(this.publishedDir(projectId)!), LEFT_DIR), { recursive: true });
+        } catch (error) {
+          this.warn(projectId, error); // without it such a folder is merged by the logs alone
+        }
         // Before the new cache counts: were it said only after, a stop in between would publish an unloaded plugin's empty tables over the folder's.
         if (missing.length) this.hub.catalog.patchProject(projectId, { unimported: [...was, ...missing].sort() });
         old.commit();
@@ -3574,15 +3589,7 @@ export class Storage extends Service implements StorageReader {
       current = manifest ?? emptyHub();
     }
     const mine: HubManifest = { v: 1, projects: [], repos: [], removed: [] };
-    const ignores = new Set<string>(["repos/", "worktrees/", "*.tmp", ".DS_Store"]);
-    const ignore = (projectDir: string | null) => {
-      if (this.hubBackend || !dir || !projectDir) return;
-      const rel = path.relative(dir, projectDir);
-      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) ignores.add(rel.split(path.sep).join("/") + "/");
-    };
     for (const entry of this.hub.catalog.projects()) {
-      // The sample is this machine's: a Hub repository must not carry it either.
-      if (entry.sample) ignore(entry.dir);
       if (entry.sample || this.isPristineSeed(entry)) continue;
       let origin: { url: string | null; branch: string | null } | null = null;
       if (entry.dir && entry.git !== "none") {
@@ -3592,8 +3599,6 @@ export class Storage extends Service implements StorageReader {
         } catch {
           origin = null;
         }
-        // A project with a repository of its own inside the Hub folder is not the Hub repository's to track.
-        if (entry.git === "dedicated") ignore(entry.dir);
       }
       const was = current.projects.find((p) => p.id === entry.id);
       mine.projects.push(hubProjectOf(entry, origin, was?.updatedAt ?? now, was?.remote));
@@ -3615,14 +3620,31 @@ export class Storage extends Service implements StorageReader {
     if (this.hubBackend) this.hubBackend.observe(mine);
     else if (dir) writeHubManifest(dir, merged);
     if (this.hubBackend || !dir) return merged;
-    const ignoreFile = path.join(dir, ".gitignore");
-    const body = ["# Written by Tomrade: projects with a repository of their own, the sample project, agent worktrees, cloned code.", ...[...ignores].sort(), ""].join("\n");
-    try {
-      if (fs.readFileSync(ignoreFile, "utf8") !== body) fs.writeFileSync(ignoreFile, body, "utf8");
-    } catch {
-      fs.writeFileSync(ignoreFile, body, "utf8");
-    }
+    const body = ["# Written by Tomrade: projects with a repository of their own, the sample project, agent worktrees, cloned code.", ...[...this.hubLeavesOut(dir).map((each) => each.rel), "*.tmp", ".DS_Store"].sort(), ""].join("\n");
+    writeOwn(path.join(dir, ".gitignore"), body);
     return merged;
+  }
+
+  /** The folders in the Hub that are not its repository's: cloned code, projects with a repository of their own, and the sample, which is this machine's. */
+  private hubLeavesOut(dir: string): { rel: string; project: string | null }[] {
+    const projects = this.hub.catalog.projects().flatMap((entry) => {
+      const rel = entry.dir && (entry.sample || (entry.git === "dedicated" && !this.isPristineSeed(entry))) ? path.relative(dir, entry.dir) : "";
+      return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? [{ rel: rel.split(path.sep).join("/") + "/", project: entry.name }] : [];
+    });
+    return [{ rel: "repos/", project: null }, { rel: "worktrees/", project: null }, ...projects];
+  }
+
+  /** The repository that `at` lies in within the Hub, whoever made it, and the project that is kept there. Not one begun in a folder that the Hub has the files of, nor one at `at` itself. */
+  private async repositoryIn(dir: string, at: string, tracked: (rel: string) => Promise<boolean>): Promise<{ rel: string; project: string | null } | null> {
+    const parts = at.split("/");
+    for (let n = 1; n < parts.length; n++) {
+      const rel = parts.slice(0, n).join("/");
+      const root = path.join(dir, rel);
+      if (!fs.existsSync(path.join(root, ".git")) || (await tracked(rel))) continue;
+      const kept = this.hub.catalog.projects().find((entry) => entry.dir && !path.relative(root, entry.dir).startsWith("..") && !path.isAbsolute(path.relative(root, entry.dir)));
+      return { rel: `${rel}/`, project: kept?.name ?? null };
+    }
+    return null;
   }
 
   /** What the Hub names, as far as this machine can act on it. */
@@ -3711,19 +3733,23 @@ export class Storage extends Service implements StorageReader {
     const remote = await this.hubRemote();
     if (!remote) return this.hubStatus();
     const g = this.git(dir);
-    await g.commit("tomrade: hub");
+    const where = `origin/${remote.branch}`;
+    const inWords = (error: unknown): never => {
+      throw this.inWords(error, where);
+    };
+    await g.refuseUnderWay().catch(inWords);
+    await g.commit(HUB_COMMIT);
     const probe = await g.probe(remote.branch);
     if (probe === "exists" && (await g.fetch(remote.branch))) {
       const counts = await g.aheadBehind(remote.branch);
       if (counts && counts.behind > 0) {
-        if (counts.ahead === 0) {
-          await g.plan(`origin/${remote.branch}`, true).then((landing) => g.land(landing)).catch((error) => {
-            throw this.inWords(error, `origin/${remote.branch}`);
-          });
-        } else await this.mergeHub(g, remote.branch);
+        // In turn with what else writes the catalog.
+        const landed = this.hubWriting.then(() => this.landHub(g, remote.branch, counts.ahead === 0));
+        this.hubWriting = landed.catch(() => undefined);
+        await landed.catch(inWords);
         this.afterHubPull(dir);
         await this.writeHub();
-        await g.commit("tomrade: hub");
+        await g.commit(HUB_COMMIT);
       }
     }
     this.hubPushFailed = null;
@@ -3740,30 +3766,60 @@ export class Storage extends Service implements StorageReader {
     return this.hubStatus();
   }
 
-  /** Both moved: git merges the files; the catalog and the settings are re-derived rather than left with markers. */
-  private async mergeHub(g: GitFolder, branch: string): Promise<void> {
-    const dir = g.dir;
-    const theirManifestText = await g.show(`origin/${branch}`, HUB_MANIFEST);
-    const theirSettingsText = await g.show(`origin/${branch}`, "settings.json");
-    const oursText = await g.show("HEAD", HUB_MANIFEST);
-    await this.runGit(["merge", "-q", "--no-commit", "--allow-unrelated-histories", `origin/${branch}`], { cwd: dir, ok: true });
-    const conflicted = (await this.runGit(["diff", "--name-only", "--diff-filter=U"], { cwd: dir, ok: true })).stdout.split("\n").filter(Boolean);
-    const ours = () => (oursText ? parseHubManifest(oursText) : emptyHub());
-    for (const file of conflicted) {
-      const full = path.join(dir, file);
-      if (file === HUB_MANIFEST) {
-        writeHubManifest(dir, mergeHubManifests(ours(), theirManifestText ? parseHubManifest(theirManifestText) : emptyHub()));
-      } else if (file === "settings.json") {
-        await this.runGit(["checkout", "--ours", "--", file], { cwd: dir, ok: true });
-      } else {
-        // Ours stands; theirs is kept beside it for the person to look at.
-        const theirs = await g.show(`origin/${branch}`, file);
-        await this.runGit(["checkout", "--ours", "--", file], { cwd: dir, ok: true });
-        if (theirs !== null) fs.writeFileSync(`${full}.conflict-${new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "")}`, theirs, "utf8");
+  /**
+   * Takes the remote's Hub in the way a project's folder takes its own in: worked out first, held against the disk, then
+   * put there. Where both moved git settles the files, but for those Tomrade writes, which have a rule each.
+   */
+  private async landHub(g: GitFolder, branch: string, forward: boolean): Promise<void> {
+    const { dir } = g;
+    const where = `origin/${branch}`;
+    const w = STORAGE_WORDS(localeOf(this.home));
+    const tip = await g.tip(branch);
+    if (!tip) throw new Error(`${where} is not there any more`);
+    const base = await g.mergeBase(tip);
+    const link = (await g.newLinks(tip, base))[0];
+    if (link !== undefined) throw new Error(w("linkedRemote", { at: link, where }));
+    const leftOut = this.hubLeavesOut(dir);
+    const known = new Map<string, Promise<boolean>>();
+    const tracked = (rel: string) => {
+      const told = known.get(rel) ?? g.tracksIn(rel);
+      known.set(rel, told);
+      return told;
+    };
+    const refuseIn = async (at: string) => {
+      const left = leftOut.find((each) => `${folded(at)}/`.startsWith(folded(each.rel)));
+      // One that the Hub had the files of goes on having them: refused, it would never be in step again.
+      const out = left && !(await tracked(left.rel.slice(0, -1))) ? left : await this.repositoryIn(dir, at, tracked);
+      if (out) throw out.project === null ? new InTheWayError(at) : new Error(w("hubTaken", { at: out.rel, where, project: out.project }));
+    };
+    const plan = async () => {
+      // Where ours stands, theirs lands beside it for the person to look at.
+      const landing = await g.plan(tip, forward, { beside: (rel) => (HUB_OWN.has(folded(rel)) ? null : `${rel}.conflict-${tip.slice(0, 8)}`) }).catch(async (error: unknown) => {
+        if (error instanceof InTheWayError) await refuseIn(error.at);
+        throw error;
+      });
+      // A pointer to a repository puts nothing there.
+      for (const change of landing.changes) if (change.kind !== "repository") await refuseIn(change.path);
+      return landing;
+    };
+    // Looked through whole before anything of it is taken.
+    let landing = await plan();
+    const manifest = forward ? null : await g.show(tip, HUB_MANIFEST);
+    let catalog: HubManifest | null = null;
+    if (manifest !== null) {
+      try {
+        catalog = mergeHubManifests(readHubManifest(dir) ?? emptyHub(), parseHubManifest(manifest));
+      } catch (error) {
+        throw error instanceof HubManifestUnreadableError ? error : new HubManifestUnreadableError(`${where}:${HUB_MANIFEST}`, errorMessage(error));
       }
+      // Ours has all of theirs before it meets it: whatever stops this in between, nothing of the two is lost.
+      writeHubManifest(dir, catalog);
     }
-    if (theirSettingsText) this.mergeUserSettings(theirSettingsText);
-    await this.runGit(["add", "-A"], { cwd: dir });
+    const settings = forward ? null : await g.show(tip, "settings.json");
+    if (settings) this.mergeUserSettings(settings);
+    if (!forward && (await g.commit(HUB_COMMIT))) landing = await plan();
+    await g.land(landing);
+    if (catalog) writeHubManifest(dir, catalog);
   }
 
   /** After the remote's files landed: the settings that arrived are folded in by their stamps, the catalog re-read. */

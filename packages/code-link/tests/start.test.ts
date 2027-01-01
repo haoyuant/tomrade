@@ -14,10 +14,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Context } from "cordis";
 import { Agent, type Engine, type TurnInput } from "@tomradex/agent";
 import { fakeLlm } from "@tomradex/llm";
-import { CodeLink, BOOTSTRAP_LABEL, sessionContext, terminalApp, type StartBatchCard, type StartResult } from "@tomradex/code-link";
+import { CodeLink, BOOTSTRAP_LABEL, scanBrief, sessionContext, terminalApp, type StartBatchCard, type StartResult } from "@tomradex/code-link";
 import { geminiHooks } from "../src/gemini-hooks.js";
 import { branchFor } from "../src/keys.js";
 import { Contributions } from "@tomradex/contributions";
+import type { Repo } from "@tomradex/domain";
+import { gitRunner } from "@tomradex/git";
 import { Repos, normalizeRemote } from "@tomradex/repos";
 import GitHubAccount from "@tomradex/github";
 import { Settings } from "@tomradex/settings";
@@ -712,7 +714,7 @@ describe("starting a ticket", () => {
     await ctx.repos.setCheckout(repo.remote, repo.checkout);
     const item = ticket("Stuck on git");
     // A step that never answers, as git waiting on a credential window does.
-    codeLink.scan = () => new Promise(() => {});
+    codeLink.rescan = () => new Promise(() => {});
     await expect(codeLink.start(project.id, item.id, { mode: "run" })).rejects.toThrow(`Starting ${item.key} took longer than 1 seconds`);
   });
 
@@ -721,11 +723,11 @@ describe("starting a ticket", () => {
     const { codeLink, ctx, project, ticket } = await machine(repo, { startTimeoutMs: 50 });
     await ctx.repos.setCheckout(repo.remote, repo.checkout);
     const item = ticket("Slow git");
-    const scan = codeLink.scan.bind(codeLink);
+    const rescan = codeLink.rescan.bind(codeLink);
     let answer = () => {};
-    codeLink.scan = async (projectId) => {
+    codeLink.rescan = async (projectId) => {
       await new Promise<void>((resolve) => { answer = resolve; });
-      return scan(projectId);
+      return rescan(projectId);
     };
     const late = new Promise((resolve) => {
       void expect(codeLink.start(project.id, item.id, { mode: "run", late: resolve })).rejects.toThrow("took longer").then(() => answer());
@@ -1090,6 +1092,8 @@ describe("starting a ticket", () => {
       const folder = localRepo();
       fs.writeFileSync(path.join(folder, "README.md"), "# Shop\n\nA storefront whose products come from the supplier feed.\n");
       fs.writeFileSync(path.join(folder, "CLAUDE.md"), "Vue 3, pnpm test.\n");
+      git(["add", "-A"], folder);
+      git(["commit", "-q", "-m", "documents"], folder);
       const world = await machine(null, { codeEngine: false, brief: false });
       const { codeLink, ctx, agent, project, board } = world;
       const { repo } = await ctx.repos.addFromFolder(project.id, folder);
@@ -1102,6 +1106,37 @@ describe("starting a ticket", () => {
       expect(brief).toContain("## README.md\n# Shop");
       expect(agent.store.threads(project.id)).toEqual([]);
     }, 20_000);
+
+    it.skipIf(process.platform === "win32")("takes the documents from the commit and only from files, so nothing only this computer has gets in", async () => {
+      const folder = localRepo();
+      const brief = () => scanBrief(gitRunner("git"), folder, { name: "app", defaultBranch: "main" } as Repo, ["package.json"]);
+      const commit = () => (git(["add", "-A"], folder), git(["commit", "-q", "-m", "documents"], folder));
+      const outside = path.join(root, `outside-${n++}`);
+      fs.writeFileSync(outside, "SECRET outside");
+      fs.writeFileSync(path.join(folder, ".env"), "SECRET ignored");
+      fs.writeFileSync(path.join(folder, ".gitignore"), ".env\n");
+      fs.rmSync(path.join(folder, "README.md"), { force: true });
+      fs.symlinkSync(outside, path.join(folder, "CLAUDE.md"));
+      fs.symlinkSync(".env", path.join(folder, "README.md"));
+      // Bytes that are no text do not shift where the next one is read, and a name is no request.
+      fs.writeFileSync(path.join(folder, "AGENTS.md"), Buffer.concat([Buffer.from("Vue 3. "), Buffer.alloc(30, 0xff)]));
+      fs.writeFileSync(path.join(folder, "README.\n:.env"), "x");
+      fs.writeFileSync(path.join(folder, "Readme.zh.md"), "说明");
+      commit();
+      fs.writeFileSync(path.join(folder, "staged"), "SECRET staged");
+      git(["add", "staged"], folder);
+      const said = await brief();
+      expect(said).toContain("## AGENTS.md\nVue 3.");
+      expect(said).toContain("## Readme.zh.md\n说明");
+      expect(said).not.toContain("SECRET");
+      expect(said).not.toContain("## CLAUDE.md");
+      // Nor what is on another branch, or changed here and not committed.
+      git(["checkout", "-q", "-b", "private"], folder);
+      fs.writeFileSync(path.join(folder, "Readme.zh.md"), "SECRET plan");
+      expect(await brief()).toBe(said);
+      commit();
+      expect(await brief()).toBe(said);
+    });
 
     it("starts nothing for a repository with no project in it, or a project whose brief is already written", async () => {
       const empty = await machine(codeRepo({ manifest: false }), { brief: false });
