@@ -118,6 +118,11 @@ export const CORE_RULES: Record<string, TableRule> = {
 
 const keyOf = (row: Row, key: string[]): string => key.map((k) => JSON.stringify(row[k] ?? null)).join("\0");
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** The same in each column, in whichever order they come, as a merge may leave them in another than the store does; one that is not there is empty. */
+const sameRow = (a: Row, b: Row): boolean => [...new Set([...Object.keys(a), ...Object.keys(b)])].every((c) => same(a[c], b[c]));
+/** Whether two rows say the same by their rule: its clock and the like only follow what was changed, and what goes as one is what is said. */
+export const saysSame = (rule: TableRule, a: Row, b: Row): boolean =>
+  (rule.together?.length ? rule.together : [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((c) => !rule.derived?.includes(c))).every((c) => same(a[c], b[c]));
 const byKey = (rows: Row[], key: string[]): Map<string, Row> => new Map(rows.map((r) => [keyOf(r, key), r]));
 const sortedKeys = (...maps: Map<string, Row>[]): string[] => [...new Set(maps.flatMap((m) => [...m.keys()]))].sort();
 
@@ -219,7 +224,8 @@ function mergeRow(table: string, rule: TableRule, base: Row | undefined, ours: R
       out[c] = (winner === "ours" ? ours : winner === "theirs" ? theirs : newer)[c];
     }
   }
-  return out;
+  // As they came: a tie is settled by how a row reads, which has to be alike on every machine.
+  return Object.fromEntries(columns.map((c) => [c, out[c]]));
 }
 
 /** Independently created artifact/submission/review IDs must survive concurrent edits. */
@@ -251,7 +257,7 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
   const hasBase = input.base !== null;
   const out: Row[] = [];
   // A ticket given another number, as two had the same, was not edited by anybody.
-  const untouched = (row: Row, was: Row) => same(table === "items" ? { ...row, key_num: was.key_num } : row, was);
+  const untouched = (row: Row, was: Row) => sameRow(table === "items" ? { ...row, key_num: was.key_num } : row, was);
 
   for (const k of sortedKeys(base, ours, theirs)) {
     const b = base.get(k);

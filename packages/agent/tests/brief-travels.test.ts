@@ -837,6 +837,41 @@ describe("no brief is lost", () => {
     expect(rowsAt(a.dir(), BRIEF)).toEqual(["Shop: from a slow clock."]);
   });
 
+  it.each(["--ours", "--theirs"])("nor lost for such a clock in a merge the person does by hand, settled with %s", async (side) => {
+    const a = await owner();
+    await a.tick("agent", "brief");
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    await b.tick("agent", "brief");
+    await b.sync();
+    await a.sync();
+    const as = (args: string[], dir: string) => git(["-c", "user.name=Dev", "-c", "user.email=dev@localhost", ...args], dir);
+    byAnEarlierTomrade(a.dir(), (state) => {
+      state.plugins.agent!.plugin_agent_briefs = [{ ...state.plugins.agent!.plugin_agent_briefs![0], body: "Shop: from a slow clock.", updated_at: 5 }];
+    });
+    as(["commit", "-qam", "an earlier one's"], a.dir());
+    as(["push", "-q", "origin", "HEAD:main"], a.dir());
+    fs.renameSync(remote, `${remote}-away`);
+    b.setBrief("Shop: the mate's.");
+    await b.storage.publish(b.id).catch(() => {});
+    fs.renameSync(`${remote}-away`, remote);
+    as(["fetch", "-q", "origin"], b.dir());
+    try {
+      as(["merge", "--no-commit", "--no-ff", "origin/main"], b.dir());
+    } catch {
+      // the conflict
+    }
+    as(["checkout", side === "--ours" ? "HEAD" : "MERGE_HEAD", "--", ARTIFACT_DIR], b.dir());
+    as(["add", "-A"], b.dir());
+    as(["commit", "-qm", "by hand"], b.dir());
+    const told: unknown[] = [];
+    b.ctx.on("storage/contested", (_id, rows) => void told.push(...rows.map((row) => [row.ours?.body, row.theirs?.body].sort())));
+    for (let i = 0; i < 2; i++) await b.sync();
+    // Whichever stands, the one that gave way is told of.
+    expect(told).toEqual([["Shop: from a slow clock.", "Shop: the mate's."]]);
+  }, spawnBudget(20_000));
+
   it("nor replaced by one an earlier Tomrade wrote of its own, not seeing that there is one", async () => {
     const a = await owner();
     await a.storage.publish(a.id);

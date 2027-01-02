@@ -407,6 +407,150 @@ describe("a merge the person does by hand", () => {
     }
   });
 
+  const body = (m: Seat) => (m.ctx.db.for(m.id).prepare("SELECT body FROM plugin_brief_texts").get() as { body: string } | undefined)?.body ?? "";
+  const write = async (m: Seat, text: string) => {
+    await m.desk.editFacts(m.id, { text, was: body(m) }, { by: "human", via: "settings", runId: null, session: null, said: null });
+    await m.storage.wrote(m.id);
+  };
+  const byHand = (dir: string, side: string) => {
+    git(["checkout", side === "--ours" ? "HEAD" : "MERGE_HEAD", "--", ".tomrade"], dir);
+    git(["add", "-A"], dir);
+    git(["commit", "-qm", "by hand"], dir);
+  };
+  /** Both change it, each in a commit, the later one last; B's is not sent, and B has begun to merge. */
+  const apart = async (start: (m: Seat) => Promise<unknown>, change: (m: Seat, whose: "A" | "B") => Promise<unknown>, later: string) => {
+    const { a, b, remote } = await pair(start);
+    const first = async () => {
+      await change(a, "A");
+      await a.sync();
+      await wait();
+    };
+    if (later === "B") await first();
+    fs.renameSync(remote, `${remote}-away`);
+    await change(b, "B");
+    await b.publish().catch(() => {});
+    fs.renameSync(`${remote}-away`, remote);
+    await wait();
+    if (later === "A") await first();
+    merge(b.dir());
+    await wait();
+    return { a, b };
+  };
+  const sides = [["--ours", "A"], ["--theirs", "A"], ["--ours", "B"], ["--theirs", "B"]] as const;
+
+  it.each(sides)("does not bring back a rule taken away before it is done, settled with %s, where %s wrote later", async (side, later) => {
+    const { a, b } = await apart((m) => m.setRules("- Tests first\n- Two"), (m, whose) => m.setRules(`- Tests first, says ${whose}\n- Two`), later);
+    await b.setRules("- Two");
+    byHand(b.dir(), side);
+    await both(b, a);
+    // Words of the other computer's that nobody here had seen when they took the rule away stay.
+    const left = later === "A" ? "- Tests first, says A\n- Two" : "- Two";
+    expect([a.told().text, b.told().text]).toEqual([left, left]);
+  });
+
+  it.each(sides)("asks nobody about words they have replaced since, settled with %s, where %s wrote later", async (side, later) => {
+    const rules = await apart((m) => m.setRules("- Tests first"), (m, whose) => m.setRules(`- Tests first, says ${whose}`), later);
+    await rules.b.setRules("- Tests first, says B at last");
+    byHand(rules.b.dir(), side);
+    await both(rules.b, rules.a);
+    for (const m of [rules.a, rules.b]) expect(m.told().text).toBe("- Tests first, says B at last");
+    expect([...rules.a.waiting(), ...rules.b.waiting()].map((w) => [w.why, w.entry?.body])).toEqual([["contested", "- Tests first, says A"]]);
+  });
+
+  it.each(sides)("nor about a part of the brief, and loses none, settled with %s, where %s wrote later", async (side, later) => {
+    const second = "\n\n## Second\nsecond";
+    const { a, b } = await apart((m) => write(m, "Shop."), (m, whose) => write(m, `Shop.\n\n## Of ${whose}\n${whose}${whose === "B" ? second : ""}`), later);
+    await write(b, `Shop.\n\n## Of B\nB, and more${second}`);
+    // Put back, it is as it was but for its time.
+    if (side === "--ours") await write(b, `Shop.\n\n## Of B\nB${second}`);
+    byHand(b.dir(), side);
+    await both(b, a);
+    for (const m of [a, b]) {
+      for (const part of ["## Of A\nA", side === "--ours" ? "## Of B\nB" : "## Of B\nB, and more", "## Second\nsecond"]) expect(body(m)).toContain(part);
+      expect(m.waiting()).toEqual([]);
+    }
+  });
+
+  it("loses no part of the brief where another clone merges by hand and a part was added here meanwhile", async () => {
+    const { a, b, remote } = await pair((m) => write(m, "Shop."));
+    const unsent = async (m: Seat, text: string) => {
+      fs.renameSync(remote, `${remote}-away`);
+      await write(m, text);
+      await m.publish().catch(() => {});
+      fs.renameSync(`${remote}-away`, remote);
+      await wait();
+    };
+    await unsent(a, "Shop.\n\n## Of A\nA");
+    git(["push", "-q", "origin", "HEAD:a"], a.dir());
+    await write(b, "Shop.\n\n## Of B\nB\n\n## Second\nsecond");
+    await b.sync();
+    const other = tmp("other");
+    git(["clone", "-q", remote, "."], other);
+    identify(other);
+    git(["merge", "-q", "--no-ff", "-s", "ours", "origin/a", "-m", "by hand"], other);
+    await wait();
+    await unsent(b, "Shop.\n\n## Of B\nB\n\n## Second\nsecond\n\n## Third\nthird");
+    git(["push", "-q", "origin", "HEAD:main"], other);
+    await both(b, a);
+    for (const m of [a, b]) {
+      for (const part of ["Of A", "Of B", "Second", "Third"]) expect(body(m)).toContain(`## ${part}`);
+      expect(m.waiting()).toEqual([]);
+    }
+  });
+
+  it("sends out nothing written on a brief while it was not shared, where somebody ticks it again", async () => {
+    const { a, b, remote } = await pair((m) => write(m, "Shop."));
+    const tick = async (m: Seat, on: boolean) => {
+      const others = (await m.storage.info(m.id)).exports.filter((ns) => ns !== "brief");
+      await m.storage.setExports(m.id, on ? [...others, "brief"] : others);
+      await wait();
+    };
+    await write(b, "Shop.\n\n## Of B\nB");
+    await b.sync();
+    fs.renameSync(remote, `${remote}-away`);
+    await tick(b, false);
+    await write(b, "Shop.\n\n## Of B\nB\n\n## Private\nonly B's");
+    await b.publish().catch(() => {});
+    await wait();
+    await write(a, "Shop.\n\n## Of A\nA");
+    await tick(a, false);
+    await tick(a, true);
+    await a.publish().catch(() => {});
+    fs.renameSync(`${remote}-away`, remote);
+    git(["push", "-q", "origin", "HEAD:a"], a.dir());
+    const other = tmp("other");
+    git(["clone", "-q", remote, "."], other);
+    identify(other);
+    git(["merge", "-q", "--no-ff", "-s", "ours", "origin/a", "-m", "by hand"], other);
+    git(["push", "-q", "origin", "HEAD:main"], other);
+    await both(b, a);
+    expect((await b.storage.info(b.id)).exports).toContain("brief");
+    for (const m of [a, b]) {
+      for (const part of ["## Of A\nA", "## Of B\nB"]) expect(body(m)).toContain(part);
+      expect(body(m)).not.toContain("Private");
+    }
+    expect(git(["log", "-p", "--all"], remote)).not.toContain("only B's");
+  });
+
+  it.each(sides)("still asks where only the place of the words was changed since, settled with %s, where %s wrote later", async (side, later) => {
+    const { a, b } = await apart((m) => m.setRules("- Tests first\n- Two"), (m, whose) => m.setRules(`- Tests first, says ${whose}\n- Two`), later);
+    await b.setRules("- Two\n- Tests first, says B");
+    byHand(b.dir(), side);
+    await both(b, a);
+    expect([...a.waiting(), ...b.waiting()].map((w) => [w.why, w.entry?.body])).toEqual([["contested", `- Tests first, says ${later === "A" ? "B" : "A"}`]]);
+  });
+
+  it.each(["A", "B"] as const)("leaves the brief on %s alone where it was unticked before the merge was read", async (whose) => {
+    const { a, b } = await apart((m) => write(m, "Shop."), (m, by) => write(m, `Shop.\n\n## Of ${by}\n${by}`), "B");
+    byHand(b.dir(), "--ours");
+    if (whose === "A") git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    const m = whose === "A" ? a : b;
+    await m.storage.setExports(m.id, (await m.storage.info(m.id)).exports.filter((ns) => ns !== "brief"));
+    await both(m);
+    expect(body(m)).toBe(`Shop.\n\n## Of ${whose}\n${whose}`);
+    expect(m.waiting()).toEqual([]);
+  });
+
   it("is not asked about again at a later one on top of it", async () => {
     const { a, b, remote } = await pair((m) => m.setRules("- Tests first"));
     await a.setRules("- Tests first, says A");
