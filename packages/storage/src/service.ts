@@ -1801,7 +1801,7 @@ export class Storage extends Service implements StorageReader {
       else this.besideMem.set(`${projectId}/${name}`, state);
       return;
     }
-    if (state) return void writeArtifact(dir, state);
+    if (state && name === "common") return void writeArtifact(dir, state);
     if (fs.existsSync(dir)) {
       // Away at once: half of it left would read as nothing in common.
       const gone = `${dir}.gone`;
@@ -1810,6 +1810,11 @@ export class Storage extends Service implements StorageReader {
       fs.rmSync(gone, { recursive: true, force: true });
     }
     if (state === null) fs.mkdirSync(dir, { recursive: true });
+    if (!state) return;
+    // There at once too: until it is, nothing has landed.
+    const next = `${dir}.next`;
+    writeArtifact(next, state);
+    fs.renameSync(next, dir);
   }
 
   private kept(projectId: string, name: Beside): ProjectState | null | undefined {
@@ -2943,9 +2948,9 @@ export class Storage extends Service implements StorageReader {
     const landCopies = async () => {
       this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, sides.get(writer.id)!));
       await land().catch((error: unknown) => {
+        this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, null));
         // Nothing came of it: the folder holds what this machine last wrote, as before.
         if (this.inStep(projectId)) this.keep(projectId, "landing", undefined);
-        this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, null));
         throw error;
       });
     };
