@@ -427,6 +427,54 @@ describe("two changes to one table", { timeout: spawnBudget(60_000) }, () => {
     await p.agreed([{ ...KEPT, end: ["q", "x"] }]);
   });
 
+  /** Without the remote's news, which would be merged as well. */
+  const offline = async (run: () => Promise<unknown>) => {
+    const spy = vi.spyOn(Storage.prototype as unknown as { askRemote(): Promise<string> }, "askRemote").mockResolvedValue("offline");
+    await run();
+    spy.mockRestore();
+  };
+
+  it("keeps what was put back here where a merge could not land, and the folder changed by itself", async () => {
+    const p = await pair();
+    const { a, b, id, put, refused } = p;
+    const item = a.items.create({ title: "As it was", projectId: id, boardId: a.board.id, by: "human" }).id;
+    a.dbFor(id).exec(`DELETE FROM ${KEPT.table}`);
+    await refused(() => a.storage.publish(id));
+    b.items.create({ title: "Theirs", projectId: id, boardId: a.board.id, by: "human" });
+    await b.storage.publish(id);
+    // Tomrade goes on, where `broken` stands for its end as well.
+    await p.broken(() => a.storage.refresh(id));
+    put(a, KEPT.table, ["x"]);
+    const { dir } = a.hub.catalog.project(id)!;
+    const state = readArtifact(dir!)!;
+    state.tables.items!.find((row) => row.id === item)!.title = "Changed in the folder";
+    state.manifest.snapshot = { ...state.manifest.snapshot!, at: Date.now(), digest: digestState(state) };
+    writeArtifact(dir!, state, {});
+    await offline(() => a.storage.refresh(id));
+    expect(a.items.get(id, item)!.title).toBe("Changed in the folder");
+    await p.agreed([KEPT]);
+  });
+
+  it("keeps an unsent row where the merge was broken off, and a damaged cache is rebuilt", async () => {
+    const p = await pair();
+    const { a, b, id, put, rows, refused } = p;
+    put(a, KEPT.table, ["q"]);
+    await refused(() => a.storage.publish(id));
+    b.items.create({ title: "Theirs", projectId: id, boardId: a.board.id, by: "human" });
+    await b.storage.publish(id);
+    await p.broken(() => a.storage.refresh(id), "once it had landed");
+    const db = a.dbFor(id);
+    const { rootpage } = db.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'oplog'").get() as { rootpage: number };
+    const size = db.pragma("page_size") as number;
+    a.ctx.db.close(id);
+    const file = fs.openSync(a.ctx.db.pathFor(id), "r+");
+    fs.writeSync(file, Buffer.alloc(size, 0x5a), 0, size, (rootpage - 1) * size);
+    fs.closeSync(file);
+    a.ctx.db.open(id);
+    expect((await a.storage.rebuild(id)).unkept).toMatchObject({ unread: true });
+    expect(rows(a, KEPT.table)).toEqual(["q", "x"]);
+  });
+
   it("rebuilds the cache where rows that come back hang on a table that was emptied", async () => {
     const { a, id } = await pair();
     const hung = {

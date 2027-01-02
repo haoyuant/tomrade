@@ -1801,14 +1801,15 @@ export class Storage extends Service implements StorageReader {
       else this.besideMem.set(`${projectId}/${name}`, state);
       return;
     }
-    // There and away at once: half of it would read as nothing in common.
-    const [next, gone] = [`${dir}.next`, `${dir}.gone`];
-    for (const left of [next, gone]) fs.rmSync(left, { recursive: true, force: true });
-    if (state) writeArtifact(next, state);
-    else if (state === null) fs.mkdirSync(next, { recursive: true });
-    if (fs.existsSync(dir)) fs.renameSync(dir, gone);
-    if (state !== undefined) fs.renameSync(next, dir);
-    fs.rmSync(gone, { recursive: true, force: true });
+    if (state) return void writeArtifact(dir, state);
+    if (fs.existsSync(dir)) {
+      // Away at once: half of it left would read as nothing in common.
+      const gone = `${dir}.gone`;
+      fs.rmSync(gone, { recursive: true, force: true });
+      fs.renameSync(dir, gone);
+      fs.rmSync(gone, { recursive: true, force: true });
+    }
+    if (state === null) fs.mkdirSync(dir, { recursive: true });
   }
 
   private kept(projectId: string, name: Beside): ProjectState | null | undefined {
@@ -2005,6 +2006,8 @@ export class Storage extends Service implements StorageReader {
     const copies = this.copiesToWrite(projectId, dir);
     const { state, files } = this.exportWithFiles(projectId, entry, now);
     const digest = state.manifest.snapshot!.digest;
+    // Before the folder changes, or it would be taken for what a merge that never landed had left there.
+    if (this.inStep(projectId)) this.keep(projectId, "landing", undefined);
     this.publishing.add(projectId);
     this.quiet(projectId, 3_000);
     try {
@@ -2940,6 +2943,8 @@ export class Storage extends Service implements StorageReader {
     const landCopies = async () => {
       this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, sides.get(writer.id)!));
       await land().catch((error: unknown) => {
+        // Nothing came of it: the folder holds what this machine last wrote, as before.
+        if (this.inStep(projectId)) this.keep(projectId, "landing", undefined);
         this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, null));
         throw error;
       });
@@ -3923,7 +3928,7 @@ export class Storage extends Service implements StorageReader {
             why = errorMessage(error);
           }
           const current = this.mustEntry(projectId);
-          if (this.localDigest(projectId, current) !== current.lastPublishedDigest) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
+          if (this.localDigest(projectId, current) !== current.lastPublishedDigest || this.kept(projectId, "landing") !== undefined) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
         }
       } catch (error) {
         if (!isBroken(error)) throw error;
@@ -3935,7 +3940,8 @@ export class Storage extends Service implements StorageReader {
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
       // It may have gone off while the above was written; from here to the end nothing waits.
       this.refuseOffReadable(projectId);
-      const last = this.loadCommon(projectId);
+      const cut = this.cutOff(projectId, digestOf(state));
+      const last = cut ? cut.base : this.loadCommon(projectId);
       const before = last && broughtForward(last);
       const travels = this.settled(this.mustEntry(projectId), state, () => last);
       const all = this.lessRefused(lessEmptied(broughtForward(state, last), travels.exports), travels, this.mustEntry(projectId).visibility);
