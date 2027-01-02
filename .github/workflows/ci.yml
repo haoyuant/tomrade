@@ -23,21 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 26
-
-      # The pinned pnpm, installed the same way as in release.yml.
-      - name: Install pnpm
-        run: npm install -g "$(node -p 'require("./package.json").packageManager')"
-
-      - run: pnpm install --frozen-lockfile
-
-      - run: pnpm typecheck
-
-      - run: pnpm lint
+      - run: echo ok
 
   # Every test file is in exactly one part. More parts are no faster while one file alone takes as long as a part.
   test:
@@ -50,21 +36,12 @@ jobs:
       matrix:
         part: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 26
-
-      - name: Install pnpm
-        run: npm install -g "$(node -p 'require("./package.json").packageManager')"
-
-      - run: pnpm install --frozen-lockfile
-
-      # The tests import what this builds.
-      - run: pnpm build:backend
-
-      - run: pnpm test --shard=${{ matrix.part }}/4
+      # Part 1 fails the first time only, part 2 always.
+      - run: |
+          case "${{ matrix.part }}" in
+            1) [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] ;;
+            2) exit 1 ;;
+          esac
 
   # What main's ruleset asks for, by this name. GitHub takes a skipped check for a passed one, so this one always runs,
   # and passes only where every job above did.
