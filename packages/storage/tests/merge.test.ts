@@ -230,6 +230,18 @@ describe("three-way merge", () => {
     expect(JSON.stringify(one)).toBe(JSON.stringify(two));
   });
 
+  it("lets a ticket stay deleted that only got another number on the other side", () => {
+    const base = state([item("a", 1), item("b", 2)]);
+    const gone = state([item("a", 1)]);
+    const moved = state([item("a", 1), { ...item("b", 2), key_num: 3 }]);
+    for (const [ours, theirs] of [[gone, moved], [moved, gone]]) {
+      const { merged, conflicts } = merge(base, ours!, theirs!);
+      expect([merged.tables.items.map((r) => r.id), conflicts]).toEqual([["a"], []]);
+    }
+    const edited = state([item("a", 1), { ...item("b", 2, { title: "edited" }), key_num: 3 }]);
+    expect(merge(base, gone, edited).merged.tables.items.map((r) => r.id)).toEqual(["a", "b"]);
+  });
+
   it("keeps a row one side edited and the other deleted, with a note", () => {
     const base = state([item("a", 1), item("b", 2)]);
     const ours = state([item("a", 1, { title: "kept" })]); // deleted b, edited a

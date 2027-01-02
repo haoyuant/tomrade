@@ -2466,7 +2466,7 @@ export class Storage extends Service implements StorageReader {
    * itself after a plain import, the folder's older snapshot after a merge — and
    * becomes what the next refresh compares the folder against (`stands`, where the folder holds something else). `placed` is recorded with it, in the same write.
    */
-  private importInto(projectId: string, entry: CatalogProject, state: ProjectState, base: ProjectState, placed: Partial<CatalogProject> & Settled, stands: Stands = { state: base, digest: digestOf(base) }): void {
+  private importInto(projectId: string, entry: CatalogProject, state: ProjectState, base: ProjectState, placed: Partial<CatalogProject> & Settled, stands: Stands = { state: base, digest: digestOf(base) }, carried: ProjectState["plugins"] = {}): void {
     const registrations = (this.ctx.db as Db).registrations("project");
     // What a public remote must not get, or was unticked, is not taken from it either, whatever its manifest lists: this machine's copy stands.
     const kept = (ns: string, table: string) => (placed.ticks[ns]?.on !== false && this.allowedExports([ns], entry.visibility).length > 0) || !this.declared(ns) || this.declared(ns)!.always.includes(table);
@@ -2485,7 +2485,7 @@ export class Storage extends Service implements StorageReader {
     });
     if (entry.dir) this.logsSeen.set(entry.dir, this.logStamp(entry.dir));
     const unheard = base === state ? this.unheard(projectId, entry, state) : {};
-    this.keepUnread(projectId, stands.state, taken, base === state ? unheard : taken.plugins, placed.ticks);
+    this.keepUnread(projectId, stands.state, taken, base === state ? unheard : taken.plugins, placed, carried);
     const patch: Partial<CatalogProject> = { lastPublishedDigest: stands.digest, lastSyncAt: Date.now(), name: String(state.manifest.project.name ?? entry.name), keyPrefix: String(state.manifest.project.key_prefix ?? entry.keyPrefix) };
     patch.unimported = union(this.unimportedOf(state), Object.keys(unheard)).sort();
     patch.withheld = union(this.stillWithheld(entry, state), this.lackedBy(projectId, base));
@@ -2513,13 +2513,16 @@ export class Storage extends Service implements StorageReader {
     return kept;
   }
 
-  /** The folder's state is the published copy from here on, but for what a merge made of the data no plugin here reads: that is nowhere else. With no folder to go by, all of it is kept. */
-  private keepUnread(projectId: string, folder: ProjectState | null, all: ProjectState, merged: ProjectState["plugins"], ticks: Ticks): void {
+  /** The folder's state is the published copy from here on, but for what a merge made of the data no plugin here reads and of what is `carried` for others: that is nowhere else. With no folder to go by, all of it is kept, less what is only this machine's. */
+  private keepUnread(projectId: string, folder: ProjectState | null, all: ProjectState, merged: ProjectState["plugins"], { ticks, awaiting }: Settled, carried: ProjectState["plugins"]): void {
     if (!folder) {
-      this.writePublished(projectId, { ...all, manifest: { ...all.manifest, snapshot: { at: Date.now(), checkpoint: {}, ...all.manifest.snapshot, digest: digestState(all) } } });
+      const goes = (ns: string, table: string, by = movedTo(ns, table) ?? ns) => !awaiting.includes(by) || !this.loaded(by) || !!this.declared(ns)?.always.includes(table);
+      const plugins = Object.fromEntries(Object.entries(all.plugins).map(([ns, byTable]) => [ns, { ...Object.fromEntries(Object.entries(byTable).filter(([table]) => goes(ns, table))), ...carried[ns] }]));
+      const held = { ...all, plugins };
+      this.writePublished(projectId, { ...held, manifest: { ...all.manifest, snapshot: { at: Date.now(), checkpoint: {}, ...all.manifest.snapshot, digest: digestState(held) } } });
       return this.setCommon(projectId, null);
     }
-    const unread = Object.entries(merged).filter(([ns, byTable]) => !this.loaded(ns) && Object.keys(byTable).length && (this.declared(ns) || ticks[ns]?.on !== false));
+    const unread = Object.entries(merged).filter(([ns, byTable]) => !this.loaded(ns) && Object.keys(byTable).length && (this.declared(ns) || ticks[ns]?.on !== false)).concat(Object.entries(carried));
     const held = { ...folder, plugins: { ...folder.plugins, ...Object.fromEntries(unread.map(([ns, byTable]) => [ns, { ...folder.plugins?.[ns], ...byTable }])) } };
     const digest = digestState(held);
     if (digest === digestState(folder)) return this.savePublished(projectId, folder);
@@ -3224,7 +3227,8 @@ export class Storage extends Service implements StorageReader {
     const rows = contested.length ? this.lessReplaced(projectId, entry, base, contested.map(({ row }) => row)) : [];
     this.mergeWith(projectId, entry, base?.state ?? null, state, logs, this.settled(entry, state, () => base?.state ?? null), { stands: held });
     // Whichever machine reads the merge first tells of them: the next one is given a commit of Tomrade's on top, and looks no further.
-    const moves = this.movesWith(this.listed(this.mustEntry(projectId)));
+    const { exports, visibility } = this.mustEntry(projectId);
+    const moves = this.movesWith(this.allowedExports(exports, visibility));
     const told = rows.filter((row) => moves(row.namespace, row.table));
     if (told.length) this.home.emit("storage/contested", projectId, told);
   }
@@ -3293,17 +3297,17 @@ export class Storage extends Service implements StorageReader {
    * the common state is not `whole`, `base` speaks only for what the logs cover.
    */
   private mergeWith(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, { whole = true, stands }: { whole?: boolean; stands?: Stands } = {}): void {
-    const { merged, conflicts, renumbered, attention } = this.merging(projectId, entry, last, asRead, theirLogs, placed, whole);
+    const { merged, conflicts, renumbered, attention, carried } = this.merging(projectId, entry, last, asRead, theirLogs, placed, whole);
     // Recording the merge as the base would make the folder's older snapshot
     // read, on the next refresh, as theirs having deleted every row we added.
     this.note(projectId, "unwritten", "");
-    this.importInto(projectId, entry, merged, asRead, placed, stands);
+    this.importInto(projectId, entry, merged, asRead, placed, stands, carried);
     this.noteConflicts(projectId, conflicts, renumbered);
     this.noteAttention(projectId, attention);
   }
 
   /** What `mergeWith` comes to, with nothing changed. Throws where the two cannot be made one. */
-  private merging(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, whole: boolean): Omit<MergeResult, "merged"> & { merged: ProjectState } {
+  private merging(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, whole: boolean): Omit<MergeResult, "merged"> & { merged: ProjectState; carried: ProjectState["plugins"] } {
     const theirs = lessEmptied(broughtForward(asRead, last), placed.exports);
     const base = last && broughtForward(last);
     const own = this.hub.deviceId;
@@ -3330,7 +3334,13 @@ export class Storage extends Service implements StorageReader {
           .filter(([, byTable]) => Object.keys(byTable).length)
       )
     });
-    return this.threeWay(projectId, base && moving(base), ours, moving(theirs), { ours: ourOps, theirs: theirOps }, this.rulesFor(projectId, moves), whole, this.unheard(projectId, entry, theirs));
+    const result = this.threeWay(projectId, base && moving(base), ours, moving(theirs), { ours: ourOps, theirs: theirOps }, this.rulesFor(projectId, moves), whole, this.unheard(projectId, entry, theirs));
+    // As the others have it: what this machine has of its own in those tables is among the merged rows only, and stays here.
+    const carried: ProjectState["plugins"] = {};
+    for (const [ns, byTable] of Object.entries(moving(theirs).plugins)) {
+      if (placed.awaiting.includes(ns) && this.loaded(ns)) carried[ns] = Object.fromEntries(Object.entries(byTable).filter(([table]) => !this.declared(ns)?.always.includes(table)));
+    }
+    return { ...result, carried };
   }
 
   /** Whether a plugin's table goes along where these namespaces travel. */
@@ -3917,7 +3927,8 @@ export class Storage extends Service implements StorageReader {
       const last = this.loadCommon(projectId);
       const before = last && broughtForward(last);
       const travels = this.settled(this.mustEntry(projectId), state, () => last);
-      const theirs = this.lessRefused(lessEmptied(broughtForward(state, last), travels.exports), travels, this.mustEntry(projectId).visibility);
+      const all = this.lessRefused(lessEmptied(broughtForward(state, last), travels.exports), travels, this.mustEntry(projectId).visibility);
+      const theirs = readable ? this.lessRemoved(projectId, all, before) : all;
       const staying = this.staying(projectId, theirs);
       const was = this.mustEntry(projectId).unimported;
       const unloaded = this.unimportedOf(state);
@@ -4019,6 +4030,42 @@ export class Storage extends Service implements StorageReader {
     });
   }
 
+  /**
+   * A folder's state for a rebuild, less the rows of a table whose last one was taken away here, which has yet to be
+   * written out: that was noted as it happened, so they are not lost ones. What is new in the folder since `last` stays, and
+   * so do all of them where rows that come back hang on them.
+   */
+  private lessRemoved(projectId: string, state: ProjectState, last: ProjectState | null): ProjectState {
+    const plugins = { ...state.plugins };
+    const put = (key: string, rows: Record<string, unknown>[]) => {
+      const [ns, table] = key.split("/") as [string, string];
+      plugins[ns] = { ...plugins[ns], [table]: rows };
+    };
+    try {
+      const db = this.db(projectId);
+      const less = new Set<string>();
+      for (const [key, known] of knownOf(db)) {
+        const rows = rowsOf(state, key);
+        const before = last && rowsOf(last, key);
+        if (known !== "removed" || !rows?.length || !before || hasRows(db, key) !== false) continue;
+        // Another version may write the same row with its columns in another order.
+        const whole = (row: Record<string, unknown>) => JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)));
+        const had = new Set(before.map(whole));
+        put(key, rows.filter((row) => !had.has(whole(row))));
+        less.add(key);
+      }
+      const refers = db.prepare(`SELECT 1 FROM pragma_foreign_key_list(?) WHERE "table" = ? COLLATE NOCASE`);
+      const hungOn = (key: string) => Object.values(plugins).some((byTable) => Object.entries(byTable).some(([table, rows]) => rows.length && refers.get(table, key.split("/")[1]!)));
+      // One put back may hang on another.
+      for (let key: string | undefined; (key = [...less].find(hungOn)); less.delete(key)) put(key, rowsOf(state, key)!);
+    } catch (error) {
+      if (!isBroken(error)) throw error;
+      this.warn(projectId, error);
+      return state;
+    }
+    return { ...state, plugins };
+  }
+
   /** A folder's state for a rebuild, less a brief that was unticked or must not travel to its remote: as on any read, this machine's stands. */
   private lessRefused(state: ProjectState, travels: Settled, visibility: RemoteVisibility | null): ProjectState {
     const refused = MOVED.filter(({ to }) => travels.ticks[to]?.on === false || !this.allowedExports([to], visibility).length).map((m) => m.to as string);
@@ -4055,7 +4102,7 @@ export class Storage extends Service implements StorageReader {
 
   /**
    * The plugin data in this cache that can be written out, ticked or not, for a rebuild to put back what of it the folder
-   * lacks (`keptRows`). A row gone from here is not told from one lost, so the folder's comes back. Each table is read on
+   * lacks (`keptRows`). A row gone from here is not told from one lost, so the folder's comes back (but see `lessRemoved`). Each table is read on
    * its own, since the cache may be damaged; `lost` names the plugins with rows that cannot be read, or that are switched
    * off, so nothing here knows their tables. When the cache is not open, all of them the folder does not have.
    */
