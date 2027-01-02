@@ -3295,6 +3295,11 @@ export class Storage extends Service implements StorageReader {
     const ours = this.exportFor(projectId, { ...entry, exports: travels, awaiting: [] });
     // A brief that joins only now meets the project's own: that one stands, and this machine's is not sent out over it. With its plugin off, what is here is the project's own.
     for (const moved of this.beginning(entry)) if (this.loaded(moved.to) && hasMoved(theirs, moved)) delete ours.plugins[moved.to];
+    // What begins to travel on others' word alone is as they have it. With its plugin off, what is here may be from when it was ticked here, and nobody was to get it.
+    const listed = this.listed(entry);
+    for (const ns of placed.awaiting.filter((name) => !this.loaded(name) && !listed.includes(name))) {
+      ours.plugins[ns] = Object.fromEntries(Object.entries(ours.plugins[ns] ?? {}).filter(([table]) => this.declared(ns)?.always.includes(table)));
+    }
     const checkpoint = base?.manifest.snapshot?.checkpoint ?? {};
     const since = (device: string) => checkpoint[device] ?? 0;
     const ourOps: LogOp[] = this.oplog
