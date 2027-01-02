@@ -8,6 +8,7 @@ import { AUDIO_EXTENSIONS } from "@tomradex/alerts";
 import type {} from "@tomradex/ipc";
 import { aboutInfo, type AboutInfo } from "./about.js";
 import { restart } from "./accounts.js";
+import { deliverDeepLink, parseDeepLink } from "./deep-link.js";
 
 const RUNNABLE = /\.(app|command|tool|sh|bash|zsh|csh|fish|pkg|mpkg|dmg|scpt|scptd|workflow|terminal|jar|exe|msi|bat|cmd|com|ps1|vbs|js|lnk|url|webloc|desktop|appimage|run)$/i;
 
@@ -25,7 +26,7 @@ declare module "@tomradex/ipc" {
     "shell.pickProgram": (title?: string, buttonLabel?: string) => string | null;
     /** Reveal a path in Finder/Explorer, so a destination can be inspected. */
     "shell.reveal": (target: string) => void;
-    /** Open a link in the real browser — the renderer must never navigate away from the app. */
+    /** Open a web link in the real browser, or follow a `tomrade://` one in the app — the renderer must never navigate away from the app. */
     "shell.openExternal": (url: string) => void;
     /** Open a local file or folder with its default app; false when there is nothing there. */
     "shell.openPath": (target: string) => boolean;
@@ -103,8 +104,10 @@ export const shell = {
     });
 
     const openExternal = (url: string) => {
-      // Only ever the web: a file:// or custom scheme from a plugin is not ours to run.
-      if (/^https?:\/\//i.test(url)) void electronShell.openExternal(url);
+      // The app's own links stay in the app, without asking the system who handles them.
+      if (parseDeepLink(url)) deliverDeepLink(url);
+      // Otherwise only ever the web: a file:// or custom scheme from a plugin is not ours to run.
+      else if (/^https?:\/\//i.test(url)) void electronShell.openExternal(url);
     };
     ctx.ipc.handle("shell.openExternal", openExternal);
     // The same for main-process features, such as a plugin's window that has no renderer channel of its own.

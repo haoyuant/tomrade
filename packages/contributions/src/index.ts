@@ -227,7 +227,7 @@ export interface SidebarRow {
   count?: number | string;
   /** The row runs this palette command with the project in scope. */
   command?: string;
-  /** The row opens this link in the browser. */
+  /** The row opens this link: a web one in the browser, a `tomrade://` one in the app. */
   href?: string;
 }
 
