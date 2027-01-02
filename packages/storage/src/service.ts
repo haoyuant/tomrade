@@ -2008,6 +2008,7 @@ export class Storage extends Service implements StorageReader {
     if (hasArtifact(dir)) this.heed(projectId, dir);
     // A quit never waits on the network; it goes by the last answer.
     if (!opts.leaving) await this.checkVisibility(projectId);
+    const there = await this.waitingThere(projectId, dir);
     const stands = first.git === "dedicated" ? await this.standing(dir) : null;
     // A person's git may have been at it since that was looked at. Up to the write nothing waits from here.
     if (this.isTheirs(projectId)) return false;
@@ -2016,6 +2017,7 @@ export class Storage extends Service implements StorageReader {
       this.schedule(projectId);
       return false;
     }
+    if (there) this.waitsAsThere(projectId, there);
     const entry = this.mustEntry(projectId);
     const now = Date.now();
     const upTo = this.ownTop(projectId);
@@ -2069,6 +2071,39 @@ export class Storage extends Service implements StorageReader {
       this.quiet(projectId);
     }
     return true;
+  }
+
+  /** What the remote last had of the project, where something here waits for a person to tick it. Null too where no remote has it yet. */
+  private async waitingThere(projectId: string, dir: string): Promise<ProjectState | null> {
+    const entry = this.mustEntry(projectId);
+    if (entry.git !== "dedicated" || !entry.awaiting.length) return null;
+    const g = this.git(dir);
+    try {
+      const remote = (await this.ownBy(entry, dir)) && (await this.remoteOf(entry));
+      const tip = remote && (await g.tip(remote.branch));
+      return tip ? ((await this.reader(projectId, g)(tip))?.state ?? null) : null;
+    } catch (error) {
+      // Nothing is pushed without git, or over what a newer build wrote.
+      if (error instanceof GitMissingError || error instanceof NewerSchemaError) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * What waits is written as it is `there`, whatever the folder, the commits here or the published copy have of it: a row the
+   * remote never had may be this machine's own, committed while it was ticked and brought back by a merge done by hand.
+   */
+  private waitsAsThere(projectId: string, there: ProjectState): void {
+    const entry = this.mustEntry(projectId);
+    const last = this.lastShared(projectId, entry.dir);
+    if (!last) return;
+    const waits = this.waiting(projectId, entry.awaiting);
+    const theirs = tablesOf(lessEmptied(broughtForward(there), entry.exports).plugins, waits);
+    const held = { ...last, plugins: laidOver(tablesOf(last.plugins, (ns, table) => !waits(ns, table)), theirs) };
+    const digest = digestState(held);
+    if (digest === digestState(last)) return;
+    if (this.keptCommon(projectId) === undefined) this.setCommon(projectId, last);
+    this.writePublished(projectId, { ...held, manifest: { ...held.manifest, snapshot: { ...held.manifest.snapshot!, digest } } });
   }
 
   /**
@@ -2580,7 +2615,7 @@ export class Storage extends Service implements StorageReader {
   /** The folder's state is the published copy from here on, but for what a merge made of the data no plugin here reads and of what is `carried` for others: that is nowhere else. With no folder to go by, all of it is kept, less what is only this machine's. */
   private keepUnread(projectId: string, folder: ProjectState | null, all: ProjectState, merged: ProjectState["plugins"], { ticks, awaiting }: Settled, carried: ProjectState["plugins"]): void {
     if (!folder) {
-      const waits = this.waiting(awaiting);
+      const waits = this.waiting(projectId, awaiting);
       const held = { ...all, plugins: laidOver(tablesOf(all.plugins, (ns, table) => !waits(ns, table)), carried) };
       this.writePublished(projectId, { ...held, manifest: { ...all.manifest, snapshot: { at: Date.now(), checkpoint: {}, ...all.manifest.snapshot, digest: digestState(held) } } });
       return this.setCommon(projectId, null);
@@ -3376,7 +3411,7 @@ export class Storage extends Service implements StorageReader {
     // A brief that joins only now meets the project's own: that one stands, and this machine's is not sent out over it. With its plugin off, what is here is the project's own.
     for (const moved of this.beginning(entry)) if (this.loaded(moved.to) && hasMoved(theirs, moved)) delete ours.plugins[moved.to];
     // Rows in the cache are merged, and stay here. Any other copy of what waits may hold what was ticked here once and never went.
-    const waits = this.waiting(placed.awaiting);
+    const waits = this.waiting(projectId, placed.awaiting);
     ours.plugins = tablesOf(ours.plugins, (ns, table) => !waits(ns, table) || this.loaded(ns));
     const checkpoint = base?.manifest.snapshot?.checkpoint ?? {};
     const since = (device: string) => checkpoint[device] ?? 0;
@@ -3398,9 +3433,10 @@ export class Storage extends Service implements StorageReader {
   }
 
   /** Whether a table waits for a person here to tick it, and may hold rows of this machine's own, which are not to go out. A plugin that never ran here has none. */
-  private waiting(awaiting: string[]): (ns: string, table: string) => boolean {
+  private waiting(projectId: string, awaiting: string[]): (ns: string, table: string) => boolean {
     const ran = this.hub.catalog.declared();
-    const own = awaiting.filter((ns) => [ns, ...MOVED.filter((m) => m.to === ns).map((m) => m.ns)].some((name) => Object.hasOwn(ran, name)));
+    // One that was off since before Tomrade noted what plugins declare is known by its tables alone.
+    const own = awaiting.filter((ns) => [ns, ...MOVED.filter((m) => m.to === ns).map((m) => m.ns)].some((name) => Object.hasOwn(ran, name) || this.ranHere(projectId, name)));
     return (ns, table) => own.includes(movedTo(ns, table) ?? ns) && !this.declared(ns)?.always.includes(table);
   }
 
