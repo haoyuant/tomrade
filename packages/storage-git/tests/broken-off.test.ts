@@ -128,7 +128,7 @@ describe("a folder something else changed, not read here yet", () => {
       expect((await a.storage.statusFor(a.id)).state).toBe("synced");
     }, spawnBudget(40_000));
 
-    it("goes on with what somebody changed in the folder meanwhile, and what no plugin here reads yet", async () => {
+    it("goes on with what no plugin here reads yet, and keeps here what somebody added in the folder meanwhile to what is not ticked here", async () => {
       const a = await owner();
       const remote = bareRemote();
       await bind(a, remote);
@@ -150,7 +150,8 @@ describe("a folder something else changed, not read here yet", () => {
       await a.sync();
       expect(b.noted()).toEqual(["p1", "p2"]);
       expect(a.noted()).toEqual(["p1", "p2"]);
-      expect(inFolder(a.dir(), "talk")).toEqual(["a1", "a2", "by hand"]);
+      expect(b.said()).toContain("by hand");
+      for (const m of [a, b]) expect(inFolder(m.dir(), "talk")).toEqual(["a1", "a2"]);
       expect(titles(a).sort()).toEqual(["From a", "From b"]);
     }, spawnBudget(40_000));
 
