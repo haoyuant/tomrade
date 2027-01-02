@@ -3891,7 +3891,8 @@ export class Storage extends Service implements StorageReader {
       const last = this.loadCommon(projectId);
       const before = last && broughtForward(last);
       const travels = this.settled(this.mustEntry(projectId), state, () => last);
-      const theirs = this.lessRefused(lessEmptied(broughtForward(state, last), travels.exports), travels, this.mustEntry(projectId).visibility);
+      const all = this.lessRefused(lessEmptied(broughtForward(state, last), travels.exports), travels, this.mustEntry(projectId).visibility);
+      const theirs = readable ? this.lessRemoved(projectId, all, before) : all;
       const staying = this.staying(projectId, theirs);
       const was = this.mustEntry(projectId).unimported;
       const unloaded = this.unimportedOf(state);
@@ -3993,6 +3994,42 @@ export class Storage extends Service implements StorageReader {
     });
   }
 
+  /**
+   * A folder's state for a rebuild, less the rows of a table whose last one was taken away here, which has yet to be
+   * written out: that was noted as it happened, so they are not lost ones. What is new in the folder since `last` stays, and
+   * so do all of them where rows that come back hang on them.
+   */
+  private lessRemoved(projectId: string, state: ProjectState, last: ProjectState | null): ProjectState {
+    const plugins = { ...state.plugins };
+    const put = (key: string, rows: Record<string, unknown>[]) => {
+      const [ns, table] = key.split("/") as [string, string];
+      plugins[ns] = { ...plugins[ns], [table]: rows };
+    };
+    try {
+      const db = this.db(projectId);
+      const less = new Set<string>();
+      for (const [key, known] of knownOf(db)) {
+        const rows = rowsOf(state, key);
+        const before = last && rowsOf(last, key);
+        if (known !== "removed" || !rows?.length || !before || hasRows(db, key) !== false) continue;
+        // Another version may write the same row with its columns in another order.
+        const whole = (row: Record<string, unknown>) => JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)));
+        const had = new Set(before.map(whole));
+        put(key, rows.filter((row) => !had.has(whole(row))));
+        less.add(key);
+      }
+      const refers = db.prepare(`SELECT 1 FROM pragma_foreign_key_list(?) WHERE "table" = ? COLLATE NOCASE`);
+      const hungOn = (key: string) => Object.values(plugins).some((byTable) => Object.entries(byTable).some(([table, rows]) => rows.length && refers.get(table, key.split("/")[1]!)));
+      // One put back may hang on another.
+      for (let key: string | undefined; (key = [...less].find(hungOn)); less.delete(key)) put(key, rowsOf(state, key)!);
+    } catch (error) {
+      if (!isBroken(error)) throw error;
+      this.warn(projectId, error);
+      return state;
+    }
+    return { ...state, plugins };
+  }
+
   /** A folder's state for a rebuild, less a brief that was unticked or must not travel to its remote: as on any read, this machine's stands. */
   private lessRefused(state: ProjectState, travels: Settled, visibility: RemoteVisibility | null): ProjectState {
     const refused = MOVED.filter(({ to }) => travels.ticks[to]?.on === false || !this.allowedExports([to], visibility).length).map((m) => m.to as string);
@@ -4029,7 +4066,7 @@ export class Storage extends Service implements StorageReader {
 
   /**
    * The plugin data in this cache that can be written out, ticked or not, for a rebuild to put back what of it the folder
-   * lacks (`keptRows`). A row gone from here is not told from one lost, so the folder's comes back. Each table is read on
+   * lacks (`keptRows`). A row gone from here is not told from one lost, so the folder's comes back (but see `lessRemoved`). Each table is read on
    * its own, since the cache may be damaged; `lost` names the plugins with rows that cannot be read, or that are switched
    * off, so nothing here knows their tables. When the cache is not open, all of them the folder does not have.
    */
