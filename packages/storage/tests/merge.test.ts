@@ -266,6 +266,8 @@ describe("three-way merge", () => {
     const of = (...rows: Record<string, unknown>[]) => state([], { "x/t": rows });
     const run = (base: Record<string, unknown>, ours: ReturnType<typeof of>, theirs: ReturnType<typeof of>) => mergeStates({ base: of(base), ours, theirs, logs: { ours: [], theirs: [] }, rules }).merged.tables["x/t"];
     expect(run(row, of(), of(turned(row)))).toEqual([]);
+    // Another version may have one more, with nothing in it.
+    expect(run(row, of(), of({ ...row, added: null }))).toEqual([]);
     // What a merge makes of two rows is in the order they have.
     const [made] = run(row, of({ ...row, body: "mine", updated_at: 5 }), of({ ...row, place: 2, updated_at: 4 }))!;
     expect(Object.keys(made!)).toEqual(Object.keys(row));

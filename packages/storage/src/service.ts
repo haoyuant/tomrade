@@ -98,7 +98,7 @@ const COMMIT_PREFIX = "tomrade: ";
 type Travels = Pick<CatalogProject, "exports" | "awaiting" | "keptExports" | "ticks" | "visibility" | "git">;
 type Settled = Omit<Travels, "visibility" | "git">;
 
-/** A plugin's row as each machine had it when both had changed it; null where one had deleted it, or where this machine has other words by now for what it was. `base`: as both had it last. `took`: whose stands. */
+/** A plugin's row as each machine had it when both had changed it; null where one had deleted it. What this machine has changed since is as it is now. `base`: as both had it last. `took`: whose stands. */
 export interface ContestedRow {
   namespace: string;
   table: string;
@@ -3224,30 +3224,29 @@ export class Storage extends Service implements StorageReader {
     if (hasArtifact(dir!)) this.mend(projectId, dir!, logs);
     this.appendTail(projectId);
     const entry = this.mustEntry(projectId);
-    const rows = contested.length ? this.lessReplaced(projectId, entry, base, contested.map(({ row }) => row)) : [];
-    this.mergeWith(projectId, entry, base?.state ?? null, state, logs, this.settled(entry, state, () => base?.state ?? null), { stands: held });
+    const placed = this.settled(entry, state, () => base?.state ?? null);
+    const rows = contested.length ? this.asNow(projectId, { ...entry, ...placed }, base, contested.map(({ row }) => row)) : [];
+    this.mergeWith(projectId, entry, base?.state ?? null, state, logs, placed, { stands: held });
     // Whichever machine reads the merge first tells of them: the next one is given a commit of Tomrade's on top, and looks no further.
-    const { exports, visibility } = this.mustEntry(projectId);
-    const moves = this.movesWith(this.allowedExports(exports, visibility));
+    const moves = this.movesWith(placed.exports);
     const told = rows.filter((row) => moves(row.namespace, row.table));
     if (told.length) this.home.emit("storage/contested", projectId, told);
   }
 
-  /** Contested rows without the side that was this machine's own in `base` and has been changed here since: nobody is asked about words they have replaced. */
-  private lessReplaced(projectId: string, entry: CatalogProject, base: Said | null, contested: ContestedRow[]): ContestedRow[] {
+  /** Contested rows with what this machine had in `base` as it is here now, where that was changed since: nobody is asked about words they have replaced, and what they have now is not lost with those. */
+  private asNow(projectId: string, entry: CatalogProject, base: Said | null, contested: ContestedRow[]): ContestedRow[] {
     if (!base) return contested;
     const rules = this.rulesFor(projectId, () => true);
     const [was, now] = [broughtForward(base.state), this.exportFor(projectId, entry)];
-    return contested.flatMap((row) => {
+    return contested.map((row) => {
       const rule = rules[`${row.namespace}/${row.table}`];
       const known = row.ours ?? row.theirs;
-      if (!rule || !known) return [row];
+      if (!rule || !known) return row;
       const at = (state: ProjectState) => state.plugins?.[row.namespace]?.[row.table]?.find((one) => rule.key.every((k) => one[k] === known[k]));
       const [before, here] = [at(was), at(now)];
-      if (!before || (here && saysSame(rule, before, here))) return [row];
-      const replaced = (side: ContestedRow["ours"]) => (side && saysSame(rule, side, before) ? null : side);
-      const left = { ...row, ours: replaced(row.ours), theirs: replaced(row.theirs) };
-      return left.ours || left.theirs ? [left] : [];
+      if (!before || (here && saysSame(rule, before, here))) return row;
+      const current = (side: ContestedRow["ours"]) => (side && saysSame(rule, side, before) ? (here ?? null) : side);
+      return { ...row, ours: current(row.ours), theirs: current(row.theirs) };
     });
   }
 

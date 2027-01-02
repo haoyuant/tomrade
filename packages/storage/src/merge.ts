@@ -118,8 +118,8 @@ export const CORE_RULES: Record<string, TableRule> = {
 
 const keyOf = (row: Row, key: string[]): string => key.map((k) => JSON.stringify(row[k] ?? null)).join("\0");
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-/** The same in each column, in whichever order they come: a row that went through a merge may have another than the store's. */
-const sameRow = (a: Row, b: Row): boolean => [...new Set([...Object.keys(a), ...Object.keys(b)])].every((c) => JSON.stringify(a[c]) === JSON.stringify(b[c]));
+/** The same in each column, in whichever order they come, as a merge may leave them in another than the store does; one that is not there is empty. */
+const sameRow = (a: Row, b: Row): boolean => [...new Set([...Object.keys(a), ...Object.keys(b)])].every((c) => same(a[c], b[c]));
 /** Whether two rows say the same by their rule: its clock and the like only follow what was changed, and what goes as one is what is said. */
 export const saysSame = (rule: TableRule, a: Row, b: Row): boolean =>
   (rule.together?.length ? rule.together : [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((c) => !rule.derived?.includes(c))).every((c) => same(a[c], b[c]));

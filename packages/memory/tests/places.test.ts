@@ -455,14 +455,45 @@ describe("a merge the person does by hand", () => {
     await both(rules.b, rules.a);
     for (const m of [rules.a, rules.b]) expect(m.told().text).toBe("- Tests first, says B at last");
     expect([...rules.a.waiting(), ...rules.b.waiting()].map((w) => [w.why, w.entry?.body])).toEqual([["contested", "- Tests first, says A"]]);
+  });
 
-    const brief = await apart((m) => write(m, "Shop."), (m, whose) => write(m, `Shop.\n\n## Of ${whose}\n${whose}`), later);
-    await write(brief.b, "Shop.\n\n## Of B\nB, and more");
-    byHand(brief.b.dir(), side);
-    await both(brief.b, brief.a);
-    for (const m of [brief.a, brief.b]) {
-      expect(body(m)).toContain("## Of A\nA");
-      expect(body(m)).toContain("## Of B\nB, and more");
+  it.each(sides)("nor about a part of the brief, and loses none, settled with %s, where %s wrote later", async (side, later) => {
+    const second = "\n\n## Second\nsecond";
+    const { a, b } = await apart((m) => write(m, "Shop."), (m, whose) => write(m, `Shop.\n\n## Of ${whose}\n${whose}${whose === "B" ? second : ""}`), later);
+    await write(b, `Shop.\n\n## Of B\nB, and more${second}`);
+    // Put back, it is as it was but for its time.
+    if (side === "--ours") await write(b, `Shop.\n\n## Of B\nB${second}`);
+    byHand(b.dir(), side);
+    await both(b, a);
+    for (const m of [a, b]) {
+      for (const part of ["## Of A\nA", side === "--ours" ? "## Of B\nB" : "## Of B\nB, and more", "## Second\nsecond"]) expect(body(m)).toContain(part);
+      expect(m.waiting()).toEqual([]);
+    }
+  });
+
+  it("loses no part of the brief where another clone merges by hand and a part was added here meanwhile", async () => {
+    const { a, b, remote } = await pair((m) => write(m, "Shop."));
+    const unsent = async (m: Seat, text: string) => {
+      fs.renameSync(remote, `${remote}-away`);
+      await write(m, text);
+      await m.publish().catch(() => {});
+      fs.renameSync(`${remote}-away`, remote);
+      await wait();
+    };
+    await unsent(a, "Shop.\n\n## Of A\nA");
+    git(["push", "-q", "origin", "HEAD:a"], a.dir());
+    await write(b, "Shop.\n\n## Of B\nB\n\n## Second\nsecond");
+    await b.sync();
+    const other = tmp("other");
+    git(["clone", "-q", remote, "."], other);
+    identify(other);
+    git(["merge", "-q", "--no-ff", "-s", "ours", "origin/a", "-m", "by hand"], other);
+    await wait();
+    await unsent(b, "Shop.\n\n## Of B\nB\n\n## Second\nsecond\n\n## Third\nthird");
+    git(["push", "-q", "origin", "HEAD:main"], other);
+    await both(b, a);
+    for (const m of [a, b]) {
+      for (const part of ["Of A", "Of B", "Second", "Third"]) expect(body(m)).toContain(`## ${part}`);
       expect(m.waiting()).toEqual([]);
     }
   });
