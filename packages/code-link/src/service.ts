@@ -1331,11 +1331,20 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (changed) this.notify(projectId);
   }
 
-  /** Notes on a thread itself what is known of it by those it went on from: without its row nothing leads to them. */
+  /**
+   * Notes on a thread, and on its agent's own ids, what is known of it by its row: without that nothing leads to those
+   * it went on from, nor from such an id to it. A ticket that is not there to look at leaves a doubt, as this stays.
+   */
   private keepOrigin(projectId: string, threadId: string): void {
+    const inbox = contract(this.home, "inbox");
     const call = { run: { id: "", projectId, threadId } };
-    if (this.readOutside(projectId, call, [])) this.store.readOutside(projectId, [threadId]);
-    if (this.tookOn(projectId, call, []) || this.lineOf(projectId, threadId).some((id) => this.store.inDoubt(projectId, [id]))) this.store.mayHaveReadOutside(projectId, [threadId]);
+    const read = inbox ? this.readBefore(projectId, call, []).map((one) => this.ctx.items.get(one.projectId, one.itemId)) : [];
+    const note = (words: WordsIn) => {
+      this.noteReaders(words, projectId, [threadId]);
+      for (const id of Object.values(this.home.get("agent")?.store.external(projectId, threadId) ?? {})) this.readAside(words, id);
+    };
+    if (this.toldByOutsider(projectId, threadId) || read.some((item) => item && inbox!.fromOutside(item))) note("outside");
+    if (this.doubted(projectId, threadId) || this.tookOn(projectId, call, []) || read.includes(null)) note("maybe");
   }
 
   /** Ends the sessions whose conversation no longer exists and drops the link to it. */
@@ -2245,7 +2254,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (call.run) {
       const itemId = this.home.get("agent")?.store.thread(call.run.projectId, call.run.threadId)?.itemId;
       const ticket = itemId ? keyOf([itemId]) : undefined;
-      const doubt = this.lineOf(call.run.projectId, call.run.threadId).some((id) => this.store.inDoubt(call.run!.projectId, [id]));
+      const doubt = this.doubted(call.run.projectId, call.run.threadId);
       return { outside: doubt || this.readOutside(projectId, call, []) || this.tookOn(projectId, call, []), session: call.run.threadId, ...(ticket ? { ticket } : {}) };
     }
     const { named, speakers, known } = this.behind(projectId, call);
@@ -2272,7 +2281,12 @@ export class CodeLink extends Service implements CodeLinkReader {
    * not what it changes on a ticket.
    */
   private inDoubt(speaker: Speaker): boolean {
-    return this.connections.conversationOf(speaker).some((s) => this.ctx.db.openIds().some((p) => this.store.inDoubt(p, this.readersOf(s))));
+    return this.connections.conversationOf(speaker).some((s) => this.ctx.db.openIds().some((p) => this.store.inDoubt(p, this.readersOf(s))) || this.threadsOf(s).some((t) => this.doubted(t.projectId, t.threadId)));
+  }
+
+  /** The same of a thread, or of those it went on from. */
+  private doubted(projectId: string, threadId: string): boolean {
+    return this.lineOf(projectId, threadId).some((id) => this.store.inDoubt(projectId, [id]));
   }
 
   /** Whether what was read over a call's connection may have come to who speaks now: one that goes on under another id has it all, one that was cleared has not. */

@@ -260,28 +260,47 @@ it.skipIf(herdrUnsupported)("ends a terminal session and cuts its link when its 
   }
 });
 
-it.skipIf(herdrUnsupported).each([["it", false], ["those it went on from and it", true]])("knows a terminal's agent by what its conversation went on from, once %s is deleted", { timeout: 30_000 }, async (_what, all) => {
+it.skipIf(herdrUnsupported).each([
+  ["it", { all: false, byHand: false }],
+  ["those it went on from and it", { all: true, byHand: false }],
+  ["it, resumed there by hand,", { all: false, byHand: true }]
+])("knows a terminal's agent by what its conversation went on from, before and after %s is deleted", { timeout: 30_000 }, async (_what, { all, byHand }) => {
   const { ctx, project, codeLink, agent, fake } = await machine();
-  const open = async (heard: "outside" | "maybe" | null, resume: string) => {
-    const first = agent.newThread(project.id, "fake-cli");
-    if (heard === "outside") agent.store.recordInput(project.id, `given:${first.id}`, first.id, "", "r", { kind: "person", others: "true" });
-    if (heard === "maybe") codeLink.store.mayHaveReadOutside(project.id, [first.id]);
-    const between = agent.newThread(project.id, "fake-cli", null, { parentId: first.id });
-    const last = agent.newThread(project.id, "fake-cli", null, { parentId: between.id });
-    const sent = agent.send(project.id, last.id, { kind: "text", text: "hi" });
-    await until(() => agent.store.run(project.id, sent.runId)?.status === "done");
-    agent.store.setExternal(project.id, last.id, "fake-cli", resume);
-    const moved = await codeLink.toTerminal(project.id, last.id);
-    for (const one of all ? [between, first, last] : [last]) agent.deleteThread(project.id, one.id);
-    return moved.ok ? moved.sessionId : "";
-  };
   try {
     for (const [heard, state] of [["outside", "held"], ["maybe", "held"], [null, "kept"]] as const) {
+      const first = agent.newThread(project.id, "fake-cli");
+      if (heard === "outside") agent.store.recordInput(project.id, `given:${first.id}`, first.id, "", "r", { kind: "person", others: "true" });
+      if (heard === "maybe") codeLink.store.mayHaveReadOutside(project.id, [first.id]);
+      const between = agent.newThread(project.id, "fake-cli", null, { parentId: first.id });
+      const last = agent.newThread(project.id, "fake-cli", null, { parentId: between.id });
+      const sent = agent.send(project.id, last.id, { kind: "text", text: "hi" });
+      await until(() => agent.store.run(project.id, sent.runId)?.status === "done");
       const resume = `cli-${heard}`;
-      await open(heard, resume);
-      const said = await ctx.memory.remember({ kind: "lesson", projectId: project.id, input: { title: `Learned after ${heard}`, body: `What ${heard} led to`, from: "found" } }, { by: "ai:mcp", via: "remember", connection: resume, identity: { conversation: resume } });
-      expect([heard, said.state]).toEqual([heard, state]);
+      agent.store.setExternal(project.id, last.id, "fake-cli", resume);
+      const moved = await codeLink.toTerminal(project.id, last.id);
+      if (byHand && moved.ok) codeLink.store.patchSession(project.id, moved.sessionId, { threadId: null });
+      const words = { outside: ["alpha beaver", "copper dune"], maybe: ["ember fjord", "glacier harbour"], none: ["indigo jungle", "kelp lantern"] }[heard ?? "none"];
+      const leave = async () =>
+        (await ctx.memory.remember({ kind: "lesson", projectId: project.id, input: { title: words[0]!, body: words.shift()!, from: "found" } }, { by: "ai:mcp", via: "remember", connection: resume, identity: { conversation: resume } })).state;
+      const before = await leave();
+      for (const one of all ? [between, first, last] : [last]) agent.deleteThread(project.id, one.id);
+      expect([heard, before, await leave()]).toEqual([heard, state, state]);
     }
+  } finally {
+    fake.close();
+    await ctx.fiber.dispose();
+  }
+});
+
+it("leaves a doubt and no more on a deleted conversation whose ticket is not there to look at", async () => {
+  const { ctx, project, codeLink, agent, fake } = await machine();
+  try {
+    ctx.provide("inbox", { fromOutside: () => false, markOutside: () => {} } as never);
+    const [plain, gone] = [agent.newThread(project.id, "fake-cli"), agent.newThread(project.id, "fake-cli")];
+    vi.spyOn(codeLink.store, "claimedBy").mockImplementation((_projectId, id) => (id === gone.id ? [{ projectId: project.id, itemId: "no longer there" }] : []));
+    for (const { id } of [plain, gone]) agent.deleteThread(project.id, id);
+    const known = (id: string) => [codeLink.store.hasReadOutside(project.id, [id]), codeLink.store.inDoubt(project.id, [id])];
+    expect([known(plain.id), known(gone.id)]).toEqual([[false, false], [false, true]]);
   } finally {
     fake.close();
     await ctx.fiber.dispose();
