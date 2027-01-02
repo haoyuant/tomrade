@@ -3225,7 +3225,7 @@ export class Storage extends Service implements StorageReader {
     this.appendTail(projectId);
     const entry = this.mustEntry(projectId);
     const placed = this.settled(entry, state, () => base?.state ?? null);
-    const rows = contested.length ? this.asNow(projectId, { ...entry, ...placed }, base, contested.map(({ row }) => row)) : [];
+    const rows = contested.length ? this.asNow(projectId, entry, base, contested.map(({ row }) => row)) : [];
     this.mergeWith(projectId, entry, base?.state ?? null, state, logs, placed, { stands: held });
     // Whichever machine reads the merge first tells of them: the next one is given a commit of Tomrade's on top, and looks no further.
     const moves = this.movesWith(placed.exports);
@@ -3233,15 +3233,16 @@ export class Storage extends Service implements StorageReader {
     if (told.length) this.home.emit("storage/contested", projectId, told);
   }
 
-  /** Contested rows with what this machine had in `base` as it is here now, where that was changed since: nobody is asked about words they have replaced, and what they have now is not lost with those. */
+  /** Contested rows with what this machine had in `base` as it is here now, where that was changed since: nobody is asked about words they have replaced, and what they have now is not lost with those. What did not travel from here until now stays as it was: this machine's own is not sent out with it. */
   private asNow(projectId: string, entry: CatalogProject, base: Said | null, contested: ContestedRow[]): ContestedRow[] {
     if (!base) return contested;
     const rules = this.rulesFor(projectId, () => true);
     const [was, now] = [broughtForward(base.state), this.exportFor(projectId, entry)];
+    const moved = this.movesWith(this.allowedExports(entry.exports, entry.visibility));
     return contested.map((row) => {
       const rule = rules[`${row.namespace}/${row.table}`];
       const known = row.ours ?? row.theirs;
-      if (!rule || !known) return row;
+      if (!rule || !known || !moved(row.namespace, row.table)) return row;
       const at = (state: ProjectState) => state.plugins?.[row.namespace]?.[row.table]?.find((one) => rule.key.every((k) => one[k] === known[k]));
       const [before, here] = [at(was), at(now)];
       if (!before || (here && saysSame(rule, before, here))) return row;
