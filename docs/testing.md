@@ -39,6 +39,12 @@ Run the full `pnpm test` here only when it is needed:
 - the related tests cannot tell: files were deleted or renamed, what changed is found at run time rather than imported, or it matters on macOS or Windows alone, since CI is Linux;
 - CI failed in a way that the related tests do not show.
 
+## On CI
+
+`.github/workflows/ci.yml` runs the suite in four parts at the same time, each on a machine of its own (`pnpm test --shard=1/4` to `4/4`; the same command runs a part here), beside a job for the types and lint. Each part prints its own **Failures by kind** block, so read all four. The check that `main` asks for, **Typecheck and test**, passes only when every one of these jobs did: one that failed, was cancelled, ran out of time or was skipped fails it.
+
+A part may take 30 minutes. vitest puts files into parts by a hash of their path, not by how long they take, so a part can never be shorter than its longest file: when one comes near the limit, split that file first.
+
 ## When a pull request may merge with failing tests
 
 Merge only once CI has finished on the last commit: a green run of the related tests here does not stand in for it. Whether the failures are CI's or this machine's, a pull request may merge with failing tests only when **both** hold:
