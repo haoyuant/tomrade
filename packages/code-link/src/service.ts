@@ -960,6 +960,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       // a session left pointing at a deleted thread would open a blank conversation
       for (const projectId of this.ctx.db.openIds()) this.cutDeadThreads(ctx.agent, projectId);
       ctx.on("db/opened", (projectId) => this.cutDeadThreads(ctx.agent, projectId));
+      ctx.on("agent/thread-deleting", (projectId, threadId) => this.keepOrigin(projectId, threadId));
       ctx.on("agent/thread-deleted", (projectId) => this.cutDeadThreads(ctx.agent, projectId));
       ctx.on("agent/run-ended", (run, thread) => {
         this.running.delete(thread.id);
@@ -1330,6 +1331,13 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (changed) this.notify(projectId);
   }
 
+  /** Notes on a thread itself what is known of it by those it went on from: without its row nothing leads to them. */
+  private keepOrigin(projectId: string, threadId: string): void {
+    const call = { run: { id: "", projectId, threadId } };
+    if (this.readOutside(projectId, call, [])) this.store.readOutside(projectId, [threadId]);
+    if (this.tookOn(projectId, call, []) || this.lineOf(projectId, threadId).some((id) => this.store.inDoubt(projectId, [id]))) this.store.mayHaveReadOutside(projectId, [threadId]);
+  }
+
   /** Ends the sessions whose conversation no longer exists and drops the link to it. */
   private cutDeadThreads(agent: Context["agent"], projectId: string): void {
     for (const s of this.store.sessions(projectId)) {
@@ -1339,6 +1347,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       if (this.sessions.isThere(this.store.session(projectId, s.id) ?? s)) continue;
       // Its terminal may be opening still, and then go on from what was said there.
       if (this.hasHeard(s)) this.store.readOutside(projectId, this.readersOf(s));
+      if (this.inDoubt(s)) this.store.mayHaveReadOutside(projectId, this.readersOf(s));
       this.store.patchSession(projectId, s.id, { threadId: null });
     }
   }

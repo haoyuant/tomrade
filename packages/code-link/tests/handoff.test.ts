@@ -260,6 +260,34 @@ it.skipIf(herdrUnsupported)("ends a terminal session and cuts its link when its 
   }
 });
 
+it.skipIf(herdrUnsupported).each([["it", false], ["those it went on from and it", true]])("knows a terminal's agent by what its conversation went on from, once %s is deleted", { timeout: 30_000 }, async (_what, all) => {
+  const { ctx, project, codeLink, agent, fake } = await machine();
+  const open = async (heard: "outside" | "maybe" | null, resume: string) => {
+    const first = agent.newThread(project.id, "fake-cli");
+    if (heard === "outside") agent.store.recordInput(project.id, `given:${first.id}`, first.id, "", "r", { kind: "person", others: "true" });
+    if (heard === "maybe") codeLink.store.mayHaveReadOutside(project.id, [first.id]);
+    const between = agent.newThread(project.id, "fake-cli", null, { parentId: first.id });
+    const last = agent.newThread(project.id, "fake-cli", null, { parentId: between.id });
+    const sent = agent.send(project.id, last.id, { kind: "text", text: "hi" });
+    await until(() => agent.store.run(project.id, sent.runId)?.status === "done");
+    agent.store.setExternal(project.id, last.id, "fake-cli", resume);
+    const moved = await codeLink.toTerminal(project.id, last.id);
+    for (const one of all ? [between, first, last] : [last]) agent.deleteThread(project.id, one.id);
+    return moved.ok ? moved.sessionId : "";
+  };
+  try {
+    for (const [heard, state] of [["outside", "held"], ["maybe", "held"], [null, "kept"]] as const) {
+      const resume = `cli-${heard}`;
+      await open(heard, resume);
+      const said = await ctx.memory.remember({ kind: "lesson", projectId: project.id, input: { title: `Learned after ${heard}`, body: `What ${heard} led to`, from: "found" } }, { by: "ai:mcp", via: "remember", connection: resume, identity: { conversation: resume } });
+      expect([heard, said.state]).toEqual([heard, state]);
+    }
+  } finally {
+    fake.close();
+    await ctx.fiber.dispose();
+  }
+});
+
 for (const failure of ["none", "timeout", "launch", "throw"] as const) {
   it(`transfers a running conversation once, recovering from ${failure}`, { timeout: 30_000 }, async () => {
     const { ctx, project, codeLink, agent, fake, held, letGo, released } = await machine();

@@ -23,6 +23,8 @@ declare module "cordis" {
     "agent/run-ended"(run: RunView, thread: ThreadSummary): void;
     /** Whether a thread is left interrupted changed: the app's closing cut its run short, or the person continued, waved it away, archived or restored it. */
     "agent/interrupted-changed"(projectId: string, threadId: string): void;
+    /** A thread is about to be deleted: it and those it went on from can be read still. */
+    "agent/thread-deleting"(projectId: string, threadId: string): void;
     /** A thread and its rows are gone. */
     "agent/thread-deleted"(projectId: string, threadId: string): void;
     /** A thread stopped on a usage limit and waits for it to lift. */
