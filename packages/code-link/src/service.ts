@@ -960,6 +960,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       // a session left pointing at a deleted thread would open a blank conversation
       for (const projectId of this.ctx.db.openIds()) this.cutDeadThreads(ctx.agent, projectId);
       ctx.on("db/opened", (projectId) => this.cutDeadThreads(ctx.agent, projectId));
+      ctx.on("agent/thread-deleting", (projectId, threadId) => this.keepOrigin(projectId, threadId));
       ctx.on("agent/thread-deleted", (projectId) => this.cutDeadThreads(ctx.agent, projectId));
       ctx.on("agent/run-ended", (run, thread) => {
         this.running.delete(thread.id);
@@ -1330,6 +1331,22 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (changed) this.notify(projectId);
   }
 
+  /**
+   * Notes on a thread, and on its agent's own ids, what is known of it by its row: without that nothing leads to those
+   * it went on from, nor from such an id to it. A ticket that is not there to look at leaves a doubt, as this stays.
+   */
+  private keepOrigin(projectId: string, threadId: string): void {
+    const inbox = contract(this.home, "inbox");
+    const call = { run: { id: "", projectId, threadId } };
+    const read = inbox ? this.readBefore(projectId, call, []).map((one) => this.ctx.items.get(one.projectId, one.itemId)) : [];
+    const note = (words: WordsIn) => {
+      this.noteReaders(words, projectId, [threadId]);
+      for (const id of Object.values(this.home.get("agent")?.store.external(projectId, threadId) ?? {})) this.readAside(words, id);
+    };
+    if (this.toldByOutsider(projectId, threadId) || read.some((item) => item && inbox!.fromOutside(item))) note("outside");
+    if (this.doubted(projectId, threadId) || this.tookOn(projectId, call, []) || read.includes(null)) note("maybe");
+  }
+
   /** Ends the sessions whose conversation no longer exists and drops the link to it. */
   private cutDeadThreads(agent: Context["agent"], projectId: string): void {
     for (const s of this.store.sessions(projectId)) {
@@ -1339,6 +1356,7 @@ export class CodeLink extends Service implements CodeLinkReader {
       if (this.sessions.isThere(this.store.session(projectId, s.id) ?? s)) continue;
       // Its terminal may be opening still, and then go on from what was said there.
       if (this.hasHeard(s)) this.store.readOutside(projectId, this.readersOf(s));
+      if (this.inDoubt(s)) this.store.mayHaveReadOutside(projectId, this.readersOf(s));
       this.store.patchSession(projectId, s.id, { threadId: null });
     }
   }
@@ -2236,7 +2254,7 @@ export class CodeLink extends Service implements CodeLinkReader {
     if (call.run) {
       const itemId = this.home.get("agent")?.store.thread(call.run.projectId, call.run.threadId)?.itemId;
       const ticket = itemId ? keyOf([itemId]) : undefined;
-      const doubt = this.lineOf(call.run.projectId, call.run.threadId).some((id) => this.store.inDoubt(call.run!.projectId, [id]));
+      const doubt = this.doubted(call.run.projectId, call.run.threadId);
       return { outside: doubt || this.readOutside(projectId, call, []) || this.tookOn(projectId, call, []), session: call.run.threadId, ...(ticket ? { ticket } : {}) };
     }
     const { named, speakers, known } = this.behind(projectId, call);
@@ -2263,7 +2281,12 @@ export class CodeLink extends Service implements CodeLinkReader {
    * not what it changes on a ticket.
    */
   private inDoubt(speaker: Speaker): boolean {
-    return this.connections.conversationOf(speaker).some((s) => this.ctx.db.openIds().some((p) => this.store.inDoubt(p, this.readersOf(s))));
+    return this.connections.conversationOf(speaker).some((s) => this.ctx.db.openIds().some((p) => this.store.inDoubt(p, this.readersOf(s))) || this.threadsOf(s).some((t) => this.doubted(t.projectId, t.threadId)));
+  }
+
+  /** The same of a thread, or of those it went on from. */
+  private doubted(projectId: string, threadId: string): boolean {
+    return this.lineOf(projectId, threadId).some((id) => this.store.inDoubt(projectId, [id]));
   }
 
   /** Whether what was read over a call's connection may have come to who speaks now: one that goes on under another id has it all, one that was cleared has not. */

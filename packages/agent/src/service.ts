@@ -1659,6 +1659,7 @@ export class Agent extends Service implements AgentReader {
     if (!thread) return false;
     this.dropRuntime(thread);
     this.keptModes.delete(threadId);
+    this.ctx.emit("agent/thread-deleting", projectId, threadId);
     this.store.deleteThread(projectId, threadId);
     this.media().removeThread(projectId, threadId);
     this.ctx.emit("agent/thread-deleted", projectId, threadId);
