@@ -8,9 +8,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Context } from "cordis";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { disposeFresh, fresh, settle, spawnBudget } from "@tomradex/testkit";
-import { Storage, digestState, readArtifact, writeArtifact, writeHubManifest } from "@tomradex/storage";
+import { ARTIFACT_DIR, GitFolder, Storage, digestState, readArtifact, writeArtifact, writeHubManifest } from "@tomradex/storage";
 import storageGit from "@tomradex/storage-git";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "tomrade-grid-"));
@@ -66,6 +66,9 @@ async function machine(name: string) {
 }
 type Machine = Awaited<ReturnType<typeof machine>>;
 
+const STEPS = ["before it landed", "half way", "once it had landed", "before it was in the cache", "once it was in the cache", "once its copy was kept", "before that was noted", "once that was noted"] as const;
+type Step = (typeof STEPS)[number];
+
 async function pair() {
   const a = await machine("grid-a");
   const id = a.project.id;
@@ -106,6 +109,31 @@ async function pair() {
     await run().catch(() => undefined);
     fs.rmSync(hook);
   };
+  /** Tomrade ends at this step of a merge with the remote: nothing that it would do after that is done. */
+  const broken = async (run: () => Promise<unknown>, step: Step = "before it landed") => {
+    const own = Storage.prototype as unknown as Record<"mergeWith" | "keepUnread" | "setCommon" | "nowTravels" | "keep", (...args: unknown[]) => unknown>;
+    const cut = () => new Error("cut off");
+    const real = GitFolder.prototype.land;
+    const ends = { "before it was in the cache": "mergeWith", "once it was in the cache": "keepUnread", "once its copy was kept": "setCommon", "before that was noted": "nowTravels", "once that was noted": "keep" } as const;
+    const keep = own.keep;
+    let merging = false;
+    const spy = step in ends
+      ? vi.spyOn(own, ends[step as keyof typeof ends]).mockImplementation(function (this: unknown, ...args) {
+          if (step === "once that was noted" && !merging) {
+            merging = args[2] !== undefined;
+            return keep.apply(this, args);
+          }
+          throw cut();
+        })
+      : vi.spyOn(GitFolder.prototype, "land").mockImplementation(async function (this: GitFolder, landing) {
+          if (step === "half way") fs.writeFileSync(path.join(this.dir, ARTIFACT_DIR, "state", "items.jsonl"), "");
+          if (step === "once it had landed") await real.call(this, landing);
+          throw cut();
+        });
+    await expect(run()).rejects.toThrow("cut off");
+    if (step !== "once that was noted") expect(spy).toHaveBeenCalledOnce();
+    spy.mockRestore();
+  };
   const agreed = async (cells = CELLS) => {
     for (let round = 0; round < 3; round++) for (const bag of [a, b]) await bag.storage.sync(id);
     for (const bag of [a, b]) {
@@ -113,7 +141,7 @@ async function pair() {
       expect((await bag.storage.statusFor(id)).state).toBe("synced");
     }
   };
-  return { a, b, id, config, put, rows, change, silent, refused, agreed };
+  return { a, b, id, config, put, rows, change, silent, refused, broken, agreed };
 }
 type Pair = Awaited<ReturnType<typeof pair>>;
 
@@ -234,6 +262,15 @@ const SILENT: Record<string, (p: Pair) => Promise<unknown>> = {
     await a.storage.refresh(id);
     await b.storage.sync(id);
     await a.storage.refresh(id);
+  },
+  "and it was broken off in the merge": async ({ a, b, id, change, silent, refused, broken }) => {
+    silent();
+    await refused(() => a.storage.sync(id));
+    change(b, "b");
+    await b.storage.sync(id);
+    change(a, "a");
+    await broken(() => a.storage.refresh(id));
+    await a.storage.refresh(id);
   }
 };
 
@@ -278,6 +315,116 @@ describe("two changes to one table", { timeout: spawnBudget(60_000) }, () => {
       await c.storage.sync(p.id);
     }
     await p.agreed([{ ...KEPT, end }]);
+  });
+
+  /** Its push was refused and it changed again, so that the folder has what is no longer so here; and the other has pushed. */
+  const behind = async ({ a, b, id, put, change, refused }: Pair) => {
+    const add = (bag: Machine, title: string) => bag.items.create({ title, projectId: id, boardId: a.board.id, by: "human" }).id;
+    const [edited, sent] = [add(a, "As it was"), add(a, "Sent, then deleted")];
+    await a.storage.publish(id);
+    await b.storage.sync(id);
+    for (const { table } of CELLS) put(a, table, ["q"]);
+    a.items.update(id, edited, { title: "Edited" }, "human");
+    const unsent = add(a, "Deleted before it was sent");
+    await refused(() => a.storage.publish(id));
+    for (const { table } of CELLS) a.dbFor(id).exec(`DELETE FROM ${table} WHERE id = 'q'`);
+    a.items.update(id, edited, { title: "Edited again" }, "human");
+    for (const gone of [sent, unsent]) a.items.delete(id, gone, "human");
+    change(a, "a");
+    change(b, "b");
+    add(b, "Theirs");
+    await b.storage.publish(id);
+  };
+  const TITLES = ["Edited again", "Theirs"];
+  const titles = (bag: Machine, id: string) => bag.items.list({ projectId: id }).map((item) => item.title).sort();
+  const MOVED = "has its folder moved by hand";
+  const AFTER: Record<string, (p: Pair) => Promise<unknown>> = {
+    "goes on": ({ a, id }) => a.storage.refresh(id),
+    "has its cache rebuilt": ({ a, id }) => a.storage.rebuild(id),
+    "has its plugin off for a while": async ({ a, id }) => {
+      await a.off();
+      await a.storage.refresh(id);
+      await a.on();
+    },
+    "has its plugin off and on before it goes on": async ({ a, id }) => {
+      await a.off();
+      await a.on();
+      await a.storage.refresh(id);
+    },
+    [MOVED]: async ({ a, id, config }) => {
+      const moved = path.join(root, `moved-${n++}`);
+      fs.renameSync(a.hub.catalog.project(id)!.dir!, moved);
+      await a.storage.setFolder(id, moved);
+      await a.storage.claim(id);
+      await a.storage.bind(id, "git", config);
+    }
+  };
+  /** Where the folder has the merge and the cache has not, and where both have it and it is not noted. */
+  const TOLD: Step[] = ["once it had landed", "once it was in the cache"];
+  const BREAKS = STEPS.flatMap((step) => Object.keys(AFTER).filter((then) => then === "goes on" || TOLD.includes(step)).map((then) => [step, then] as const));
+  it.each(BREAKS)("are both kept where the merge was broken off %s, and it %s", async (step, then) => {
+    const p = await pair();
+    await behind(p);
+    await p.broken(() => p.a.storage.refresh(p.id), step);
+    await AFTER[then]!(p);
+    if (then !== MOVED) await p.agreed();
+    else {
+      // Nothing says whether it is the folder the merge was made in, so that rows taken away may come back. None is lost.
+      await p.agreed([]);
+      for (const { table, end } of CELLS) {
+        expect(p.rows(p.a, table)).toEqual(expect.arrayContaining(end));
+        expect(p.rows(p.b, table)).toEqual(p.rows(p.a, table));
+      }
+    }
+    for (const bag of [p.a, p.b]) expect(titles(bag, p.id)).toEqual(TITLES);
+  });
+
+  it.each(TOLD)("are both kept where only snapshots without them came, and the merge was broken off %s", async (step) => {
+    const p = await pair();
+    const cells = CELLS.filter((cell) => cell.b.name === "keeps");
+    p.silent();
+    await p.refused(() => p.a.storage.sync(p.id));
+    const c = await third(p);
+    c.items.create({ title: "Elsewhere", projectId: p.id, boardId: p.a.board.id, by: "human" });
+    await c.storage.sync(p.id);
+    p.change(p.a, "a", cells);
+    await p.broken(() => p.a.storage.refresh(p.id), step);
+    await p.a.storage.refresh(p.id);
+    await p.a.storage.sync(p.id);
+    await p.agreed(cells);
+  });
+
+  it("knows a table whose plugin came on after the merge was broken off, and sends its removal", async () => {
+    const p = await pair();
+    const { a, id, silent, refused } = p;
+    await a.off();
+    silent();
+    await refused(() => a.storage.sync(id));
+    const c = await third(p);
+    c.items.create({ title: "Elsewhere", projectId: id, boardId: a.board.id, by: "human" });
+    await c.storage.sync(id);
+    await p.broken(() => a.storage.refresh(id));
+    await a.on();
+    await refused(() => a.storage.sync(id));
+    a.dbFor(id).exec(`DELETE FROM ${KEPT.table}`);
+    await p.agreed([{ ...KEPT, end: [] }]);
+  });
+
+  it("takes in an earlier snapshot put back by hand after the merge was broken off half way", async () => {
+    const p = await pair();
+    const { a, b, id, put, refused } = p;
+    put(a, KEPT.table, ["q"]);
+    await refused(() => a.storage.publish(id));
+    b.items.create({ title: "Elsewhere", projectId: id, boardId: a.board.id, by: "human" });
+    await b.storage.publish(id);
+    const { dir } = a.hub.catalog.project(id)!;
+    const had = git(["rev-parse", "HEAD"], dir!);
+    await p.broken(() => a.storage.refresh(id), "half way");
+    a.dbFor(id).exec(`DELETE FROM ${KEPT.table} WHERE id = 'q'`);
+    await refused(() => a.storage.publish(id));
+    git(["checkout", "-q", had, "--", ARTIFACT_DIR], dir!);
+    await a.storage.refresh(id);
+    await p.agreed([{ ...KEPT, end: ["q", "x"] }]);
   });
 
   it("rebuilds the cache where rows that come back hang on a table that was emptied", async () => {
