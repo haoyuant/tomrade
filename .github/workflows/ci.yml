@@ -18,10 +18,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Typecheck and test
+  static:
+    name: Types and lint
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -35,9 +35,50 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # Builds the backend too (tsc -b), which the tests import.
       - run: pnpm typecheck
 
       - run: pnpm lint
 
-      - run: pnpm test
+  # Every test file is in exactly one part. More parts are no faster while one file alone takes as long as a part.
+  test:
+    name: Tests, part ${{ matrix.part }} of 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # One part's failure leaves the others to tell of theirs.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26
+
+      - name: Install pnpm
+        run: npm install -g "$(node -p 'require("./package.json").packageManager')"
+
+      - run: pnpm install --frozen-lockfile
+
+      # The tests import what this builds.
+      - run: pnpm build:backend
+
+      - run: pnpm test --shard=${{ matrix.part }}/4
+
+  # What main's ruleset asks for, by this name. GitHub takes a skipped check for a passed one, so this one always runs,
+  # and passes only where every job above did.
+  check:
+    name: Typecheck and test
+    needs: [static, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          TYPES_AND_LINT: ${{ needs.static.result }}
+          TESTS: ${{ needs.test.result }}
+        run: |
+          echo "types and lint: $TYPES_AND_LINT, tests: $TESTS"
+          [ "$TYPES_AND_LINT" = success ] && [ "$TESTS" = success ]
