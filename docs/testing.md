@@ -41,9 +41,9 @@ Run the full `pnpm test` here only when it is needed:
 
 ## On CI
 
-`.github/workflows/ci.yml` runs the suite in four parts at the same time, each on a machine of its own (`pnpm test --shard=1/4` to `4/4`; the same command runs a part here), beside a job for the types and lint. Each part prints its own **Failures by kind** block, so read all four. The check that `main` asks for, **Typecheck and test**, passes only when every one of these jobs did: one that failed, was cancelled, ran out of time or was skipped fails it.
+`.github/workflows/ci.yml` runs the suite in four parts at the same time, each on a machine of its own (`pnpm test --shard=1/4` to `4/4`; the same command runs a part here), beside a job for the types and lint. Each part prints its own **Failures by kind** block, so read all four. The check that `main` asks for, **Typecheck and test**, passes only when every one of these jobs did: one that failed, was cancelled, ran out of time or was skipped fails it. To run failed parts again, use "Re-run failed jobs", which takes all of them, not one part by itself.
 
-A part may take 30 minutes. vitest puts files into parts by a hash of their path, not by how long they take, so a part can never be shorter than its longest file: when one comes near the limit, split that file first.
+A part may take 30 minutes. vitest puts files into parts by a hash of their path, not by how long they take, so a part can never be shorter than its longest file. When a part comes near the limit, split its longest file first.
 
 ## When a pull request may merge with failing tests
 
