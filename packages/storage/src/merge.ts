@@ -250,6 +250,8 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
   const theirs = byKey(input.theirs.tables[table] ?? [], rule.key);
   const hasBase = input.base !== null;
   const out: Row[] = [];
+  // A ticket given another number, as two had the same, was not edited by anybody.
+  const untouched = (row: Row, was: Row) => same(table === "items" ? { ...row, key_num: was.key_num } : row, was);
 
   for (const k of sortedKeys(base, ours, theirs)) {
     const b = base.get(k);
@@ -268,7 +270,7 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
     if (o && !t) {
       if (!b || !hasBase) {
         out.push(o); // created here
-      } else if (same(o, b)) {
+      } else if (untouched(o, b)) {
         // deleted there, untouched here: the delete stands
       } else {
         out.push(o);
@@ -278,7 +280,7 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
     }
     if (t && !o) {
       if (!b || !hasBase) out.push(t);
-      else if (same(t, b)) {
+      else if (untouched(t, b)) {
         // deleted here, untouched there
       } else {
         out.push(t);

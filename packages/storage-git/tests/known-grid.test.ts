@@ -1,6 +1,7 @@
 /**
  * Two machines each do something to the same table that always travels: every pair of changes, a table for each, so that one
- * run of an order of syncing tries them all. Whatever the order, each row taken away is gone and every other one is there.
+ * run of an order of syncing tries them all. Whatever the order, each row taken away is gone and every other one is there
+ * (but see `SILENT`).
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -112,7 +113,7 @@ async function pair() {
       expect((await bag.storage.statusFor(id)).state).toBe("synced");
     }
   };
-  return { a, b, id, config, change, silent, refused, agreed };
+  return { a, b, id, config, put, rows, change, silent, refused, agreed };
 }
 type Pair = Awaited<ReturnType<typeof pair>>;
 
@@ -213,11 +214,103 @@ const ORDERS: Record<string, (p: Pair) => Promise<unknown>> = {
   }
 };
 
+/**
+ * In these a snapshot without them was the last one both had. What comes after it does not tell a row that was taken away
+ * from one its writer never saw, so a removal may be undone; but no row is lost that somebody still has.
+ */
+const SILENT: Record<string, (p: Pair) => Promise<unknown>> = {
+  "before its own push": async ({ a, b, id, change, silent, refused }) => {
+    silent();
+    await refused(() => a.storage.sync(id));
+    change(a, "a");
+    change(b, "b");
+    await b.storage.sync(id);
+    await a.storage.sync(id);
+  },
+  "with nothing written in between": async ({ a, b, id, change, silent }) => {
+    change(a, "a");
+    change(b, "b");
+    silent();
+    await a.storage.refresh(id);
+    await b.storage.sync(id);
+    await a.storage.refresh(id);
+  }
+};
+
 describe("two changes to one table", { timeout: spawnBudget(60_000) }, () => {
   it.each(Object.keys(ORDERS))("are both kept where %s", async (order) => {
     const p = await pair();
     await ORDERS[order]!(p);
     await p.agreed();
+  });
+
+  it.each(Object.keys(SILENT))("lose no row where a snapshot without them came, and then what the other did, %s", async (order) => {
+    const p = await pair();
+    await SILENT[order]!(p);
+    for (let round = 0; round < 3; round++) for (const bag of [p.a, p.b]) await bag.storage.sync(p.id);
+    const told = (bag: Machine) => CELLS.map((cell) => `${said(cell)}: [${p.rows(bag, cell.table)}]`);
+    expect(told(p.a)).toEqual(told(p.b));
+    const lost = CELLS.filter((cell) => cell.end.some((row) => !p.rows(p.a, cell.table).includes(row)));
+    expect(lost.map((cell) => `${said(cell)}: [${p.rows(p.a, cell.table)}], not [${cell.end}]`)).toEqual([]);
+  });
+
+  /** A third machine that opens the project from the remote as it is now. */
+  const third = async ({ id, config }: Pair) => {
+    const c = await machine("grid-c");
+    writeHubManifest(c.hubDir, { v: 1, projects: [{ id, name: "P", keyPrefix: "PRJ", remote: { provider: "git", config }, hint: null, updatedAt: 1 }], repos: [], removed: [] });
+    expect(await c.storage.attachAll()).toEqual([id]);
+    return c;
+  };
+  const KEPT = CELLS.find((cell) => String(cell.start) === "x" && cell.a.name === "keeps" && cell.b.name === "keeps")!;
+
+  it.each([
+    ["adds a row", ["x", "z"]],
+    ["adds a row and takes it away again", ["x"]]
+  ])("lose no row to a third machine that only knows a snapshot without them and %s", async (what, end) => {
+    const p = await pair();
+    p.silent();
+    await p.a.storage.refresh(p.id);
+    const c = await third(p);
+    p.put(c, KEPT.table, ["z"]);
+    await c.storage.sync(p.id);
+    if (what !== "adds a row") {
+      c.dbFor(p.id).exec(`DELETE FROM ${KEPT.table}`);
+      await c.storage.sync(p.id);
+    }
+    await p.agreed([{ ...KEPT, end }]);
+  });
+
+  it("rebuilds the cache where rows that come back hang on a table that was emptied", async () => {
+    const { a, id } = await pair();
+    const hung = {
+      name: "hung",
+      inject: ["db"],
+      apply(ctx: Context) {
+        ctx.db.migrate("hung", [{ version: 1, up: "CREATE TABLE plugin_hung_on (id TEXT PRIMARY KEY, project_id TEXT NOT NULL); CREATE TABLE plugin_hung_by (id TEXT PRIMARY KEY REFERENCES plugin_hung_on(id) ON DELETE CASCADE, project_id TEXT NOT NULL);" }], {
+          tables: { plugin_hung_on: { project: "project_id", export: { order: "id", always: true } }, plugin_hung_by: { project: "project_id", export: { order: "id" } } }
+        });
+      }
+    };
+    await a.ctx.plugin(hung);
+    await settle();
+    await a.storage.setExports(id, ["hung"]);
+    for (const table of ["plugin_hung_on", "plugin_hung_by"]) a.dbFor(id).prepare(`INSERT INTO ${table} (id, project_id) VALUES ('h', ?)`).run(id);
+    await a.storage.sync(id);
+    expect(readArtifact(a.hub.catalog.project(id)!.dir!)!.plugins.hung).toMatchObject({ plugin_hung_on: [{ id: "h" }], plugin_hung_by: [{ id: "h" }] });
+    a.dbFor(id).exec("DELETE FROM plugin_hung_on");
+    await a.storage.rebuild(id);
+    expect(a.dbFor(id).prepare("SELECT id FROM plugin_hung_by").all()).toEqual(a.dbFor(id).prepare("SELECT id FROM plugin_hung_on").all());
+  });
+
+  it("are both kept where its cache was rebuilt before it was written out that none are left", async () => {
+    const p = await pair();
+    const cells = CELLS.filter((cell) => cell.a.name === "clears" || cell.a.name === "keeps");
+    p.change(p.a, "a", cells);
+    await p.refused(() => p.a.storage.rebuild(p.id));
+    p.change(p.b, "b", cells);
+    await p.b.storage.publish(p.id);
+    await p.a.storage.sync(p.id);
+    await p.agreed(cells);
   });
 
   const QUIETLY: Record<string, (p: Pair) => Promise<unknown>> = {
