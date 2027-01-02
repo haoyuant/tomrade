@@ -3307,7 +3307,7 @@ export class Storage extends Service implements StorageReader {
     for (const moved of this.beginning(entry)) if (this.loaded(moved.to) && hasMoved(theirs, moved)) delete ours.plugins[moved.to];
     // Rows in the cache are merged, and stay here. Any other copy of what waits may hold what was ticked here once and never went.
     const waits = this.waiting(placed.awaiting);
-    ours.plugins = tablesOf(ours.plugins, (ns, table) => !waits(ns, table) || (this.loaded(ns) && !movedTo(ns, table)));
+    ours.plugins = tablesOf(ours.plugins, (ns, table) => !waits(ns, table) || this.loaded(ns));
     const checkpoint = base?.manifest.snapshot?.checkpoint ?? {};
     const since = (device: string) => checkpoint[device] ?? 0;
     const ourOps: LogOp[] = this.oplog
@@ -3335,12 +3335,11 @@ export class Storage extends Service implements StorageReader {
     return { ...result, carried };
   }
 
-  /** Whether a table waits, so that only the others' rows of it may go out: of a plugin never seen here there are no other ones. */
+  /** Whether a table waits for a person here to tick it, and may hold rows of this machine's own, which are not to go out. A plugin that never ran here has none. */
   private waiting(awaiting: string[]): (ns: string, table: string) => boolean {
-    return (ns, table) => {
-      const by = movedTo(ns, table) ?? ns;
-      return awaiting.includes(by) && !!this.declared(by) && !this.declared(ns)?.always.includes(table);
-    };
+    const ran = this.hub.catalog.declared();
+    const own = awaiting.filter((ns) => [ns, ...MOVED.filter((m) => m.to === ns).map((m) => m.ns)].some((name) => Object.hasOwn(ran, name)));
+    return (ns, table) => own.includes(movedTo(ns, table) ?? ns) && !this.declared(ns)?.always.includes(table);
   }
 
   private rulesFor(projectId: string, moves: (ns: string, table: string) => boolean): Record<string, TableRule> {
