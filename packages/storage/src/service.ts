@@ -2516,7 +2516,7 @@ export class Storage extends Service implements StorageReader {
   /** The folder's state is the published copy from here on, but for what a merge made of the data no plugin here reads and of what is `carried` for others: that is nowhere else. With no folder to go by, all of it is kept, less what is only this machine's. */
   private keepUnread(projectId: string, folder: ProjectState | null, all: ProjectState, merged: ProjectState["plugins"], { ticks, awaiting }: Settled, carried: ProjectState["plugins"]): void {
     if (!folder) {
-      const goes = (ns: string, table: string) => !awaiting.includes(ns) || !this.loaded(ns) || !!this.declared(ns)?.always.includes(table);
+      const goes = (ns: string, table: string, by = movedTo(ns, table) ?? ns) => !awaiting.includes(by) || !this.loaded(by) || !!this.declared(ns)?.always.includes(table);
       const plugins = Object.fromEntries(Object.entries(all.plugins).map(([ns, byTable]) => [ns, { ...Object.fromEntries(Object.entries(byTable).filter(([table]) => goes(ns, table))), ...carried[ns] }]));
       const held = { ...all, plugins };
       this.writePublished(projectId, { ...held, manifest: { ...all.manifest, snapshot: { at: Date.now(), checkpoint: {}, ...all.manifest.snapshot, digest: digestState(held) } } });
@@ -3321,21 +3321,12 @@ export class Storage extends Service implements StorageReader {
       )
     });
     const result = this.threeWay(projectId, base && moving(base), ours, moving(theirs), { ours: ourOps, theirs: theirOps }, this.rulesFor(projectId, moves), whole, this.unheard(projectId, entry, theirs));
-    return { ...result, carried: this.carriedOn(projectId, { ...entry, ...placed }, base && moving(base), moving(theirs), whole) };
-  }
-
-  /** What a merge makes of the data only others ticked, by what was carried for them: what this machine has of its own in those tables is not among it. */
-  private carriedOn(projectId: string, entry: CatalogProject, base: ProjectState | null, theirs: ProjectState, whole: boolean): ProjectState["plugins"] {
-    const before = this.carried(projectId, entry, (this.ctx.db as Db).registrations("project"));
-    const kept: ProjectState["plugins"] = {};
-    for (const ns of entry.awaiting.filter((name) => this.loaded(name))) {
-      for (const table of union(Object.keys(before?.[ns] ?? {}), Object.keys(theirs.plugins[ns] ?? {}))) {
-        if (this.declared(ns)?.always.includes(table)) continue;
-        const rows = mergeUnread(base?.plugins[ns]?.[table], before?.[ns]?.[table], theirs.plugins[ns]?.[table], primaryKeyOf(this.db(projectId), table), whole);
-        if (rows) (kept[ns] ??= {})[table] = rows;
-      }
+    // As the others have it: what this machine has of its own in those tables is among the merged rows only, and stays here.
+    const carried: ProjectState["plugins"] = {};
+    for (const [ns, byTable] of Object.entries(moving(theirs).plugins)) {
+      if (placed.awaiting.includes(ns) && this.loaded(ns)) carried[ns] = Object.fromEntries(Object.entries(byTable).filter(([table]) => !this.declared(ns)?.always.includes(table)));
     }
-    return kept;
+    return { ...result, carried };
   }
 
   private rulesFor(projectId: string, moves: (ns: string, table: string) => boolean): Record<string, TableRule> {

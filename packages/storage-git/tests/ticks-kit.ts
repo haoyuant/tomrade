@@ -40,7 +40,7 @@ export const checkout = () => {
   return dir;
 };
 
-const table = (ns: string, name: string, closed: boolean) => ({
+export const table = (ns: string, name: string, closed: boolean) => ({
   name: ns,
   inject: ["db"],
   apply(ctx: Context) {
@@ -137,7 +137,8 @@ export async function mate(remote: string, device = "mate") {
 export const manifestOf = (dir: string) => readArtifact(dir)!.manifest;
 export const inFolder = (dir: string, ns: string) => Object.values(readArtifact(dir)!.plugins[ns] ?? {}).flat().map((r) => r.body);
 export const pushed = (remote: string) => git(["ls-tree", "-r", "--name-only", "main", `${ARTIFACT_DIR}/plugins/`], remote).split("\n").filter(Boolean).map((f) => f.split("/")[2]);
-export const everPushed = (remote: string) => git(["log", "-p", "--all"], remote);
+/** What a merge alone has is told as well. */
+export const everPushed = (remote: string) => git(["log", "-p", "-m", "--all"], remote);
 
 /** What someone else did to a folder, `old` with a Tomrade that records no ticks. */
 export function edit(dir: string, change: (state: ProjectState) => void, old = false) {
