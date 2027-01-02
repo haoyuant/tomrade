@@ -407,6 +407,85 @@ describe("a merge the person does by hand", () => {
     }
   });
 
+  const body = (m: Seat) => (m.ctx.db.for(m.id).prepare("SELECT body FROM plugin_brief_texts").get() as { body: string } | undefined)?.body ?? "";
+  const write = async (m: Seat, text: string) => {
+    await m.desk.editFacts(m.id, { text, was: body(m) }, { by: "human", via: "settings", runId: null, session: null, said: null });
+    await m.storage.wrote(m.id);
+  };
+  const byHand = (dir: string, side: string) => {
+    git(["checkout", side === "--ours" ? "HEAD" : "MERGE_HEAD", "--", ".tomrade"], dir);
+    git(["add", "-A"], dir);
+    git(["commit", "-qm", "by hand"], dir);
+  };
+  /** Both change it, each in a commit, the later one last; B's is not sent, and B has begun to merge. */
+  const apart = async (start: (m: Seat) => Promise<unknown>, change: (m: Seat, whose: "A" | "B") => Promise<unknown>, later: string) => {
+    const { a, b, remote } = await pair(start);
+    const first = async () => {
+      await change(a, "A");
+      await a.sync();
+      await wait();
+    };
+    if (later === "B") await first();
+    fs.renameSync(remote, `${remote}-away`);
+    await change(b, "B");
+    await b.publish().catch(() => {});
+    fs.renameSync(`${remote}-away`, remote);
+    await wait();
+    if (later === "A") await first();
+    merge(b.dir());
+    await wait();
+    return { a, b };
+  };
+  const sides = [["--ours", "A"], ["--theirs", "A"], ["--ours", "B"], ["--theirs", "B"]] as const;
+
+  it.each(sides)("does not bring back a rule taken away before it is done, settled with %s, where %s wrote later", async (side, later) => {
+    const { a, b } = await apart((m) => m.setRules("- Tests first\n- Two"), (m, whose) => m.setRules(`- Tests first, says ${whose}\n- Two`), later);
+    await b.setRules("- Two");
+    byHand(b.dir(), side);
+    await both(b, a);
+    // Words of the other computer's that nobody here had seen when they took the rule away stay.
+    const left = later === "A" ? "- Tests first, says A\n- Two" : "- Two";
+    expect([a.told().text, b.told().text]).toEqual([left, left]);
+  });
+
+  it.each(sides)("asks nobody about words they have replaced since, settled with %s, where %s wrote later", async (side, later) => {
+    const rules = await apart((m) => m.setRules("- Tests first"), (m, whose) => m.setRules(`- Tests first, says ${whose}`), later);
+    await rules.b.setRules("- Tests first, says B at last");
+    byHand(rules.b.dir(), side);
+    await both(rules.b, rules.a);
+    for (const m of [rules.a, rules.b]) expect(m.told().text).toBe("- Tests first, says B at last");
+    expect([...rules.a.waiting(), ...rules.b.waiting()].map((w) => [w.why, w.entry?.body])).toEqual([["contested", "- Tests first, says A"]]);
+
+    const brief = await apart((m) => write(m, "Shop."), (m, whose) => write(m, `Shop.\n\n## Of ${whose}\n${whose}`), later);
+    await write(brief.b, "Shop.\n\n## Of B\nB, and more");
+    byHand(brief.b.dir(), side);
+    await both(brief.b, brief.a);
+    for (const m of [brief.a, brief.b]) {
+      expect(body(m)).toContain("## Of A\nA");
+      expect(body(m)).toContain("## Of B\nB, and more");
+      expect(m.waiting()).toEqual([]);
+    }
+  });
+
+  it.each(sides)("still asks where only the place of the words was changed since, settled with %s, where %s wrote later", async (side, later) => {
+    const { a, b } = await apart((m) => m.setRules("- Tests first\n- Two"), (m, whose) => m.setRules(`- Tests first, says ${whose}\n- Two`), later);
+    await b.setRules("- Two\n- Tests first, says B");
+    byHand(b.dir(), side);
+    await both(b, a);
+    expect([...a.waiting(), ...b.waiting()].map((w) => [w.why, w.entry?.body])).toEqual([["contested", `- Tests first, says ${later === "A" ? "B" : "A"}`]]);
+  });
+
+  it.each(["A", "B"] as const)("leaves the brief on %s alone where it was unticked before the merge was read", async (whose) => {
+    const { a, b } = await apart((m) => write(m, "Shop."), (m, by) => write(m, `Shop.\n\n## Of ${by}\n${by}`), "B");
+    byHand(b.dir(), "--ours");
+    if (whose === "A") git(["push", "-q", "origin", "HEAD:main"], b.dir());
+    const m = whose === "A" ? a : b;
+    await m.storage.setExports(m.id, (await m.storage.info(m.id)).exports.filter((ns) => ns !== "brief"));
+    await both(m);
+    expect(body(m)).toBe(`Shop.\n\n## Of ${whose}\n${whose}`);
+    expect(m.waiting()).toEqual([]);
+  });
+
   it("is not asked about again at a later one on top of it", async () => {
     const { a, b, remote } = await pair((m) => m.setRules("- Tests first"));
     await a.setRules("- Tests first, says A");

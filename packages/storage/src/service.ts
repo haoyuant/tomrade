@@ -16,7 +16,7 @@ import type {} from "./channels.js";
 import { GitFolder, GitMissingError, GitTooOldError, InTheWayError, SyncRecorder, UnderWayError, UnreadableNameError, clearStaleIndexLock, underWayIn, cleanRemote, gitRunner, sameFolder, sameRepository, shownRemote, type Git, type GitCredential, type Held, type Landing, type PushResult, type SyncTrace } from "@tomradex/git";
 import { HUB_MANIFEST, HubManifestUnreadableError, emptyHub, hubProjectOf, mergeHubManifests, parseHubManifest, readHubManifest, sameHubProject, usableProjects, writeHubManifest, writeOwn, type HubManifest, type HubBackend } from "./hub.js";
 import { LOG_DIR, appendLog, compactLog, mendLogs, parseLog, parseOpId, readLogs, toLine, type DeviceLog, type LogLine } from "./log.js";
-import { CORE_RULES, commonState, evidenceAttention, mergeStates, mergeUnread, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeResult, type MergeState, type Renumbered, type TableRule } from "./merge.js";
+import { CORE_RULES, commonState, evidenceAttention, mergeStates, mergeUnread, saysSame, withSameLabels, type Attention, type ConflictNote, type LogOp, type MergeResult, type MergeState, type Renumbered, type TableRule } from "./merge.js";
 import { Restorer, fetchProject, type Adoption, type RestoreEntry, type RestoreSummary } from "./restore.js";
 import {
   ARTIFACT_DIR,
@@ -98,7 +98,7 @@ const COMMIT_PREFIX = "tomrade: ";
 type Travels = Pick<CatalogProject, "exports" | "awaiting" | "keptExports" | "ticks" | "visibility" | "git">;
 type Settled = Omit<Travels, "visibility" | "git">;
 
-/** A plugin's row as each machine had it when both had changed it; null where one had deleted it. `base`: as both had it last. `took`: whose stands. */
+/** A plugin's row as each machine had it when both had changed it; null where one had deleted it, or where this machine has other words by now for what it was. `base`: as both had it last. `took`: whose stands. */
 export interface ContestedRow {
   namespace: string;
   table: string;
@@ -3193,7 +3193,7 @@ export class Storage extends Service implements StorageReader {
   private joined(projectId: string, merge: string, base: Said | null, a: Said, b: Said): Said {
     const checkpoint = base ? countedIn(base.state) : {};
     const ops = (logs: DeviceLog[]) => logs.flatMap((log) => opsAfter(log, checkpoint));
-    const [last, ours, theirs] = [base && broughtForward(base.state), broughtForward(a.state), broughtForward(b.state)];
+    const [last, ours, theirs] = [base && broughtForward(base.state), broughtForward(a.state, base?.state), broughtForward(b.state, base?.state)];
     const { merged, conflicts } = this.threeWay(projectId, last, ours, theirs, { ours: ops(a.logs), theirs: ops(b.logs) }, this.rulesFor(projectId, () => true));
     const ticks = laterTicks(recordedIn(ours.manifest) ?? {}, recordedIn(theirs.manifest) ?? {});
     const [mine, others] = [countedIn(ours), countedIn(theirs)];
@@ -3221,9 +3221,30 @@ export class Storage extends Service implements StorageReader {
     if (hasArtifact(dir!)) this.mend(projectId, dir!, logs);
     this.appendTail(projectId);
     const entry = this.mustEntry(projectId);
+    const rows = contested.length ? this.lessReplaced(projectId, entry, base, contested.map(({ row }) => row)) : [];
     this.mergeWith(projectId, entry, base?.state ?? null, state, logs, this.settled(entry, state, () => base?.state ?? null), { stands: held });
     // Whichever machine reads the merge first tells of them: the next one is given a commit of Tomrade's on top, and looks no further.
-    if (contested.length) this.home.emit("storage/contested", projectId, contested.map(({ row }) => row));
+    const moves = this.movesWith(this.listed(this.mustEntry(projectId)));
+    const told = rows.filter((row) => moves(row.namespace, row.table));
+    if (told.length) this.home.emit("storage/contested", projectId, told);
+  }
+
+  /** Contested rows without the side that was this machine's own in `base` and has been changed here since: nobody is asked about words they have replaced. */
+  private lessReplaced(projectId: string, entry: CatalogProject, base: Said | null, contested: ContestedRow[]): ContestedRow[] {
+    if (!base) return contested;
+    const rules = this.rulesFor(projectId, () => true);
+    const [was, now] = [broughtForward(base.state), this.exportFor(projectId, entry)];
+    return contested.flatMap((row) => {
+      const rule = rules[`${row.namespace}/${row.table}`];
+      const known = row.ours ?? row.theirs;
+      if (!rule || !known) return [row];
+      const at = (state: ProjectState) => state.plugins?.[row.namespace]?.[row.table]?.find((one) => rule.key.every((k) => one[k] === known[k]));
+      const [before, here] = [at(was), at(now)];
+      if (!before || (here && saysSame(rule, before, here))) return [row];
+      const replaced = (side: ContestedRow["ours"]) => (side && saysSame(rule, side, before) ? null : side);
+      const left = { ...row, ours: replaced(row.ours), theirs: replaced(row.theirs) };
+      return left.ours || left.theirs ? [left] : [];
+    });
   }
 
   /** Puts lines back into the logs in the folder, `others`' and those of ours that were counted as there. */
@@ -3300,15 +3321,7 @@ export class Storage extends Service implements StorageReader {
       .map((e) => ({ device: e.device, deviceSeq: e.deviceSeq!, at: e.at, by: e.by, entity: e.entity, entityId: e.entityId, op: e.op, patch: e.patch }));
     const theirOps = theirLogs.filter((l) => l.device !== own).flatMap((l) => opsAfter(l, checkpoint));
 
-    const registrations = (this.ctx.db as Db).registrations("project");
-    const moves = (ns: string, table: string) => {
-      const reg = registrations.find((r) => r.namespace === ns);
-      const declared = this.declared(ns);
-      if (reg && !reg.tables[table]?.export) return false;
-      const along = movedTo(ns, table);
-      if (along && !travels.includes(along)) return false;
-      return !declared || declared.always.includes(table) || travels.includes(ns);
-    };
+    const moves = this.movesWith(travels);
     const moving = (state: ProjectState): ProjectState => ({
       ...state,
       plugins: Object.fromEntries(
@@ -3318,6 +3331,19 @@ export class Storage extends Service implements StorageReader {
       )
     });
     return this.threeWay(projectId, base && moving(base), ours, moving(theirs), { ours: ourOps, theirs: theirOps }, this.rulesFor(projectId, moves), whole, this.unheard(projectId, entry, theirs));
+  }
+
+  /** Whether a plugin's table goes along where these namespaces travel. */
+  private movesWith(travels: string[]): (ns: string, table: string) => boolean {
+    const registrations = (this.ctx.db as Db).registrations("project");
+    return (ns, table) => {
+      const reg = registrations.find((r) => r.namespace === ns);
+      const declared = this.declared(ns);
+      if (reg && !reg.tables[table]?.export) return false;
+      const along = movedTo(ns, table);
+      if (along && !travels.includes(along)) return false;
+      return !declared || declared.always.includes(table) || travels.includes(ns);
+    };
   }
 
   private rulesFor(projectId: string, moves: (ns: string, table: string) => boolean): Record<string, TableRule> {

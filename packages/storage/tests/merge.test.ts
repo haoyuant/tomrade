@@ -242,6 +242,23 @@ describe("three-way merge", () => {
     ]);
   });
 
+  it("lets it stand too where a merge wrote the untouched row in another order", () => {
+    const turned = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).reverse());
+    const [a, b] = [item("a", 1), item("b", 2)];
+    for (const [ours, theirs] of [[[a], [a, turned(b)]], [[a, turned(b)], [a]]] as const) {
+      const { merged, conflicts } = merge(state([a, b]), state([...ours]), state([...theirs]));
+      expect([merged.tables.items.map((r) => r.id), conflicts]).toEqual([["a"], []]);
+    }
+    const rules = { ...CORE_RULES, "x/t": { key: ["id"], mode: "rows" as const, clock: "updated_at", derived: ["updated_at"], together: ["body", "by"] } };
+    const row = { id: "1", body: "b", by: "x", place: 1, updated_at: 1 };
+    const of = (...rows: Record<string, unknown>[]) => state([], { "x/t": rows });
+    const run = (base: Record<string, unknown>, ours: ReturnType<typeof of>, theirs: ReturnType<typeof of>) => mergeStates({ base: of(base), ours, theirs, logs: { ours: [], theirs: [] }, rules }).merged.tables["x/t"];
+    expect(run(row, of(), of(turned(row)))).toEqual([]);
+    // What a merge makes of two rows is in the order they have.
+    const [made] = run(row, of({ ...row, body: "mine", updated_at: 5 }), of({ ...row, place: 2, updated_at: 4 }))!;
+    expect(Object.keys(made!)).toEqual(Object.keys(row));
+  });
+
   it("lets an untouched row's deletion stand", () => {
     const base = state([item("a", 1), item("b", 2)]);
     const ours = state([item("a", 1)]);

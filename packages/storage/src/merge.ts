@@ -118,6 +118,11 @@ export const CORE_RULES: Record<string, TableRule> = {
 
 const keyOf = (row: Row, key: string[]): string => key.map((k) => JSON.stringify(row[k] ?? null)).join("\0");
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** The same in each column, in whichever order they come: a row that went through a merge may have another than the store's. */
+const sameRow = (a: Row, b: Row): boolean => [...new Set([...Object.keys(a), ...Object.keys(b)])].every((c) => JSON.stringify(a[c]) === JSON.stringify(b[c]));
+/** Whether two rows say the same by their rule: its clock and the like only follow what was changed, and what goes as one is what is said. */
+export const saysSame = (rule: TableRule, a: Row, b: Row): boolean =>
+  (rule.together?.length ? rule.together : [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((c) => !rule.derived?.includes(c))).every((c) => same(a[c], b[c]));
 const byKey = (rows: Row[], key: string[]): Map<string, Row> => new Map(rows.map((r) => [keyOf(r, key), r]));
 const sortedKeys = (...maps: Map<string, Row>[]): string[] => [...new Set(maps.flatMap((m) => [...m.keys()]))].sort();
 
@@ -219,7 +224,8 @@ function mergeRow(table: string, rule: TableRule, base: Row | undefined, ours: R
       out[c] = (winner === "ours" ? ours : winner === "theirs" ? theirs : newer)[c];
     }
   }
-  return out;
+  // As they came: a tie is settled by how a row reads, which has to be alike on every machine.
+  return Object.fromEntries(columns.map((c) => [c, out[c]]));
 }
 
 /** Independently created artifact/submission/review IDs must survive concurrent edits. */
@@ -268,7 +274,7 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
     if (o && !t) {
       if (!b || !hasBase) {
         out.push(o); // created here
-      } else if (same(o, b)) {
+      } else if (sameRow(o, b)) {
         // deleted there, untouched here: the delete stands
       } else {
         out.push(o);
@@ -278,7 +284,7 @@ function mergeTable(table: string, rule: TableRule, input: MergeInput, conflicts
     }
     if (t && !o) {
       if (!b || !hasBase) out.push(t);
-      else if (same(t, b)) {
+      else if (sameRow(t, b)) {
         // deleted here, untouched there
       } else {
         out.push(t);
