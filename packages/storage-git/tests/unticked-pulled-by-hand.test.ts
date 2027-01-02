@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { spawnBudget } from "@tomradex/testkit";
-import { bareRemote, bind, everPushed, git, mate, owner, talkPlugin } from "./ticks-kit.js";
+import { bareRemote, bind, everPushed, git, inFolder, mate, owner, talkPlugin } from "./ticks-kit.js";
 
 const someone = ["-c", "user.email=o@localhost", "-c", "user.name=O"];
 type Mate = Awaited<ReturnType<typeof mate>>;
@@ -76,6 +76,40 @@ describe("conversations unticked here that were committed and had not gone", () 
     expect(everPushed(remote)).toContain("From a");
     expect(everPushed(remote)).not.toContain("never to go");
     expect(a.said()).toEqual(["a1", "never to go"]);
+  }, spawnBudget(60_000));
+
+  it("do not go where git no longer knows what the remote last had", async () => {
+    const { a, b, remote } = await unticked();
+    await tickedAgain(b);
+    pull(a, "--no-rebase", "--no-edit", "-X", "ours");
+    git(["update-ref", "-d", "refs/remotes/origin/main"], a.dir());
+    a.ticket("From a");
+    await a.storage.publish(a.id).catch(() => undefined);
+    await synced(a, b);
+    expect(everPushed(remote)).not.toContain("never to go");
+  }, spawnBudget(60_000));
+
+  it("are as others last had them where their news was pulled from an address, which git does not note as the remote's", async () => {
+    const a = await owner();
+    const remote = bareRemote();
+    await bind(a, remote);
+    const b = await mate(remote);
+    await a.tick("notes");
+    await b.sync();
+    await b.tick("notes", "talk");
+    b.say("b1");
+    await synced(b, a);
+    b.ctx.db.for(b.id).prepare("DELETE FROM plugin_talk_lines WHERE id = 'b1'").run();
+    b.say("b2");
+    await b.sync();
+    git(["pull", "-q", "--ff-only", remote, "main"], a.dir());
+    a.ticket("From a");
+    await a.storage.publish(a.id);
+    await synced(a, b);
+    expect(everPushed(remote)).toContain("From a");
+    expect(inFolder(a.dir(), "talk")).toEqual(inFolder(b.dir(), "talk"));
+    expect(b.said()).toContain("b2");
+    expect(b.said()).not.toContain("b1");
   }, spawnBudget(60_000));
 
   it("do not go where their plugin was off since before Tomrade noted what a plugin declares and who unticked it", async () => {

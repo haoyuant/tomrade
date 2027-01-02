@@ -2008,7 +2008,6 @@ export class Storage extends Service implements StorageReader {
     if (hasArtifact(dir)) this.heed(projectId, dir);
     // A quit never waits on the network; it goes by the last answer.
     if (!opts.leaving) await this.checkVisibility(projectId);
-    const there = await this.waitingThere(projectId, dir);
     const stands = first.git === "dedicated" ? await this.standing(dir) : null;
     // A person's git may have been at it since that was looked at. Up to the write nothing waits from here.
     if (this.isTheirs(projectId)) return false;
@@ -2017,7 +2016,6 @@ export class Storage extends Service implements StorageReader {
       this.schedule(projectId);
       return false;
     }
-    if (there) this.waitsAsThere(projectId, there);
     const entry = this.mustEntry(projectId);
     const now = Date.now();
     const upTo = this.ownTop(projectId);
@@ -2071,39 +2069,6 @@ export class Storage extends Service implements StorageReader {
       this.quiet(projectId);
     }
     return true;
-  }
-
-  /** What the remote last had of the project, where something here waits for a person to tick it. Null too where no remote has it yet. */
-  private async waitingThere(projectId: string, dir: string): Promise<ProjectState | null> {
-    const entry = this.mustEntry(projectId);
-    if (entry.git !== "dedicated" || !entry.awaiting.length) return null;
-    const g = this.git(dir);
-    try {
-      const remote = (await this.ownBy(entry, dir)) && (await this.remoteOf(entry));
-      const tip = remote && (await g.tip(remote.branch));
-      return tip ? ((await this.reader(projectId, g)(tip))?.state ?? null) : null;
-    } catch (error) {
-      // Nothing is pushed without git, or over what a newer build wrote.
-      if (error instanceof GitMissingError || error instanceof NewerSchemaError) return null;
-      throw error;
-    }
-  }
-
-  /**
-   * What waits is written as it is `there`, whatever the folder, the commits here or the published copy have of it: a row the
-   * remote never had may be this machine's own, committed while it was ticked and brought back by a merge done by hand.
-   */
-  private waitsAsThere(projectId: string, there: ProjectState): void {
-    const entry = this.mustEntry(projectId);
-    const last = this.lastShared(projectId, entry.dir);
-    if (!last) return;
-    const waits = this.waiting(projectId, entry.awaiting);
-    const theirs = tablesOf(lessEmptied(broughtForward(there), entry.exports).plugins, waits);
-    const held = { ...last, plugins: laidOver(tablesOf(last.plugins, (ns, table) => !waits(ns, table)), theirs) };
-    const digest = digestState(held);
-    if (digest === digestState(last)) return;
-    if (this.keptCommon(projectId) === undefined) this.setCommon(projectId, last);
-    this.writePublished(projectId, { ...held, manifest: { ...held.manifest, snapshot: { ...held.manifest.snapshot!, digest } } });
   }
 
   /**
@@ -2189,6 +2154,11 @@ export class Storage extends Service implements StorageReader {
     const base = probe === "exists" ? await g.tip(remote.branch) : null;
     const clear = probe === "exists" && !base ? "stale" : await this.clearToPush(projectId, g, remote.branch, base, summary);
     if (clear === "no" || (clear === "stale" && again)) return false;
+    if (clear === "unwritten") {
+      // That write commits and pushes.
+      await this.writeOut(projectId, "write");
+      return (await g.aheadBehind(remote.branch))?.ahead === 0;
+    }
     if (clear !== "stale" && base && (await this.heldByUnread(projectId, g, remote.branch, base))) return false;
     recorder?.step("pushing");
     const pushed = clear === "stale" ? null : await g.push(remote.branch, { ...clear, base }, recorder?.stderr);
@@ -2224,13 +2194,44 @@ export class Storage extends Service implements StorageReader {
     return { past: files.some((f) => !f.now && !goes(f.file)), unsaid: files.map((f) => partsOf(f.file)[0]).find(unsaid) ?? null };
   }
 
+  /**
+   * What waits for a person here to tick it goes only as the remote, whose tip is `base`, has it: another row of it in `head` may
+   * be this machine's own, committed while it was ticked and brought back by a merge done by hand, and one others have yet to
+   * send is theirs to send. Where there is such a row, the published copy is put right, for the folder to be written again.
+   */
+  private async keepsOwn(projectId: string, g: GitFolder, head: string, base: string): Promise<"unwritten" | "no" | null> {
+    const waits = this.waiting(projectId, this.mustEntry(projectId).awaiting);
+    const files = await g.unsent(`${ARTIFACT_DIR}/plugins`, head, base, (file) => waits(path.posix.basename(path.posix.dirname(file)), path.posix.basename(file, ".jsonl")));
+    if (!files.some((f) => f.now)) return null;
+    const [here, there] = [await this.snapshotAt(projectId, g, head), (await this.reader(projectId, g)(base))?.state];
+    if (!here || !there) return null;
+    const ofOthers = tablesOf(broughtForward(there).plugins, waits);
+    const told = (row: Record<string, unknown>) => JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const more = Object.entries(tablesOf(broughtForward(here).plugins, waits)).some(([ns, byTable]) =>
+      Object.entries(byTable).some(([table, rows]) => {
+        const known = new Set(ofOthers[ns]?.[table]?.map(told));
+        return rows.some((row) => !known.has(told(row)));
+      })
+    );
+    const last = more ? this.lastShared(projectId, g.dir) : null;
+    if (!last) return null;
+    const held = { ...last, plugins: laidOver(tablesOf(last.plugins, (ns, table) => !waits(ns, table)), ofOthers) };
+    const digest = digestState(held);
+    if (digest === digestState(last)) return "no";
+    if (this.keptCommon(projectId) === undefined) this.setCommon(projectId, last);
+    this.writePublished(projectId, { ...held, manifest: { ...held.manifest, snapshot: { ...held.manifest.snapshot!, digest } } });
+    return "unwritten";
+  }
+
   /** The commit that may be pushed to a remote whose tip is `base`, if any. What was committed before it was unticked, and never pushed, goes out of Tomrade's own commits here. */
-  private async clearToPush(projectId: string, g: GitFolder, branch: string, base: string | null, summary: string): Promise<{ head: string } | "no" | "stale"> {
+  private async clearToPush(projectId: string, g: GitFolder, branch: string, base: string | null, summary: string): Promise<{ head: string } | "no" | "stale" | "unwritten"> {
     let head: string | null = await g.head();
     // Fetched since the merge: one commit on that tip would take back what it brought.
     if (base && !(await g.follows(base, head))) return "stale";
     // Somebody's own fetch may have brought `base` since Tomrade asked: asked again, it is told whose it is.
     if (!(await this.asLastSeen(projectId, g, branch, base))) return "stale";
+    const held = base && (await this.keepsOwn(projectId, g, head, base));
+    if (held) return held;
     const { past, unsaid } = await this.against(projectId, g, head, base);
     if (past && !unsaid) head = await g.squash(summary, COMMIT_PREFIX, head, base);
     if (head && past && !unsaid) this.noteRead(projectId, g.dir, head);
