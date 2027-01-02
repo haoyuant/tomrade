@@ -539,6 +539,21 @@ export class GitFolder {
   }
 
   /**
+   * The commits that went to a remote's branch from here: pushed, or made here at all, as git forgets its pushes with the
+   * remote. Null where it keeps no word on how the branch came to where it is.
+   */
+  async sentFrom(branch: string): Promise<Set<string> | null> {
+    const moves = async (ref: string) => {
+      const r = await this.git([...WHOLE_LOG, "-g", "--format=%H %gs", ref, "--"], { cwd: this.dir, ok: true, maxBuffer: WHOLE_LOG_BYTES });
+      return r.stdout.split("\n").filter(Boolean);
+    };
+    const there = await moves(`refs/remotes/origin/${branch}`);
+    if (!there[0]?.startsWith(`${await this.tip(branch)} `)) return null;
+    const sent = [...there.filter((move) => /^\S+ (update by )?push\b/.test(move)), ...(await moves("HEAD")).filter((move) => /^\S+ commit\b/.test(move))];
+    return new Set(sent.map((move) => move.split(" ")[0]!));
+  }
+
+  /**
    * `ok`: an unreachable remote is an answer, not a failure. With `onStderr`, git reports its progress there. A clone of
    * one branch keeps the tip of that one alone, so where another's goes is said here; what comes from an address has none.
    * Said so, git would bring the tags along, and one that clashes with a tag here fails the whole fetch.

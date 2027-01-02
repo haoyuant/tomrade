@@ -2096,6 +2096,7 @@ export class Storage extends Service implements StorageReader {
     const base = probe === "exists" ? await g.tip(remote.branch) : null;
     const clear = probe === "exists" && !base ? "stale" : await this.clearToPush(projectId, g, remote.branch, base, summary);
     if (clear === "no" || (clear === "stale" && again)) return false;
+    if (clear !== "stale" && base && (await this.heldByUnread(projectId, g, remote.branch, base))) return false;
     recorder?.step("pushing");
     const pushed = clear === "stale" ? null : await g.push(remote.branch, { ...clear, base }, recorder?.stderr);
     if (!pushed || (!pushed.ok && pushed.stale && !again)) {
@@ -2196,7 +2197,7 @@ export class Storage extends Service implements StorageReader {
       if (past || unsaid || !(await this.sameOrigin(projectId))) return false;
     } else {
       const clear = await this.clearToPush(projectId, g, remote.branch, base, summary);
-      if (typeof clear === "string") return false;
+      if (typeof clear === "string" || (await this.heldByUnread(projectId, g, remote.branch, base))) return false;
       head = clear.head;
     }
     return this.pushLanded(projectId, entry.dir!, remote.branch, await g.push(remote.branch, { head, base }));
@@ -2767,6 +2768,31 @@ export class Storage extends Service implements StorageReader {
     if (!left || (await this.readsAt(g, "HEAD"))) return false;
     this.pushFailed.set(projectId, { state: "error", detail: this.why(left) });
     this.notify(projectId);
+    return true;
+  }
+
+  /**
+   * Nothing goes on top of what others pushed and nobody can read: what came with it would be gone there without a word.
+   * Whoever sent it can make it whole. Asked once all that waits may go, as a push by hand is the other way on.
+   */
+  private async heldByUnread(projectId: string, g: GitFolder, branch: string, tip: string): Promise<boolean> {
+    const sent = await g.sentFrom(branch);
+    if (!sent || (await this.toldAt(g, tip, sent))) return false;
+    this.pushFailed.set(projectId, { state: "error", detail: STORAGE_WORDS(localeOf(this.home))("unreadRemote", { where: `origin/${branch}`, dir: g.dir, branch }) });
+    this.notify(projectId);
+    return true;
+  }
+
+  /** Whether nothing that came with a commit is unknown here: it is `known`, it reads, or it is a merge of such that somebody did by hand. */
+  private async toldAt(g: GitFolder, commit: string, known: Set<string>): Promise<boolean> {
+    if (known.has(commit)) return true;
+    const has = (await g.listAt(commit, ARTIFACT_DIR)).includes(`${ARTIFACT_DIR}/${MANIFEST}`);
+    if (has && !(await this.readsAt(g, commit))) {
+      const about = await g.commitAt(commit);
+      if (!about || about.parents.length < 2 || about.subject.startsWith(COMMIT_PREFIX)) return false;
+      for (const parent of about.parents) if (!(await this.toldAt(g, parent, known))) return false;
+    }
+    known.add(commit);
     return true;
   }
 
