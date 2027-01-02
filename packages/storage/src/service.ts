@@ -149,6 +149,12 @@ interface Stands {
  */
 type Note = "changing" | "read" | "owed" | "unwritten";
 
+/**
+ * States beside the cache: what this machine and the folder last had in `common`, where the published copy is not that; and
+ * the base of a merge with the remote whose files are `landing` in the folder, until the cache has it all.
+ */
+type Beside = "common" | "landing";
+
 const digestOf = (state: ProjectState): string => state.manifest.snapshot?.digest ?? digestState(state);
 
 const countedIn = (state: ProjectState): Record<string, number> => state.manifest.snapshot?.checkpoint ?? {};
@@ -322,7 +328,7 @@ export class Storage extends Service implements StorageReader {
   private lastStatus = new Map<string, StorageStatus>();
   /** Base snapshots for projects whose cache is in memory (tests). */
   private publishedMem = new Map<string, ProjectState>();
-  private commonMem = new Map<string, ProjectState | null>();
+  private besideMem = new Map<string, ProjectState | null>();
   private carries = new Map<string, { key: string; plugins: ProjectState["plugins"] | undefined }>();
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private hubWriteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1782,29 +1788,61 @@ export class Storage extends Service implements StorageReader {
     writeArtifact(dir, state, { files });
   }
 
-  private commonDir(projectId: string): string | null {
+  private besideDir(projectId: string, name: Beside): string | null {
     const published = this.publishedDir(projectId);
-    return published && path.join(path.dirname(published), "common");
+    return published && path.join(path.dirname(published), name);
+  }
+
+  /** Null for nothing at all, undefined to have none kept. */
+  private keep(projectId: string, name: Beside, state: ProjectState | null | undefined): void {
+    const dir = this.besideDir(projectId, name);
+    if (!dir) {
+      if (state === undefined) this.besideMem.delete(`${projectId}/${name}`);
+      else this.besideMem.set(`${projectId}/${name}`, state);
+      return;
+    }
+    if (state && name === "common") return void writeArtifact(dir, state);
+    if (fs.existsSync(dir)) {
+      // Away at once: half of it left would read as nothing in common.
+      const gone = `${dir}.gone`;
+      fs.rmSync(gone, { recursive: true, force: true });
+      fs.renameSync(dir, gone);
+      fs.rmSync(gone, { recursive: true, force: true });
+    }
+    if (state === null) fs.mkdirSync(dir, { recursive: true });
+    if (!state) return;
+    // There at once too: until it is, nothing has landed.
+    const next = `${dir}.next`;
+    writeArtifact(next, state);
+    fs.renameSync(next, dir);
+  }
+
+  private kept(projectId: string, name: Beside): ProjectState | null | undefined {
+    const dir = this.besideDir(projectId, name);
+    if (!dir) return this.besideMem.get(`${projectId}/${name}`);
+    return fs.existsSync(dir) ? this.readKept(projectId, dir) : undefined;
   }
 
   /** The base for a merge with the folder, where it is not the published copy; null for nothing in common, undefined for that copy again. */
   private setCommon(projectId: string, state: ProjectState | null | undefined): void {
-    const dir = this.commonDir(projectId);
-    if (!dir) {
-      if (state === undefined) this.commonMem.delete(projectId);
-      else this.commonMem.set(projectId, state);
-      return;
-    }
-    if (!state) fs.rmSync(dir, { recursive: true, force: true });
-    if (state) writeArtifact(dir, state);
-    else if (state === null) fs.mkdirSync(dir, { recursive: true });
+    this.keep(projectId, "common", state);
   }
 
   /** What `setCommon` was last given. */
   private keptCommon(projectId: string): ProjectState | null | undefined {
-    const dir = this.commonDir(projectId);
-    if (!dir) return this.commonMem.get(projectId);
-    return fs.existsSync(dir) ? this.readKept(projectId, dir) : undefined;
+    return this.kept(projectId, "common");
+  }
+
+  /**
+   * What to merge a folder by (`digest` is its snapshot's) after a merge with the remote was cut off: what is in common with
+   * it already, or the base that merge had. Null where none was, or the folder still holds what this machine last wrote.
+   */
+  private cutOff(projectId: string, digest: string | null): { base: ProjectState | null } | null {
+    if (digest !== null && digest === this.mustEntry(projectId).lastPublishedDigest) return null;
+    const landing = this.kept(projectId, "landing");
+    if (landing === undefined) return null;
+    const common = this.loadCommon(projectId);
+    return { base: common && digestOf(common) === digest ? common : landing };
   }
 
   /** The base for a three-way merge: what the folder and this machine last had in common. */
@@ -1836,11 +1874,16 @@ export class Storage extends Service implements StorageReader {
   private keepLeft(projectId: string, entry: CatalogProject): void {
     const published = this.publishedDir(projectId);
     if (!published || !entry.dir || !entry.lastPublishedDigest || !hasArtifact(entry.dir)) return;
+    const cut = this.cutOff(projectId, this.folderDigest(entry.dir).digest);
+    // It never landed, so the next folder is not to go by it.
+    if (!cut) this.keep(projectId, "landing", undefined);
+    if (cut && !cut.base) return;
     try {
       const kept = this.leftDir(projectId, entry.dir)!;
       fs.rmSync(kept, { recursive: true, force: true });
-      const common = this.commonDir(projectId)!;
-      fs.cpSync(fs.existsSync(common) ? common : published, kept, { recursive: true });
+      const common = this.besideDir(projectId, "common")!;
+      if (cut) writeArtifact(kept, cut.base!);
+      else fs.cpSync(fs.existsSync(common) ? common : published, kept, { recursive: true });
       const all = fs.readdirSync(path.dirname(kept)).map((name) => path.join(path.dirname(kept), name));
       const age = new Map(all.map((each) => [each, fs.statSync(each).mtimeMs]));
       for (const old of all.sort((a, b) => age.get(b)! - age.get(a)!).slice(LEFT_KEPT)) fs.rmSync(old, { recursive: true, force: true });
@@ -1865,7 +1908,8 @@ export class Storage extends Service implements StorageReader {
    * for what the logs cover (see `commonState`), and null for nothing at all.
    */
   private baseFor(projectId: string, before: CatalogProject, left: ProjectState | null, state: ProjectState, logs: DeviceLog[]): { base: ProjectState | null; whole: boolean } {
-    const published = this.loadCommon(projectId);
+    const cut = this.cutOff(projectId, digestOf(state));
+    const published = cut ? cut.base : this.loadCommon(projectId);
     // Told by the rows, not by the digest a manifest claims for them.
     const held = digestState(state);
     const same = [left, published].find((of) => of && digestState(of) === held);
@@ -1967,6 +2011,8 @@ export class Storage extends Service implements StorageReader {
     const copies = this.copiesToWrite(projectId, dir);
     const { state, files } = this.exportWithFiles(projectId, entry, now);
     const digest = state.manifest.snapshot!.digest;
+    // Before the folder changes, or it would be taken for what a merge that never landed had left there.
+    if (this.inStep(projectId)) this.keep(projectId, "landing", undefined);
     this.publishing.add(projectId);
     this.quiet(projectId, 3_000);
     try {
@@ -1985,6 +2031,7 @@ export class Storage extends Service implements StorageReader {
       }
       this.putCopiesIn(projectId, dir, copies);
       this.note(projectId, "unwritten", null);
+      this.keep(projectId, "landing", undefined);
       restoreLf(dir);
       // What was just written needs no reading back to tell the folder's digest.
       if (writing) this.folderSeen.set(dir, { stamp: artifactStamp(dir), digest });
@@ -2439,7 +2486,10 @@ export class Storage extends Service implements StorageReader {
     // The folder unchanged since it was last read, and holding what was published: nothing to take, nothing to parse.
     const known = this.folderDigest(entry.dir);
     // The state as published, but another machine's log may have moved (a merge's notes, say): its history comes in all the same.
-    if (!known.problem && known.digest !== null && known.digest === entry.lastPublishedDigest) return this.takeForeignLogs(projectId, entry.dir);
+    if (!known.problem && known.digest !== null && known.digest === entry.lastPublishedDigest) {
+      this.keep(projectId, "landing", undefined);
+      return this.takeForeignLogs(projectId, entry.dir);
+    }
     const { state, problem } = this.readFolder(entry.dir);
     if (problem) this.gaveUp(projectId, "not read", problem);
     if (!state) return;
@@ -2447,10 +2497,11 @@ export class Storage extends Service implements StorageReader {
     const onDisk = state.manifest.snapshot?.digest ?? digestState(state);
     if (onDisk === entry.lastPublishedDigest) return this.takeForeignLogs(projectId, entry.dir);
     const local = this.localDigest(projectId, entry);
-    const base = this.loadCommon(projectId);
+    const cut = this.cutOff(projectId, onDisk);
+    const base = cut ? cut.base : this.loadCommon(projectId);
     const travels = this.settled(entry, state, () => base ?? this.unreadHere(projectId));
-    // Of what only others ticked, the digest does not tell whether it changed here.
-    if (local === entry.lastPublishedDigest && !(base && travels.awaiting.length)) {
+    // Of what only others ticked, the digest does not tell whether it changed here; nor what the remote has yet to get, where a merge was cut off.
+    if (!cut && local === entry.lastPublishedDigest && !(base && travels.awaiting.length)) {
       this.importInto(projectId, entry, state, state, travels);
       // What was unticked since is still there.
       if (listOf(broughtForward(state).manifest).some((ns) => travels.ticks[ns]?.on === false)) this.schedule(projectId);
@@ -2492,6 +2543,8 @@ export class Storage extends Service implements StorageReader {
     // The folder's own log now holds every row of ours up to here.
     patch.lastLoggedSeq = this.lastSeq(projectId);
     this.nowTravels(projectId, { ...patch, ...placed }, taken.plugins);
+    // Last: stopped before, the merge is made once more, which comes to the same.
+    this.keep(projectId, "landing", undefined);
     this.home.emit("storage/imported", projectId);
     this.home.emit("projects/changed", projectId);
     this.notify(projectId);
@@ -2854,7 +2907,7 @@ export class Storage extends Service implements StorageReader {
    * Both we and the remote committed: settled with the last commit both had as the base, and recorded as a merge.
    *
    * Cache, folder and git cannot change as one, so each step leaves what Tomrade meets every day: a folder that holds
-   * something else than the published copy (`absorbFolder` merges it, by that copy), then a cache that is ahead of the
+   * something else than the published copy (`absorbFolder` merges it, by the base kept as `landing`), then a cache that is ahead of the
    * folder (the next publish writes it, and concludes the merge). Whatever stops it in between needs no undoing, and
    * nothing else has to know. False when the folder is not Tomrade's to change just now.
    */
@@ -2896,17 +2949,15 @@ export class Storage extends Service implements StorageReader {
       this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, sides.get(writer.id)!));
       await land().catch((error: unknown) => {
         this.eachWriter(projectId, (writer) => sides.has(writer.id) && writer.merging(projectId, null));
+        // Nothing came of it: the folder holds what this machine last wrote, as before.
+        if (this.inStep(projectId)) this.keep(projectId, "landing", undefined);
         throw error;
       });
     };
     // A remote with commits but no project (a README from "initialize this repository", say) has only its history joined.
     if (byHand) {
-      const [last, { lastPublishedDigest }] = [this.loadCommon(projectId), this.mustEntry(projectId)];
-      if (theirs) this.goBy(projectId, theirs, digestOf(theirs));
-      await landCopies().catch((error: unknown) => {
-        if (this.folderDigest(g.dir).digest === lastPublishedDigest) this.goBy(projectId, last, lastPublishedDigest);
-        throw error;
-      });
+      if (theirs) this.keep(projectId, "landing", theirs);
+      await landCopies();
       if (!theirs) this.noteChanging(projectId, standsAt(g.dir, landing.head));
     } else if (!theirs) await land();
     else {
@@ -2914,14 +2965,9 @@ export class Storage extends Service implements StorageReader {
       const [entry, placed] = settled();
       // What cannot be made one is told before anything is changed.
       this.merging(projectId, entry, base, theirs, theirLogs, placed, true);
-      const last = this.loadCommon(projectId);
-      this.goBy(projectId, base, base && digestOf(base));
-      await landCopies().catch((error: unknown) => {
-        // Nothing came of it: the folder holds what this machine last wrote, as before.
-        const { digest } = this.folderDigest(g.dir);
-        if (digest !== null && digest === entry.lastPublishedDigest) this.goBy(projectId, last, digest);
-        throw error;
-      });
+      // What this machine and the folder have in common stays as it is until the merge is made. Only where that is cut off is this one asked for.
+      this.keep(projectId, "landing", base);
+      await landCopies();
       this.mergeWith(projectId, settled()[0], base, theirs, theirLogs, settled()[1]);
     }
     if (byHand && !this.isTheirs(projectId)) {
@@ -3220,7 +3266,8 @@ export class Storage extends Service implements StorageReader {
   /** Merges what commits say into the cache. `stands` is what the folder holds, by which its next change is told; as before where that did not change. */
   private takeSaid(projectId: string, { state, logs, contested = [] }: Said, base: Said | null, stands?: Stands): void {
     const { dir, lastPublishedDigest } = this.mustEntry(projectId);
-    const held = stands ?? { state: this.loadCommon(projectId), digest: lastPublishedDigest };
+    const cut = stands ? null : this.cutOff(projectId, this.folderDigest(dir!).digest);
+    const held = stands ?? (cut ? { state: cut.base, digest: cut.base && digestOf(cut.base) } : { state: this.loadCommon(projectId), digest: lastPublishedDigest });
     if (hasArtifact(dir!)) this.mend(projectId, dir!, logs);
     this.appendTail(projectId);
     const entry = this.mustEntry(projectId);
@@ -3288,6 +3335,7 @@ export class Storage extends Service implements StorageReader {
   private goBy(projectId: string, base: ProjectState | null | undefined, digest: string | null): void {
     this.setCommon(projectId, base);
     this.hub.catalog.patchProject(projectId, { lastPublishedDigest: digest });
+    this.keep(projectId, "landing", undefined);
   }
 
   /**
@@ -3903,7 +3951,7 @@ export class Storage extends Service implements StorageReader {
       const folder = this.readFolder(dir);
       // Our rows past the snapshot's checkpoint for this device are what it does not reflect yet; nor does it what a merge left to be written. Asked in this order, as a damaged record of edits is told by the first.
       try {
-        if (readable && (this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0) || this.keptCommon(projectId) !== undefined || this.noted(projectId, "unwritten") !== undefined)) {
+        if (readable && (this.ownTop(projectId) > (folder.state?.manifest.snapshot?.checkpoint?.[this.hub.deviceId] ?? 0) || this.keptCommon(projectId) !== undefined || this.kept(projectId, "landing") !== undefined || this.noted(projectId, "unwritten") !== undefined)) {
           let why: string | null = null;
           try {
             if (!(await this.writeOut(projectId, "rebuild"))) why = folder.problem?.detail ?? "the folder could not be written";
@@ -3912,7 +3960,7 @@ export class Storage extends Service implements StorageReader {
             why = errorMessage(error);
           }
           const current = this.mustEntry(projectId);
-          if (this.localDigest(projectId, current) !== current.lastPublishedDigest) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
+          if (this.localDigest(projectId, current) !== current.lastPublishedDigest || this.kept(projectId, "landing") !== undefined) throw new UnpublishedEditsError(projectId, why ?? "the folder could not be written");
         }
       } catch (error) {
         if (!isBroken(error)) throw error;
@@ -3924,7 +3972,8 @@ export class Storage extends Service implements StorageReader {
       if (projectIdOf(state) !== projectId) throw new ForeignProjectError(projectId, projectIdOf(state));
       // It may have gone off while the above was written; from here to the end nothing waits.
       this.refuseOffReadable(projectId);
-      const last = this.loadCommon(projectId);
+      const cut = this.cutOff(projectId, digestOf(state));
+      const last = cut ? cut.base : this.loadCommon(projectId);
       const before = last && broughtForward(last);
       const travels = this.settled(this.mustEntry(projectId), state, () => last);
       const all = this.lessRefused(lessEmptied(broughtForward(state, last), travels.exports), travels, this.mustEntry(projectId).visibility);
@@ -4328,7 +4377,7 @@ export class Storage extends Service implements StorageReader {
     this.maxTimers.delete(projectId);
     this.lastState.delete(projectId);
     this.publishedMem.delete(projectId);
-    this.commonMem.delete(projectId);
+    for (const name of ["common", "landing"] as const) this.besideMem.delete(`${projectId}/${name}`);
     this.carries.delete(projectId);
     this.gitFailed.delete(projectId);
     this.pushFailed.delete(projectId);
