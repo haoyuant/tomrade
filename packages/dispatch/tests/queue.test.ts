@@ -226,11 +226,12 @@ it("waits for a machine that is off, and is no longer on offer once its time has
   expect(states(a)).toEqual([`${ticket.key}:queued`]);
 
   // The other machine comes on later, with the project.
-  const b = await machine(acct, "win-b");
-  await share(a, b, a.project.id);
-  b.accept();
-  await b.queue.tick();
-  expect(states(b)).toEqual([`${ticket.key}:running`]);
+  // Ready before it starts: it looks at the queue by itself soon after, and would refuse what waits there.
+  const b = await machine(acct, "win-b", { prepare: async (m) => {
+    await share(a, m, a.project.id);
+    m.accept();
+  } });
+  await until(() => states(b)[0] === `${ticket.key}:running`);
   await a.queue.cancel(sent.id);
 
   // One nobody takes in time: the asking machine takes it back, and it can be sent again.
