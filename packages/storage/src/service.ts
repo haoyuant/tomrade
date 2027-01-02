@@ -176,6 +176,17 @@ const union = (...lists: (string[] | null)[]): string[] => [...new Set(lists.fla
 /** The ticks a person gave; the others are told by the lists themselves. */
 const given = (ticks: Ticks): Ticks => Object.fromEntries(Object.entries(ticks).filter(([, tick]) => tick.at > 0));
 
+const tablesOf = (plugins: ProjectState["plugins"], which: (ns: string, table: string) => boolean): ProjectState["plugins"] =>
+  Object.fromEntries(
+    Object.entries(plugins)
+      .map(([ns, byTable]) => [ns, Object.fromEntries(Object.entries(byTable).filter(([table]) => which(ns, table)))] as const)
+      .filter(([, byTable]) => Object.keys(byTable).length)
+  );
+
+/** Table by table, the last that has it. */
+const laidOver = (...layers: (ProjectState["plugins"] | undefined)[]): ProjectState["plugins"] =>
+  Object.fromEntries(union(...layers.map((layer) => Object.keys(layer ?? {}))).map((ns) => [ns, Object.assign({}, ...layers.map((layer) => layer?.[ns]))]));
+
 const sameOddity = (a: Oddity, b: Oddity | null | undefined): boolean => a.kind === b?.kind && a.claims === b.claims && a.rest === b.rest;
 
 /** SQLite's word that the file itself is damaged, not that something is in its way. */
@@ -2516,14 +2527,13 @@ export class Storage extends Service implements StorageReader {
   /** The folder's state is the published copy from here on, but for what a merge made of the data no plugin here reads and of what is `carried` for others: that is nowhere else. With no folder to go by, all of it is kept, less what is only this machine's. */
   private keepUnread(projectId: string, folder: ProjectState | null, all: ProjectState, merged: ProjectState["plugins"], { ticks, awaiting }: Settled, carried: ProjectState["plugins"]): void {
     if (!folder) {
-      const goes = (ns: string, table: string, by = movedTo(ns, table) ?? ns) => !awaiting.includes(by) || !this.loaded(by) || !!this.declared(ns)?.always.includes(table);
-      const plugins = Object.fromEntries(Object.entries(all.plugins).map(([ns, byTable]) => [ns, { ...Object.fromEntries(Object.entries(byTable).filter(([table]) => goes(ns, table))), ...carried[ns] }]));
-      const held = { ...all, plugins };
+      const waits = this.waiting(awaiting);
+      const held = { ...all, plugins: laidOver(tablesOf(all.plugins, (ns, table) => !waits(ns, table)), carried) };
       this.writePublished(projectId, { ...held, manifest: { ...all.manifest, snapshot: { at: Date.now(), checkpoint: {}, ...all.manifest.snapshot, digest: digestState(held) } } });
       return this.setCommon(projectId, null);
     }
-    const unread = Object.entries(merged).filter(([ns, byTable]) => !this.loaded(ns) && Object.keys(byTable).length && (this.declared(ns) || ticks[ns]?.on !== false)).concat(Object.entries(carried));
-    const held = { ...folder, plugins: { ...folder.plugins, ...Object.fromEntries(unread.map(([ns, byTable]) => [ns, { ...folder.plugins?.[ns], ...byTable }])) } };
+    const unread = Object.fromEntries(Object.entries(merged).filter(([ns, byTable]) => !this.loaded(ns) && Object.keys(byTable).length && (this.declared(ns) || ticks[ns]?.on !== false)));
+    const held = { ...folder, plugins: laidOver(folder.plugins, unread, carried) };
     const digest = digestState(held);
     if (digest === digestState(folder)) return this.savePublished(projectId, folder);
     this.writePublished(projectId, { ...held, manifest: { ...folder.manifest, snapshot: { ...folder.manifest.snapshot!, digest } } });
@@ -3295,11 +3305,9 @@ export class Storage extends Service implements StorageReader {
     const ours = this.exportFor(projectId, { ...entry, exports: travels, awaiting: [] });
     // A brief that joins only now meets the project's own: that one stands, and this machine's is not sent out over it. With its plugin off, what is here is the project's own.
     for (const moved of this.beginning(entry)) if (this.loaded(moved.to) && hasMoved(theirs, moved)) delete ours.plugins[moved.to];
-    // What begins to travel on others' word alone is as they have it. With its plugin off, what is here may be from when it was ticked here, and nobody was to get it.
-    const listed = this.listed(entry);
-    for (const ns of placed.awaiting.filter((name) => !this.loaded(name) && !listed.includes(name))) {
-      ours.plugins[ns] = Object.fromEntries(Object.entries(ours.plugins[ns] ?? {}).filter(([table]) => this.declared(ns)?.always.includes(table)));
-    }
+    // Rows in the cache are merged, and stay here. Any other copy of what waits may hold what was ticked here once and never went.
+    const waits = this.waiting(placed.awaiting);
+    ours.plugins = tablesOf(ours.plugins, (ns, table) => !waits(ns, table) || (this.loaded(ns) && !movedTo(ns, table)));
     const checkpoint = base?.manifest.snapshot?.checkpoint ?? {};
     const since = (device: string) => checkpoint[device] ?? 0;
     const ourOps: LogOp[] = this.oplog
@@ -3319,19 +3327,20 @@ export class Storage extends Service implements StorageReader {
     };
     const moving = (state: ProjectState): ProjectState => ({
       ...state,
-      plugins: Object.fromEntries(
-        Object.entries(state.plugins ?? {})
-          .map(([ns, byTable]) => [ns, Object.fromEntries(Object.entries(byTable).filter(([table]) => moves(ns, table)))] as const)
-          .filter(([, byTable]) => Object.keys(byTable).length)
-      )
+      plugins: tablesOf(state.plugins ?? {}, moves)
     });
     const result = this.threeWay(projectId, base && moving(base), ours, moving(theirs), { ours: ourOps, theirs: theirOps }, this.rulesFor(projectId, moves), whole, this.unheard(projectId, entry, theirs));
     // As the others have it: what this machine has of its own in those tables is among the merged rows only, and stays here.
-    const carried: ProjectState["plugins"] = {};
-    for (const [ns, byTable] of Object.entries(moving(theirs).plugins)) {
-      if (placed.awaiting.includes(ns) && this.loaded(ns)) carried[ns] = Object.fromEntries(Object.entries(byTable).filter(([table]) => !this.declared(ns)?.always.includes(table)));
-    }
+    const carried = tablesOf(moving(theirs).plugins, waits);
     return { ...result, carried };
+  }
+
+  /** Whether a table waits, so that only the others' rows of it may go out: of a plugin never seen here there are no other ones. */
+  private waiting(awaiting: string[]): (ns: string, table: string) => boolean {
+    return (ns, table) => {
+      const by = movedTo(ns, table) ?? ns;
+      return awaiting.includes(by) && !!this.declared(by) && !this.declared(ns)?.always.includes(table);
+    };
   }
 
   private rulesFor(projectId: string, moves: (ns: string, table: string) => boolean): Record<string, TableRule> {
