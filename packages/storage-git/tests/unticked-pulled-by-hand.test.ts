@@ -40,6 +40,13 @@ describe("conversations unticked here that were committed and had not gone", () 
   const synced = async (...machines: Mate[]) => {
     for (let i = 0; i < 2; i++) for (const m of machines) await m.sync().catch(() => undefined);
   };
+  /** As an earlier Tomrade left it: no note of what the plugin declares, nor of who unticked it. */
+  const forget = (a: Mate) => {
+    const { catalog } = (a.storage as unknown as { hub: { catalog: { declared(): Record<string, unknown>; patchProject(id: string, patch: object): void } } }).hub;
+    delete catalog.declared().talk;
+    const { talk: _word, ...ticks } = a.storage.entry(a.id)!.ticks;
+    catalog.patchProject(a.id, { ticks });
+  };
   const pull = (m: Mate, ...how: string[]) => git([...someone, "pull", "-q", ...how, "origin", "main"], m.dir());
   const state = async (m: Mate) => (await m.storage.statusFor(m.id)).state;
 
@@ -112,6 +119,23 @@ describe("conversations unticked here that were committed and had not gone", () 
     expect(b.said()).not.toContain("b1");
   }, spawnBudget(60_000));
 
+  it.each([
+    ["synced", null],
+    ["pulled by hand, merged", ["--no-rebase", "--no-edit", "-X", "ours"]],
+    ["pulled by hand, rebased", ["--rebase", "-X", "theirs"]]
+  ])("do not go with the commits they are in, their plugin being off since an earlier Tomrade, once the remote's news was %s", async (_how, how) => {
+    const { a, b, remote } = await unticked(true);
+    forget(a);
+    await tickedAgain(b);
+    if (how?.[0] === "--rebase") await new Promise((done) => setTimeout(done, 1100));
+    if (how) pull(a, ...how);
+    a.ticket("From a");
+    await synced(a, b);
+    expect(await state(a)).toBe(how?.[0] === "--no-rebase" ? "error" : "synced");
+    expect(everPushed(remote)).not.toContain("never to go");
+    expect(b.said()).toEqual(["a1"]);
+  }, spawnBudget(60_000));
+
   it("do not go where their plugin was off since before Tomrade noted what a plugin declares and who unticked it", async () => {
     const a = await owner();
     const remote = bareRemote();
@@ -129,11 +153,7 @@ describe("conversations unticked here that were committed and had not gone", () 
     await a.tick("notes").catch(() => undefined);
     git(["merge", "--abort"], a.dir());
     await new Promise((done) => setTimeout(done, 20));
-    const { catalog } = (a.storage as unknown as { hub: { catalog: { declared(): Record<string, unknown>; patchProject(id: string, patch: object): void } } }).hub;
-    delete catalog.declared().talk;
-    const { talk: _word, ...ticks } = a.storage.entry(a.id)!.ticks;
-    catalog.patchProject(a.id, { ticks });
-    expect(Object.keys(catalog.declared())).not.toContain("talk");
+    forget(a);
     await tickedAgain(b);
     a.ticket("From a");
     await synced(a, b);

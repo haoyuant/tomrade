@@ -2181,6 +2181,7 @@ export class Storage extends Service implements StorageReader {
   private async against(projectId: string, g: GitFolder, head: string, base: string | null): Promise<{ past: boolean; unsaid: string | null }> {
     const entry = this.mustEntry(projectId);
     const travels = this.allowedExports(entry.exports, entry.visibility);
+    const waits = this.waiting(projectId, entry.awaiting);
     const partsOf = (file: string) => [path.posix.basename(path.posix.dirname(file)), path.posix.basename(file, ".jsonl")] as const;
     const unsaid = (ns: string) => entry.visibility === "public" && !this.declared(ns) && this.ranHere(projectId, ns);
     const goes = (file: string) => {
@@ -2188,7 +2189,7 @@ export class Storage extends Service implements StorageReader {
       const along = movedTo(ns, table);
       if (along) return travels.includes(along);
       const declared = this.declared(ns);
-      return declared ? declared.always.includes(table) || travels.includes(ns) : entry.ticks[ns]?.on !== false;
+      return declared ? declared.always.includes(table) || travels.includes(ns) : entry.ticks[ns]?.on !== false && !waits(ns, table);
     };
     const files = await g.unsent(`${ARTIFACT_DIR}/plugins`, head, base, (file) => !goes(file) || unsaid(partsOf(file)[0]));
     return { past: files.some((f) => !f.now && !goes(f.file)), unsaid: files.map((f) => partsOf(f.file)[0]).find(unsaid) ?? null };
