@@ -2466,7 +2466,7 @@ export class Storage extends Service implements StorageReader {
    * itself after a plain import, the folder's older snapshot after a merge — and
    * becomes what the next refresh compares the folder against (`stands`, where the folder holds something else). `placed` is recorded with it, in the same write.
    */
-  private importInto(projectId: string, entry: CatalogProject, state: ProjectState, base: ProjectState, placed: Partial<CatalogProject> & Settled, stands: Stands = { state: base, digest: digestOf(base) }): void {
+  private importInto(projectId: string, entry: CatalogProject, state: ProjectState, base: ProjectState, placed: Partial<CatalogProject> & Settled, stands: Stands = { state: base, digest: digestOf(base) }, carried: ProjectState["plugins"] = {}): void {
     const registrations = (this.ctx.db as Db).registrations("project");
     // What a public remote must not get, or was unticked, is not taken from it either, whatever its manifest lists: this machine's copy stands.
     const kept = (ns: string, table: string) => (placed.ticks[ns]?.on !== false && this.allowedExports([ns], entry.visibility).length > 0) || !this.declared(ns) || this.declared(ns)!.always.includes(table);
@@ -2485,7 +2485,7 @@ export class Storage extends Service implements StorageReader {
     });
     if (entry.dir) this.logsSeen.set(entry.dir, this.logStamp(entry.dir));
     const unheard = base === state ? this.unheard(projectId, entry, state) : {};
-    this.keepUnread(projectId, stands.state, taken, base === state ? unheard : taken.plugins, placed.ticks);
+    this.keepUnread(projectId, stands.state, taken, base === state ? unheard : taken.plugins, placed, carried);
     const patch: Partial<CatalogProject> = { lastPublishedDigest: stands.digest, lastSyncAt: Date.now(), name: String(state.manifest.project.name ?? entry.name), keyPrefix: String(state.manifest.project.key_prefix ?? entry.keyPrefix) };
     patch.unimported = union(this.unimportedOf(state), Object.keys(unheard)).sort();
     patch.withheld = union(this.stillWithheld(entry, state), this.lackedBy(projectId, base));
@@ -2513,13 +2513,16 @@ export class Storage extends Service implements StorageReader {
     return kept;
   }
 
-  /** The folder's state is the published copy from here on, but for what a merge made of the data no plugin here reads: that is nowhere else. With no folder to go by, all of it is kept. */
-  private keepUnread(projectId: string, folder: ProjectState | null, all: ProjectState, merged: ProjectState["plugins"], ticks: Ticks): void {
+  /** The folder's state is the published copy from here on, but for what a merge made of the data no plugin here reads and of what is `carried` for others: that is nowhere else. With no folder to go by, all of it is kept, less what is only this machine's. */
+  private keepUnread(projectId: string, folder: ProjectState | null, all: ProjectState, merged: ProjectState["plugins"], { ticks, awaiting }: Settled, carried: ProjectState["plugins"]): void {
     if (!folder) {
-      this.writePublished(projectId, { ...all, manifest: { ...all.manifest, snapshot: { at: Date.now(), checkpoint: {}, ...all.manifest.snapshot, digest: digestState(all) } } });
+      const goes = (ns: string, table: string) => !awaiting.includes(ns) || !this.loaded(ns) || !!this.declared(ns)?.always.includes(table);
+      const plugins = Object.fromEntries(Object.entries(all.plugins).map(([ns, byTable]) => [ns, { ...Object.fromEntries(Object.entries(byTable).filter(([table]) => goes(ns, table))), ...carried[ns] }]));
+      const held = { ...all, plugins };
+      this.writePublished(projectId, { ...held, manifest: { ...all.manifest, snapshot: { at: Date.now(), checkpoint: {}, ...all.manifest.snapshot, digest: digestState(held) } } });
       return this.setCommon(projectId, null);
     }
-    const unread = Object.entries(merged).filter(([ns, byTable]) => !this.loaded(ns) && Object.keys(byTable).length && (this.declared(ns) || ticks[ns]?.on !== false));
+    const unread = Object.entries(merged).filter(([ns, byTable]) => !this.loaded(ns) && Object.keys(byTable).length && (this.declared(ns) || ticks[ns]?.on !== false)).concat(Object.entries(carried));
     const held = { ...folder, plugins: { ...folder.plugins, ...Object.fromEntries(unread.map(([ns, byTable]) => [ns, { ...folder.plugins?.[ns], ...byTable }])) } };
     const digest = digestState(held);
     if (digest === digestState(folder)) return this.savePublished(projectId, folder);
@@ -3272,17 +3275,17 @@ export class Storage extends Service implements StorageReader {
    * the common state is not `whole`, `base` speaks only for what the logs cover.
    */
   private mergeWith(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, { whole = true, stands }: { whole?: boolean; stands?: Stands } = {}): void {
-    const { merged, conflicts, renumbered, attention } = this.merging(projectId, entry, last, asRead, theirLogs, placed, whole);
+    const { merged, conflicts, renumbered, attention, carried } = this.merging(projectId, entry, last, asRead, theirLogs, placed, whole);
     // Recording the merge as the base would make the folder's older snapshot
     // read, on the next refresh, as theirs having deleted every row we added.
     this.note(projectId, "unwritten", "");
-    this.importInto(projectId, entry, merged, asRead, placed, stands);
+    this.importInto(projectId, entry, merged, asRead, placed, stands, carried);
     this.noteConflicts(projectId, conflicts, renumbered);
     this.noteAttention(projectId, attention);
   }
 
   /** What `mergeWith` comes to, with nothing changed. Throws where the two cannot be made one. */
-  private merging(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, whole: boolean): Omit<MergeResult, "merged"> & { merged: ProjectState } {
+  private merging(projectId: string, entry: CatalogProject, last: ProjectState | null, asRead: ProjectState, theirLogs: DeviceLog[], placed: Partial<CatalogProject> & Settled, whole: boolean): Omit<MergeResult, "merged"> & { merged: ProjectState; carried: ProjectState["plugins"] } {
     const theirs = lessEmptied(broughtForward(asRead, last), placed.exports);
     const base = last && broughtForward(last);
     const own = this.hub.deviceId;
@@ -3317,7 +3320,22 @@ export class Storage extends Service implements StorageReader {
           .filter(([, byTable]) => Object.keys(byTable).length)
       )
     });
-    return this.threeWay(projectId, base && moving(base), ours, moving(theirs), { ours: ourOps, theirs: theirOps }, this.rulesFor(projectId, moves), whole, this.unheard(projectId, entry, theirs));
+    const result = this.threeWay(projectId, base && moving(base), ours, moving(theirs), { ours: ourOps, theirs: theirOps }, this.rulesFor(projectId, moves), whole, this.unheard(projectId, entry, theirs));
+    return { ...result, carried: this.carriedOn(projectId, { ...entry, ...placed }, base && moving(base), moving(theirs), whole) };
+  }
+
+  /** What a merge makes of the data only others ticked, by what was carried for them: what this machine has of its own in those tables is not among it. */
+  private carriedOn(projectId: string, entry: CatalogProject, base: ProjectState | null, theirs: ProjectState, whole: boolean): ProjectState["plugins"] {
+    const before = this.carried(projectId, entry, (this.ctx.db as Db).registrations("project"));
+    const kept: ProjectState["plugins"] = {};
+    for (const ns of entry.awaiting.filter((name) => this.loaded(name))) {
+      for (const table of union(Object.keys(before?.[ns] ?? {}), Object.keys(theirs.plugins[ns] ?? {}))) {
+        if (this.declared(ns)?.always.includes(table)) continue;
+        const rows = mergeUnread(base?.plugins[ns]?.[table], before?.[ns]?.[table], theirs.plugins[ns]?.[table], primaryKeyOf(this.db(projectId), table), whole);
+        if (rows) (kept[ns] ??= {})[table] = rows;
+      }
+    }
+    return kept;
   }
 
   private rulesFor(projectId: string, moves: (ns: string, table: string) => boolean): Record<string, TableRule> {
