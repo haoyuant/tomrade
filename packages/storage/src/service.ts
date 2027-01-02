@@ -2154,6 +2154,11 @@ export class Storage extends Service implements StorageReader {
     const base = probe === "exists" ? await g.tip(remote.branch) : null;
     const clear = probe === "exists" && !base ? "stale" : await this.clearToPush(projectId, g, remote.branch, base, summary);
     if (clear === "no" || (clear === "stale" && again)) return false;
+    if (clear === "unwritten") {
+      // That write commits and pushes.
+      await this.writeOut(projectId, "write");
+      return (await g.aheadBehind(remote.branch))?.ahead === 0;
+    }
     if (clear !== "stale" && base && (await this.heldByUnread(projectId, g, remote.branch, base))) return false;
     recorder?.step("pushing");
     const pushed = clear === "stale" ? null : await g.push(remote.branch, { ...clear, base }, recorder?.stderr);
@@ -2176,6 +2181,7 @@ export class Storage extends Service implements StorageReader {
   private async against(projectId: string, g: GitFolder, head: string, base: string | null): Promise<{ past: boolean; unsaid: string | null }> {
     const entry = this.mustEntry(projectId);
     const travels = this.allowedExports(entry.exports, entry.visibility);
+    const waits = this.waiting(projectId, entry.awaiting);
     const partsOf = (file: string) => [path.posix.basename(path.posix.dirname(file)), path.posix.basename(file, ".jsonl")] as const;
     const unsaid = (ns: string) => entry.visibility === "public" && !this.declared(ns) && this.ranHere(projectId, ns);
     const goes = (file: string) => {
@@ -2183,19 +2189,50 @@ export class Storage extends Service implements StorageReader {
       const along = movedTo(ns, table);
       if (along) return travels.includes(along);
       const declared = this.declared(ns);
-      return declared ? declared.always.includes(table) || travels.includes(ns) : entry.ticks[ns]?.on !== false;
+      return declared ? declared.always.includes(table) || travels.includes(ns) : entry.ticks[ns]?.on !== false && !waits(ns, table);
     };
     const files = await g.unsent(`${ARTIFACT_DIR}/plugins`, head, base, (file) => !goes(file) || unsaid(partsOf(file)[0]));
     return { past: files.some((f) => !f.now && !goes(f.file)), unsaid: files.map((f) => partsOf(f.file)[0]).find(unsaid) ?? null };
   }
 
+  /**
+   * What waits for a person here to tick it goes only as the remote, whose tip is `base`, has it: another row of it in `head` may
+   * be this machine's own, committed while it was ticked and brought back by a merge done by hand, and one others have yet to
+   * send is theirs to send. Where there is such a row, the published copy is put right, for the folder to be written again.
+   */
+  private async keepsOwn(projectId: string, g: GitFolder, head: string, base: string): Promise<"unwritten" | "no" | null> {
+    const waits = this.waiting(projectId, this.mustEntry(projectId).awaiting);
+    const files = await g.unsent(`${ARTIFACT_DIR}/plugins`, head, base, (file) => waits(path.posix.basename(path.posix.dirname(file)), path.posix.basename(file, ".jsonl")));
+    if (!files.some((f) => f.now)) return null;
+    const [here, there] = [await this.snapshotAt(projectId, g, head), (await this.reader(projectId, g)(base))?.state];
+    if (!here || !there) return null;
+    const ofOthers = tablesOf(broughtForward(there).plugins, waits);
+    const told = (row: Record<string, unknown>) => JSON.stringify(Object.entries(row).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const more = Object.entries(tablesOf(broughtForward(here).plugins, waits)).some(([ns, byTable]) =>
+      Object.entries(byTable).some(([table, rows]) => {
+        const known = new Set(ofOthers[ns]?.[table]?.map(told));
+        return rows.some((row) => !known.has(told(row)));
+      })
+    );
+    const last = more ? this.lastShared(projectId, g.dir) : null;
+    if (!last) return null;
+    const held = { ...last, plugins: laidOver(tablesOf(last.plugins, (ns, table) => !waits(ns, table)), ofOthers) };
+    const digest = digestState(held);
+    if (digest === digestState(last)) return "no";
+    if (this.keptCommon(projectId) === undefined) this.setCommon(projectId, last);
+    this.writePublished(projectId, { ...held, manifest: { ...held.manifest, snapshot: { ...held.manifest.snapshot!, digest } } });
+    return "unwritten";
+  }
+
   /** The commit that may be pushed to a remote whose tip is `base`, if any. What was committed before it was unticked, and never pushed, goes out of Tomrade's own commits here. */
-  private async clearToPush(projectId: string, g: GitFolder, branch: string, base: string | null, summary: string): Promise<{ head: string } | "no" | "stale"> {
+  private async clearToPush(projectId: string, g: GitFolder, branch: string, base: string | null, summary: string): Promise<{ head: string } | "no" | "stale" | "unwritten"> {
     let head: string | null = await g.head();
     // Fetched since the merge: one commit on that tip would take back what it brought.
     if (base && !(await g.follows(base, head))) return "stale";
     // Somebody's own fetch may have brought `base` since Tomrade asked: asked again, it is told whose it is.
     if (!(await this.asLastSeen(projectId, g, branch, base))) return "stale";
+    const held = base && (await this.keepsOwn(projectId, g, head, base));
+    if (held) return held;
     const { past, unsaid } = await this.against(projectId, g, head, base);
     if (past && !unsaid) head = await g.squash(summary, COMMIT_PREFIX, head, base);
     if (head && past && !unsaid) this.noteRead(projectId, g.dir, head);
@@ -2580,7 +2617,7 @@ export class Storage extends Service implements StorageReader {
   /** The folder's state is the published copy from here on, but for what a merge made of the data no plugin here reads and of what is `carried` for others: that is nowhere else. With no folder to go by, all of it is kept, less what is only this machine's. */
   private keepUnread(projectId: string, folder: ProjectState | null, all: ProjectState, merged: ProjectState["plugins"], { ticks, awaiting }: Settled, carried: ProjectState["plugins"]): void {
     if (!folder) {
-      const waits = this.waiting(awaiting);
+      const waits = this.waiting(projectId, awaiting);
       const held = { ...all, plugins: laidOver(tablesOf(all.plugins, (ns, table) => !waits(ns, table)), carried) };
       this.writePublished(projectId, { ...held, manifest: { ...all.manifest, snapshot: { at: Date.now(), checkpoint: {}, ...all.manifest.snapshot, digest: digestState(held) } } });
       return this.setCommon(projectId, null);
@@ -3376,7 +3413,7 @@ export class Storage extends Service implements StorageReader {
     // A brief that joins only now meets the project's own: that one stands, and this machine's is not sent out over it. With its plugin off, what is here is the project's own.
     for (const moved of this.beginning(entry)) if (this.loaded(moved.to) && hasMoved(theirs, moved)) delete ours.plugins[moved.to];
     // Rows in the cache are merged, and stay here. Any other copy of what waits may hold what was ticked here once and never went.
-    const waits = this.waiting(placed.awaiting);
+    const waits = this.waiting(projectId, placed.awaiting);
     ours.plugins = tablesOf(ours.plugins, (ns, table) => !waits(ns, table) || this.loaded(ns));
     const checkpoint = base?.manifest.snapshot?.checkpoint ?? {};
     const since = (device: string) => checkpoint[device] ?? 0;
@@ -3398,9 +3435,10 @@ export class Storage extends Service implements StorageReader {
   }
 
   /** Whether a table waits for a person here to tick it, and may hold rows of this machine's own, which are not to go out. A plugin that never ran here has none. */
-  private waiting(awaiting: string[]): (ns: string, table: string) => boolean {
+  private waiting(projectId: string, awaiting: string[]): (ns: string, table: string) => boolean {
     const ran = this.hub.catalog.declared();
-    const own = awaiting.filter((ns) => [ns, ...MOVED.filter((m) => m.to === ns).map((m) => m.ns)].some((name) => Object.hasOwn(ran, name)));
+    // One that was off since before Tomrade noted what plugins declare is known by its tables alone.
+    const own = awaiting.filter((ns) => [ns, ...MOVED.filter((m) => m.to === ns).map((m) => m.ns)].some((name) => Object.hasOwn(ran, name) || this.ranHere(projectId, name)));
     return (ns, table) => own.includes(movedTo(ns, table) ?? ns) && !this.declared(ns)?.always.includes(table);
   }
 
